@@ -3,7 +3,8 @@
 Chunked runs (c<first match>/summary.txt or c<first match>.log, see sprt-gate.sh) are read in match-index order over
 the contiguous finished prefix, so the stopping point does not depend on which worker finished first. Unit runs
 (n<i>/summary.txt, fixed matches per unit) are read interleaved by match index (n0 m0, n1 m0, ..., n0 m1, ...) as a
-stand-in for parallel completion order (dry runs on finished logs). Prints the verdict line and, for a unit run, the
+stand-in for parallel completion order (dry runs on finished logs). sprt_status.py --max-matches <kind> prints the
+most matches a run of that kind can need (its seed range). Prints the verdict line and, for a unit run, the
 matches read at the stop. --write also writes <run dir>/sprt.txt. Exit code: 0 decided, 3 still running."""
 import glob
 import os
@@ -18,7 +19,8 @@ except ImportError:  # the installed checkout predates sprt.py: use this checkou
     sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "python"))
     from magicdosa import sprt
 
-MATCH = re.compile(r"^match (\S+?)(\d+): .*games won \S+ (\d+), \S+ (\d+)\s*$")
+# The match index is the number after the prefix's last "-" (or after a prefix without digits: "h12").
+MATCH = re.compile(r"^match ((?:\S*-)|[^\d\s]*)(\d+): .*games won \S+ (\d+), \S+ (\d+)\s*$")
 
 
 def matches_of(path):
@@ -53,6 +55,9 @@ def unit_results(root):
 
 
 def main():
+    if sys.argv[1] == "--max-matches":  # most matches a run of this kind can need (every match >= 2 games)
+        print(sprt.Settings.of(sys.argv[2]).cap_games // 2)
+        return
     root, kind = sys.argv[1], sys.argv[2]
     s = sprt.Settings.of(kind)
     chunked = bool(glob.glob(os.path.join(root, "c[0-9]*")))
