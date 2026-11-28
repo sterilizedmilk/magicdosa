@@ -111,9 +111,20 @@ No simulation failed. A playout costs about what 4x costs; whether it plays bett
 (network alone, argmax, vs random: 28.6%, 95% Wilson 23.2-34.7%; sampled at T=1: 49.0%), so a playout led by it says
 nothing about the playout idea. Until the policy is repaired, the policy head is not used as a prior, in rollouts or as
 the playout's fast policy: fast policy = Forge AI or random only (`-Dmagicdosa.search.leafPlayout=forge-ai|random`;
-`policy` stays for comparison runs only). The Forge AI row stands. Re-measure with a random fast policy on the same 117
-roots (and Forge AI and plain 1x again on the same build, for one comparable set): queued for 2026-11-29 02:00, results
-to follow here.
+`policy` stays for comparison runs only). The Forge AI row stands.
+
+Re-measure (2026-11-29, build 7903e0a, UCB1, gen2-c leaf, the same games; 114 searched roots there, since single-choice
+steps are no longer searched): random and Forge AI playouts and plain 1x, one comparable set.
+
+| leaf | search time, 114 roots | per simulation | ends | answers differ from plain 1x |
+| --- | --- | --- | --- | --- |
+| network at the tree exit (plain 1x) | 88 s | 19.5 ms | 1,010 of 3,200 at the next-turn horizon (network-valued) | - |
+| playout, random fast policy | 267 s | 76 ms (37,883 random steps) | 3,167 at the playout boundary, 13 game ends | 64 / 114 |
+| playout, Forge AI | 269 s | 78 ms | 15 game ends, the rest at the boundary | 57 / 114 |
+
+Random against Forge AI playouts: 58 of 114 answers differ. A random playout costs as much as a Forge AI one (about 4x
+plain per simulation): the cost is the copy played on (observation and request per step), not the fast policy's choice.
+Whether either plays better is for games.
 
 ## The value network at the horizon (2026-11-28, protocol 16)
 
