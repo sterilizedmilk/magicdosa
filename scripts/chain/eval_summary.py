@@ -1,4 +1,4 @@
-"""Totals of an evaluation run (HeadToHead units n0..n4 under one folder): game win rate of side B (the trained model)
+"""Totals of an evaluation run (HeadToHead units n0..n4, or SPRT chunks c<first match>, under one folder): game win rate of side B (the trained model)
 with its 95% Wilson interval, wins by seat, and the A3 record counts. Usage: python eval_summary.py <eval folder>"""
 import glob
 import math
@@ -22,7 +22,7 @@ a = b = matches_a = matches_b = 0
 seat0_a = [0, 0]  # seat 0 wins / games with A in seat 0
 seat0_b = [0, 0]
 problems = {}
-units = sorted(glob.glob(os.path.join(root, "n*", "summary.txt")))
+units = sorted(glob.glob(os.path.join(root, "[nc][0-9]*", "summary.txt")))
 for f in units:
     t = open(f, encoding="utf-8", errors="replace").read()
     m = re.search(r"games won (\d+) / (\d+), matches won (\d+) / (\d+)", t)
@@ -43,7 +43,7 @@ for f in units:
 n = a + b
 lo, hi = wilson(b, n)
 print(f"trained (B) won {b} of {n} games = {100.0 * b / max(1, n):.1f}% (95% Wilson {100 * lo:.1f}-{100 * hi:.1f}%); "
-      f"matches {matches_b} / {matches_a + matches_b}; units with a summary {len(units)} of 5")
+      f"matches {matches_b} / {matches_a + matches_b}; units or chunks with a summary {len(units)}")
 b_seat0 = seat0_b[0]
 b_seat1 = (seat0_a[1] - seat0_a[0])
 print(f"by seat: trained won {b_seat0} of {seat0_b[1]} as seat 0, {b_seat1} of {seat0_a[1]} as seat 1; "
