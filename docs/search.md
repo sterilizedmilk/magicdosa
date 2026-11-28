@@ -282,3 +282,21 @@ actions: Gumbel's k = 2 is one round that splits the budget evenly (top-visit sh
 answer is the higher mean value; so the top-visit share is mostly structural here and not a measure of confidence.
 The pass share is per answer; with Gumbel the answer no longer follows the visit counts. The earlier UCB1 figure (27 of
 117 differ, 1x vs 4x) was measured before the network-at-the-horizon, boundary-value and single-candidate changes.
+
+**Gumbel v2 re-measure** (v_mix completion and normalized Q on, noise off; same 114 searched roots and settings as the
+table above; one run each, after the chain's 02:00 runs had started, so the machine was busier than for the first
+table):
+
+| | UCB1 1x | Gumbel 1x | Gumbel v2 1x | UCB1 4x | Gumbel 4x | Gumbel v2 4x |
+| --- | --- | --- | --- | --- | --- | --- |
+| Answers 1x vs 4x differ | 36 (31.6%) | 39 (34.2%) | 35 (30.7%) | | | |
+| Root top-visit share | 0.437 | 0.449 | 0.449 | 0.464 | 0.448 | 0.448 |
+| Pass share of priority answers (93) | 31.2% | 22.6% | 24.7% | 26.9% | 31.2% | 31.2% |
+| ms per searched decision (wall) | 961 | 970 | 1,323 | 4,272 | 3,683 | 4,508 |
+| Search-thread CPU ms per decision | 881 | 897 | 1,140 | 3,976 | 3,453 | 4,243 |
+
+Gumbel v2 against Gumbel without normalization: 23 of 114 answers differ at 1x, 24 at 4x; against UCB1: 44 at 1x, 38
+at 4x. The root top-visit share does not move: the halving schedule sets the visits, and the stretch changes only
+which half stays and the order below the root. The v2 runs cost 27% (1x) and 23% (4x) more search-thread CPU; part
+of that may be the busier machine, and part the extra network evaluation of the root (v for v_mix, once per search)
+and the per-comparison recomputation of the root's sigma in the halving sort. Not separated yet.
