@@ -37,7 +37,10 @@ run_unit() {
       -cp "$cp" magicdosa.runner.forge.harness.${MAIN:-HeadToHead} $DECKS IzzetProwess.dck IzzetProwess.dck $matches "$(cygpath -w $out)" \
       $([ "${MAIN:-HeadToHead}" = RandomGames ] && echo spawn) $prefix \
       > $out.log 2>&1 )
-  echo "$(basename $out) exit $? $(date '+%T')" >> $(dirname $out)/done.txt
+  local rc=$?
+  # RandomGames writes its summary under the decks' runs/ folder: the unit's own copy marks it done
+  [ "${MAIN:-HeadToHead}" = RandomGames ] && grep -q "^RESULT" $out.log && cp $out.log $out/summary.txt
+  echo "$(basename $out) exit $rc $(date '+%T')" >> $(dirname $out)/done.txt
 }
 
 # $1 run dir, $2 units, $3 matches per unit, $4 seed base, $5 prefix, $6 leaf, $7 side-B label, $8 notes; rest: -D props
