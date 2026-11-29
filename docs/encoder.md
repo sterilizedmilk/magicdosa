@@ -260,7 +260,7 @@ Rows of the phase-1 random policy have a uniform prior and no search: `policy_ro
 The encoder version is raised whenever what the encoder is given changes, also when the tensors' layout stays the
 same: a model trained on shards of one version is not fed observations of another.
 
-- **8 (2026-11-30, protocol 28, vocabulary 5, model 3)**: section "Encoder 8". The sample shard was converted from
+- **8 (2026-11-30, protocol 28, vocabulary 6, model 3)**: section "Encoder 8". The sample shard was converted from
   the encoder 7 one (columns moved by name, new ones zero).
 - **7 (2026-11-29, protocol 25, vocabulary 4, model 3)**: section "Encoder 7". The sample shard was converted from
   the encoder 6 one (columns moved by name, new ones zero, attributes empty).
