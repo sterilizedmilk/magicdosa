@@ -5,7 +5,14 @@ import magicdosa.protocol.v1.CardCount;
 import magicdosa.protocol.v1.CombatOutlook;
 import magicdosa.protocol.v1.CombatSummary;
 import magicdosa.protocol.v1.Counter;
+import magicdosa.protocol.v1.DecisionContext;
 import magicdosa.protocol.v1.DecisionRequest;
+import magicdosa.protocol.v1.AvailableMana;
+import magicdosa.protocol.v1.ColorSetMana;
+import magicdosa.protocol.v1.DamageShare;
+import magicdosa.protocol.v1.ManaUnit;
+import magicdosa.protocol.v1.PotentialCast;
+import magicdosa.protocol.v1.KeywordAbility;
 import magicdosa.protocol.v1.Effect;
 import magicdosa.protocol.v1.GameObject;
 import magicdosa.protocol.v1.MatchPlayer;
@@ -29,10 +36,13 @@ import java.util.TreeMap;
  * are never inputs themselves. Variable-length groups are flat lists; the feature names (and so the widths) are part of
  * the shard metadata, so Python batches the tensors without knowing how they were made.
  *
- * Derived features: only the combat summary (encoder 6, {@link #COMBAT}). Not in this version (E4, E7 and the
- * 2026-11-06 plan): event history, other derived features, belief, strategy labels, the
- * number of refusals, granted ability lists. Optional fields have a "known" column; masking them for training is done
- * in Python.
+ * Derived features: the combat summary (encoder 6, {@link #COMBAT}) and the available mana (encoder 7, {@link #MANA}).
+ * Encoder 7 (2026-11-29, design 관측·행동 "망 입력 목록"): the decision context as a token of its own ({@link #CONTEXT}),
+ * potential casts, current characteristics, the chosen modes as a multi-hot, counters by kind and a token fallback key;
+ * keywords, types and counters are an attribute list (token, vocabulary string, value) the network sums as embeddings.
+ * Not in this version (deferred 2026-11-29): event history, granted abilities, choice constraints beyond min/max, pool
+ * restrictions and persistence, designation kinds, belief, strategy labels, the number of refusals. Optional fields have
+ * a "known" column; masking them for training is done in Python.
  */
 public final class Encoder {
     // ---- feature layouts (names in order; Python reads them from the shard metadata) ----
@@ -51,24 +61,60 @@ public final class Encoder {
         "my_lethal_with_noncombat", "opp_atk_this_turn", "opp_atk_min", "opp_atk_max", "opp_atk_min_ratio",
         "opp_atk_max_ratio", "opp_atk_lethal", "opp_atk_approx");
 
-    public static final List<String> GLOBAL = concat(names(List.of("turn", "my_turn", "my_priority", "nobody_priority",
-        "day", "night", "sel_min", "sel_max", "ordered", "game_number", "my_games_won", "opp_games_won", "on_the_play",
-        "start_known", "acting_for_other", "effects_provided"), "step_", 15, "type_", 15), COMBAT);
+    /**
+     * Encoder 7 (protocol 23): the deciding seat's available mana agent-core derives ({@code Observation.available_mana},
+     * {@code magicdosa.agent.search.ManaFeatures}). {@code mana_known} 0: none (all zero). {@code mana_total} (/10), the
+     * approximate flag, then for each non-empty set of colours (letters in WUBRG order) the most mana of those colours
+     * together (/10; Hall's condition).
+     */
+    public static final List<String> MANA = manaNames();
 
-    public static final List<String> TOKEN = names(List.of(
+    private static List<String> manaNames() {
+        List<String> out = new ArrayList<>(List.of("mana_known", "mana_total", "mana_approx"));
+        for (int set = 1; set < 32; set++) {
+            out.add("mana_" + colorLetters(set).toLowerCase(java.util.Locale.ROOT));
+        }
+        return List.copyOf(out);
+    }
+
+    /** The letters of a WUBRG bit set in WUBRG order (as ManaFeatures writes {@code ColorSetMana.colors}). */
+    static String colorLetters(int set) {
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < 5; i++) {
+            if ((set & (1 << i)) != 0) {
+                sb.append("WUBRG".charAt(i));
+            }
+        }
+        return sb.toString();
+    }
+
+    public static final List<String> GLOBAL = concat(concat(names(List.of("turn", "my_turn", "my_priority",
+        "nobody_priority", "day", "night", "sel_min", "sel_max", "ordered", "game_number", "my_games_won", "opp_games_won",
+        "on_the_play", "start_known", "acting_for_other", "effects_provided"), "step_", 15, "type_", 15), COMBAT), MANA);
+
+    /** Mode multi-hot columns: {@code mode_0} .. {@code mode_7}; mode_7 also holds every later mode. */
+    static final int MODE_COLUMNS = 8;
+
+    public static final List<String> TOKEN = concat(names(List.of(
         "mine", "life", "poison", "hand", "library", "lands_played", "mulligans", "pool_w", "pool_u", "pool_b", "pool_r",
         "pool_g", "pool_c", "designations", "player_counters", "spells_cast", "spells_cast_known", "controlled_by_other",
         "face", "token", "copy", "face_down", "owner_mine", "position", "tapped", "sick", "power", "toughness",
-        "power_known", "damage", "counter_p1p1", "counter_loyalty", "counter_other", "lib_from_top", "lib_from_bottom",
+        "power_known", "damage", "lib_from_top", "lib_from_bottom",
         "lib_group", "lib_known", "can_attack", "can_attack_known", "attached", "attacking", "blocking", "selected",
-        "stack_pos", "sk_spell", "sk_activated", "sk_triggered", "x", "x_set", "modes", "ek_delayed", "ek_continuous",
-        "ek_shield"), "zone_", 10, "duration_", 7);
+        "stack_pos", "sk_spell", "sk_activated", "sk_triggered", "x", "x_set", "ek_delayed", "ek_continuous",
+        "ek_shield",
+        // encoder 7
+        "potential_cast", "token_fallback", "token_ordinal", "chars_known", "color_w", "color_u", "color_b", "color_r",
+        "color_g", "colorless", "ctx_new_targets", "cost_known", "cost_w", "cost_u", "cost_b", "cost_r", "cost_g",
+        "cost_c", "cost_generic", "cost_hybrid", "cost_phyrexian", "cost_x", "cost_total", "paid_w", "paid_u", "paid_b",
+        "paid_r", "paid_g", "paid_c", "dmg_total", "dmg_remaining", "dmg_trample", "dmg_recipient", "dmg_lethal",
+        "dmg_default"), "zone_", 10, "duration_", 7), names(List.of(), "mode_", MODE_COLUMNS, "", 0));
 
     public static final List<String> CANDIDATE = List.of("x", "x_set", "option_index", "mana_ability", "keep", "play",
         "pay_life", "pool_w", "pool_u", "pool_b", "pool_r", "pool_g", "pool_c", "pool_amount", "done");
 
-    /** Token kinds. */
-    public static final int PLAYER = 1, OBJECT = 2, STACK = 3, EFFECT = 4;
+    /** Token kinds. CONTEXT (encoder 7): the spell or ability the decision is about ({@code DecisionContext}). */
+    public static final int PLAYER = 1, OBJECT = 2, STACK = 3, EFFECT = 4, CONTEXT = 5;
     /** Relation kinds (E2). */
     public static final int ATTACHED = 1, ATTACKS = 2, BLOCKS = 3, TARGETS = 4, SOURCE = 5, AFFECTS = 6;
     /** Deck token groups (E3). */
@@ -108,7 +154,7 @@ public final class Encoder {
 
     /** One request, encoded; a training sample adds the step (candidates, chosen, selected tokens) and labels. */
     public record Encoded(float[] global, int[] tokenKind, int[] tokenCard, int[] tokenKey, float[] tokenFeat,
-                          int[] relSrc, int[] relDst, int[] relKind, int[] deckCard, int[] deckCount, int[] deckGroup,
+                          int[] attrToken, int[] attrString, float[] attrValue, int[] relSrc, int[] relDst, int[] relKind, int[] deckCard, int[] deckCount, int[] deckGroup,
                           int[] candKind, int[] candRef0, int[] candRef1, int[] candCard, int[] candKey, int[] candString,
                           float[] candFeat, Map<Long, Integer> tokenOfEntity, Map<Integer, Integer> tokenOfPlayer) {}
 
@@ -128,6 +174,8 @@ public final class Encoder {
         // tokens
         List<Integer> kind = new ArrayList<>(), card = new ArrayList<>(), key = new ArrayList<>();
         List<float[]> feat = new ArrayList<>();
+        List<Integer> attrTok = new ArrayList<>(), attrStr = new ArrayList<>();
+        List<Float> attrVal = new ArrayList<>();
         Map<Long, Integer> ofEntity = new HashMap<>();
         Map<Integer, Integer> ofPlayer = new HashMap<>();
         for (PlayerState p : o.getPlayersList()) {
@@ -185,11 +233,34 @@ public final class Encoder {
                 f[T.get("power_known")] = 1;
             }
             f[T.get("damage")] = g.getDamage() / 10f;
+            int self = kind.size(); // this object's token
             for (Counter c : g.getCountersList()) {
-                String k = c.getKind().equals("+1/+1") || c.getKind().equals("p1p1") ? "counter_p1p1"
-                    : c.getKind().equals("loyalty") ? "counter_loyalty" : "counter_other";
-                f[T.get(k)] += c.getCount() / 10f;
-                vocab.of(Vocab.Kind.STRING, "counter:" + c.getKind());
+                attr(attrTok, attrStr, attrVal, self, "counter:" + c.getKind(), c.getCount() / 10f);
+            }
+            if (g.hasCharacteristics()) {
+                var ch = g.getCharacteristics();
+                f[T.get("chars_known")] = 1;
+                for (String col : ch.getColorsList()) {
+                    Integer i = T.get("color_" + col.toLowerCase(java.util.Locale.ROOT));
+                    if (i != null) {
+                        f[i] = 1;
+                    }
+                }
+                f[T.get("colorless")] = ch.getColorsCount() == 0 ? 1 : 0;
+                for (String t : ch.getTypesList()) {
+                    attr(attrTok, attrStr, attrVal, self, "type:" + t, 1f);
+                }
+                for (KeywordAbility kw : ch.getKeywordsList()) {
+                    attr(attrTok, attrStr, attrVal, self, "keyword:" + kw.getName(), 1f);
+                }
+            }
+            int objKey = Vocab.PAD;
+            if (g.getToken() && g.getOracleId().isEmpty() && g.hasTokenFallback()) {
+                // Q3: a token with no Scryfall token card is named by the ability that made it and its place in that
+                // ability's token list (encoder 7; before, it looked like a hidden card)
+                f[T.get("token_fallback")] = 1;
+                f[T.get("token_ordinal")] = g.getTokenFallback().getOrdinal() / 5f;
+                objKey = vocab.ability(g.getTokenFallback().getCreatedBy());
             }
             if (g.hasLibraryPosition()) {
                 var lp = g.getLibraryPosition();
@@ -208,7 +279,7 @@ public final class Encoder {
             }
             f[T.get("attached")] = g.getAttachedToId() != 0 ? 1 : 0;
             ofEntity.put(g.getId(), kind.size());
-            add(kind, card, key, feat, OBJECT, objectCard(g), Vocab.PAD, f);
+            add(kind, card, key, feat, OBJECT, f[T.get("token_fallback")] > 0 ? Vocab.PAD : objectCard(g), objKey, f);
         }
         for (int i = 0; i < o.getStackCount(); i++) {
             StackItem s = o.getStack(i);
@@ -222,7 +293,7 @@ public final class Encoder {
                 f[T.get("x")] = s.getX() / 10f;
                 f[T.get("x_set")] = 1;
             }
-            f[T.get("modes")] = s.getModesCount() / 5f;
+            modes(f, s.getModesList());
             f[T.get("copy")] = s.getCopyOfId() != 0 ? 1 : 0;
             int c = s.hasSpell() ? vocab.card(s.getSpell().getCard().getOracleId()) : Vocab.PAD;
             int k = s.hasAbility() ? vocab.ability(s.getAbility())
@@ -241,6 +312,51 @@ public final class Encoder {
             f[T.get("duration_" + Math.min(6, e.getDurationValue()))] = 1;
             ofEntity.put(e.getId(), kind.size());
             add(kind, card, key, feat, EFFECT, Vocab.PAD, vocab.ability(e.getAbility()), f);
+        }
+        // the decision context (encoder 7)
+        int ctxToken = -1;
+        DecisionContext x = q.getContext();
+        if (hasContext(x)) {
+            float[] f = new float[TOKEN.size()];
+            Integer src = x.getSourceId() == 0 ? null : ofEntity.get(x.getSourceId());
+            if (src != null) {
+                f[T.get("mine")] = feat.get(src)[T.get("mine")];
+            }
+            if (x.hasX()) {
+                f[T.get("x")] = x.getX() / 10f;
+                f[T.get("x_set")] = 1;
+            }
+            modes(f, x.getModesList());
+            f[T.get("ctx_new_targets")] = x.getNewTargets() ? 1 : 0;
+            manaCost(f, x.getManaCost());
+            for (ManaUnit m : x.getPaidList()) {
+                Integer i = T.get("paid_" + m.getColor().toLowerCase(java.util.Locale.ROOT));
+                if (i != null) {
+                    f[i] += m.getAmount() / 10f;
+                }
+            }
+            if (x.hasDamage()) {
+                f[T.get("dmg_total")] = x.getDamage().getTotal() / 10f;
+                f[T.get("dmg_remaining")] = x.getDamage().getRemaining() / 10f;
+                f[T.get("dmg_trample")] = x.getDamage().getTrample() ? 1 : 0;
+            }
+            int c = x.hasSpell() ? vocab.card(x.getSpell().getCard().getOracleId()) : Vocab.PAD;
+            int k = x.hasAbility() ? vocab.ability(x.getAbility())
+                : x.hasSpell() && x.getSpell().hasCastMethod() ? vocab.ability(x.getSpell().getCastMethod()) : Vocab.PAD;
+            ctxToken = kind.size();
+            add(kind, card, key, feat, CONTEXT, c, k, f);
+            if (x.hasDamage()) {
+                mark(feat, ref(x.getDamage().getRecipient(), ofEntity, ofPlayer), "dmg_recipient");
+                for (DamageShare d : x.getDamage().getLethalList()) {
+                    set(feat, ref(d.getTo(), ofEntity, ofPlayer), "dmg_lethal", d.getAmount() / 10f);
+                }
+                for (DamageShare d : x.getDamage().getEngineDefaultList()) {
+                    set(feat, ref(d.getTo(), ofEntity, ofPlayer), "dmg_default", d.getAmount() / 10f);
+                }
+            }
+        }
+        for (PotentialCast pc : o.getPotentialCastsList()) {
+            mark(feat, ofEntity.get(pc.getSourceId()), "potential_cast");
         }
         // relations
         List<int[]> rel = new ArrayList<>();
@@ -270,6 +386,18 @@ public final class Encoder {
                 relate(rel, ofEntity, ofPlayer, e.getId(), a, AFFECTS);
             }
         }
+        if (ctxToken >= 0) {
+            Integer src = x.getSourceId() == 0 ? null : ofEntity.get(x.getSourceId());
+            if (src != null) {
+                rel.add(new int[] {ctxToken, src, SOURCE});
+            }
+            for (ObjectRef t : x.getTargetsList()) {
+                Integer dst = ref(t, ofEntity, ofPlayer);
+                if (dst != null) {
+                    rel.add(new int[] {ctxToken, dst, TARGETS});
+                }
+            }
+        }
         // deck tokens (E3)
         List<int[]> deck = new ArrayList<>();
         decks(o, me, deck);
@@ -280,8 +408,12 @@ public final class Encoder {
         for (int i = 0; i < n; i++) {
             candidate(q.getCandidates(i), i, ofEntity, ofPlayer, ck, r0, r1, cc, ckey, cs, cf);
         }
+        float[] av = new float[attrVal.size()];
+        for (int i = 0; i < av.length; i++) {
+            av[i] = attrVal.get(i);
+        }
         return new Encoded(global(q), ints(kind), ints(card), ints(key), floats(feat, TOKEN.size()),
-            col(rel, 0), col(rel, 1), col(rel, 2), col(deck, 0), col(deck, 1), col(deck, 2),
+            ints(attrTok), ints(attrStr), av, col(rel, 0), col(rel, 1), col(rel, 2), col(deck, 0), col(deck, 1), col(deck, 2),
             ck, r0, r1, cc, ckey, cs, cf, ofEntity, ofPlayer);
     }
 
@@ -301,9 +433,68 @@ public final class Encoder {
     }
 
     private static void mark(List<float[]> feat, Integer token, String name) {
+        set(feat, token, name, 1);
+    }
+
+    private static void set(List<float[]> feat, Integer token, String name, float v) {
         if (token != null) {
-            feat.get(token)[T.get(name)] = 1;
+            feat.get(token)[T.get(name)] = v;
         }
+    }
+
+    /** One attribute of a token: a vocabulary string (keyword, type, counter kind) with a value, summed by the network. */
+    private void attr(List<Integer> tok, List<Integer> str, List<Float> val, int token, String s, float v) {
+        tok.add(token);
+        str.add(vocab.of(Vocab.Kind.STRING, s));
+        val.add(v);
+    }
+
+    /** Chosen mode indices as a multi-hot (mode_7 also holds later modes). */
+    private static void modes(float[] f, List<Integer> modes) {
+        for (int m : modes) {
+            f[T.get("mode_" + Math.min(MODE_COLUMNS - 1, Math.max(0, m)))] = 1;
+        }
+    }
+
+    private static boolean hasContext(DecisionContext x) {
+        return x.getSourceId() != 0 || x.getKeyCase() != DecisionContext.KeyCase.KEY_NOT_SET || x.hasDamage()
+            || !x.getManaCost().isEmpty() || x.getTargetsCount() > 0 || x.getModesCount() > 0 || x.hasX()
+            || x.getPaidCount() > 0 || x.getNewTargets();
+    }
+
+    private static final java.util.regex.Pattern SYMBOL = java.util.regex.Pattern.compile("\\{([^}]*)}");
+
+    /**
+     * The remaining mana cost ({@code DecisionContext.mana_cost}, printed symbols such as "{X}{1}{R}{W/U}") per kind:
+     * coloured symbols by colour, the generic amount, hybrid and Phyrexian symbols counted (their colours are not split
+     * out), X symbols, and the mana value of what is left (X as 0). All /10.
+     */
+    static void manaCost(float[] f, String cost) {
+        if (cost.isEmpty()) {
+            return;
+        }
+        f[T.get("cost_known")] = 1;
+        java.util.regex.Matcher m = SYMBOL.matcher(cost);
+        float total = 0;
+        while (m.find()) {
+            String s = m.group(1).toUpperCase(java.util.Locale.ROOT);
+            if (s.matches("\\d+")) {
+                f[T.get("cost_generic")] += Integer.parseInt(s) / 10f;
+                total += Integer.parseInt(s);
+            } else if (s.equals("X")) {
+                f[T.get("cost_x")] += 0.1f;
+            } else if (s.contains("/")) {
+                f[T.get(s.contains("P") ? "cost_phyrexian" : "cost_hybrid")] += 0.1f;
+                total += s.startsWith("2/") ? 2 : 1;
+            } else if (s.length() == 1 && "WUBRGC".contains(s)) {
+                f[T.get("cost_" + s.toLowerCase(java.util.Locale.ROOT))] += 0.1f;
+                total += 1;
+            } else {
+                f[T.get("cost_generic")] += 0.1f; // snow and other one-mana symbols
+                total += 1;
+            }
+        }
+        f[T.get("cost_total")] = total / 10f;
     }
 
     private static void relate(List<int[]> rel, Map<Long, Integer> ofEntity, Map<Integer, Integer> ofPlayer, long from,
@@ -399,6 +590,18 @@ public final class Encoder {
             f[G.get("my_noncombat")] = c.getMyNoncombatDamage() / 20f;
             f[G.get("my_lethal_with_noncombat")] =
                 (long) c.getMyAttack().getMinDamage() + c.getMyNoncombatDamage() >= c.getMyAttack().getDefenderLife() ? 1 : 0;
+        }
+        if (o.hasAvailableMana()) {
+            AvailableMana m = o.getAvailableMana();
+            f[G.get("mana_known")] = 1;
+            f[G.get("mana_total")] = m.getTotal() / 10f;
+            f[G.get("mana_approx")] = m.getApproximate() ? 1 : 0;
+            for (ColorSetMana s : m.getColorSetsList()) {
+                Integer i = G.get("mana_" + s.getColors().toLowerCase(java.util.Locale.ROOT));
+                if (i != null) {
+                    f[i] = s.getAmount() / 10f;
+                }
+            }
         }
         return f;
     }

@@ -26,7 +26,7 @@ import java.util.Map;
 public final class OnnxEvaluator implements Evaluator {
     /** Model inputs in the contract's order (Python {@code shards.MODEL_INPUTS}). */
     public static final List<String> INPUTS = List.of("global", "token_kind", "token_card", "token_key", "token_feat",
-        "token_mask", "rel_src", "rel_dst", "rel_kind", "rel_mask", "deck_card", "deck_count", "deck_group", "deck_mask",
+        "token_mask", "attr_token", "attr_string", "attr_value", "attr_mask", "rel_src", "rel_dst", "rel_kind", "rel_mask", "deck_card", "deck_count", "deck_group", "deck_mask",
         "decision_type", "cand_kind", "cand_ref0", "cand_ref1", "cand_card", "cand_key", "cand_string", "cand_feat",
         "cand_mask");
 
@@ -131,6 +131,10 @@ public final class OnnxEvaluator implements Evaluator {
             in.put("token_key", longs(e.tokenKey(), 0));
             in.put("token_feat", OnnxTensor.createTensor(env, new float[][][] {rows(st.tokenFeat(), Math.max(tokens, 1), tw)}));
             in.put("token_mask", mask(tokens));
+            in.put("attr_token", longs(e.attrToken(), -1));
+            in.put("attr_string", longs(e.attrString(), 0));
+            in.put("attr_value", OnnxTensor.createTensor(env, new float[][] {e.attrValue().length == 0 ? new float[1] : e.attrValue()}));
+            in.put("attr_mask", mask(e.attrToken().length));
             in.put("rel_src", longs(e.relSrc(), -1));
             in.put("rel_dst", longs(e.relDst(), -1));
             in.put("rel_kind", longs(e.relKind(), 0));

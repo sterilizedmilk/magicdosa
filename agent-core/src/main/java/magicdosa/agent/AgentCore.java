@@ -17,12 +17,12 @@ import magicdosa.protocol.Versions;
  */
 public final class AgentCore {
     /** Layout of the tensors the encoder produces. A model records the encoder version it was trained with. */
-    public static final int ENCODER_VERSION = 6;
+    public static final int ENCODER_VERSION = 7; // 7 (2026-11-29): decision context token, available mana, characteristics, attributes
     /**
      * Structure of the play network agent-core can run (inputs, heads, outputs: the ONNX contract of
      * docs/python-training.md); Python's {@code versions.MODEL_VERSION}. A model of another structure is refused.
      */
-    public static final int MODEL_VERSION = 2; // 2 (2026-11-29): one shared policy head instead of 15 per decision type
+    public static final int MODEL_VERSION = 3; // 2 (2026-11-29): one shared policy head; 3 (2026-11-29): attribute inputs (attr_*)
 
     public static final int DEFAULT_PORT = 50051;
 

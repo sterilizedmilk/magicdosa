@@ -58,9 +58,10 @@ public final class ShardWriter {
     private static final List<String> INT_COLS = List.of("game_number", "seat", "acting_seat", "decision_type", "step",
         "steps", "bundle_step", "decider", "prior", "search_skip_reason", "search_rollout", "search_horizon", "search_leaf_evaluation", "search_status", "search_tree_reuse", "kill_check", "kill_check_approximate", "search_algorithm", "search_gumbel_noise", "chosen",
         "end_reason", "turns", "oov");
-    private static final List<String> FLOAT_LISTS = List.of("global", "token_feat", "cand_feat", "visit_ratio", "cand_q",
-        "cand_prior");
-    private static final List<String> INT_LISTS = List.of("token_kind", "token_card", "token_key", "rel_src", "rel_dst",
+    private static final List<String> FLOAT_LISTS = List.of("global", "token_feat", "attr_value", "cand_feat",
+        "visit_ratio", "cand_q", "cand_prior");
+    private static final List<String> INT_LISTS = List.of("token_kind", "token_card", "token_key", "attr_token",
+        "attr_string", "rel_src", "rel_dst",
         "rel_kind", "deck_card", "deck_count", "deck_group", "cand_kind", "cand_ref0", "cand_ref1", "cand_card", "cand_key",
         "cand_string", "priv_opp_hand", "priv_my_library", "priv_opp_library", "cand_visits");
 
@@ -68,9 +69,10 @@ public final class ShardWriter {
      * Shard layout version (schema metadata {@code shard_schema_version}; Python's versions.SHARD_SCHEMA_VERSION). 2
      * (protocol 17): search_status, search_root_value, cand_visits, cand_q, cand_prior, search_tree_reuse,
      * search_inherited_visits, kill_check, kill_check_approximate. 3 (protocol 18): search_algorithm (0 no search, 1
-     * UCB1, 2 Gumbel), search_gumbel_noise. A shard without it is 1.
+     * UCB1, 2 Gumbel), search_gumbel_noise. 4 (protocol 23, encoder 7): attr_token, attr_string, attr_value (token
+     * attributes: keywords, types, counters). A shard without it is 1.
      */
-    public static final int SHARD_SCHEMA_VERSION = 3;
+    public static final int SHARD_SCHEMA_VERSION = 4;
 
     /** {@code search_status}: no search decision on this step (another decider, or no method recorded). */
     public static final int STATUS_NONE = 0;
@@ -306,6 +308,9 @@ public final class ShardWriter {
         r.put("token_kind", toList(e.tokenKind()));
         r.put("token_card", toList(e.tokenCard()));
         r.put("token_key", toList(e.tokenKey()));
+        r.put("attr_token", toList(e.attrToken()));
+        r.put("attr_string", toList(e.attrString()));
+        r.put("attr_value", toList(e.attrValue()));
         r.put("rel_src", toList(e.relSrc()));
         r.put("rel_dst", toList(e.relDst()));
         r.put("rel_kind", toList(e.relKind()));
