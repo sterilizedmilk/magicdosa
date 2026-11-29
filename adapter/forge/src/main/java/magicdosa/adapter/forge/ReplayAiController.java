@@ -466,9 +466,11 @@ public class ReplayAiController extends ObservedAiController {
                 }
             }
             boolean made;
+            makingColors = new java.util.ArrayDeque<>(units);
             try {
                 made = forge.ai.ComputerUtil.playNoStack(player, m, player.getGame(), false);
             } finally {
+                makingColors = null;
                 aside.forEach(player.getManaPool()::addManaNoEvent);
             }
             if (made) {
@@ -1109,8 +1111,23 @@ public class ReplayAiController extends ObservedAiController {
         return r == null ? super.answerChooseBinary(sa, question, kindOfChoice, defaultChoice) : flag(r, false);
     }
 
+    /**
+     * While a recorded mana activation is replayed ({@link #makeMana}): the colours it made, in order. A source that
+     * asks its controller for the colour as it makes the mana (Gemstone Caverns with a luck counter: "Add one mana of
+     * any color") takes the recorded one; Forge AI chose it inside its payment without a public choice, so the record
+     * has no chooseColor for it.
+     */
+    private java.util.Deque<String> makingColors;
+
     @Override
     protected byte answerChooseColor(String message, SpellAbility sa, forge.card.ColorSet colors) {
+        if (makingColors != null && !makingColors.isEmpty()) {
+            byte made = forge.card.MagicColor.fromName(makingColors.peekFirst());
+            if (made != 0 && colors.hasAnyColor(made)) {
+                makingColors.pollFirst();
+                return made;
+            }
+        }
         if (colors.countColors() <= 1) {
             return super.answerChooseColor(message, sa, colors);
         }

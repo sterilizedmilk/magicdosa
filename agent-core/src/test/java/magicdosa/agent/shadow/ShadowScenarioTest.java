@@ -254,6 +254,32 @@ class ShadowScenarioTest {
     }
 
     /**
+     * New Forge (2.0.17) shadow class: the other seat pays with Gemstone Caverns that has a luck counter ("add one mana
+     * of any color" is a sub-ability, so Forge asks its controller for the colour as the mana is made). Forge AI chose
+     * the colour inside its payment, so the record has no chooseColor; the shadow's replay asked one, found none and
+     * made another colour, so the recorded spell could not be paid as in the real game (AllPairings seeds 85000+,
+     * Broodscale mirror m2-g2). The replay now makes the recorded colour.
+     */
+    @Test
+    void gemstoneCavernsMakesTheRecordedColour() throws Exception {
+        for (String name : new String[] {"caverns-0", "caverns-1", "caverns-2"}) { // names seed the games
+            Scenario s = new Scenario(name, 5, 1);
+            s.seat(0).deck("Forest", 56).deck("Basking Broodscale", 4)
+                .library("Forest", "Forest", "Forest").hand("Forest")
+                .battlefield("Basking Broodscale", "Forest");
+            // the real case: a {1}{G} spell paid with a Forest and the Caverns' any-colour mana for the generic
+            s.seat(1).deck("Forest", 20).deck("Gemstone Caverns", 4).deck("Malevolent Rumble", 36)
+                .library("Malevolent Rumble", "Forest", "Malevolent Rumble")
+                .hand("Malevolent Rumble", "Malevolent Rumble")
+                .battlefieldWith("Gemstone Caverns", "luck", 1).battlefield("Forest");
+            ShadowGame.Result r = s.play(2);
+            assertTrue(casts(s, 1, "Malevolent Rumble"), s.name + ": Malevolent Rumble not cast");
+            assertEquals(List.of(), r.replayMismatches, s.name + ": the other seat's replay");
+            clean(r);
+        }
+    }
+
+    /**
      * f7bcbe3: a rebuilt Urza's Saga with lore counters has the abilities its chapters gave it for good (I: "{T}: Add
      * {C}", II: the Construct ability); a recovery-2 rebuild without them left the mana ability out of the candidates.
      */
