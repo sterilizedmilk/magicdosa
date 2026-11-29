@@ -177,6 +177,7 @@ final class AgentConnection implements AutoCloseable, RandomGames.Agents {
         keys.addAll(overrides.keySet());
         for (String k : keys) {
             if (k.startsWith("magicdosa.shadow") || k.startsWith("magicdosa.search") || k.startsWith("magicdosa.network.")
+                    || k.startsWith("magicdosa.pregame.")
                     || k.equals("magicdosa.timing")) {
                 // shadowStats, shadowDump, network.temperature, ...; an override (one side's leaf model) replaces the
                 // run's value

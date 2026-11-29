@@ -1,0 +1,361 @@
+package magicdosa.agent.shadow;
+
+import magicdosa.agent.model.Evaluator;
+import magicdosa.protocol.v1.Candidate;
+import magicdosa.protocol.v1.CardCount;
+import magicdosa.protocol.v1.DecisionRequest;
+import magicdosa.protocol.v1.DecisionResponse;
+import magicdosa.protocol.v1.DecisionType;
+import magicdosa.protocol.v1.GameObject;
+import magicdosa.protocol.v1.LibraryPosition;
+import magicdosa.protocol.v1.Observation;
+import magicdosa.protocol.v1.PlayerState;
+import magicdosa.protocol.v1.Zone;
+
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+import java.util.Map;
+import java.util.SplittableRandom;
+import java.util.TreeMap;
+
+/**
+ * Pregame decisions by the value network (2026-11-29 user directive item 4; design 학습·평가 "멀리건 계산"; switch
+ * {@code -Dmagicdosa.pregame.valueNetwork=true}, default off: until the gen0 self-play the shadow's Forge AI keeps these
+ * decisions). The leaf network's value head is the only network output read; no policy head, no search, no policy
+ * target (the steps are recorded with a uniform prior and search skipped, cause VALUE_NETWORK).
+ * <ul>
+ *   <li><b>Every start position is valued the same way:</b> a MULLIGAN request (keep / mulligan candidates) on the
+ *       request's own observation, edited: the seat's hand, cards put on the bottom (known library cards at the bottom,
+ *       in the order chosen), hand and library sizes, mulligans taken, the starting seat. The deciding seat's P(win).</li>
+ *   <li><b>Bottom cards:</b> every combination of the hand's cards of the size asked is valued; the best is chosen.</li>
+ *   <li><b>Mulligan:</b> keep is valued as the hand now (Forge asks for the bottom cards right after each mulligan,
+ *       so the hand is already reduced; an engine that asks after keeping gets the hand after its best bottom cards);
+ *       mulligan is the mean over {@link #SAMPLES} hands of 7 dealt from the seat's current 60, each after its best
+ *       bottom cards for one more mulligan. Keep when keep &ge; mulligan. One level: a sampled hand is not itself
+ *       compared with a further mulligan (the design's full recursion is left for the precomputed table).</li>
+ *   <li><b>Play or draw:</b> the mean value over {@link #SAMPLES} dealt hands (both seats get 7, the other seat's hidden),
+ *       with the seat starting and with the other seat starting; the higher is chosen.</li>
+ * </ul>
+ * Samples come from the request's seed: the same request gives the same answer.
+ */
+public final class PregameValue {
+    /** The switch (default off). */
+    public static final boolean ON = Boolean.getBoolean("magicdosa.pregame.valueNetwork");
+    /** Hands dealt per estimate (mulligan, and each of play and draw). */
+    static final int SAMPLES = Integer.getInteger("magicdosa.pregame.samples", 16);
+    static final int HAND = 7;
+
+    private final Evaluator net;
+    /** What the decisions did, for the shadow's counts. */
+    final Map<String, Integer> counts = new TreeMap<>();
+
+    PregameValue(Evaluator net) {
+        this.net = net;
+    }
+
+    /** Whether the switch is on, a leaf network is loaded and this is a decision of the module. */
+    static boolean applies(DecisionRequest r) {
+        return ON && magicdosa.agent.model.LeafNetwork.get() != null
+            && (r.getType() == DecisionType.DECISION_TYPE_MULLIGAN || r.getType() == DecisionType.DECISION_TYPE_BOTTOM_CARDS
+                || r.getType() == DecisionType.DECISION_TYPE_PLAY_OR_DRAW);
+    }
+
+    static final magicdosa.protocol.v1.Method METHOD = magicdosa.protocol.v1.Method.newBuilder()
+        .setPrior(magicdosa.protocol.v1.Prior.PRIOR_UNIFORM)
+        .setSkipped(magicdosa.protocol.v1.SearchSkipReason.SEARCH_SKIP_REASON_VALUE_NETWORK).build();
+
+    /** The answer, with one recorded step per choice. */
+    DecisionResponse decide(DecisionRequest r) {
+        SplittableRandom rng = new SplittableRandom(r.getSeed() ^ 0x6D756C6C6967616EL);
+        int seat = r.getSeat();
+        List<Integer> chosen;
+        double value;
+        switch (r.getType()) {
+            case DECISION_TYPE_BOTTOM_CARDS -> {
+                int k = r.getConstraints().getMin();
+                List<Long> hand = new ArrayList<>();
+                for (Candidate c : r.getCandidatesList()) {
+                    hand.add(c.getCardId());
+                }
+                Best b = bestBottom(r, r.getObservation(), seat, hand, k);
+                chosen = new ArrayList<>();
+                for (long id : b.bottom) {
+                    chosen.add(hand.indexOf(id));
+                }
+                value = b.value;
+                count("pregame value: bottom " + k + " (" + b.tried + " combinations)");
+            }
+            case DECISION_TYPE_MULLIGAN -> {
+                int m = mulligans(r.getObservation(), seat);
+                List<Long> hand = handIds(r.getObservation(), seat);
+                // Forge asks for the bottom cards right after each mulligan, before asking keep again: the hand may be
+                // reduced already; any cards still to be bottomed when keeping are chosen the best way
+                int owed = Math.max(0, hand.size() - (HAND - m));
+                double keep = bestBottom(r, r.getObservation(), seat, hand, owed).value;
+                double mull = 0;
+                for (int i = 0; i < SAMPLES; i++) {
+                    Observation dealt = deal(r.getObservation(), seat, rng, m + 1);
+                    mull += bestBottom(r, dealt, seat, handIds(dealt, seat), Math.min(HAND, m + 1)).value;
+                }
+                mull /= SAMPLES;
+                boolean keepIt = keep >= mull;
+                chosen = List.of(index(r, keepIt));
+                value = keepIt ? keep : mull;
+                count("pregame value: mulligan " + m + " -> " + (keepIt ? "keep" : "mulligan"));
+            }
+            case DECISION_TYPE_PLAY_OR_DRAW -> {
+                int other = otherSeat(r.getObservation(), seat);
+                double play = 0;
+                double draw = 0;
+                for (int i = 0; i < SAMPLES; i++) {
+                    Observation dealt = dealBoth(r.getObservation(), seat, rng);
+                    play += value(r, starting(dealt, seat));
+                    draw += value(r, starting(dealt, other));
+                }
+                boolean p = play >= draw;
+                chosen = List.of(index(r, p));
+                value = (p ? play : draw) / SAMPLES;
+                count("pregame value: " + (p ? "play" : "draw"));
+            }
+            default -> throw new IllegalArgumentException("not a pregame decision: " + r.getType());
+        }
+        return response(r, chosen, value);
+    }
+
+    private void count(String k) {
+        counts.merge(k, 1, Integer::sum);
+    }
+
+    /** The keep/play candidate (true) or the mulligan/draw one (false). */
+    private static int index(DecisionRequest r, boolean yes) {
+        for (int i = 0; i < r.getCandidatesCount(); i++) {
+            Candidate c = r.getCandidates(i);
+            if (c.hasKeep() && c.getKeep() == yes || c.hasPlay() && c.getPlay() == yes) {
+                return i;
+            }
+        }
+        throw new IllegalStateException(r.getType() + ": no candidate " + yes);
+    }
+
+    /** One step per pick, as the search records a multi-step selection; the steps' remaining candidates. */
+    private static DecisionResponse response(DecisionRequest r, List<Integer> chosen, double value) {
+        DecisionResponse.Builder out = DecisionResponse.newBuilder().setGameId(r.getGameId()).setDecisionId(r.getDecisionId())
+            .addAllChosen(chosen);
+        List<Integer> remaining = new ArrayList<>();
+        for (int i = 0; i < r.getCandidatesCount(); i++) {
+            remaining.add(i);
+        }
+        for (int pick : chosen) {
+            magicdosa.protocol.v1.DecisionStep.Builder s = magicdosa.protocol.v1.DecisionStep.newBuilder()
+                .setDecider(magicdosa.protocol.v1.Decider.DECIDER_MODEL).setMethod(METHOD)
+                .setDiagnostics(magicdosa.protocol.v1.Diagnostics.newBuilder().setValue((float) value));
+            for (int i : remaining) {
+                s.addCandidates(magicdosa.protocol.v1.StepCandidate.newBuilder().setIndex(i));
+            }
+            s.setChosen(remaining.indexOf(pick));
+            remaining.remove(Integer.valueOf(pick));
+            out.addSteps(s);
+        }
+        return out.build();
+    }
+
+    /** The deciding seat's P(win) of a start position: a MULLIGAN request (keep / mulligan) on {@code o}. */
+    double value(DecisionRequest r, Observation o) {
+        DecisionRequest header = DecisionRequest.newBuilder(r).setType(DecisionType.DECISION_TYPE_MULLIGAN)
+            .clearCandidates().addCandidates(Candidate.newBuilder().setKeep(true))
+            .addCandidates(Candidate.newBuilder().setKeep(false))
+            .setConstraints(magicdosa.protocol.v1.SelectionConstraints.newBuilder().setMin(1).setMax(1))
+            .setObservation(o).build();
+        long t = magicdosa.agent.Timing.start(); // measurement only
+        double v = net.evaluate(header).value();
+        magicdosa.agent.Timing.addHistogram("pregame.value", t);
+        return v;
+    }
+
+    record Best(List<Long> bottom, double value, int tried) {
+    }
+
+    /** The best {@code k} of {@code hand} to put on the bottom (in hand order), by the value after it. */
+    Best bestBottom(DecisionRequest r, Observation o, int seat, List<Long> hand, int k) {
+        if (k <= 0) {
+            return new Best(List.of(), value(r, o), 1);
+        }
+        int[] idx = new int[k];
+        for (int i = 0; i < k; i++) {
+            idx[i] = i;
+        }
+        List<Long> best = null;
+        double bestValue = -1;
+        int tried = 0;
+        while (true) {
+            List<Long> bottom = new ArrayList<>();
+            for (int i : idx) {
+                bottom.add(hand.get(i));
+            }
+            double v = value(r, bottomed(o, seat, bottom));
+            tried++;
+            if (v > bestValue) {
+                bestValue = v;
+                best = bottom;
+            }
+            int i = k - 1;
+            while (i >= 0 && idx[i] == hand.size() - k + i) {
+                i--;
+            }
+            if (i < 0) {
+                break;
+            }
+            idx[i]++;
+            for (int j = i + 1; j < k; j++) {
+                idx[j] = idx[j - 1] + 1;
+            }
+        }
+        return new Best(best, bestValue, tried);
+    }
+
+    static int mulligans(Observation o, int seat) {
+        for (PlayerState p : o.getPlayersList()) {
+            if (p.getSeat() == seat) {
+                return p.getMulligans();
+            }
+        }
+        return 0;
+    }
+
+    static int otherSeat(Observation o, int seat) {
+        for (PlayerState p : o.getPlayersList()) {
+            if (p.getSeat() != seat) {
+                return p.getSeat();
+            }
+        }
+        throw new IllegalStateException("no other seat");
+    }
+
+    static List<Long> handIds(Observation o, int seat) {
+        List<Long> out = new ArrayList<>();
+        for (GameObject g : o.getObjectsList()) {
+            if (g.getZone() == Zone.ZONE_HAND && g.getOwnerSeat() == seat) {
+                out.add(g.getId());
+            }
+        }
+        return out;
+    }
+
+    /** {@code bottom} put on the seat's library bottom in that order (known to the seat), the sizes adjusted. */
+    static Observation bottomed(Observation o, int seat, List<Long> bottom) {
+        Observation.Builder b = o.toBuilder();
+        for (int i = 0; i < b.getObjectsCount(); i++) {
+            GameObject g = b.getObjects(i);
+            int at = bottom.indexOf(g.getId());
+            if (at >= 0) {
+                b.setObjects(i, g.toBuilder().setZone(Zone.ZONE_LIBRARY)
+                    .setLibraryPosition(LibraryPosition.newBuilder().setFromBottom(bottom.size() - 1 - at)));
+            }
+        }
+        return sizes(b, seat, -bottom.size(), bottom.size()).build();
+    }
+
+    private static Observation.Builder sizes(Observation.Builder b, int seat, int hand, int library) {
+        for (int i = 0; i < b.getPlayersCount(); i++) {
+            PlayerState p = b.getPlayers(i);
+            if (p.getSeat() == seat) {
+                b.setPlayers(i, p.toBuilder().setHandSize(p.getHandSize() + hand).setLibrarySize(p.getLibrarySize() + library));
+            }
+        }
+        return b;
+    }
+
+    /** The seat's current 60 as oracle IDs, one per card. */
+    static List<String> deck(Observation o, int seat) {
+        List<String> out = new ArrayList<>();
+        for (var mp : o.getMatch().getPlayersList()) {
+            if (mp.getSeat() == seat) {
+                for (CardCount c : mp.getCurrentDeckList()) {
+                    for (int i = 0; i < c.getCount(); i++) {
+                        out.add(c.getOracleId());
+                    }
+                }
+            }
+        }
+        if (out.isEmpty()) {
+            throw new IllegalStateException("seat " + seat + ": no current deck in the observation");
+        }
+        return out;
+    }
+
+    /**
+     * A new 7-card hand from the seat's 60, after {@code mulligans} mulligans: the seat's hand and library objects
+     * become one hidden library, then 7 of those objects (the hand's own first) are the hand with dealt cards.
+     */
+    static Observation deal(Observation o, int seat, SplittableRandom rng, int mulligans) {
+        List<String> cards = deck(o, seat);
+        shuffle(cards, rng);
+        Observation.Builder b = o.toBuilder();
+        List<Integer> slots = new ArrayList<>();
+        for (int i = 0; i < b.getObjectsCount(); i++) {
+            GameObject g = b.getObjects(i);
+            if (g.getOwnerSeat() == seat && (g.getZone() == Zone.ZONE_HAND || g.getZone() == Zone.ZONE_LIBRARY)) {
+                b.setObjects(i, hidden(g, Zone.ZONE_LIBRARY));
+                if (g.getZone() == Zone.ZONE_HAND) {
+                    slots.add(0, i);
+                } else {
+                    slots.add(i);
+                }
+            }
+        }
+        int n = Math.min(HAND, slots.size());
+        for (int k = 0; k < n; k++) {
+            int i = slots.get(k);
+            b.setObjects(i, b.getObjects(i).toBuilder().setZone(Zone.ZONE_HAND).setOracleId(cards.get(k)).setFace(1));
+        }
+        setPlayer(b, seat, n, slots.size() - n, mulligans);
+        return b.build();
+    }
+
+    /** Both seats dealt 7 (the other seat's hidden) for a play-or-draw choice, before the game start. */
+    static Observation dealBoth(Observation o, int seat, SplittableRandom rng) {
+        Observation mine = deal(o, seat, rng, 0);
+        int other = otherSeat(o, seat);
+        Observation.Builder b = mine.toBuilder();
+        List<Integer> slots = new ArrayList<>();
+        for (int i = 0; i < b.getObjectsCount(); i++) {
+            GameObject g = b.getObjects(i);
+            if (g.getOwnerSeat() == other && (g.getZone() == Zone.ZONE_HAND || g.getZone() == Zone.ZONE_LIBRARY)) {
+                slots.add(i);
+            }
+        }
+        int n = Math.min(HAND, slots.size());
+        for (int k = 0; k < slots.size(); k++) {
+            int i = slots.get(k);
+            b.setObjects(i, hidden(b.getObjects(i), k < n ? Zone.ZONE_HAND : Zone.ZONE_LIBRARY));
+        }
+        setPlayer(b, other, n, slots.size() - n, 0);
+        return b.build();
+    }
+
+    static Observation starting(Observation o, int seat) {
+        Observation.Builder b = o.toBuilder();
+        b.getMatchBuilder().setStartingSeat(seat);
+        return b.build();
+    }
+
+    private static GameObject hidden(GameObject g, Zone z) {
+        return g.toBuilder().setZone(z).clearOracleId().setFace(0).clearLibraryPosition().clearPosition().build();
+    }
+
+    private static void setPlayer(Observation.Builder b, int seat, int hand, int library, int mulligans) {
+        for (int i = 0; i < b.getPlayersCount(); i++) {
+            PlayerState p = b.getPlayers(i);
+            if (p.getSeat() == seat) {
+                b.setPlayers(i, p.toBuilder().setHandSize(hand).setLibrarySize(library).setMulligans(mulligans));
+            }
+        }
+    }
+
+    private static void shuffle(List<String> cards, SplittableRandom rng) {
+        for (int i = cards.size() - 1; i > 0; i--) {
+            Collections.swap(cards, i, rng.nextInt(i + 1));
+        }
+    }
+}
