@@ -105,14 +105,28 @@ def concat(tables: Sequence[pa.Table]) -> pa.Table:
     return pa.concat_tables(plain).combine_chunks().replace_schema_metadata(meta)
 
 
+# Column marking rows whose recorded answer is not the teacher's own choice (audit S4: the shadow Forge AI's chosen
+# action was not among the candidates, so the layer answered pass). The converter sets it once the log carries the
+# marker; shards without the column have no marked rows.
+NOT_TEACHER_CHOICE = "not_teacher_choice"
+
+
+def not_teacher_choice(table: pa.Table) -> np.ndarray:
+    """Rows left out of the imitation policy target (see NOT_TEACHER_CHOICE); their value target stays."""
+    if NOT_TEACHER_CHOICE not in table.column_names:
+        return np.zeros(table.num_rows, dtype=bool)
+    return table.column(NOT_TEACHER_CHOICE).to_numpy(zero_copy_only=False).astype(bool)
+
+
 def imitation_targets(table: pa.Table, rows: np.ndarray) -> Dict[str, np.ndarray]:
     """Policy target = chosen candidate of the step, for the decision types the play module's policy learns
-    (not mulligan, bottom cards, play/draw, sideboard: those come from the value net or the match module). Value
-    target = game result of the deciding seat (shards.value_target_rows)."""
+    (not mulligan, bottom cards, play/draw, sideboard: those come from the value net or the match module), and not for
+    rows marked as not the teacher's choice. Value target = game result of the deciding seat
+    (shards.value_target_rows), per row: a shard of a game may hold both seats' rows."""
     dtype = table.column("decision_type").to_numpy()[rows]
     return {
         "chosen": table.column("chosen").to_numpy()[rows].astype(np.int64),
-        "policy_mask": ~np.isin(dtype, shards.NOT_PLAY_POLICY),
+        "policy_mask": ~np.isin(dtype, shards.NOT_PLAY_POLICY) & ~not_teacher_choice(table)[rows],
         "result": shards.value_targets(table)[rows],
         "value_mask": shards.value_target_rows(table)[rows],
         "n_candidates": shards.list_lengths(table, "cand_kind")[rows],

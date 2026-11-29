@@ -48,6 +48,17 @@ def test_targets_are_chosen_candidates(table):
     assert not shards.policy_target_rows(table).any()
 
 
+def test_rows_not_the_teacher_choice_leave_the_policy_target(table):
+    rows = np.arange(table.num_rows)
+    marked = np.zeros(table.num_rows, dtype=bool)
+    marked[:3] = True
+    t = table.append_column(imitation.NOT_TEACHER_CHOICE, pa.array(marked))
+    y, y0 = imitation.imitation_targets(t, rows), imitation.imitation_targets(table, rows)
+    assert not y["policy_mask"][:3].any()
+    assert (y["policy_mask"][3:] == y0["policy_mask"][3:]).all()
+    assert (y["value_mask"] == y0["value_mask"]).all()  # value targets stay
+
+
 def test_split_keeps_matches_together(run):
     s = imitation.split_games([run], fraction=0.5)
     for part in (s.train, s.held_out):
