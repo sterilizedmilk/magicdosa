@@ -110,8 +110,12 @@ public final class Encoder {
         "paid_r", "paid_g", "paid_c", "dmg_total", "dmg_remaining", "dmg_trample", "dmg_recipient", "dmg_lethal",
         "dmg_default"), "zone_", 10, "duration_", 7), names(List.of(), "mode_", MODE_COLUMNS, "", 0));
 
+    /**
+     * Candidate columns. pool_* and pool_amount: the mana a POOL_MANA candidate spends or (encoder 7) a MANA_SOURCE
+     * candidate makes; face (encoder 7): the card face a land play or a cast uses (/2).
+     */
     public static final List<String> CANDIDATE = List.of("x", "x_set", "option_index", "mana_ability", "keep", "play",
-        "pay_life", "pool_w", "pool_u", "pool_b", "pool_r", "pool_g", "pool_c", "pool_amount", "done");
+        "pay_life", "pool_w", "pool_u", "pool_b", "pool_r", "pool_g", "pool_c", "pool_amount", "done", "face");
 
     /** Token kinds. CONTEXT (encoder 7): the spell or ability the decision is about ({@code DecisionContext}). */
     public static final int PLAYER = 1, OBJECT = 2, STACK = 3, EFFECT = 4, CONTEXT = 5;
@@ -192,6 +196,8 @@ public final class Encoder {
                 } else {
                     f[T.get("player_counters")] += c.getCount() / 10f;
                 }
+                // encoder 7: each kind as an attribute of the player token (energy, experience, ...)
+                attr(attrTok, attrStr, attrVal, kind.size(), "counter:" + c.getKind(), c.getCount() / 10f);
             }
             for (PoolMana m : p.getManaPoolList()) {
                 Integer i = T.get("pool_" + m.getColor().toLowerCase());
@@ -295,6 +301,9 @@ public final class Encoder {
             }
             modes(f, s.getModesList());
             f[T.get("copy")] = s.getCopyOfId() != 0 ? 1 : 0;
+            if (s.hasSpell()) {
+                f[T.get("face")] = s.getSpell().getCard().getFace() / 2f; // encoder 7: adventure / MDFC back face
+            }
             int c = s.hasSpell() ? vocab.card(s.getSpell().getCard().getOracleId()) : Vocab.PAD;
             int k = s.hasAbility() ? vocab.ability(s.getAbility())
                 : s.hasSpell() && s.getSpell().hasCastMethod() ? vocab.ability(s.getSpell().getCastMethod()) : Vocab.PAD;
@@ -328,6 +337,9 @@ public final class Encoder {
             }
             modes(f, x.getModesList());
             f[T.get("ctx_new_targets")] = x.getNewTargets() ? 1 : 0;
+            if (x.hasSpell()) {
+                f[T.get("face")] = x.getSpell().getCard().getFace() / 2f;
+            }
             manaCost(f, x.getManaCost());
             for (ManaUnit m : x.getPaidList()) {
                 Integer i = T.get("paid_" + m.getColor().toLowerCase(java.util.Locale.ROOT));
@@ -380,10 +392,16 @@ public final class Encoder {
             if (s.getSourceId() != s.getId()) {
                 relate(rel, ofEntity, ofPlayer, s.getId(), ObjectRef.newBuilder().setEntityId(s.getSourceId()).build(), SOURCE);
             }
+            if (s.getEffectId() != 0) { // encoder 7: a delayed trigger and the effect it was registered as
+                relate(rel, ofEntity, ofPlayer, s.getId(), ObjectRef.newBuilder().setEntityId(s.getEffectId()).build(), SOURCE);
+            }
         }
         for (Effect e : o.getEffectsList()) {
             for (ObjectRef a : e.getAffectedList()) {
                 relate(rel, ofEntity, ofPlayer, e.getId(), a, AFFECTS);
+            }
+            if (e.getSourceId() != 0) { // encoder 7: the object that created it
+                relate(rel, ofEntity, ofPlayer, e.getId(), ObjectRef.newBuilder().setEntityId(e.getSourceId()).build(), SOURCE);
             }
         }
         if (ctxToken >= 0) {
@@ -627,10 +645,12 @@ public final class Encoder {
             case PLAY_LAND -> {
                 r0[i] = idx(ofEntity.get(c.getPlayLand().getCardId()));
                 cc[i] = vocab.card(c.getPlayLand().getLand().getOracleId());
+                cf[base + C.get("face")] = c.getPlayLand().getLand().getFace() / 2f;
             }
             case CAST_SPELL -> {
                 r0[i] = idx(ofEntity.get(c.getCastSpell().getCardId()));
                 cc[i] = vocab.card(c.getCastSpell().getSpell().getCard().getOracleId());
+                cf[base + C.get("face")] = c.getCastSpell().getSpell().getCard().getFace() / 2f;
                 ckey[i] = c.getCastSpell().getSpell().hasCastMethod() ? vocab.ability(c.getCastSpell().getSpell().getCastMethod()) : Vocab.PAD;
             }
             case ACTIVATE_ABILITY -> {
@@ -658,7 +678,16 @@ public final class Encoder {
             case MANA_SOURCE -> {
                 r0[i] = c.getManaSource().getSourceIdsCount() == 0 ? -1 : idx(ofEntity.get(c.getManaSource().getSourceIds(0)));
                 ckey[i] = vocab.ability(c.getManaSource().getAbility());
+                // encoder 7: the mana it makes (a source that chooses a colour is one candidate per colour)
+                for (ManaUnit u : c.getManaSource().getProducedList()) {
+                    Integer col = C.get("pool_" + u.getColor().toLowerCase(java.util.Locale.ROOT));
+                    if (col != null) {
+                        cf[base + col] += u.getAmount() / 10f;
+                    }
+                    cf[base + C.get("pool_amount")] += u.getAmount() / 10f;
+                }
             }
+            case TRIGGERED_ABILITY_ID -> r0[i] = idx(ofEntity.get(c.getTriggeredAbilityId()));
             case POOL_MANA -> {
                 r0[i] = idx(ofEntity.get(c.getPoolMana().getSourceId()));
                 Integer col = C.get("pool_" + c.getPoolMana().getColor().toLowerCase());
