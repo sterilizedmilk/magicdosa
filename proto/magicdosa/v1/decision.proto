@@ -106,6 +106,9 @@ message DecisionContext {
   // or a redirect. `targets` holds its current targets; the number of targets stays, and choosing the current ones
   // keeps them (protocol 11).
   bool new_targets = 11;
+  // protocol 23: what an announced number is (CHOOSE_OPTION "announceRequirements"): "x" for X, else the card's own
+  // name for the number in lower case (March of Otherworldly Light's "exiled"); empty otherwise
+  string choice_kind = 12;
 }
 
 // One step of dividing a source's combat damage (DAMAGE_ASSIGNMENT; source_id is the damage source).
@@ -179,6 +182,19 @@ message OptionCandidate {
   uint32 index = 1;                 // mode index (0-based, oracle order) or engine option index
   optional int64 x = 2;             // set for X-value choices
   string label = 3;                 // engine text, for debugging only
+  // protocol 23: what the option is where its index does not say it (adapter audit B4). An option naming a spell or
+  // ability: its source object and key (opening-hand actions, which ability to play, spells for an effect, a
+  // replacement effect: its source and key)
+  uint64 source_id = 4;
+  oneof key {
+    SpellKey spell = 5;
+    AbilityKey ability = 6;
+  }
+  repeated ManaUnit mana = 7;       // a colour (chooseColor) or a mana combination (specifyManaCombo)
+  string counter_kind = 8;          // chooseCounterType: the counter kind, as Counter.kind
+  // chooseOptionalCosts: the optional costs this combination pays, lower-case engine-neutral names ("kicker",
+  // "buyback", "entwine", "reduce_w", ...); empty = none
+  repeated string optional_costs = 9;
 }
 
 // MANA_PAYMENT: one mana source that can contribute to the remaining cost (Q6). A mana ability that chooses a color
