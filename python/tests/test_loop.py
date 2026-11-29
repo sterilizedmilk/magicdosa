@@ -11,7 +11,9 @@ from magicdosa import league, league_report, loop
 class Fake(loop.Executor):
     """Plays every command by writing what the real one would leave behind. League commands run in process."""
 
-    def __init__(self, fail=(), crash_units=0, games_per_unit=100):
+    def __init__(self, fail=(), crash_units=0, games_per_unit=100, shard=b"", unit_tail=None):
+        self.shard = shard
+        self.unit_tail = unit_tail or "unintended fallbacks: 0 {}\nRESULT PASS\n"
         self.calls = []
         self.fail = set(fail)
         self.crash_units = crash_units
@@ -43,9 +45,9 @@ class Fake(loop.Executor):
             return 1
         out = Path(j["out"])
         (out / "shards-x1-A").mkdir(parents=True, exist_ok=True)
-        (out / "shards-x1-A" / "s-0-g1.arrow").write_bytes(b"")
+        (out / "shards-x1-A" / "s-0-g1.arrow").write_bytes(self.shard)
         (out / "summary.txt").write_text(f"x vs y: matches=40 games={self.games_per_unit} errors=0\n"
-                                         "throughput: 100.0 s, 1 s/game\n")
+                                         "throughput: 100.0 s, 1 s/game\n" + self.unit_tail)
         return 0
 
     def do_finetune(self, j):
@@ -78,7 +80,7 @@ class Fake(loop.Executor):
                 (d / "c0").mkdir(parents=True, exist_ok=True)
                 (d / "c0.range").write_text("0 30\n")
                 lines = [f"match x-{m}: a; games won a 0, b 2" for m in range(30)]
-                (d / "c0" / "summary.txt").write_text("\n".join(lines) + "\n")
+                (d / "c0" / "summary.txt").write_text("\n".join(lines) + "\nunintended fallbacks: 0 {}\nRESULT PASS\n")
                 (d / "GATE-DONE").write_text("")
         return 0
 
@@ -100,7 +102,8 @@ def root(tmp_path):
            "generation": {"games": 500},
            "loop": {"build": "abc123", "chain_dir": str(tmp_path / "chain"), "selfplay_dir": str(tmp_path / "sp"),
                     "train_dir": str(tmp_path / "train"), "runs": str(tmp_path / "runs"),
-                    "metrics": str(tmp_path / "metrics"), "parallel": {"mode": "processes", "workers": 5, "threads": 8}}}
+                    "metrics": str(tmp_path / "metrics"), "parallel": {"mode": "processes", "workers": 5, "threads": 8},
+                    "require_holdout": False}}
     (r / "league.json").write_text(json.dumps(cfg))
     lg = league.init(r)
     pt, onnx = tmp_path / "g.pt", tmp_path / "g.onnx"
@@ -172,8 +175,25 @@ def test_crashed_unit_is_moved_aside_and_retried(root, tmp_path):
     lp = loop.Loop(root, executor=f)
     lp.run(until="selfplay")
     assert [k for k, _ in f.calls].count("selfplay") == 7
-    assert sorted(p.name for p in (tmp_path / "sp" / "gen1").iterdir() if ".crashed." in p.name) == \
-        ["u0.crashed.2", "u1.crashed.2"]  # named by the attempt that moved them
+    assert not any(".crashed" in p.name for p in (tmp_path / "sp" / "gen1").iterdir())  # moved out of the run
+    assert sorted(p.name for p in (tmp_path / "sp" / "gen1.crashed").iterdir()) == ["u0.1", "u1.1"]
+
+
+def test_crashed_units_never_reach_training(root, tmp_path):
+    from magicdosa import finetune
+    run = tmp_path / "sp" / "gen1"
+    for rel in ("u0/shards-x1-A/s-0-g1.arrow", "u0.crashed.1/shards-x1-A/s-0-g1.arrow",
+                "c4.unfinished/shards-x1-B/s-4-g1.arrow", "repro/s-0-g1.arrow"):
+        (run / rel).parent.mkdir(parents=True, exist_ok=True)
+        (run / rel).write_bytes(b"")
+    split = finetune.split_runs([run], 0.1, 0.1)
+    assert [p.relative_to(run).as_posix() for v in split.values() for p in v] == ["u0/shards-x1-A/s-0-g1.arrow"]
+    # a restarted loop process numbers its attempts from 1 again: the move picks the next free name
+    lp = loop.Loop(root, executor=Fake())
+    for _ in range(2):
+        (run / "u3").mkdir(parents=True, exist_ok=True)
+        lp.move_crashed(run / "u3")
+    assert sorted(p.name for p in lp.crashed_dir().iterdir()) == ["u3.1", "u3.2"]
 
 
 def test_short_selfplay_adds_a_unit(root):
@@ -206,3 +226,73 @@ def test_dry_run_prints_every_command_and_writes_nothing(root):
         assert piece in text.replace("magicdosa.league register", "league register"), piece
     assert not (root / "loop").exists()
     assert league.League(root).state["generations"].keys() == {"gen0"}
+
+
+def test_holdout_run_on_its_own_seed_block_before_the_first_generation(root):
+    cfg = json.loads((root / "league.json").read_text())
+    cfg["loop"]["require_holdout"] = True
+    (root / "league.json").write_text(json.dumps(cfg))
+    with pytest.raises(loop.StepFailed, match="no holdout"):
+        loop.Loop(root, executor=Fake()).run()
+    sample = (Path(__file__).parent / "data" / "sample-shard.arrow").read_bytes()
+    lp = loop.Loop(root, executor=Fake(shard=sample))
+    assert lp.make_holdout() == 5  # one shard per unit
+    lg = league.League(root)
+    assert lg.state["holdout"][-1]["definition"]["runs"] == [str(lp.holdout_dir())]
+    assert "holdout-gen0" in lg.state["seed_blocks"]
+    with pytest.raises(loop.StepFailed, match="never changes"):
+        loop.Loop(root, executor=Fake(shard=sample)).make_holdout()
+    f = Fake()
+    assert loop.Loop(root, executor=f).run(until="train") == "export"  # the fake checkpoints cannot run the alarms
+    train = [j for k, j in f.calls if k == "magicdosa.finetune"][0]["argv"]
+    assert "--exclude" in train and str(lp.holdout_dir()) not in train  # never in the buffer
+    seeds = league.League(root).state["seed_blocks"]
+    assert seeds["holdout-gen0"] != seeds["selfplay-gen1"]
+
+
+def test_holdout_refuses_unreadable_shards(root):
+    cfg = json.loads((root / "league.json").read_text())
+    (root / "league.json").write_text(json.dumps(cfg))
+    with pytest.raises(SystemExit, match="holdout refused"):
+        loop.Loop(root, executor=Fake(shard=b"not arrow")).make_holdout()
+
+
+def test_selfplay_units_with_problems_hold_the_step(root):
+    f = Fake(unit_tail="unintended fallbacks: 2 {x=2}\nRESULT FAIL\n")
+    with pytest.raises(loop.StepFailed, match="not accepted .*unintended fallbacks 2, RESULT FAIL"):
+        loop.Loop(root, executor=f).run(until="selfplay")
+    assert "selfplay" not in json.loads((root / "loop" / "gen1" / "state.json").read_text())["steps"]
+    lp = loop.Loop(root, executor=Fake(), accept_selfplay="looked at the two fallbacks")
+    lp.run(until="selfplay")  # the finished units are kept; accepted with the reason recorded
+    st = json.loads((root / "loop" / "gen1" / "state.json").read_text())
+    assert "selfplay" in st["steps"] and st["accepted"][0]["reason"] == "looked at the two fallbacks"
+
+
+def test_promote_step_after_an_applied_promotion_is_not_repeated(root):
+    f = Fake()
+    lp = loop.Loop(root, executor=f)
+    lp.run(until="promote")
+    st = json.loads((root / "loop" / "gen1" / "state.json").read_text())
+    del st["steps"]["promote"]  # the loop died after league promote, before its mark
+    (root / "loop" / "gen1" / "state.json").write_text(json.dumps(st))
+    f2 = Fake()
+    assert loop.Loop(root, executor=f2).run() == "finished"
+    assert not any("promote" in j["argv"] for _, j in f2.calls)  # no second league promote
+    st = json.loads((root / "loop" / "gen1" / "state.json").read_text())
+    assert st["steps"]["promote"]["outcome"] == "promoted" and st["steps"]["promote"]["recorded"]
+
+
+def test_champion_change_mid_generation_is_refused(root, tmp_path):
+    lp = loop.Loop(root, executor=Fake())
+    lp.run(until="train")
+    lg = league.League(root)
+    pt, onnx = tmp_path / "x.pt", tmp_path / "x.onnx"
+    pt.write_bytes(b"pt")
+    onnx.write_bytes(b"onnx")
+    league.register(lg, "other", str(pt), str(onnx), "b")
+    lg.state["generations"]["gen0"]["status"] = "rolled back"
+    lg.state["generations"]["other"]["status"] = "champion"
+    lg.state["champion"] = "other"
+    lg.save()
+    with pytest.raises(loop.StepFailed, match="started with champion gen0, the league's champion is now other"):
+        loop.Loop(root, executor=Fake()).run()

@@ -15,7 +15,7 @@ Optionally imitation games (`--imitation`) add value rows only (their policy is 
 
 Games are split by match (crc32 of `<run>/<match>`: both seats' shards and every game of a match stay together) into
 train, validation (picks the epoch) and test (reported). `repro` folders are skipped (exact re-runs of games that
-are already there). All shards must carry the current encoder and vocabulary versions; `--protocols` lists the
+are already there), and so are `*.crashed*` / `*.unfinished*` folders (units replayed after a crash). All shards must carry the current encoder and vocabulary versions; `--protocols` lists the
 older protocol versions accepted (their tensors are the same when the encoder version is).
 
 Value overfitting (directive 2026-11-29 "망 크기·과적합"): `--epochs` may be fractional (a generation passes over part
@@ -49,14 +49,26 @@ def match_key(path: Path, run: Path) -> str:
     return f"{run.name}/{path.stem.rsplit('-g', 1)[0]}"
 
 
+def not_training_data(parts: Sequence[str]) -> bool:
+    """Path parts (below a run) of shards that never train: `repro` re-runs of games already there, and units moved
+    aside after a crash or left unfinished (`*.crashed*`, `*.unfinished*`), whose complete games are replayed on the
+    same seeds (pre-gen0 audit B2)."""
+    return any(p == "repro" or ".crashed" in p or ".unfinished" in p for p in parts)
+
+
 def split_runs(runs: Sequence[Path | str], val: float, test: float,
                exclude: Sequence[Path | str] = ()) -> Dict[str, List[Path]]:
     """Games of the runs by match hash into train / val / test; `exclude` (e.g. the league holdout) is left out."""
     skip = {Path(x).resolve() for x in exclude}
     split = {"train": [], "val": [], "test": []}
+    seen = set()
     for run in map(Path, runs):
+        if run.resolve() in seen:  # a run listed twice is read once (S2)
+            continue
+        seen.add(run.resolve())
         for path in sorted(run.rglob("*.arrow")):
-            if "repro" in path.relative_to(run).parts or (skip and path.resolve() in skip):
+            parts = path.relative_to(run).parts
+            if not_training_data(parts) or (skip and path.resolve() in skip):
                 continue
             h = zlib.crc32(match_key(path, run).encode()) % 10000
             part = "test" if h < test * 10000 else "val" if h < (test + val) * 10000 else "train"
@@ -129,7 +141,10 @@ def league_defaults(path: str | Path) -> Dict[str, object]:
     loss weights, the per-game value subsample, per-matchup balancing and epochs = passes per sample / buffer
     generations (each sample stays in the sliding buffer for that many generations; a fraction of an epoch per
     generation when passes < buffer generations)."""
-    g = json.loads(Path(path).read_text(encoding="utf-8")).get("generation", {})
+    from .league import DEFAULT_CONFIG
+    # merged over the league defaults, as League itself reads league.json: a key left out of the file takes the
+    # league's value, never finetune's own CLI default (8 epochs, lr 3e-4; pre-gen0 audit S3)
+    g = {**DEFAULT_CONFIG["generation"], **json.loads(Path(path).read_text(encoding="utf-8")).get("generation", {})}
     if g.get("optimizer", "adamw") != "adamw":
         raise ValueError(f"optimizer {g['optimizer']}: finetune only has AdamW")
     out: Dict[str, object] = {}
@@ -388,13 +403,38 @@ def evaluate(net, table, rows: np.ndarray, target: Dict[str, object] | None = No
             "auc": auc(v, r), "by_turn": by_turn}
 
 
-def load_net(path: str | Path):
-    import torch
+WIDTH_KEYS = {"global": "global_width", "token": "token_width", "candidate": "candidate_width"}
+
+
+def check_checkpoint(ck: Dict, path, features: Dict[str, Sequence[str]] | None = None) -> None:
+    """Refuses a checkpoint of another network structure (model_version), encoder or vocabulary version, or, given
+    the feature names of the shards it is about to read or be exported for, other feature names (the checkpoint's
+    own `features`, saved since 2026-11-29) or other input widths (older checkpoints without names). A checkpoint
+    whose widths match but whose columns mean something else would otherwise run silently misaligned (pre-gen0
+    audit S4)."""
     from . import versions
-    from .model import ModelConfig, PlayNet
-    ck = torch.load(str(path), map_location="cpu")
     if ck.get("model_version") != versions.MODEL_VERSION:
         raise ValueError(f"{path}: model_version {ck.get('model_version')}, expected {versions.MODEL_VERSION}")
+    if ck.get("encoder_version") != versions.ENCODER_VERSION:
+        raise ValueError(f"{path}: encoder_version {ck.get('encoder_version')}, expected {versions.ENCODER_VERSION}")
+    if "vocab_version" in ck and ck["vocab_version"] != versions.VOCAB_VERSION:
+        raise ValueError(f"{path}: vocab_version {ck['vocab_version']}, expected {versions.VOCAB_VERSION}")
+    if features is None:
+        return
+    mine = ck.get("features")
+    for group, names in features.items():
+        if mine is not None and list(mine.get(group, [])) != list(names):
+            raise ValueError(f"{path}: {group} feature names differ from the shards'")
+        width = ck["config"].get(WIDTH_KEYS[group])
+        if width is not None and width != len(names):
+            raise ValueError(f"{path}: {group} width {width}, the shards have {len(names)} features")
+
+
+def load_net(path: str | Path, features: Dict[str, Sequence[str]] | None = None):
+    import torch
+    from .model import ModelConfig, PlayNet
+    ck = torch.load(str(path), map_location="cpu")
+    check_checkpoint(ck, path, features)
     net = PlayNet(ModelConfig(**ck["config"]))
     net.load_state_dict(ck["state"])
     return net, ck
@@ -498,18 +538,19 @@ def main(argv: Iterable[str] | None = None) -> None:
            "excluded_holdout_shards": len(exclude),
            "load_s": round(time.time() - t0, 1), "args": vars(a)})
 
-    init, ck = load_net(a.init)
+    features = dict(zip(("global", "token", "candidate"), names))
+    init, ck = load_net(a.init, features)
     metrics = {"init": a.init, "init_eval": {k: evaluate(init, tables[k], all_rows[k], target) for k in ("val", "test")}}
     write({"event": "init", **metrics["init_eval"]["val"], "split": "val"})
     for c in a.compare:
-        other, _ = load_net(c)
+        other, _ = load_net(c, features)
         metrics.setdefault("compare", {})[c] = {k: evaluate(other, tables[k], all_rows[k], target) for k in ("val", "test")}
         write({"event": "compare", "checkpoint": c, **metrics["compare"][c]["val"], "split": "val"})
     if a.eval_only:
         (out / "metrics.json").write_text(json.dumps(metrics, indent=1))
         return
 
-    net, _ = load_net(a.init)
+    net, _ = load_net(a.init, features)
     if a.reset_policy_head:
         from .model import reset_policy_head
         reset_policy_head(net, a.seed)
@@ -522,7 +563,7 @@ def main(argv: Iterable[str] | None = None) -> None:
     def save(name, epoch):
         torch.save({"config": ck["config"], "state": net.state_dict(), "epoch": epoch, "init": a.init,
                     "model_version": versions.MODEL_VERSION, "encoder_version": versions.ENCODER_VERSION,
-                    "vocab_version": versions.VOCAB_VERSION}, out / name)
+                    "vocab_version": versions.VOCAB_VERSION, "features": features}, out / name)
 
     # a fixed sample of training games, evaluated like validation (train curves without running averages)
     n_tr = len(split["val"]) if a.train_eval_games < 0 else a.train_eval_games
@@ -590,7 +631,7 @@ def main(argv: Iterable[str] | None = None) -> None:
             save("best.pt", epoch)
         write_curves(out, curves)
     save("last.pt", a.epochs)
-    best_net, _ = load_net(out / "best.pt")
+    best_net, _ = load_net(out / "best.pt", features)
     metrics.update({"best_epoch": best_epoch, "best_step": best_step, "best_by": "validation value loss",
                     "overfit_onset_epoch": best_epoch, "capacity_check": capacity_check(curves),
                     "train_seconds": round(time.time() - t0, 1), "threads": a.threads,

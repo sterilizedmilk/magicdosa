@@ -57,6 +57,25 @@ A promotion is held, not applied, when an alarm is triggered or `alarms.json` is
 and then either runs `promote --accept-alarms "<reason>"` (the reason is logged) or leaves the generation held.
 The old fixed-length kind `promote45` (Wilson lower bound ≥ 45%) is removed.
 
+## Run acceptance
+
+Direction A5, 2026-11-29. A run counts only when every `summary.txt` of its chunks (`c<first>/`), retries
+(`r<match>.<try>/`) and units reports all of these (`league.run_health`, `summary_problems`):
+
+- 0 unintended fallbacks;
+- 0 constraint refusals;
+- 0 engine refusals asked again;
+- `RESULT PASS`.
+
+Units moved aside after a crash are not part of the run.
+
+| run | when it does not count |
+| --- | --- |
+| promotion | `promote` holds the verdict, whichever way it went. `promote --accept-health "<reason>"` uses it anyway, and the reason is logged. `promotion.json` records `health` and `excluded_matches` (matches given up on after a retry). |
+| benchmark cell | `bench-summary` records `health` and `excluded_matches` per cell; an unhealthy cell is an alarm, which holds the promotion. |
+| phase-4 gate | `league gate-summary <root> <gen>` writes `gates.json`. A gate is PASS or FAIL by its kind's verdict only when its run is accepted, else `held`. |
+| self-play, holdout | the loop step stops (held). `loop run --accept-selfplay "<reason>"` accepts it, and the reason goes into the loop state. |
+
 ## Fixed benchmark
 
 Opponents and modes are fixed for every generation. Old generations (gen0 etc.) are never benchmark opponents.
@@ -94,6 +113,9 @@ thresholds are in `league.json` under `alarms`.
 | Benchmark win rate | A cell's match score is `matchup_drop_points` (10) or more below the champion's same cell AND significant: the 95% interval of the drop (Wald, two independent proportions) lies wholly above zero. Both cells need at least `matchup_min_matches` (30) matches. |
 
 Decision types with fewer than `min_rows` (50) holdout rows are reported but neither alarmed nor averaged into the KL.
+Only decision types the play policy learns count: mulligan, bottom cards, play/draw and sideboard get no policy loss
+(`shards.NOT_PLAY_POLICY`), so their output is left out. Only rows the policy trains on count: model-decided rows
+with a completed search (`league.policy_trained_rows`).
 Mean turns is reported only and never raises an alarm.
 
 How entropy and KL are computed: the PyTorch checkpoints of the new generation and of the reference (its parent,
@@ -108,9 +130,18 @@ Behaviour metrics and alarms are observation only. They never feed the training 
 The holdout is defined by the `holdout` entry of `league.json`. `init` freezes it in `holdout.txt` and records the
 definition, including its source and seed range, in `state.json`.
 
-- **Now:** `kind: split-test`, the first 40 shards of gen3-d's test split. This holds until the new gen0 exists.
-- **Later:** `kind: runs` with `seed_range`. These are self-play runs carved from the new gen0's first self-play on
-  a seed range that training never uses, fixed for the whole run.
+- **Phase 4 (pre-gen0 audit B4):** `kind: runs`. After `register --bootstrap` of the new gen0, run
+  `python -m magicdosa.loop holdout <root>` once. It plays a dedicated self-play run of the champion (`holdout.games`,
+  100 games) on its own league seed block (`holdout-<champion>`, in `state.json` `seed_blocks`), into
+  `<selfplay_dir>/holdout-<champion>`. That run never enters the training buffer. Its shards freeze `holdout.txt`
+  and its seed range is recorded. `loop run` refuses to start a generation while `holdout.txt` has no shards
+  (`loop.require_holdout`).
+- **Refusal:** `init`, `holdout-add` and `loop holdout` refuse a holdout whose first shard `read_shard` cannot read
+  (other encoder, vocabulary or protocol). The old default, gen3-d's test split, is encoder 5 and is no longer the
+  default.
+- **Protocols:** holdout shards are read at `league.holdout_protocols()`, which is `versions.PROTOCOL_VERSION` and
+  `versions.COMPATIBLE_PROTOCOLS` and follows `versions.py` with no edit to `league.json`. A `holdout_protocols` list
+  that an older `league.json` froze is ignored. `holdout_extra_protocols` may add older ones (default none).
 - **Additions:** `holdout-add <root> <runs...> --seed-range ... --reason ...` appends shards only when decks or
   matchups are added. Shards already in the holdout never change.
 - **Training:** finetune `--exclude <root>/holdout.txt` leaves the holdout out of every split.
@@ -155,6 +186,56 @@ User directive 2026-11-29, item 6.
   the runs use kind `bench` (100 games).
 - **Trend table:** `league cycle-summary <root> <gen>` (`league-at.sh` runs it) writes `generations/<gen>/cycle.json`
   and rebuilds `<root>/cycle-trend.md`, flagging scores at or below 50%. It is recorded only and raises no alarm.
+
+## Gen0 acceptance
+
+User decision 2026-11-29, direction A3. Gen0 becomes the first champion only after it passes.
+
+**Order**
+
+1. `pretrain`, then export `best.pt`.
+2. `league register <root> gen0 --checkpoint .../best.pt --onnx ... --bootstrap`.
+3. `python -m magicdosa.loop holdout <root>`.
+4. `python -m magicdosa.league gen0-acceptance <root> gen0` lists the runs, one per line in the `plan` format: dir,
+   seed base, kind, prefix, label, notes, props. Play each with `sprt_gate_run`, the same way as gate-plan runs.
+   - Every run is Bo3 (the counting unit is the match), with seats alternating as HeadToHead does.
+   - Every run uses paired seeds (`-Dmagicdosa.pairedSeeds=true`).
+   - Every run gets a fresh league seed block (`accept-<key>` in `state.json`), never used for training.
+5. `python -m magicdosa.league gen0-acceptance <root> gen0 --summary` decides and writes
+   `generations/gen0/gen0-acceptance.json`.
+
+**Runs**
+
+| run | B (gen0) | A | kind | pass |
+| --- | --- | --- | --- | --- |
+| `sample-vs-random` | network, T = 1 | random | `gen0-sample80`: fixed 200 games | match score >= 0.80. **Proposed** reading of "about 80% or more". |
+| `search-vs-random` | search 1×, gen0 leaf | random | `gen0-above50`: fixed 100 games | Wilson 95% lower end of the match score > 0.50 ("significantly above 50%") |
+| `argmax-vs-random` | network argmax | random | `bench` | reported only |
+| `search-vs-forge-ai` | search 1× | plain Forge AI | `bench` | reported only (the required gen0-vs-plain-Forge-AI measurement) |
+| `argmax-vs-forge-ai` | network argmax | plain Forge AI | `bench` | reported only |
+
+A run counts only when it is accepted (see "Run acceptance"). An unhealthy run leaves the decision open.
+
+**Holdout value floors (proposed)**
+
+Gen0's value head on the holdout (`holdout_value`: BCE, Brier, ECE, AUC over `value_target_rows`) must have:
+
+- AUC >= 0.74;
+- ECE <= 0.10.
+
+These floors mean "not worse than the old gen0". The summary shows the references beside the new value:
+
+| model | AUC | ECE | BCE |
+| --- | ---: | ---: | ---: |
+| old gen0 (gen0-run2) | 0.741 | 0.106 | 0.615 |
+| gen3-d | 0.842 | 0.042 | 0.482 |
+
+- Sources: AUC from the gen-3 test split, ECE and BCE from `measure/gen3-holdout.json` (30,099 rows).
+- Those models are encoder 5 and cannot be re-run on the new holdout, so the rows differ.
+- The floors are in `league.json` `gen0_acceptance.value`.
+
+**Decision:** `passed` is true only when both decided runs pass and the value is within the floors. It is false
+when any of them fails. It stays open while a run is unfinished or unhealthy, or there is no holdout.
 
 ## Phase-4 gates
 
@@ -209,8 +290,13 @@ The HTML page draws cumulative compute hours against Elo as an inline SVG.
 
 Compute time is counted from logs, not from OS accounting:
 
-- **Self-play and evaluation:** the runner's `throughput: <s> s` line of every `summary.txt`. A runner plays one game
-  at a time and its agent-cores decide in turn, so this is about one busy core. Self-play runs come from
+- **Self-play and evaluation (direction A8):** core-seconds per `summary.txt` (`league_report.summary_seconds`).
+  - A `process cpu: <s> s` line (runner JVM and its agent-cores) is taken as it is, when the runner writes one.
+  - Otherwise the `throughput: <s> s` wall time is multiplied by the games played at once. That is the concurrency the
+    throughput line states (`<n> matches at a time`), or, when it says one at a time but the league's
+    `loop.parallel.mode` is `threads`, the smaller of `loop.parallel.threads` and the matches in that summary.
+  - In processes mode a runner plays one game at a time and its agent-cores decide in turn: about one busy core.
+  - Self-play runs come from
   `add-selfplay` and count toward the next generation registered. Evaluation runs are the generation's promotion,
   benchmark, cycle and gate runs.
 - **Training:** the finetune log given to `register --train-log`, taken as the last `elapsed_s` × torch threads,
@@ -244,7 +330,8 @@ pass-weight correction. Two limits:
 The steps run in this order:
 
 1. `selfplay`: the champion against itself in HeadToHead, search 1× on both sides with the champion's model.
-   It uses `selfplay.props` (Gumbel noise on; put the combat-leaf and horizon switches there too). The run is
+   It uses `selfplay.props` (Gumbel noise on). The search horizon and the combat leaf are agent-core defaults
+   (direction A1), not self-play properties: self-play, promotion, benchmark and gates must search alike. The run is
    `generation.games` games, sized as ceil(games / `loop.games_per_match`) matches, on a fresh league seed block.
    If the games fall short of the target, one more unit is added.
 2. `collect`: `add-selfplay` under the champion.
@@ -269,7 +356,9 @@ How it resumes and stops:
 - **State:** each step is recorded in `<root>/loop/<gen>/state.json`. A rerun resumes the unfinished generation at
   its first unfinished step.
 - **Inside a step:** self-play units with a `summary.txt` and league runs with `GATE-DONE` are kept. A unit without
-  a summary is moved to `<unit>.crashed.<try>` and played again, up to 3 tries.
+  a summary is moved out of the run to `<gen>.crashed/<unit>.<n>` (the first free n) and played again, up to 3
+  tries. Training never reads `*.crashed*`, `*.unfinished*` or `repro` folders (`finetune.not_training_data`):
+  their complete games are replayed on the same seeds.
 - **Failure:** a failed step stops the loop with exit 1 and its log under `<root>/loop/<gen>/logs/`. Fix the cause
   and rerun.
 - **Stop:** `<root>/STOP` halts the loop at the next step boundary. `league-at.sh` also stops starting chunks.
@@ -287,7 +376,7 @@ Still manual:
 - Freeze a build and set `loop.build`.
 - Bootstrap the first champion (the new gen0, from imitation data, `pretrain` at the default 128x3: d_model 128,
   3 layers, FF 256; user decision 2026-11-29), with `register --bootstrap`.
-- Switch the holdout to the new gen0's seed range.
+- Play the holdout once after the bootstrap: `python -m magicdosa.loop holdout <root>`.
 - Review held generations (`promote --accept-alarms`) and roll back (`rollback`).
 - Run the phase-4 gates (`gate-plan`, played by hand or by a script).
 - Repeat the loop for each generation: one `run` call is one generation, so a scheduler or the chain calls it again.

@@ -171,6 +171,16 @@ only; imitation rows never enter the replay buffer.
   one-cycle LR (max 1e-3), batch 256, gradient clip 1, losses policy CE + value BCE (1/1). Writes `log.jsonl`,
   `checkpoint.pt`, `split.json`, `metrics.json`. Held-out evaluation: top-1 agreement with Forge AI (overall, on
   steps with 2+ candidates, per decision type), value Brier score and accuracy, and the base-rate Brier score.
+- **Since 2026-11-29 (pre-gen0 audit B3), the decided phase-4 value recipe also applies to gen0:**
+  - the value loss reads at most `--value-positions-per-game` 32 rows per game, drawn anew each pass;
+  - the run is evaluated at `--evals` points (default max(4, ceil(epochs))) on a validation split (`--val` 0.05 of
+    the matches) and on a fixed training sample;
+  - `best.pt` is the checkpoint with the lowest validation value BCE, and `curves.csv` / `curves.json` hold policy
+    CE, value BCE, AUC and ECE per point;
+  - the split is by match: train, validation and `--holdout` (reported only) never share a game. Shards in unit
+    subfolders count; `*.crashed*`, `*.unfinished*` and `repro` folders never do;
+  - `--holdout-pairing` has no default any more; the old fin4 pairing does not exist in Izzet-mirror data;
+  - checkpoints carry the feature names. Register `best.pt` as gen0.
 - `python -m magicdosa.export --checkpoint <pt> --shard <any encoder-5 shard> --out <onnx> --name <model name>`.
 
 Run 1 (2026-11-26, `E:\magicdosa-runs\gen0\run1`): d_model 64, 2 layers, 256k parameters, 1 epoch (5261 steps),

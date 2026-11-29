@@ -224,6 +224,7 @@ def test_main_with_league_config(table, config, tmp_path):
         write(table, d / "w0" / "shards-x1" / f"s{m}-g1.arrow", our_deck=deck)
     init = tmp_path / "init.pt"
     torch.save({"config": asdict(config), "state": PlayNet(config).state_dict(),
+                "encoder_version": versions.ENCODER_VERSION,
                 "model_version": versions.MODEL_VERSION}, init)
     cfg = tmp_path / "league.json"
     cfg.write_text(json.dumps(league.DEFAULT_CONFIG, ensure_ascii=False), encoding="utf-8")
@@ -267,3 +268,32 @@ def test_capacity_check():
     overfit = [{"train_policy_ce": 0.6, "val_policy_ce": 1.1} for _ in range(8)]
     assert finetune.capacity_check(overfit)["signal"] is False     # flat but far apart: overfitting, not capacity
     assert finetune.capacity_check([])["signal"] is None
+
+
+def test_league_defaults_fill_keys_missing_from_league_json(tmp_path):
+    import json
+    from magicdosa import finetune
+    f = tmp_path / "league.json"
+    f.write_text(json.dumps({"generation": {"lr": 5e-4}}))
+    d = finetune.league_defaults(f)
+    assert d["lr"] == 5e-4 and d["weight_decay"] == 1e-4 and d["epochs"] == 0.5
+    assert d["balance_matchups"] is True and d["value_positions_per_game"] == 32
+    f.write_text("{}")
+    assert finetune.league_defaults(f)["epochs"] == 0.5
+
+
+def test_checkpoint_of_other_encoder_or_features_is_refused():
+    from magicdosa import finetune, versions
+    ck = {"model_version": versions.MODEL_VERSION, "encoder_version": versions.ENCODER_VERSION,
+          "vocab_version": versions.VOCAB_VERSION, "config": {"global_width": 2, "token_width": 1, "candidate_width": 1},
+          "features": {"global": ["turn", "life"], "token": ["t"], "candidate": ["c"]}}
+    names = {"global": ["turn", "life"], "token": ["t"], "candidate": ["c"]}
+    finetune.check_checkpoint(ck, "x.pt", names)
+    with pytest.raises(ValueError, match="feature names differ"):
+        finetune.check_checkpoint(ck, "x.pt", {**names, "global": ["life", "turn"]})  # same width, other meaning
+    with pytest.raises(ValueError, match="encoder_version"):
+        finetune.check_checkpoint({**ck, "encoder_version": versions.ENCODER_VERSION - 1}, "x.pt")
+    old = {k: v for k, v in ck.items() if k != "features"}
+    finetune.check_checkpoint(old, "x.pt", names)  # no names saved: widths are checked
+    with pytest.raises(ValueError, match="width"):
+        finetune.check_checkpoint(old, "x.pt", {**names, "global": ["turn", "life", "x"]})

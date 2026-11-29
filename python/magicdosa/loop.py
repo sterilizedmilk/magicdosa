@@ -2,14 +2,15 @@
 
     python -m magicdosa.loop run <league root> [--gen <name>] [--dry-run] [--until <step>]
     python -m magicdosa.loop status <league root>
+    python -m magicdosa.loop holdout <league root> [--dry-run]     # once, before the first generation
 
 Steps, in order (STEPS). Each writes its completion to <root>/loop/<gen>/state.json, so a rerun after a crash or a
 stop skips the finished ones and redoes the interrupted one (game runs resume chunk by chunk / unit by unit, since
 finished units keep their summary.txt). A file <root>/STOP halts the loop at the next step boundary (league-at.sh also
 stops starting chunks). --dry-run prints every command the remaining steps would run and changes nothing.
 
-  selfplay        the champion against itself, search 1x, Gumbel noise on (league.json selfplay.props, where the
-                  combat-leaf / horizon switches also go), `generation.games` games on a fresh seed block
+  selfplay        the champion against itself, search 1x, Gumbel noise on (league.json selfplay.props; horizon and
+                  combat leaf are agent-core defaults, direction A1), `generation.games` games on a fresh seed block
   collect         records the self-play run under the champion (league add-selfplay): the sliding buffer
   train           finetune --league-config (generation.*) over `league buffer`, holdout excluded, from the champion
   export          ONNX of best.pt
@@ -66,6 +67,7 @@ DEFAULT_LOOP: Dict = {
     "agent_xmx": "2g",
     "train_threads": 4,
     "max_unit_tries": 3,
+    "require_holdout": True,  # the loop refuses to start a generation without holdout.txt shards (loop holdout)
 }
 
 
@@ -120,7 +122,8 @@ class DryRun(Executor):
 
 class Loop:
     def __init__(self, root: str | Path, gen: Optional[str] = None, executor: Optional[Executor] = None,
-                 dry_run: bool = False):
+                 dry_run: bool = False, accept_selfplay: Optional[str] = None):
+        self.accept_selfplay = accept_selfplay
         self.lg = league.League(root)
         self.root = self.lg.root
         self.cfg = league._merge(DEFAULT_LOOP, self.lg.config.get("loop", {}))
@@ -195,6 +198,16 @@ class Loop:
         """Runs the remaining steps; returns "finished", "stopped" or the step it stopped before (--until)."""
         if self.lg.state["champion"] is None:
             raise StepFailed("the league has no champion: register the first generation with --bootstrap")
+        now = self.lg.state["champion"]
+        if not self.done("promote") and now not in (self.champion, self.gen):  # self.gen: promoted, not yet marked
+            # one champion per generation (S7): self-play, the training init and the buffer entry use the one this
+            # generation started with, while the promotion run and the champion cells would play the current one
+            raise StepFailed(f"{self.gen} started with champion {self.champion}, the league's champion is now {now} "
+                             f"(rollback?); finish nothing of it: start a new generation (--gen <new name>) and "
+                             f"leave {self.dir} as it is")
+        if self.cfg.get("require_holdout", True) and not league.holdout_shards(self.lg) and not self.dry:
+            raise StepFailed("no holdout: play the dedicated holdout run first (python -m magicdosa.loop holdout "
+                             f"{self.root})")
         self.save()
         for step in STEPS:
             if self.done(step):
@@ -219,29 +232,33 @@ class Loop:
 
     # ---------------- self-play
     def selfplay_plan(self) -> Dict:
+        return self.play_plan(self.lg.config["generation"]["games"], f"selfplay-{self.gen}", self.selfplay_dir(),
+                              f"s{self.gen}-")
+
+    def play_plan(self, games: int, seed_run: str, out: Path, prefix: str) -> Dict:
+        """Champion-vs-itself HeadToHead units for `games` games on the seed block of `seed_run`."""
         sp = self.lg.config["selfplay"]
         par = self.cfg["parallel"]
-        games = self.lg.config["generation"]["games"]
         matches = math.ceil(games / self.cfg["games_per_match"])
         units = 1 if par["mode"] == "threads" else max(1, par["workers"])
         per = math.ceil(matches / units)
-        seed = self.lg.seeds_for(f"selfplay-{self.gen}")
+        seed = self.lg.seeds_for(seed_run)
         model = str(self.lg.model(self.champion))
         props = league.COMMON + league.side_props("A", "search", model) + league.side_props("B", "search", model) \
             + list(sp.get("props", []))
         if par["mode"] == "threads":
             props.append(f"-Dmagicdosa.h2hThreads={par['threads']}")
         return {"games": games, "seed": seed, "units": [(f"u{i}", i * per, per) for i in range(units)],
-                "props": props}
+                "props": props, "out": str(out), "prefix": prefix}
 
     def unit_job(self, name: str, first: int, matches: int, plan: Dict) -> Dict:
-        out = self.selfplay_dir() / name
+        out = Path(plan.get("out") or self.selfplay_dir()) / name
         java = [self.cfg["java"], f"-Xmx{self.cfg['runner_xmx']}", "-XX:ParallelGCThreads=2", "-Dfile.encoding=UTF-8",
                 "-Dmagicdosa.agentJvmArgs=-XX:ParallelGCThreads=2 -XX:ConcGCThreads=1",
                 f"-Dmagicdosa.agentXmx={self.cfg['agent_xmx']}", "-Dmagicdosa.timing=true",
                 f"-Dmagicdosa.seedBase={plan['seed']}", f"-Dmagicdosa.firstMatch={first}", *plan["props"],
                 "-cp", self.classpath(), "magicdosa.runner.forge.harness.HeadToHead", self.cfg["decks"],
-                self.cfg["deck"], self.cfg["deck"], str(matches), str(out), f"s{self.gen}-"]
+                self.cfg["deck"], self.cfg["deck"], str(matches), str(out), plan.get("prefix", f"s{self.gen}-")]
         return {"argv": java, "cwd": self.cfg["forge_gui"], "log": str(out) + ".log", "out": str(out)}
 
     @staticmethod
@@ -252,27 +269,55 @@ class Loop:
         m = re.search(r"matches=\d+ games=(\d+)", f.read_text(encoding="utf-8", errors="replace"))
         return int(m.group(1)) if m else 0
 
+    def crashed_dir(self) -> Path:
+        """Where units without a summary go: next to the run, never inside it, so their shards (complete games of a
+        unit that is replayed on the same seeds) are not trained on twice (pre-gen0 audit B2)."""
+        return self.selfplay_dir().with_name(self.gen + ".crashed")
+
+    def move_crashed(self, d: Path) -> Path:
+        """Moves a unit without a summary to <gen>.crashed/<unit>.<n>, n the first free number (a restarted loop
+        process counts its attempts from 1 again)."""
+        base = d.parent.with_name(d.parent.name + ".crashed")
+        base.mkdir(parents=True, exist_ok=True)
+        n = 1
+        while (base / f"{d.name}.{n}").exists():
+            n += 1
+        dest = base / f"{d.name}.{n}"
+        d.rename(dest)
+        log = d.with_name(d.name + ".log")
+        if log.exists():
+            log.rename(dest.with_name(dest.name + ".log"))
+        return dest
+
     def step_selfplay(self) -> None:
         plan = self.selfplay_plan()
+        units, games = self.play(plan, "self-play")
+        self.mark("selfplay", run=str(self.selfplay_dir()), seed=plan["seed"],
+                  matches=sum(u[2] for u in units), games=games)
+
+    def play(self, plan: Dict, what: str) -> tuple:
+        """Plays the plan's units, resuming finished ones (summary.txt) and replaying crashed ones; adds a unit when
+        the games fall short. Returns (units, games); games None in a dry run."""
+        out = Path(plan["out"])
         units = list(plan["units"])
         if not self.dry:
             self.lg.save()  # the seed block
         for attempt in range(1, self.cfg["max_unit_tries"] + 1):
-            todo = [u for u in units if self.unit_games(self.selfplay_dir() / u[0]) is None]
+            todo = [u for u in units if self.unit_games(out / u[0]) is None]
             if self.dry:
                 todo = units
             if todo:
                 if self.stopped():
-                    raise Stopped("STOP during self-play")
+                    raise Stopped(f"STOP during {what}")
                 for name, _f, _m in todo:
-                    d = self.selfplay_dir() / name
+                    d = out / name
                     if d.exists() and not self.dry:
-                        d.rename(d.with_name(f"{name}.crashed.{attempt}"))
+                        self.move_crashed(d)
                 self.ex.run([self.unit_job(n, f, m, plan) for n, f, m in todo])
-            games = sum(self.unit_games(self.selfplay_dir() / u[0]) or 0 for u in units)
+            games = sum(self.unit_games(out / u[0]) or 0 for u in units)
             if self.dry:
                 break
-            if all(self.unit_games(self.selfplay_dir() / u[0]) is not None for u in units):
+            if all(self.unit_games(out / u[0]) is not None for u in units):
                 if games >= plan["games"]:
                     break
                 # short of the target (shorter matches than assumed): one more unit after the last match
@@ -280,9 +325,52 @@ class Loop:
                 more = math.ceil((plan["games"] - games) / self.cfg["games_per_match"])
                 units.append((f"u{len(units)}", last[1] + last[2], more))
         else:
-            raise StepFailed(f"self-play: units without a summary after {self.cfg['max_unit_tries']} tries")
-        self.mark("selfplay", run=str(self.selfplay_dir()), seed=plan["seed"],
-                  matches=sum(u[2] for u in units), games=None if self.dry else games)
+            raise StepFailed(f"{what}: units without a summary after {self.cfg['max_unit_tries']} tries")
+        if not self.dry:
+            self.check_units(out, units, what)
+        return units, None if self.dry else games
+
+    def check_units(self, out: Path, units: List, what: str) -> None:
+        """Acceptance of self-play and holdout units (direction A5): every unit's summary reports 0 unintended
+        fallbacks, 0 refusals and RESULT PASS, else the step stops (held) until a person reruns it with
+        --accept-selfplay "<reason>" (recorded in the loop state)."""
+        bad = {u[0]: league.summary_problems(out / u[0] / "summary.txt") for u in units}
+        bad = {k: v for k, v in bad.items() if v}
+        if not bad:
+            return
+        line = "; ".join(f"{k}: {', '.join(v)}" for k, v in sorted(bad.items()))
+        if self.accept_selfplay:
+            self.state.setdefault("accepted", []).append({"time": _now(), "what": what, "problems": bad,
+                                                          "reason": self.accept_selfplay})
+            self.save()
+            return
+        raise StepFailed(f"{what} not accepted ({line}); check the units, then rerun with --accept-selfplay <reason>")
+
+    # ---------------- holdout
+    def holdout_dir(self) -> Path:
+        return Path(self.cfg["selfplay_dir"]) / f"holdout-{self.champion}"
+
+    def make_holdout(self) -> Optional[int]:
+        """The phase-4 holdout (pre-gen0 audit B4): a dedicated self-play run of the champion (the bootstrap gen0) on
+        a seed block of its own, `holdout.games` games, never in the training buffer; its shards freeze holdout.txt.
+        Played once, before the first generation; refused when holdout.txt already has shards."""
+        if self.lg.state["champion"] is None:
+            raise StepFailed("the league has no champion: register the first generation with --bootstrap")
+        if league.holdout_shards(self.lg):
+            raise StepFailed("holdout.txt already has shards; the holdout never changes (league holdout-add for new "
+                             "decks or matchups)")
+        games = int(self.lg.config["holdout"].get("games") or 100)
+        champ = self.champion
+        plan = self.play_plan(games, f"holdout-{champ}", self.holdout_dir(), f"h{champ}-")
+        units, played = self.play(plan, "holdout")
+        matches = sum(u[2] for u in units)
+        seed_range = f"{plan['seed']}-{plan['seed'] + matches - 1} (match m: base + m)"
+        if self.dry:
+            print(f"  league holdout from {self.holdout_dir()} (seeds {seed_range})",
+                  file=getattr(self.ex, "out", sys.stdout))
+            return None
+        return league.set_holdout(self.lg, [str(self.holdout_dir())], seed_range,
+                                  f"dedicated holdout run of {champ}, {played} games")
 
     # ---------------- training
     def step_collect(self) -> None:
@@ -383,7 +471,22 @@ class Loop:
         self._run([self.league_cmd("alarms", str(self.root), self.gen, log="alarms")], "alarms")
         self.mark("alarms")
 
+    def recorded_promotion(self) -> Optional[str]:
+        """The final outcome a previous `league promote` already applied (promoted or rejected), if any: a rerun
+        after a crash between that command and the loop's mark must not promote again (S6)."""
+        f = self.lg.gen_dir(self.gen) / "promotion.json"
+        g = self.lg.state["generations"].get(self.gen, {})
+        if not f.exists():
+            return None
+        outcome = json.loads(f.read_text(encoding="utf-8")).get("outcome")
+        final = {"promoted": ("champion", "retired", "rolled back"), "rejected": ("rejected",)}
+        return outcome if g.get("status") in final.get(outcome, ()) else None
+
     def step_promote(self) -> None:
+        done = None if self.dry else self.recorded_promotion()
+        if done:
+            self.mark("promote", outcome=done, recorded=True)
+            return
         self._run([self.league_cmd("promote", str(self.root), self.gen, "--runs", self.cfg["runs"], log="promote")],
                   "promote")
         outcome = None
@@ -421,9 +524,22 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     r.add_argument("--gen")
     r.add_argument("--dry-run", action="store_true")
     r.add_argument("--until", choices=STEPS)
+    r.add_argument("--accept-selfplay", help="reason to use self-play units whose summaries report problems")
     s = sub.add_parser("status")
     s.add_argument("root")
+    h = sub.add_parser("holdout", help="dedicated holdout run of the champion on its own seed block (once)")
+    h.add_argument("root")
+    h.add_argument("--dry-run", action="store_true")
     a = ap.parse_args(argv)
+    if a.cmd == "holdout":
+        lp = Loop(a.root, dry_run=a.dry_run)
+        try:
+            n = lp.make_holdout()
+        except (StepFailed, Stopped) as e:
+            print(f"holdout: {e}", file=sys.stderr)
+            return 1
+        print(f"holdout: {n} shards" if n is not None else "holdout: dry run")
+        return 0
     if a.cmd == "status":
         base = Path(a.root) / "loop"
         for d in sorted(base.iterdir()) if base.exists() else []:
@@ -431,7 +547,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             left = [x for x in STEPS if x not in st["steps"]]
             print(f"{d.name}: champion {st['champion']}, {'finished ' + st['finished'] if st.get('finished') else 'next ' + (left[0] if left else '-')}")
         return 0
-    loop = Loop(a.root, a.gen, dry_run=a.dry_run)
+    loop = Loop(a.root, a.gen, dry_run=a.dry_run, accept_selfplay=a.accept_selfplay)
     try:
         res = loop.run(a.until)
     except Stopped as e:

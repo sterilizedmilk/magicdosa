@@ -69,14 +69,15 @@ DEFAULT_CONFIG: Dict = {
         "matchup_min_matches": 30,
         "require_alarms": True,  # promote refuses without a fresh alarms.json
     },
-    # Fixed holdout decision set for policy entropy/KL, frozen in <root>/holdout.txt at init. kind "split-test": the
-    # first `shards` games of a training split's test part; kind "runs": every shard under `runs`, which were played on
-    # `seed_range` (seeds kept out of training for the whole run). Until the new gen0 exists: gen3-d's test split.
-    # Later: a seed range carved from the new gen0's first self-play, added to (holdout-add) only when decks or
-    # matchups are added. Training leaves these shards out (finetune --exclude <root>/holdout.txt).
-    "holdout": {"kind": "split-test", "split": "E:/magicdosa-runs/gen3/d/split.json", "shards": 40,
-                "runs": [], "seed_range": None,
-                "source": "gen3-d test split, first 40 shards (until the new gen0's first self-play)"},
+    # Fixed holdout decision set for policy entropy/KL, frozen in <root>/holdout.txt. kind "runs": every shard under
+    # `runs`, played on `seed_range` (a league seed block of its own, never trained on); kind "split-test": the first
+    # `shards` games of a training split's test part. The phase-4 holdout is a dedicated run of the bootstrap champion
+    # on its own seed block, `python -m magicdosa.loop holdout <root>` (`games` games), played before the first
+    # generation; the loop refuses to train without one. holdout-add only when decks or matchups are added. Training
+    # leaves these shards out (finetune --exclude <root>/holdout.txt). The old default (gen3-d's test split) is
+    # encoder 5 and is refused (pre-gen0 audit B4).
+    "holdout": {"kind": "runs", "runs": [], "seed_range": None, "games": 100, "split": None, "shards": 40,
+                "source": "dedicated holdout run of the bootstrap champion (loop holdout)"},
     # Generation loop starting values (user directive 2026-11-29 item 4, planning issue 2). finetune reads lr,
     # weight_decay, value_weight, value_positions_per_game, balance_matchups and epochs = passes_per_sample /
     # buffer_generations (fractional) through --league-config; `league buffer` lists the self-play runs of the last
@@ -110,7 +111,37 @@ DEFAULT_CONFIG: Dict = {
         # -Dmagicdosa.flatMonteCarloA=true, paired seeds -Dmagicdosa.pairedSeeds=true (HeadToHead / RandomGames)
         "runner_support": {},
     },
-    "holdout_protocols": [14, 15, 16, 17, 18, 19],
+    # Holdout shards are read at the protocols versions.py accepts (holdout_protocols(): PROTOCOL_VERSION and
+    # COMPATIBLE_PROTOCOLS), never at a list frozen in league.json. A league.json may still add older ones under
+    # "holdout_extra_protocols" (default none).
+    # Gen0 acceptance (user decision 2026-11-29, direction A3): `league gen0-acceptance <root> <gen0>` lists the runs
+    # (fresh league seed blocks, Bo3 match unit, seats alternating as HeadToHead does, paired seeds) and, with
+    # --summary, decides. Gen0 passes only if every run that is not report-only passes on an accepted run (run_health)
+    # and the holdout value AUC and ECE are within the floors. The floors are PROPOSED: not below the old gen0
+    # (gen0-run2) on the gen3 holdout, the only self-play holdout both old models were measured on.
+    "gen0_acceptance": {
+        "runs": [
+            {"key": "sample-vs-random", "mode": "net-sample", "opponent": "random", "kind": "gen0-sample80"},
+            {"key": "search-vs-random", "mode": "search", "opponent": "random", "kind": "gen0-above50"},
+            {"key": "argmax-vs-random", "mode": "net-argmax", "opponent": "random", "kind": "bench",
+             "report_only": True},
+            {"key": "search-vs-forge-ai", "mode": "search", "opponent": "forge-ai-plain", "kind": "bench",
+             "report_only": True},
+            {"key": "argmax-vs-forge-ai", "mode": "net-argmax", "opponent": "forge-ai-plain", "kind": "bench",
+             "report_only": True},
+        ],
+        "paired_seeds": True,
+        "value": {"auc_min": 0.74, "ece_max": 0.10, "status": "proposed",
+                  "basis": "old gen0 (gen0-run2): AUC 0.741 on the gen3 test split, ECE 0.106 on the gen3 holdout "
+                           "(30,099 rows); gen3-d: AUC 0.842, ECE 0.042. The new gen0 must not be worse than the old "
+                           "one. Measured on the new holdout (the gen0 holdout run), so not the same rows."},
+        "reference": {
+            "gen0-run2 (old gen0)": {"auc": 0.741, "ece": 0.106, "bce": 0.615, "brier": 0.211},
+            "gen3-d": {"auc": 0.842, "ece": 0.042, "bce": 0.482, "brier": 0.157},
+            "source": "AUC: docs/python-training.md gen-3 test split; BCE/Brier/ECE: "
+                      "E:/magicdosa-runs/measure/gen3-holdout.json (all rows). Encoder 5: they cannot be re-run on "
+                      "the new shards."},
+    },
     "chain_dir": None,  # folder with sprt_status.py (default: <repo>/scripts/chain)
 }
 
@@ -192,13 +223,36 @@ class League:
 # ---------------------------------------------------------------- init / register
 
 def holdout_paths(h: Dict) -> List[str]:
-    """Shard paths of a holdout definition (league.json "holdout")."""
+    """Shard paths of a holdout definition (league.json "holdout"). Crashed, unfinished and repro folders never
+    count (finetune.not_training_data)."""
+    from .finetune import not_training_data
     if h["kind"] == "split-test":
         split = json.loads(Path(h["split"]).read_text(encoding="utf-8"))
         return sorted(split.get("test", []))[:h["shards"]]
     if h["kind"] == "runs":
-        return sorted(str(p) for r in h["runs"] for p in Path(r).rglob("*.arrow"))
+        return sorted(str(p) for r in h["runs"] for p in Path(r).rglob("*.arrow")
+                      if not not_training_data(p.relative_to(r).parts[:-1]))
     raise ValueError(f"unknown holdout kind {h['kind']}")
+
+
+def holdout_protocols(lg: League) -> tuple:
+    """Protocols the holdout shards are read at: versions.py's current and compatible ones, plus any
+    league.json "holdout_extra_protocols". A "holdout_protocols" list a league.json froze earlier is ignored."""
+    from . import versions
+    extra = lg.config.get("holdout_extra_protocols") or ()
+    return tuple(sorted({versions.PROTOCOL_VERSION, *versions.COMPATIBLE_PROTOCOLS, *map(int, extra)}))
+
+
+def check_holdout(lg: League, paths: Sequence[str]) -> None:
+    """Refuses a holdout whose first shard cannot be read with this package's versions (encoder, vocabulary,
+    protocol): every alarm and gate attempt would fail on it later (pre-gen0 audit B4)."""
+    if not paths:
+        return
+    from . import shards
+    try:
+        shards.read_shard(paths[0], holdout_protocols(lg))
+    except Exception as e:  # missing file, not Arrow, other versions
+        raise SystemExit(f"holdout refused: first shard {paths[0]}: {e}")
 
 
 def _write_holdout(lg: League, paths: List[str], mode: str = "w") -> None:
@@ -219,6 +273,7 @@ def init(root: str | Path, holdout_from: Optional[str] = None, holdout_shards: O
     h = lg.config["holdout"]
     if not (lg.root / "holdout.txt").exists() and (h["kind"] != "split-test" or Path(h["split"]).exists()):
         paths = holdout_paths(h)
+        check_holdout(lg, paths)
         _write_holdout(lg, paths)
         lg.state["holdout"] = [{"time": _now(), "definition": h, "shards": len(paths)}]
         lg.event("holdout", None, source=h.get("source"), seed_range=h.get("seed_range"), shards=len(paths))
@@ -231,6 +286,7 @@ def holdout_add(lg: League, runs: List[str], seed_range: str, reason: str) -> in
     f = lg.root / "holdout.txt"
     old = set(f.read_text(encoding="utf-8").split()) if f.exists() else set()
     new = [p for p in holdout_paths({"kind": "runs", "runs": runs}) if p not in old]
+    check_holdout(lg, new)
     _write_holdout(lg, new, "a")
     lg.state.setdefault("holdout", []).append({"time": _now(), "definition": {"kind": "runs", "runs": list(runs),
                                                "seed_range": seed_range}, "shards": len(new), "reason": reason})
@@ -239,12 +295,41 @@ def holdout_add(lg: League, runs: List[str], seed_range: str, reason: str) -> in
     return len(new)
 
 
-def add_selfplay(lg: League, by: str, runs: List[str]) -> None:
-    """Records self-play runs and the generation that played them (the training buffer's unit)."""
-    lg.gen(by)
-    lg.state.setdefault("selfplay", []).append({"time": _now(), "generation": by, "runs": list(runs)})
-    lg.event("selfplay", by, runs=len(runs))
+def holdout_shards(lg: League) -> List[str]:
+    f = lg.root / "holdout.txt"
+    return f.read_text(encoding="utf-8").split() if f.exists() else []
+
+
+def set_holdout(lg: League, runs: List[str], seed_range: str, source: str) -> int:
+    """Freezes the phase-4 holdout from dedicated runs (loop holdout). Refuses when holdout.txt already has shards:
+    the holdout never changes (holdout-add appends for new decks or matchups only)."""
+    if holdout_shards(lg):
+        raise SystemExit("holdout.txt already has shards; it never changes (holdout-add for new decks or matchups)")
+    h = {**lg.config["holdout"], "kind": "runs", "runs": list(runs), "seed_range": seed_range, "source": source}
+    paths = holdout_paths(h)
+    if not paths:
+        raise SystemExit(f"holdout runs {runs} have no shards")
+    check_holdout(lg, paths)
+    _write_holdout(lg, paths)
+    lg.state.setdefault("holdout", []).append({"time": _now(), "definition": h, "shards": len(paths)})
+    lg.event("holdout", None, source=source, seed_range=seed_range, shards=len(paths))
     lg.save()
+    return len(paths)
+
+
+def add_selfplay(lg: League, by: str, runs: List[str]) -> List[str]:
+    """Records self-play runs and the generation that played them (the training buffer's unit). Idempotent: a run
+    already recorded is not recorded again (a loop rerun after a crash between this save and the loop's own, S2).
+    Returns the runs newly recorded."""
+    lg.gen(by)
+    known = {str(Path(r).resolve()) for e in lg.state.get("selfplay", []) for r in e["runs"]}
+    new = [r for r in runs if str(Path(r).resolve()) not in known]
+    if not new:
+        return []
+    lg.state.setdefault("selfplay", []).append({"time": _now(), "generation": by, "runs": list(new)})
+    lg.event("selfplay", by, runs=len(new))
+    lg.save()
+    return new
 
 
 def buffer_runs(lg: League) -> List[str]:
@@ -390,11 +475,11 @@ def policy_healthy(lg: League, name: str) -> tuple[bool, str]:
     return (not bad), ("; ".join(bad) if bad else "policy entropy and KL within limits")
 
 
-def gate_plan(lg: League, name: str, runs: str | Path) -> List[Dict]:
-    """Phase-4 gate runs of a generation; refuses while the policy health check has not passed. Each entry lists the
-    runner support it still needs (`requires`), so nothing is started with properties the runner ignores."""
+def gate_plan(lg: League, name: str, runs: str | Path, check: bool = True) -> List[Dict]:
+    """Phase-4 gate runs of a generation; refuses while the policy health check has not passed (`check`). Each entry
+    lists the runner support it still needs (`requires`), so nothing is started with properties the runner ignores."""
     ok, why = policy_healthy(lg, name)
-    if not ok:
+    if check and not ok:
         raise SystemExit(f"phase-4 gates of {name} not attempted: policy health check not passed ({why})")
     g = lg.config["phase4_gates"]
     new = str(lg.model(name))
@@ -417,6 +502,143 @@ def gate_plan(lg: League, name: str, runs: str | Path) -> List[Dict]:
     return out
 
 
+def gate_summary(lg: League, name: str, runs: str | Path) -> List[Dict]:
+    """Verdicts of the phase-4 gate runs into generations/<name>/gates.json. A gate passes only when its kind's verdict
+    is PASS and the run is accepted (run_health: 0 unintended fallbacks, 0 refusals, RESULT PASS in every summary);
+    an unhealthy run is "held", never passed or failed silently. Report-only runs get no verdict."""
+    out = []
+    for p in gate_plan(lg, name, runs, check=False):
+        d = Path(p["dir"])
+        results, excluded = run_results(lg, d) if d.exists() else ([], {})
+        h = run_health(d)
+        row = {"gate": p["gate"], "run": p["run"], "kind": p["kind"], "report_only": p["report_only"],
+               **cell_score(results), "excluded_matches": {str(k): r for k, r in sorted(excluded.items())},
+               "health": h}
+        if not p["report_only"]:
+            v = sprt.run(results, sprt.Settings.of(p["kind"]))
+            row["verdict"] = v.line()
+            row["outcome"] = ("held: " + health_line(h)) if not h["ok"] else \
+                ("running" if v.result == "running" else v.result)
+        out.append(row)
+    (lg.gen_dir(name) / "gates.json").write_text(json.dumps(out, indent=1, ensure_ascii=False), encoding="utf-8")
+    lg.event("gates", name, outcomes={r["run"]: r.get("outcome") for r in out if not r["report_only"]})
+    lg.save()
+    return out
+
+
+def gen0_runs(lg: League, name: str, runs: str | Path) -> List[Dict]:
+    """The gen0 acceptance runs (direction A3), in the `plan` line format: B is the generation in the run's mode, A
+    the opponent; Bo3 match unit, seats alternating (HeadToHead), paired seeds, a fresh league seed block per run."""
+    lg.gen(name)
+    cfg = lg.config["gen0_acceptance"]
+    new = str(lg.model(name))
+    out = []
+    for r in cfg["runs"]:
+        run = run_name(name, f"accept-{r['key']}")
+        out.append({"run": run, "dir": str(Path(runs) / run), "seed": lg.seeds_for(run), "kind": r["kind"],
+                    "prefix": f"la{name}-", "label": name, "accept": r["key"],
+                    "report_only": bool(r.get("report_only")),
+                    "notes": f"gen0 acceptance {r['key']}: A {r['opponent']}, B {name} ({r['mode']}); Bo3, seats "
+                             f"alternating" + ("; paired seeds" if cfg["paired_seeds"] else ""),
+                    "props": COMMON + (["-Dmagicdosa.pairedSeeds=true"] if cfg["paired_seeds"] else [])
+                    + side_props("A", r["opponent"], None) + side_props("B", r["mode"], new)})
+    lg.save()
+    return out
+
+
+def holdout_value(checkpoint: str | Path, tables) -> Dict:
+    """Value BCE, Brier, ECE and AUC of a checkpoint on the holdout's value rows (shards.value_target_rows)."""
+    import torch
+    from . import finetune, shards
+    from .diag import _batches
+    from .measure import value_errors
+    from .model import to_tensors
+    net, _ = finetune.load_net(checkpoint)
+    net.eval()
+    v_all, y_all = [], []
+    with torch.no_grad():
+        for t, rows, x in _batches(tables):
+            _, v, _ = net(to_tensors(x))
+            keep = shards.value_target_rows(t)[rows]
+            v_all.append(v.numpy()[keep])
+            y_all.append(shards.value_targets(t)[rows][keep])
+    v, y = np.concatenate(v_all), np.concatenate(y_all)
+    return {**value_errors(v, y), "auc": finetune.auc(v, y)}
+
+
+def gen0_acceptance(lg: League, name: str, runs: str | Path, value_fn=holdout_value) -> Dict:
+    """Decides gen0 acceptance into generations/<name>/gen0-acceptance.json: each run's match score, Wilson interval,
+    run health and (not report-only) verdict by its kind; the holdout value metrics against the floors, with the old
+    gen0 and gen3-d shown beside them. passed = every decided run PASS on an accepted run, and the value within the
+    floors; anything running or unhealthy leaves it undecided (passed None)."""
+    cfg = lg.config["gen0_acceptance"]
+    rows, decided, failed = [], True, []
+    for p in gen0_runs(lg, name, runs):
+        d = Path(p["dir"])
+        results, excluded = run_results(lg, d) if d.exists() else ([], {})
+        h = run_health(d)
+        row = {"accept": p["accept"], "run": p["run"], "kind": p["kind"], "report_only": p["report_only"],
+               **cell_score(results), "excluded_matches": {str(k): r for k, r in sorted(excluded.items())},
+               "health": h}
+        if not p["report_only"]:
+            v = sprt.run(results, sprt.Settings.of(p["kind"]))
+            row["verdict"] = v.line()
+            row["outcome"] = ("held: " + health_line(h)) if not h["ok"] else \
+                ("running" if v.result == "running" else v.result)
+            if row["outcome"] == "FAIL":
+                failed.append(p["accept"])
+            elif row["outcome"] != "PASS":
+                decided = False
+        rows.append(row)
+    value = None
+    holdout = holdout_shards(lg)
+    if holdout:
+        from . import shards
+        tables = [shards.read_shard(q, holdout_protocols(lg)) for q in holdout]
+        value = value_fn(lg.model(name, "pt"), tables)
+        floors = cfg["value"]
+        value["auc_ok"] = value["auc"] >= floors["auc_min"]
+        value["ece_ok"] = value["ece"] <= floors["ece_max"]
+        if not value["auc_ok"]:
+            failed.append(f"holdout AUC {value['auc']:.3f} < {floors['auc_min']}")
+        if not value["ece_ok"]:
+            failed.append(f"holdout ECE {value['ece']:.3f} > {floors['ece_max']}")
+    else:
+        decided = False
+    passed = False if failed else (True if decided else None)
+    out = {"generation": name, "time": _now(), "passed": passed, "failed": failed, "runs": rows, "value": value,
+           "value_floors": cfg["value"], "reference": cfg["reference"],
+           "notes": [] if holdout else ["no holdout shards: play `python -m magicdosa.loop holdout <root>` first"]}
+    (lg.gen_dir(name) / "gen0-acceptance.json").write_text(json.dumps(out, indent=1, ensure_ascii=False),
+                                                         encoding="utf-8")
+    lg.event("gen0-acceptance", name, passed=passed, failed=failed)
+    lg.save()
+    return out
+
+
+def gen0_acceptance_table(a: Dict) -> str:
+    """The acceptance result as a short markdown table: runs, then the holdout value next to the references."""
+    lines = [f"gen0 acceptance of {a['generation']}: "
+             + {True: "PASSED", False: "FAILED", None: "not decided"}[a["passed"]]
+             + (f" ({'; '.join(a['failed'])})" if a["failed"] else ""), "",
+             "| run | kind | matches | match score (95% Wilson) | outcome |", "| --- | --- | ---: | --- | --- |"]
+    for r in a["runs"]:
+        lines.append(f"| {r['accept']} | {r['kind']} | {r['matches']} | {100 * r['score']:.1f}% "
+                     f"({100 * r['lo']:.1f}-{100 * r['hi']:.1f}%) | "
+                     f"{r.get('outcome', 'report only' + ('' if r['health']['ok'] else ', ' + health_line(r['health'])))} |")
+    f = a["value_floors"]
+    lines += ["", f"Holdout value (floors {f['status']}: AUC >= {f['auc_min']}, ECE <= {f['ece_max']})", "",
+              "| model | AUC | ECE | BCE | Brier |", "| --- | ---: | ---: | ---: | ---: |"]
+    v = a.get("value")
+    if v:
+        lines.append(f"| {a['generation']} (new holdout) | {v['auc']:.3f} | {v['ece']:.3f} | {v['bce']:.3f} | "
+                     f"{v['brier']:.3f} |")
+    for k, r in a["reference"].items():
+        if isinstance(r, dict):
+            lines.append(f"| {k} (gen3 holdout) | {r['auc']:.3f} | {r['ece']:.3f} | {r['bce']:.3f} | {r['brier']:.3f} |")
+    return "\n".join(lines)
+
+
 def cycle_summary(lg: League, name: str, runs: str | Path) -> List[Dict]:
     """Cycle-check results of a generation into generations/<name>/cycle.json and the trend table cycle-trend.md."""
     rows = []
@@ -424,7 +646,7 @@ def cycle_summary(lg: League, name: str, runs: str | Path) -> List[Dict]:
         if "cycle" not in p:
             continue
         results, _ = run_results(lg, p["dir"]) if Path(p["dir"]).exists() else ([], {})
-        rows.append({"generation": name, **p["cycle"], **cell_score(results)})
+        rows.append({"generation": name, **p["cycle"], **cell_score(results), "health": run_health(p["dir"])})
     (lg.gen_dir(name) / "cycle.json").write_text(json.dumps(rows, indent=1), encoding="utf-8")
     lines = ["# Cycle check trend", "",
              "New net (B) against the net 2-3 generations back (A); a match score at or below 50% hints at a cycle.", "",
@@ -456,6 +678,63 @@ def run_results(lg: League, run_dir: str | Path) -> tuple[list, dict]:
     mod = _status_module(lg)
     results, _finished, _missing, excluded = mod.chunk_state(str(run_dir))
     return results, excluded
+
+
+# Run acceptance (direction A5, 2026-11-29): every summary.txt of a run (chunks c<first>/, retries r<match>.<try>/,
+# self-play units) must report 0 unintended fallbacks, 0 refusals and RESULT PASS; otherwise the run's verdict is
+# held for a person (promote --accept-health, loop --accept-selfplay), never used silently.
+_COUNTS = (("unintended fallbacks", re.compile(r"^unintended fallbacks: (\d+)", re.M)),
+           ("constraint refusals", re.compile(r"^refusals of answers that broke a stated constraint[^:]*: (\d+)", re.M)))
+_ENGINE_REFUSALS = re.compile(r"^engine refusals asked again[^:]*: \{(.*)\}\s*$", re.M)
+_RESULT = re.compile(r"^RESULT (PASS|FAIL)\s*$", re.M)
+_SUMMARY_DIR = re.compile(r"(c\d+|r\d+\.\d+|u\d+|n\d+|w\d+)")
+
+
+def summary_problems(path: str | Path) -> List[str]:
+    """Problems of one runner summary.txt: unintended fallbacks, refusals (constraint refusals, and engine refusals
+    asked again: the safety net, still an adapter defect), RESULT not PASS or missing."""
+    f = Path(path)
+    if not f.exists():
+        return ["no summary.txt"]
+    t = f.read_text(encoding="utf-8", errors="replace")
+    out = []
+    for label, rx in _COUNTS:
+        n = sum(int(v) for v in rx.findall(t))
+        if n:
+            out.append(f"{label} {n}")
+    refusals = 0
+    for body in _ENGINE_REFUSALS.findall(t):
+        refusals += sum(int(v) for v in re.findall(r"=(\d+)", body))
+    if refusals:
+        out.append(f"engine refusals {refusals}")
+    results = _RESULT.findall(t)
+    if not results:
+        out.append("no RESULT line")
+    elif results[-1] != "PASS":
+        out.append("RESULT FAIL")
+    return out
+
+
+def run_health(run_dir: str | Path) -> Dict:
+    """Acceptance of a run: the problems of every summary.txt in its chunk, retry and unit folders (crashed and
+    unfinished ones moved aside are not part of the run). ok = at least one summary and no problem."""
+    d = Path(run_dir)
+    problems: Dict[str, List[str]] = {}
+    n = 0
+    for sub in sorted(d.iterdir()) if d.exists() else []:
+        if not (sub.is_dir() and _SUMMARY_DIR.fullmatch(sub.name) and (sub / "summary.txt").exists()):
+            continue
+        n += 1
+        pr = summary_problems(sub / "summary.txt")
+        if pr:
+            problems[sub.name] = pr
+    return {"summaries": n, "problems": problems, "ok": n > 0 and not problems}
+
+
+def health_line(h: Dict) -> str:
+    if h["summaries"] == 0:
+        return "no finished summary"
+    return "; ".join(f"{k}: {', '.join(v)}" for k, v in sorted(h["problems"].items()))
 
 
 def cell_score(results: list) -> Dict:
@@ -497,6 +776,8 @@ def bench_summary(lg: League, name: str, runs: str | Path, metrics: str | Path) 
         results, excluded = run_results(lg, p["dir"]) if Path(p["dir"]).exists() else ([], {})
         c = cell_score(results)
         c["excluded"] = len(excluded)
+        c["excluded_matches"] = {str(k): v for k, v in sorted(excluded.items())}
+        c["health"] = run_health(p["dir"])
         md = Path(metrics) / f"{p['run']}.md"
         rows = behaviour_rows(md.read_text(encoding="utf-8")) if md.exists() else {}
         mode = p["cell"].split("/")[1]
@@ -522,9 +803,16 @@ def kl(p: np.ndarray, q: np.ndarray, mask: np.ndarray, eps: float = 1e-9) -> np.
     return np.where(mask & (pp > 0), pp * np.log(np.where(pp > 0, pp, 1.0) / qq), 0.0).sum(-1)
 
 
-def policy_stats(new: np.ndarray, ref: Optional[np.ndarray], mask: np.ndarray, dtype: np.ndarray) -> Dict:
-    """Per decision type over rows with 2+ candidates: mean policy entropy of new and reference, mean KL(ref || new)."""
-    multi = mask.sum(-1) >= 2
+def policy_stats(new: np.ndarray, ref: Optional[np.ndarray], mask: np.ndarray, dtype: np.ndarray,
+                 trained: Optional[np.ndarray] = None) -> Dict:
+    """Per decision type over rows with 2+ candidates: mean policy entropy of new and reference, mean KL(ref || new).
+    Only decision types the play policy learns count (not shards.NOT_PLAY_POLICY: mulligan, bottom cards, play/draw
+    and sideboard get no policy loss, so their output is whatever the shared head gives), and, when `trained` is
+    given, only the rows the policy trains on (policy_trained_rows)."""
+    from . import shards
+    multi = (mask.sum(-1) >= 2) & ~np.isin(dtype, shards.NOT_PLAY_POLICY)
+    if trained is not None:
+        multi &= np.asarray(trained, bool)
     out = {}
     for d in np.unique(dtype[multi]):
         s = multi & (dtype == d)
@@ -537,15 +825,23 @@ def policy_stats(new: np.ndarray, ref: Optional[np.ndarray], mask: np.ndarray, d
     return out
 
 
+def policy_trained_rows(table) -> np.ndarray:
+    """Holdout rows of the population the policy trains on: decided by the model with a completed search, of a
+    decision type the play policy learns (shards.policy_target_rows plus search_status completed)."""
+    from . import shards
+    return shards.policy_target_rows(table) & (table.column("search_status").to_numpy() == shards.STATUS_COMPLETED)
+
+
 def policy_outputs(checkpoint: str | Path, tables) -> tuple:
-    """Softmax policy of a checkpoint over the holdout rows (the PyTorch twin of the ONNX model): prob, mask, dtype."""
+    """Softmax policy of a checkpoint over the holdout rows (the PyTorch twin of the ONNX model): prob, mask, dtype,
+    and per row whether the policy trains on it (policy_trained_rows)."""
     import torch
     from . import finetune
     from .diag import _batches
     from .model import to_tensors
     net, _ = finetune.load_net(checkpoint)
     net.eval()
-    probs, masks, dtypes = [], [], []
+    probs, masks, dtypes, trained = [], [], [], []
     width = max((int(t.column("cand_kind").combine_chunks().value_lengths().to_numpy().max()) for t in tables
                  if t.num_rows), default=1)
     with torch.no_grad():
@@ -560,7 +856,8 @@ def policy_outputs(checkpoint: str | Path, tables) -> tuple:
             probs.append(p[:, :width])
             masks.append(m[:, :width].astype(bool))
             dtypes.append(np.asarray(x["decision_type"]))
-    return np.concatenate(probs), np.concatenate(masks), np.concatenate(dtypes)
+            trained.append(policy_trained_rows(_t)[_rows])
+    return np.concatenate(probs), np.concatenate(masks), np.concatenate(dtypes), np.concatenate(trained)
 
 
 def score_drop_significant(new: Dict, old: Dict, z: float = 1.96) -> bool:
@@ -587,6 +884,10 @@ def check_alarms(cfg: Dict, policy: Optional[Dict], bench: Optional[Dict], champ
             kls.append(r["kl_ref_new"])
     if kls and sum(kls) / len(kls) > a["kl_max"]:
         out.append(f"policy KL vs reference: mean over {len(kls)} decision types {sum(kls) / len(kls):.3f} > {a['kl_max']}")
+    for cell, c in (bench or {}).get("cells", {}).items():
+        h = c.get("health")
+        if h is not None and not h["ok"]:
+            out.append(f"run health, benchmark {cell}: {health_line(h)}")
     if bench and champ_bench:
         for cell, c in bench["cells"].items():
             o = champ_bench["cells"].get(cell)
@@ -617,16 +918,17 @@ def alarms(lg: League, name: str, use_policy: bool = True, policy_fn=policy_outp
         notes.append("policy entropy/KL skipped: no holdout shards (holdout.txt missing or empty)")
     else:
         from . import shards
-        tables = [shards.read_shard(p, lg.config["holdout_protocols"]) for p in holdout.read_text(encoding="utf-8").split()]
-        p_new, mask, dtype = policy_fn(lg.model(name, "pt"), tables)
+        tables = [shards.read_shard(p, holdout_protocols(lg)) for p in holdout.read_text(encoding="utf-8").split()]
+        p_new, mask, dtype, *rest = policy_fn(lg.model(name, "pt"), tables)
+        trained = rest[0] if rest else None
         p_ref = None
         if ref and ref != name:
-            p_ref, mask_ref, _ = policy_fn(lg.model(ref, "pt"), tables)
+            p_ref, mask_ref, *_ = policy_fn(lg.model(ref, "pt"), tables)
             w = min(p_new.shape[1], p_ref.shape[1])
             p_new, p_ref, mask = p_new[:, :w], p_ref[:, :w], mask[:, :w]
         else:
             notes.append("no reference generation: entropy reported, KL and entropy ratio not checked")
-        policy = policy_stats(p_new, p_ref, mask, dtype)
+        policy = policy_stats(p_new, p_ref, mask, dtype, trained)
     bf = lg.gen_dir(name) / "benchmark.json"
     bench = json.loads(bf.read_text(encoding="utf-8")) if bf.exists() else None
     champ = lg.state["champion"]
@@ -646,7 +948,12 @@ def alarms(lg: League, name: str, use_policy: bool = True, policy_fn=policy_outp
 
 # ---------------------------------------------------------------- promote / rollback
 
-def promote(lg: League, name: str, results: list, accept_alarms: Optional[str] = None) -> Dict:
+def promote(lg: League, name: str, results: list, accept_alarms: Optional[str] = None,
+            excluded: Optional[Dict] = None, health: Optional[Dict] = None,
+            accept_health: Optional[str] = None) -> Dict:
+    """SPRT verdict + alarms + run health (direction A5) -> promoted, rejected or held. `excluded` (matches given up
+    on) and `health` (run_health of the promotion run) are recorded in promotion.json; an unhealthy run holds the
+    verdict, whichever way it went, unless `accept_health` gives a reason."""
     g = lg.gen(name)
     if g["status"] not in ("candidate", "held"):
         raise SystemExit(f"{name} is {g['status']}, not a candidate")
@@ -655,7 +962,8 @@ def promote(lg: League, name: str, results: list, accept_alarms: Optional[str] =
     v = sprt.run(results, s)
     decision = {"generation": name, "champion": champ, "time": _now(), "verdict": v.line(), "matches": v.matches,
                 "score": v.score(), "decided_by": v.reason, "settings": {"p0": s.p0, "p1": s.p1, "alpha": s.alpha,
-                "beta": s.beta, "cap_games": s.cap_games, "cap_score": s.cap_score}}
+                "beta": s.beta, "cap_games": s.cap_games, "cap_score": s.cap_score},
+                "excluded_matches": {str(k): r for k, r in sorted((excluded or {}).items())}, "health": health}
     if v.result == "running":
         decision["outcome"] = "not decided"
         decision["reason"] = f"{v.matches} matches, run not finished (cap {s.cap_games} games)"
@@ -664,6 +972,12 @@ def promote(lg: League, name: str, results: list, accept_alarms: Optional[str] =
            if v.reason == "sprt" else
            f"cap decision at {v.games} games: match score {100 * v.score():.1f}% "
            f"{'>=' if v.result == 'PASS' else '<'} {100 * s.cap_score:.0f}%")
+    if health is not None and not health["ok"]:
+        if not accept_health:
+            g["status"] = "held"
+            decision.update(outcome="held", reason=why + "; promotion run not accepted: " + health_line(health))
+            return _record(lg, name, decision, event="held")
+        decision["health_accepted"] = accept_health
     if v.result == "FAIL":
         g["status"] = "rejected"
         decision["outcome"] = "rejected"
@@ -701,11 +1015,13 @@ def _record(lg: League, name: str, decision: Dict, event: Optional[str] = None, 
 def rollback(lg: League, to: Optional[str], reason: str) -> str:
     cur = lg.state["champion"]
     if to is None:
-        chain = lg.champion_chain()
-        earlier = [n for n in chain[:-1] if n != cur]
+        # walk back through the champions in the order they took the title, skipping the current one and any that
+        # was rolled back (a second rollback in a row must not go forward to the one just rolled back, S5)
+        earlier = [n for n in reversed(lg.champion_chain())
+                   if n != cur and lg.state["generations"].get(n, {}).get("status") != "rolled back"]
         if not earlier:
             raise SystemExit("no earlier champion to roll back to")
-        to = earlier[-1]
+        to = earlier[0]
     lg.gen(to)
     if to == cur:
         raise SystemExit(f"{to} is already the champion")
@@ -736,13 +1052,18 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
     s.add_argument("--data", default=""); s.add_argument("--seeds", default=""); s.add_argument("--split")
     s.add_argument("--bootstrap", action="store_true")
     s.add_argument("--train-log", help="finetune log.jsonl (training time for league_report)")
-    for c in ("plan", "bench-summary", "promote", "gate-plan", "cycle-summary"):
+    for c in ("plan", "bench-summary", "promote", "gate-plan", "gate-summary", "cycle-summary"):
         s = sub.add_parser(c); s.add_argument("root"); s.add_argument("name")
         s.add_argument("--runs", default="E:/magicdosa-runs/league-runs")
         if c == "bench-summary":
             s.add_argument("--metrics", default="E:/magicdosa-runs/metrics")
         if c == "promote":
             s.add_argument("--accept-alarms")
+            s.add_argument("--accept-health", help="reason to use a promotion run whose summaries report problems")
+    s = sub.add_parser("gen0-acceptance"); s.add_argument("root"); s.add_argument("name")
+    s.add_argument("--runs", default="E:/magicdosa-runs/league-runs")
+    s.add_argument("--summary", action="store_true", help="decide from the finished runs and the holdout")
+    s.add_argument("--threads", type=int, default=4)
     s = sub.add_parser("alarms"); s.add_argument("root"); s.add_argument("name")
     s.add_argument("--no-policy", action="store_true"); s.add_argument("--threads", type=int, default=4)
     s = sub.add_parser("rollback"); s.add_argument("root"); s.add_argument("--to"); s.add_argument("--reason", required=True)
@@ -767,6 +1088,17 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
             need = f"\tREQUIRES {','.join(p['requires'])}" if p["requires"] else ""
             print("\t".join([p["dir"], str(p["seed"]), p["kind"], p["prefix"], p["label"], p["notes"],
                              " ".join(p["props"])]) + need)
+    elif a.cmd == "gen0-acceptance":
+        if a.summary:
+            from .pretrain import _setup_threads
+            _setup_threads(a.threads)
+            print(gen0_acceptance_table(gen0_acceptance(lg, a.name, a.runs)))
+        else:  # one run per line, tab-separated as `plan`: dir, seed base, kind, prefix, label, notes, props
+            for p in gen0_runs(lg, a.name, a.runs):
+                print("\t".join([p["dir"], str(p["seed"]), p["kind"], p["prefix"], p["label"], p["notes"],
+                                 " ".join(p["props"])]))
+    elif a.cmd == "gate-summary":
+        print(json.dumps(gate_summary(lg, a.name, a.runs), indent=1, ensure_ascii=False))
     elif a.cmd == "cycle-summary":
         print(json.dumps(cycle_summary(lg, a.name, a.runs), indent=1))
     elif a.cmd == "plan":
@@ -786,8 +1118,9 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
         p = [x for x in plan(lg, a.name, a.runs) if "cell" not in x and "cycle" not in x]
         if not p:
             raise SystemExit("no champion to play against (register with --bootstrap)")
-        results, _ = run_results(lg, p[0]["dir"])
-        d = promote(lg, a.name, results, a.accept_alarms)
+        results, excluded = run_results(lg, p[0]["dir"])
+        d = promote(lg, a.name, results, a.accept_alarms, excluded=excluded, health=run_health(p[0]["dir"]),
+                    accept_health=a.accept_health)
         print(f"{d['outcome']}: {d['reason']}\n{d['verdict']}")
     elif a.cmd == "rollback":
         print(f"champion is now {rollback(lg, a.to, a.reason)}")

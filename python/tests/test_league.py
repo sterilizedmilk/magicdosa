@@ -142,6 +142,22 @@ def test_policy_stats():
     assert st["1"]["uniform"] == pytest.approx(st["1"]["entropy_ref"]) and st["1"]["kl_ref_new"] > 1
 
 
+def test_policy_stats_leave_out_types_and_rows_the_policy_does_not_learn():
+    # mulligan (9), bottom cards (10), play/draw (11) and sideboard (12) get no policy loss: a flat output there is not
+    # an alarm (pre-gen0 audit B1); rows outside the trained population (delegations, no search) are left out too
+    n = 60
+    mask = np.ones((4 * n, 2), bool)
+    dtype = np.repeat([1, 9, 10, 12], n)
+    flat = np.full((4 * n, 2), 0.5)
+    sharp = np.tile([0.99, 0.01], (4 * n, 1))
+    new = np.where((dtype == 1)[:, None], sharp, flat)
+    st = league.policy_stats(new, sharp, mask, dtype)
+    assert list(st) == ["1"] and league.check_alarms(CFG, st, None, None) == []
+    trained = np.zeros(4 * n, bool)
+    trained[:10] = True
+    assert league.policy_stats(new, sharp, mask, dtype, trained)["1"]["rows"] == 10
+
+
 def test_entropy_alarms_flat_and_change_either_way():
     assert league.check_alarms(CFG, {"1": _policy(entropy=0.5, ref=0.6)}, None, None) == []
     al = league.check_alarms(CFG, {"1": _policy(entropy=0.86, uniform=0.9, ref=0.8)}, None, None)
@@ -180,17 +196,23 @@ def test_behaviour_alarms_worse_direction_and_pass_share_either_way():
     assert league.check_alarms(CFG, None, _bench(0.7, **{**old, "⑤ mean turns": 20.0}), _bench(0.7, **old)) == []
 
 
+SAMPLE_SHARD = Path(__file__).parent / "data" / "sample-shard.arrow"
+
+
 def test_holdout_from_split_and_added_runs(tmp_path):
+    import shutil
     split = tmp_path / "split.json"
-    split.write_text(json.dumps({"test": [f"s{i}.arrow" for i in range(50, 0, -1)]}))
+    names = [str(tmp_path / f"s{i}.arrow") for i in range(50, 0, -1)]
+    shutil.copy(SAMPLE_SHARD, tmp_path / "s1.arrow")  # the first shard is read (check_holdout)
+    split.write_text(json.dumps({"test": names}))
     lg = league.init(tmp_path / "l", holdout_from=str(split))
     paths = (lg.root / "holdout.txt").read_text().split()
-    assert len(paths) == 40 and paths[0] == "s1.arrow"
+    assert len(paths) == 40 and paths[0] == str(tmp_path / "s1.arrow")
     assert lg.state["holdout"][0]["definition"]["split"] == str(split)
     run = tmp_path / "gen0-holdout"
     (run / "w0").mkdir(parents=True)
     for k in range(3):
-        (run / "w0" / f"m{k}.arrow").write_bytes(b"")
+        shutil.copy(SAMPLE_SHARD, run / "w0" / f"m{k}.arrow")
     assert league.holdout_add(lg, [str(run)], "3,000,000-3,000,099", "new deck Esper") == 3
     assert league.holdout_add(lg, [str(run)], "3,000,000-3,000,099", "again") == 0
     assert len((lg.root / "holdout.txt").read_text().split()) == 43
@@ -217,12 +239,13 @@ def test_behaviour_rows_parse_metrics_table():
                                                        "⑤ mean turns": 17.5}
 
 
-def _chunk(root, first, matches):
+def _chunk(root, first, matches, tail="unintended fallbacks: 0 {}\nengine refusals asked again (not fallbacks): {}\n"
+           "refusals of answers that broke a stated constraint (agent-core bug): 0\nRESULT PASS\n"):
     d = root / f"c{first}"
     d.mkdir(parents=True)
     (root / f"c{first}.range").write_text(f"{first} {len(matches)}\n")
     lines = [f"match lb-{first + i}: a in seat 0; games won a {x}, b {y}" for i, (x, y) in enumerate(matches)]
-    (d / "summary.txt").write_text("\n".join(lines) + "\n")
+    (d / "summary.txt").write_text("\n".join(lines) + "\n" + tail)
 
 
 def test_bench_summary_and_alarms_end_to_end(lg, tmp_path):
@@ -265,9 +288,11 @@ def test_policy_outputs_runs_a_checkpoint(tmp_path, table, config):
     from magicdosa.model import PlayNet
     ck = tmp_path / "m.pt"
     torch.save({"config": asdict(config), "state": PlayNet(config).state_dict(),
+                "encoder_version": versions.ENCODER_VERSION,
                 "model_version": versions.MODEL_VERSION}, ck)
-    p, mask, dtype = league.policy_outputs(ck, [table])
-    assert p.shape == mask.shape and len(dtype) == table.num_rows
+    p, mask, dtype, trained = league.policy_outputs(ck, [table])
+    assert p.shape == mask.shape and len(dtype) == table.num_rows == len(trained)
+    assert trained.dtype == bool
     assert np.allclose(np.where(mask, p, 0).sum(-1)[mask.sum(-1) > 0], 1, atol=1e-4)
 
 
@@ -308,3 +333,158 @@ def test_phase4_gates_need_a_policy_health_check(lg, tmp_path):
     assert p[0]["requires"] == [] and "FlatMC" in p[3]["notes"]
     assert "-Dmagicdosa.agentPolicyA=forge-ai" in p[0]["props"] and "-Dmagicdosa.pairedSeeds=true" in p[0]["props"]
     assert "-Dmagicdosa.flatMonteCarloA=true" in p[3]["props"]
+
+
+def test_init_refuses_a_holdout_of_other_versions(tmp_path):
+    bad = tmp_path / "old.arrow"
+    bad.write_bytes(b"x")
+    split = tmp_path / "split.json"
+    split.write_text(json.dumps({"test": [str(bad)]}))
+    with pytest.raises(SystemExit, match="holdout refused"):
+        league.init(tmp_path / "l", holdout_from=str(split))
+    assert league.DEFAULT_CONFIG["holdout"]["kind"] == "runs"  # the encoder-5 gen3-d split is no longer the default
+
+
+def test_summary_problems_and_run_health(tmp_path):
+    run = tmp_path / "run"
+    _chunk(run, 0, [(0, 2)])
+    _chunk(run, 1, [(2, 0)], tail="unintended fallbacks: 1 {a=1}\nengine refusals asked again (not fallbacks): "
+                                  "{chooseTargets=2, x=1}\nRESULT FAIL\n")
+    _chunk(run, 2, [(2, 1)], tail="")
+    h = league.run_health(run)
+    assert h["summaries"] == 3 and not h["ok"]
+    assert h["problems"] == {"c1": ["unintended fallbacks 1", "engine refusals 3", "RESULT FAIL"],
+                             "c2": ["no RESULT line"]}
+    assert not league.run_health(tmp_path / "missing")["ok"]
+
+
+def test_promotion_held_on_unhealthy_run_and_records_excluded(lg, tmp_path):
+    _alarms(lg)
+    run = tmp_path / "promo"
+    _chunk(run, 0, [(0, 2)], tail="unintended fallbacks: 1 {a=1}\nRESULT PASS\n")
+    h = league.run_health(run)
+    d = league.promote(lg, "gen4", [(0, 2), (0, 2), (2, 1)] * 100, excluded={7: "agent-core crash"}, health=h)
+    assert d["outcome"] == "held" and "unintended fallbacks 1" in d["reason"] and lg.state["champion"] == "gen3"
+    assert d["excluded_matches"] == {"7": "agent-core crash"}
+    rec = json.loads((lg.gen_dir("gen4") / "promotion.json").read_text(encoding="utf-8"))
+    assert rec["health"]["problems"] == {"c0": ["unintended fallbacks 1"]}
+    d = league.promote(lg, "gen4", [(0, 2), (2, 0), (2, 1)] * 170, health=h)  # a reject is held too
+    assert d["outcome"] == "held"
+    d = league.promote(lg, "gen4", [(0, 2), (0, 2), (2, 1)] * 100, health=h, accept_health="fallback reviewed")
+    assert d["outcome"] == "promoted" and d["health_accepted"] == "fallback reviewed"
+
+
+def test_benchmark_cell_health_is_an_alarm(lg, tmp_path):
+    runs, metrics = tmp_path / "runs", tmp_path / "metrics"
+    metrics.mkdir()
+    for p in league.plan(lg, "gen4", runs):
+        _chunk(Path(p["dir"]), 0, [(0, 2)], tail="RESULT FAIL\n" if p.get("cell") == "random/search" else
+               "unintended fallbacks: 0 {}\nRESULT PASS\n")
+    b = league.bench_summary(lg, "gen4", runs, metrics)
+    assert not b["cells"]["random/search"]["health"]["ok"] and b["cells"]["forge-ai/search"]["health"]["ok"]
+    out = league.alarms(lg, "gen4", use_policy=False)
+    assert out["triggered"] == ["run health, benchmark random/search: c0: RESULT FAIL"]
+
+
+def test_gate_summary_passes_only_healthy_runs(lg, tmp_path):
+    (lg.gen_dir("gen4") / "alarms.json").write_text(json.dumps({"triggered": [], "policy": {"1": {}}}))
+    runs = tmp_path / "runs"
+    plan = league.gate_plan(lg, "gen4", runs)
+    for p in plan:
+        bad = p["gate"] == "search"
+        _chunk(Path(p["dir"]), 0, [(0, 2)] * 300, tail="unintended fallbacks: 3 {}\nRESULT PASS\n" if bad else
+               "unintended fallbacks: 0 {}\nRESULT PASS\n")
+    rows = {r["run"]: r for r in league.gate_summary(lg, "gen4", runs)}
+    net = rows["league-gen4-gate-net-net-argmax"]
+    assert net["outcome"] == "PASS" and net["health"]["ok"]
+    assert rows["league-gen4-gate-search-search"]["outcome"].startswith("held: c0: unintended fallbacks 3")
+    assert "outcome" not in rows["league-gen4-gate-net-net-sample"]  # report only
+    assert json.loads((lg.gen_dir("gen4") / "gates.json").read_text(encoding="utf-8"))
+
+
+def test_add_selfplay_is_idempotent_and_split_reads_a_run_once(lg, tmp_path):
+    from magicdosa import finetune
+    run = tmp_path / "sp" / "gen4"
+    (run / "u0").mkdir(parents=True)
+    (run / "u0" / "s-0-g1.arrow").write_bytes(b"")
+    assert league.add_selfplay(lg, "gen3", [str(run)]) == [str(run)]
+    assert league.add_selfplay(lg, "gen3", [str(run)]) == []  # a rerun records nothing
+    assert league.buffer_runs(lg) == [str(run)]
+    split = finetune.split_runs([run, str(run)], 0.0, 0.0)
+    assert len(split["train"]) == 1
+
+
+def test_rollback_twice_goes_further_back(lg, tmp_path):
+    _alarms(lg)
+    league.promote(lg, "gen4", [(0, 2), (0, 2), (2, 1)] * 100)
+    pt, onnx = _files(tmp_path, "gen5")
+    league.register(lg, "gen5", pt, onnx, "b")
+    (lg.gen_dir("gen5") / "alarms.json").write_text(json.dumps({"triggered": []}), encoding="utf-8")
+    league.promote(lg, "gen5", [(0, 2), (0, 2), (2, 1)] * 100)
+    assert lg.state["champion"] == "gen5"
+    assert league.rollback(lg, None, "gen5 bad") == "gen4"
+    assert league.rollback(lg, None, "gen4 bad too") == "gen3"  # not forward to gen5
+    assert lg.state["generations"]["gen5"]["status"] == lg.state["generations"]["gen4"]["status"] == "rolled back"
+    with pytest.raises(SystemExit, match="no earlier champion"):
+        league.rollback(lg, None, "again")
+
+
+def test_gen0_acceptance_runs_and_decision(lg, tmp_path):
+    runs = tmp_path / "runs"
+    plan = league.gen0_runs(lg, "gen3", runs)
+    assert [p["accept"] for p in plan] == ["sample-vs-random", "search-vs-random", "argmax-vs-random",
+                                           "search-vs-forge-ai", "argmax-vs-forge-ai"]
+    seeds = [p["seed"] for p in plan]
+    assert len(set(seeds)) == 5 and min(seeds) >= 9_000_000
+    assert [p["seed"] for p in league.gen0_runs(league.League(lg.root), "gen3", runs)] == seeds  # remembered
+    assert all("-Dmagicdosa.pairedSeeds=true" in p["props"] for p in plan)
+    assert "-Dmagicdosa.agentPolicyA=random" in plan[0]["props"]
+    assert "-Dmagicdosa.sideB.magicdosa.network.temperature=1" in plan[0]["props"]
+    assert "-Dmagicdosa.agentPolicyA=forge-ai" in plan[3]["props"] and plan[3]["report_only"]
+    # no holdout yet: not decided
+    assert league.gen0_acceptance(lg, "gen3", runs)["passed"] is None
+    (lg.root / "holdout.txt").write_text(str(SAMPLE_SHARD) + "\n")
+    good = {"sample-vs-random": [(0, 2)] * 85 + [(2, 0)] * 15, "search-vs-random": [(0, 2)] * 50}
+    for p in plan:
+        _chunk(Path(p["dir"]), 0, good.get(p["accept"], [(1, 2), (2, 1)] * 40))
+    fake = lambda ck, tables: {"auc": 0.80, "ece": 0.05, "bce": 0.5, "brier": 0.17}  # noqa: E731
+    a = league.gen0_acceptance(lg, "gen3", runs, value_fn=fake)
+    assert a["passed"] is True and a["failed"] == []
+    table = league.gen0_acceptance_table(a)
+    assert "PASSED" in table and "gen0-run2 (old gen0)" in table and "proposed" in table
+    bad = lambda ck, tables: {"auc": 0.70, "ece": 0.05, "bce": 0.5, "brier": 0.17}  # noqa: E731
+    a = league.gen0_acceptance(lg, "gen3", runs, value_fn=bad)
+    assert a["passed"] is False and a["failed"] == ["holdout AUC 0.700 < 0.74"]
+
+
+def test_gen0_sample_run_needs_80_percent_and_search_run_significance():
+    from magicdosa import sprt
+    s80, s50 = sprt.Settings.of("gen0-sample80"), sprt.Settings.of("gen0-above50")
+    assert sprt.run([(0, 2)] * 64 + [(2, 0)] * 16, s80).result == "running"  # 160 games, cap 200
+    assert sprt.run([(0, 2)] * 80 + [(2, 0)] * 20, s80).result == "PASS"     # 80% at the cap
+    assert sprt.run([(0, 2)] * 79 + [(2, 0)] * 21, s80).result == "FAIL"
+    assert sprt.run([(0, 2)] * 40 + [(2, 0)] * 10, s50).result == "PASS"     # Wilson lower end above 50%
+    assert sprt.run([(0, 2)] * 27 + [(2, 0)] * 23, s50).result == "FAIL"
+
+
+def test_holdout_value_runs_a_checkpoint(tmp_path, table, config):
+    torch = pytest.importorskip("torch")
+    from dataclasses import asdict
+    from magicdosa import versions
+    from magicdosa.model import PlayNet
+    ck = tmp_path / "m.pt"
+    torch.save({"config": asdict(config), "state": PlayNet(config).state_dict(),
+                "encoder_version": versions.ENCODER_VERSION, "model_version": versions.MODEL_VERSION}, ck)
+    v = league.holdout_value(ck, [table])
+    assert v["rows"] > 0 and {"auc", "ece", "bce", "brier"} <= set(v)
+
+
+def test_holdout_protocols_follow_versions(lg):
+    from magicdosa import versions
+    assert league.holdout_protocols(lg)[-1] == versions.PROTOCOL_VERSION
+    assert set(versions.COMPATIBLE_PROTOCOLS) <= set(league.holdout_protocols(lg))
+    lg.config["holdout_protocols"] = [14]  # a list frozen by an older league.json is ignored
+    assert 14 not in league.holdout_protocols(lg)
+    lg.config["holdout_extra_protocols"] = [14]
+    assert 14 in league.holdout_protocols(lg)
+    assert "holdout_protocols" not in league.DEFAULT_CONFIG

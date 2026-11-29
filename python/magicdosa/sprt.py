@@ -36,6 +36,13 @@ GATE_KINDS: dict[str, dict] = {
     # length, pass if the match score's Wilson 95% lower end is above 45% (the cap rule with p0).
     "net45": dict(p0=0.45, p1=0.55, alpha=0.05, beta=0.05, cap_games=600, unit="match", draw="half",
                   sequential=False),
+    # Gen0 acceptance (user decision 2026-11-29, direction A3). Network sampling (T = 1) vs random: about 80% or
+    # more, fixed length, PASS if the match score is at least 0.80 (PROPOSED reading of "about 80%"). Search 1x with
+    # the gen0 leaf vs random: significantly above 50%, fixed length, PASS if the Wilson 95% lower end is above 0.50.
+    "gen0-sample80": dict(p0=0.80, p1=0.90, alpha=0.05, beta=0.05, cap_games=200, unit="match", draw="half",
+                          sequential=False, cap_score=0.80),
+    "gen0-above50": dict(p0=0.50, p1=0.60, alpha=0.05, beta=0.05, cap_games=100, unit="match", draw="half",
+                         sequential=False),
     # League benchmark cell: fixed length (about 40 matches), a measurement; the verdict is not used.
     "bench": dict(p0=0.50, p1=0.60, alpha=0.05, beta=0.05, cap_games=100, unit="match", draw="half",
                   sequential=False),
