@@ -1,10 +1,10 @@
 """Versions checked against agent-core. Keep in step with magicdosa.protocol.Versions and AgentCore.ENCODER_VERSION."""
 
-PROTOCOL_VERSION = 26
+PROTOCOL_VERSION = 27
 # Older protocols whose shards have the same tensors, read without being asked for: 15 (protocol 16 only added
 # LEAF_EVALUATION_NETWORK, a new value of the search_leaf_evaluation column, 2026-11-28) and 16 (protocol 17 added the
 # per-candidate search statistics; read_shard fills their columns for older shards).
-COMPATIBLE_PROTOCOLS = (15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25)
+COMPATIBLE_PROTOCOLS = (15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26)
 # Shard layout (schema metadata shard_schema_version; agent-core ShardWriter.SHARD_SCHEMA_VERSION). A shard without it
 # is 1. 2 (protocol 17): search_status, search_root_value, cand_visits, cand_q, cand_prior, search_tree_reuse,
 # search_inherited_visits, kill_check (0 not checked, 1 none, 2 confirmed kill, 3 confirmed death), kill_check_approximate.
@@ -22,7 +22,12 @@ COMPATIBLE_PROTOCOLS = (15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25)
 # shard column; 25 is read as is.
 # 4 (protocol 25, encoder 7): attr_token, attr_string, attr_value (token attributes). Older shards have another encoder
 # version and are refused anyway.
-SHARD_SCHEMA_VERSION = 4
+# 5 (protocol 27, 2026-11-29 pre-gen0 audit S3): the search settings that change the targets, per row (0 / NaN / empty
+# without search): search_gumbel_k, search_c_visit, search_c_scale, search_q_normalize, search_combat_leaf (0 unspecified,
+# 1 off, 2 forge-ai, 3 random), search_root_arms, search_copy_knowledge (audit B1: the copies observed what the real game
+# does), search_leaf_model, search_leaf_model_sha256. Older shards get them as "not recorded": 0, NaN, empty (q_normalize
+# then 1 where search ran from protocol 19 on is not assumed: unknown is 0). Protocols 25 and 26 are read as is.
+SHARD_SCHEMA_VERSION = 5
 # Encoder 6 (2026-11-29, protocol 21): the combat summary columns at the end of 'global' (combat_known first).
 # Encoder 7 (2026-11-29, protocol 25): decision-context token (kind 5), available-mana 'global' columns, current
 # characteristics, mode multi-hot, potential casts, token fallback key, attribute lists (attr_*). docs/encoder.md.

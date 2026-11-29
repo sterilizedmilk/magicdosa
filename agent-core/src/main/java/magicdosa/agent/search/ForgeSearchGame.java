@@ -68,13 +68,39 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names {
      * copy's spent mana queue ManaExpend triggers in the shadow, which then held every copy).
      */
     static int waiting(Game g) {
+        List<?> w = waitingList(g);
+        return w == null ? -1 : w.size();
+    }
+
+    private static final Field WAITING_TRIGGERS;
+
+    static {
+        Field f = null;
         try {
-            java.lang.reflect.Field f = forge.game.trigger.TriggerHandler.class.getDeclaredField("waitingTriggers");
+            f = forge.game.trigger.TriggerHandler.class.getDeclaredField("waitingTriggers");
             f.setAccessible(true);
-            return ((List<?>) f.get(g.getTriggerHandler())).size();
         } catch (ReflectiveOperationException e) {
-            return -1;
+            // left null: waiting() reports -1
         }
+        WAITING_TRIGGERS = f;
+    }
+
+    /** The trigger handler's waiting list itself (never changed here), or null. */
+    static List<?> waitingList(Game g) {
+        try {
+            return WAITING_TRIGGERS == null ? null : (List<?>) WAITING_TRIGGERS.get(g.getTriggerHandler());
+        } catch (IllegalAccessException e) {
+            return null;
+        }
+    }
+
+    /** What a waiting list holds, by trigger mode ("ManaExpend", ...), for the diagnosis of a changed source. */
+    static List<String> waitingModes(List<?> w) {
+        List<String> out = new ArrayList<>();
+        for (Object o : w) {
+            out.add(o instanceof forge.game.trigger.TriggerWaiting t ? String.valueOf(t.getMode()) : String.valueOf(o));
+        }
+        return out;
     }
 
     /** Types the rollout policy answers even in the tree (3단계 기획 쟁점 2: delegated, rates recorded). */
@@ -283,6 +309,25 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names {
         return seat == rootSeat ? v : 1 - v;
     }
 
+    /**
+     * Check (2026-11-29 audit B1, {@code -Dmagicdosa.search.checkRootObservation=true}, never read by a decision): each
+     * simulation compares the copy's root request with the real one, observation by observation
+     * ({@link CanonicalKey#observation}), counted as "root observation: ..." in the search counts and in the totals below.
+     */
+    public static volatile boolean CHECK_ROOT_OBSERVATION = Boolean.getBoolean("magicdosa.search.checkRootObservation");
+    /** With {@link #CHECK_ROOT_OBSERVATION}: the samples carry both observations in full (diagnosis). */
+    public static volatile boolean DUMP_ROOT_OBSERVATION = Boolean.getBoolean("magicdosa.search.checkRootObservationDump");
+    public static final java.util.concurrent.atomic.LongAdder ROOT_OBSERVATION_CHECKED = new java.util.concurrent.atomic.LongAdder();
+    public static final java.util.concurrent.atomic.LongAdder ROOT_OBSERVATION_DIFFERENT = new java.util.concurrent.atomic.LongAdder();
+    /** The first differences found ({@link #CHECK_ROOT_OBSERVATION}). */
+    public static final List<String> ROOT_OBSERVATION_SAMPLES = new ArrayList<>();
+
+    /**
+     * The copies know what the shadow session knows (2026-11-29 audit B1, default); {@code
+     * -Dmagicdosa.search.inheritKnowledge=false} gives the earlier copies that start knowing nothing (to compare).
+     */
+    public static volatile boolean INHERIT_KNOWLEDGE = Boolean.parseBoolean(System.getProperty("magicdosa.search.inheritKnowledge", "true"));
+
     /** Safeguard against a copy that never reaches the horizon (loop steps, never time). */
     static final int MAX_LOOP_STEPS = Integer.getInteger("magicdosa.search.maxLoopSteps", 20_000);
 
@@ -402,7 +447,11 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names {
         for (Player p : shadow.getRegisteredPlayers()) {
             for (ZoneType z : List.of(ZoneType.Hand, ZoneType.Library)) {
                 for (Card c : p.getCardsIn(z)) {
-                    if (c.getView().canBeShownTo(viewerNow.getView())) {
+                    // what the seat's session knows (2026-11-29 audit B1: an opponent's hand card seen before, a library
+                    // card put back where the seat knows it; protocol 26: not a library look a shuffle made stale);
+                    // without inheritance, what Forge shows the seat
+                    if (INHERIT_KNOWLEDGE ? shadowSession.knowsNow(root.getSeat(), c)
+                            : c.getView().canBeShownTo(viewerNow.getView())) {
                         seenNow.add(c.getId());
                     }
                 }
@@ -548,11 +597,17 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names {
     public Simulation determinize(SplittableRandom rng) {
         long t0 = magicdosa.agent.Timing.start(); // measurement only
         Game source = anchor == null ? shadow : anchor.game();
-        int w0 = waiting(source);
+        List<?> wl = waitingList(source);
+        List<Object> w0 = wl == null ? List.of() : new ArrayList<>(wl);
         GameCopier copier = new GameCopier(source).withStack(true);
         Game copy = copier.makeCopy();
-        if (waiting(source) != w0) {
-            count("problem: copying changed the source's waiting triggers");
+        if (wl != null && !w0.equals(wl)) {
+            List<Object> added = new ArrayList<>(wl);
+            added.removeAll(w0);
+            List<Object> removed = new ArrayList<>(w0);
+            removed.removeAll(wl);
+            count("problem: copying changed the " + (anchor == null ? "shadow's" : "anchor's") + " waiting triggers: added "
+                + waitingModes(added) + " removed " + waitingModes(removed));
         }
         copy.AI_TIMEOUT = 600; // Forge AI's wall-clock limit as a safeguard only (as in the shadow), never a budget
         PhaseState.copy(source, copy, copier);
@@ -661,6 +716,11 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names {
         client.session = s;
         client.copyGame = copy;
         s.attachToCopy();
+        // the copy's seats know what they know in the shadow (2026-11-29 audit B1): the network values copy requests
+        // with the observation the real game would give
+        if (INHERIT_KNOWLEDGE) {
+            s.inheritKnowledge(shadowSession);
+        }
         for (Player p : copy.getRegisteredPlayers()) {
             p.dangerouslySetController(new AgentPlayerController(copy, p, p.getLobbyPlayer(), s));
         }
@@ -992,6 +1052,29 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names {
         /** When the last delegated request went to Forge AI (measurement only: rollout decision times). */
         private long delegatedAt;
 
+        /** {@link #CHECK_ROOT_OBSERVATION}: the copy's root request observes what the real one does. */
+        private void checkRootObservation(DecisionRequest r) {
+            com.google.protobuf.Message real = CanonicalKey.observation(root);
+            com.google.protobuf.Message mine = CanonicalKey.observation(r);
+            ROOT_OBSERVATION_CHECKED.increment();
+            if (real.equals(mine)) {
+                count("root observation: same as the real one");
+                return;
+            }
+            ROOT_OBSERVATION_DIFFERENT.increment();
+            List<magicdosa.agent.shadow.Fingerprint.Diff> d = magicdosa.agent.shadow.Fingerprint.diff(real, mine);
+            String first = d.isEmpty() ? "?" : d.get(0).toString();
+            count("root observation differs: " + (first.length() > 100 ? first.substring(0, 100) : first));
+            synchronized (ROOT_OBSERVATION_SAMPLES) {
+                if (ROOT_OBSERVATION_SAMPLES.size() < 20) {
+                    ROOT_OBSERVATION_SAMPLES.add(root.getType() + " turn " + root.getObservation().getGame().getTurn()
+                        + ": " + d.stream().limit(4).toList()
+                        + (DUMP_ROOT_OBSERVATION ? "\nREAL " + com.google.protobuf.TextFormat.shortDebugString(real)
+                            + "\nCOPY " + com.google.protobuf.TextFormat.shortDebugString(mine) : ""));
+                }
+            }
+        }
+
         @Override
         public void delegated(DecisionRequest request, List<Integer> chosen, String engineDecision, boolean substituted) {
             count("rollout " + request.getType().name().replace("DECISION_TYPE_", ""));
@@ -1051,6 +1134,9 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names {
             }
             boolean isRoot = !askedRoot;
             askedRoot = true;
+            if (isRoot && CHECK_ROOT_OBSERVATION) {
+                checkRootObservation(r);
+            }
             if (isRoot) {
                 PhaseHandler at = copyGame.getPhaseHandler();
                 rootTurnAt = at.getTurn();

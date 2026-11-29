@@ -51,6 +51,84 @@ class GameCopierStackTest {
         }
     }
 
+    /**
+     * 2026-11-29 pre-gen0 audit S2: a spell on the stack paid with mana. Putting it on the copy's stack is no cast: before,
+     * MagicStack.add counted its paying mana (the original players' mana) as spent by the original player, queueing a
+     * ManaExpend trigger in the original game and raising its expentThisTurn, and counted the spell cast once more in the
+     * copy (spells_cast_this_turn).
+     */
+    @Test
+    void copyingAPaidSpellLeavesTheOriginalAlone() throws Exception {
+        Scenario.keys();
+        AtomicReference<Throwable> failed = new AtomicReference<>();
+        Thread t = new Thread(() -> {
+            try {
+                checkPaid();
+            } catch (Throwable e) {
+                failed.set(e);
+            }
+        }, "Game-copier-stack-paid-test");
+        t.start();
+        t.join();
+        if (failed.get() != null) {
+            throw new AssertionError(failed.get());
+        }
+    }
+
+    private static void checkPaid() throws Exception {
+        Game game = game("copier-stack-paid-test", "humanhand=Lightning Bolt", "humanbattlefield=Mountain;Island");
+        Player human = game.getPlayers().get(0);
+        Player ai = game.getPlayers().get(1);
+        Card bolt = human.getCardsIn(ZoneType.Hand).get(0);
+        Card mountain = human.getCardsIn(ZoneType.Battlefield).stream().filter(c -> c.getName().equals("Mountain"))
+            .findFirst().orElseThrow();
+        SpellAbility sa = bolt.getFirstSpellAbility();
+        sa.setActivatingPlayer(human);
+        sa.getTargets().add(ai);
+        mountain.tap(true, null, null);
+        sa.getPayingMana().add(new forge.game.mana.Mana((byte) forge.card.MagicColor.RED, mountain, null, human));
+        Card onStack = game.getAction().moveToStack(bolt, sa);
+        sa.setHostCard(onStack);
+        game.getStack().addAndUnfreeze(sa);
+        assertEquals(1, game.getStack().size(), "Lightning Bolt is on the stack");
+        java.lang.reflect.Field f = forge.game.trigger.TriggerHandler.class.getDeclaredField("waitingTriggers");
+        f.setAccessible(true);
+        int waiting = ((List<?>) f.get(game.getTriggerHandler())).size();
+        int expent = human.getExpentThisTurn();
+        int cast = human.getSpellsCastThisTurn();
+
+        Game copy = new GameCopier(game).withStack(true).makeCopy();
+        assertEquals(1, copy.getStack().size(), "Lightning Bolt is on the copy's stack");
+        assertEquals(waiting, ((List<?>) f.get(game.getTriggerHandler())).size(), "the original's waiting triggers");
+        assertEquals(expent, human.getExpentThisTurn(), "the original's mana spent this turn");
+        assertEquals(cast, copy.getPlayers().get(0).getSpellsCastThisTurn(), "spells cast this turn in the copy");
+        SpellAbility copied = copy.getStack().peekAbility();
+        assertEquals(1, copied.getPayingMana().size(), "the copy's spell keeps its paying mana");
+        assertSame(copy.getPlayers().get(0), copied.getPayingMana().get(0).getPlayer(), "as the copy's player's mana");
+        assertSame(1, sa.getPayingMana().size(), "the original spell's paying mana is untouched");
+    }
+
+    private static Game game(String name, String... state) throws Exception {
+        Deck deck = DeckFiles.load(new File(System.getProperty("magicdosa.decks", "../../decks"), "IzzetProwess.dck"));
+        List<RegisteredPlayer> ps = new ArrayList<>();
+        RegisteredPlayer a = new RegisteredPlayer(new Deck(deck));
+        a.setPlayer(GamePlayerUtil.createAiPlayer("A", 0));
+        RegisteredPlayer b = new RegisteredPlayer(new Deck(deck));
+        b.setPlayer(GamePlayerUtil.createAiPlayer("B", 1));
+        ps.add(a);
+        ps.add(b);
+        Game game = GameCreation.createGame(new Match(new GameRules(GameType.Constructed), ps, name));
+        game.setNoGUIUser();
+        forge.game.GameState st = new forge.game.GameState() { };
+        List<String> lines = new ArrayList<>(Arrays.asList("turn=3", "activeplayer=human", "activephase=MAIN1",
+            "humanlife=20", "ailife=20", "humanlibrary=Island;Island;Island;Island", "ailibrary=Island;Island;Island;Island",
+            "aibattlefield=Island"));
+        lines.addAll(Arrays.asList(state));
+        st.parse(lines);
+        st.applyToGame(game);
+        return game;
+    }
+
     private static void check() throws Exception {
         Deck deck = DeckFiles.load(new File(System.getProperty("magicdosa.decks", "../../decks"), "IzzetProwess.dck"));
         List<RegisteredPlayer> ps = new ArrayList<>();
@@ -81,13 +159,24 @@ class GameCopierStackTest {
         assertTrue(flashback != null, "Lava Dart has a flashback cast from the graveyard");
         flashback.setActivatingPlayer(human);
         flashback.getTargets().add(ai);
+        // mana it was paid with (the copy of an alternative-cost cast is a clone, which keeps the paying mana: the
+        // path on which copying queued a ManaExpend trigger in the original game, audit S2)
+        Card island = human.getCardsIn(ZoneType.Battlefield).stream().filter(c -> c.getName().equals("Island"))
+            .findFirst().orElseThrow();
+        flashback.getPayingMana().add(new forge.game.mana.Mana((byte) forge.card.MagicColor.BLUE, island, null, human));
         Card onStack = game.getAction().moveToStack(dart, flashback);
         flashback.setHostCard(onStack);
         game.getStack().addAndUnfreeze(flashback);
         assertEquals(1, game.getStack().size(), "the flashback spell is on the stack");
 
+        java.lang.reflect.Field f = forge.game.trigger.TriggerHandler.class.getDeclaredField("waitingTriggers");
+        f.setAccessible(true);
+        int waiting = ((List<?>) f.get(game.getTriggerHandler())).size();
+        int expent = human.getExpentThisTurn();
         Game copy = new GameCopier(game).withStack(true).makeCopy();
         assertEquals(1, copy.getStack().size(), "the flashback spell is on the copy's stack");
+        assertEquals(waiting, ((List<?>) f.get(game.getTriggerHandler())).size(), "the original's waiting triggers");
+        assertEquals(expent, human.getExpentThisTurn(), "the original's mana spent this turn");
         SpellAbility copied = copy.getStack().peekAbility();
         assertTrue(copied.isFlashback(), "still the flashback cast");
         assertSame(copy, copied.getActivatingPlayer().getGame(), "cast by the copy's player");

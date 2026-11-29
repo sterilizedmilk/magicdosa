@@ -61,6 +61,25 @@ public final class CanonicalKey {
     }
 
     /**
+     * The whole observation of a request (the deciding seat's, hidden objects and what its session knows included), with
+     * the entity IDs renumbered as in {@link #of} and without the candidates, constraints, the combat summary and the
+     * available mana (agent-core's own, derived from the copy's game at its leaves): equal for the real request and a search copy's request of the same state exactly when the copy
+     * observes what the real game does (2026-11-29 audit B1).
+     */
+    public static Message observation(DecisionRequest r) {
+        DecisionRequest n = magicdosa.agent.shadow.Fingerprint.normalise(r.toBuilder().clearCandidates().clearConstraints()
+            .setObservation(r.getObservation().toBuilder().clearCombatSummary().clearAvailableMana()).build());
+        Map<Long, String> content = new HashMap<>();
+        collect(n, content);
+        // objects of identical content share a number: which of three identical tapped lands made a pool's mana is not
+        // something the two sessions number alike
+        List<String> distinct = new ArrayList<>(new java.util.TreeSet<>(content.values()));
+        Map<Long, Long> ordinal = new HashMap<>();
+        content.forEach((id, c) -> ordinal.put(id, (long) java.util.Collections.binarySearch(distinct, c) + 1));
+        return renumber(n, ordinal);
+    }
+
+    /**
      * Without what only a session that saw the whole game knows: the mulligans taken, and library cards the seat knows
      * (the cards a mulligan put on the bottom, a scry's); a copy's session starts at the search root and knows neither.
      * The library's size stays in the player states.

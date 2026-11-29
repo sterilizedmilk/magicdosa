@@ -90,6 +90,23 @@ def test_protocol16_shards_read_with_the_schema2_columns(table, tmp_path):
     assert shards.read_shards([p16, new]).num_rows == 2 * table.num_rows
 
 
+def test_older_shards_read_with_the_schema5_columns(table, tmp_path):
+    # protocol 27 / shard schema 5 (pre-gen0 audit S3): the search settings that change the targets; older shards read
+    # them as not recorded
+    added = list(shards.SCHEMA5_INT) + ["search_c_visit", "search_c_scale", "search_leaf_model",
+                                        "search_leaf_model_sha256"]
+    old = table.drop_columns([c for c in added if c in table.column_names])
+    p26 = write(old, tmp_path / "p26.arrow", protocol_version="26", shard_schema_version="4")
+    t = shards.read_shard(p26)
+    for c in shards.SCHEMA5_INT:
+        assert t.column(c).to_pylist() == [0] * table.num_rows
+    assert all(np.isnan(v) for v in t.column("search_c_visit").to_pylist())
+    assert t.column("search_leaf_model").to_pylist() == [""] * table.num_rows
+    new = write(t.select(list(reversed(t.column_names))), tmp_path / "p27.arrow", protocol_version="27",
+                shard_schema_version="5")
+    assert shards.read_shards([p26, new]).num_rows == 2 * table.num_rows
+
+
 def test_a_newer_shard_schema_is_refused(table, tmp_path):
     newer = write(table, tmp_path / "s9.arrow", shard_schema_version=str(versions.SHARD_SCHEMA_VERSION + 1))
     with pytest.raises(shards.VersionMismatch):

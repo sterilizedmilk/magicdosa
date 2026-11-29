@@ -354,3 +354,16 @@ Root-cause analysis of every entry (Forge file:line, minimal repro, scope, fix o
   - Classify by curve before counting instants, and count only counters, removal and draw toward CONTROL.
   - Count `hit` once.
   - Add a regression test: an 18-land deck with an average CMC of 1.5 keeps most 2-4-land 7-card hands.
+
+## 22. GameCopier drops a player's draw counts this turn (2026-11-30)
+
+- **What:** `forge.ai.simulation.GameCopier` copies the player's per-turn counters it has setters for (life lost and
+  gained, lands played, spells cast) but not `numDrawnThisTurn`, `numExtraDrawnThisTurn`, `numDrawnThisDrawStep`
+  (private, no setter), nor `numDrawnLastTurn`, `numCardsInHandStartedThisTurnWith` and `numExploredThisTurn`. A copy
+  therefore counts the next draw as the turn's first ("second card each turn" triggers, the draw-step replacement
+  effects' extra-draw count) and its `getNumDrawnThisTurn()` reads 0.
+- **How we hit it:** the search's root-observation check (pre-gen0 audit B1): every copy's `cards_drawn_this_turn`
+  (encoder 7) was 0 where the real request's was 1.
+- **Our workaround:** our `GameCopier` sets the three draw fields by reflection and the others through their public
+  methods.
+- **Fix upstream:** a setter for the draw counts (or copy them in `GameCopier` from inside the package).

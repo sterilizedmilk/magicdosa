@@ -150,6 +150,13 @@ final class EntityIds {
         return null;
     }
 
+    /** Every tracked card (its current state) with its entity ID now. */
+    void forEachCurrent(java.util.function.BiConsumer<Card, Long> each) {
+        for (Tracked t : cards.values()) {
+            each.accept(t.card().getGame().getCardState(t.card()), t.id());
+        }
+    }
+
     /** The ID the object had in its previous zone, 0 if none. */
     long prevIdOf(long id) {
         return prevOf.getOrDefault(id, 0L);

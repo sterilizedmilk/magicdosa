@@ -56,8 +56,11 @@ public final class ShardWriter {
     private static final ArrowType F32 = new ArrowType.FloatingPoint(FloatingPointPrecision.SINGLE);
 
     private static final List<String> INT_COLS = List.of("game_number", "seat", "acting_seat", "decision_type", "step",
-        "steps", "bundle_step", "decider", "prior", "search_skip_reason", "search_rollout", "search_horizon", "search_leaf_evaluation", "search_status", "search_tree_reuse", "kill_check", "kill_check_approximate", "search_algorithm", "search_gumbel_noise", "not_teacher_choice", "chosen",
+        "steps", "bundle_step", "decider", "prior", "search_skip_reason", "search_rollout", "search_horizon", "search_leaf_evaluation", "search_status", "search_tree_reuse", "kill_check", "kill_check_approximate", "search_algorithm", "search_gumbel_noise", "not_teacher_choice",
+        "search_gumbel_k", "search_q_normalize", "search_combat_leaf", "search_root_arms", "search_copy_knowledge", "chosen",
         "end_reason", "turns", "oov");
+    private static final List<String> FLOAT_COLS = List.of("search_c_visit", "search_c_scale");
+    private static final List<String> STRING_COLS = List.of("search_leaf_model", "search_leaf_model_sha256");
     private static final List<String> FLOAT_LISTS = List.of("global", "token_feat", "attr_value", "cand_feat",
         "visit_ratio", "cand_q", "cand_prior");
     private static final List<String> INT_LISTS = List.of("token_kind", "token_card", "token_key", "attr_token",
@@ -73,8 +76,11 @@ public final class ShardWriter {
      * attributes: keywords, types, counters). A shard without it is 1. Protocol 26 adds the column not_teacher_choice
      * (1: an intended delegation answered in the engine AI's place, DecisionStep.substituted) without a new layout:
      * Python's imitation loader reads it when present (magicdosa.imitation.NOT_TEACHER_CHOICE) and drops nothing else.
+     * 5 (protocol 27, 2026-11-29 pre-gen0 audit S3: the search settings that change the targets): search_gumbel_k,
+     * search_c_visit, search_c_scale, search_q_normalize, search_combat_leaf (the protocol's CombatLeaf), search_root_arms,
+     * search_copy_knowledge, search_leaf_model, search_leaf_model_sha256 (0, NaN or empty without search).
      */
-    public static final int SHARD_SCHEMA_VERSION = 4;
+    public static final int SHARD_SCHEMA_VERSION = 5;
 
     /** {@code search_status}: no search decision on this step (another decider, or no method recorded). */
     public static final int STATUS_NONE = 0;
@@ -279,6 +285,17 @@ public final class ShardWriter {
         r.put("search_algorithm", step.getMethod().hasRan() ? step.getMethod().getRan().getAlgorithmValue() : 0);
         r.put("search_gumbel_noise", step.getMethod().hasRan() && step.getMethod().getRan().getGumbelNoise() ? 1 : 0);
         r.put("not_teacher_choice", step.getSubstituted() ? 1 : 0); // audit S4: not the teacher's own answer
+        // shard schema 5: the settings that change the targets (completed-Q constants, combat leaf, arms, copy knowledge)
+        magicdosa.protocol.v1.SearchRun run = step.getMethod().hasRan() ? step.getMethod().getRan() : null;
+        r.put("search_gumbel_k", run == null ? 0 : run.getGumbelK());
+        r.put("search_c_visit", run == null ? Float.NaN : run.getCVisit());
+        r.put("search_c_scale", run == null ? Float.NaN : run.getCScale());
+        r.put("search_q_normalize", run != null && run.getQNormalize() ? 1 : 0);
+        r.put("search_combat_leaf", run == null ? 0 : run.getCombatLeafValue());
+        r.put("search_root_arms", run != null && run.getRootArms() ? 1 : 0);
+        r.put("search_copy_knowledge", run != null && run.getCopyKnowledge() ? 1 : 0);
+        r.put("search_leaf_model", run == null ? "" : run.getLeafModel());
+        r.put("search_leaf_model_sha256", run == null ? "" : run.getLeafModelSha256());
         r.put("kill_check", d.response().getKillCheckValue());    // per decision: the same on every step of it
         r.put("kill_check_approximate", d.response().getKillCheckApproximate() ? 1 : 0);
         r.put("search_root_value", step.getMethod().hasRan() ? step.getMethod().getRan().getRootEstimate() : Float.NaN);
@@ -385,6 +402,9 @@ public final class ShardWriter {
         List<Field> fields = new ArrayList<>();
         fields.add(new Field("game_id", FieldType.notNullable(ArrowType.Utf8.INSTANCE), null));
         fields.add(new Field("match_id", FieldType.notNullable(ArrowType.Utf8.INSTANCE), null));
+        for (String c : STRING_COLS) {
+            fields.add(new Field(c, FieldType.notNullable(ArrowType.Utf8.INSTANCE), null));
+        }
         fields.add(new Field("decision_id", FieldType.notNullable(I64), null));
         fields.add(new Field("bundle_id", FieldType.notNullable(I64), null));
         fields.add(new Field("search_inherited_visits", FieldType.notNullable(I64), null));
@@ -398,6 +418,9 @@ public final class ShardWriter {
         fields.add(new Field("is_draw", FieldType.notNullable(ArrowType.Bool.INSTANCE), null));
         fields.add(new Field("result", FieldType.notNullable(F32), null));
         fields.add(new Field("search_root_value", FieldType.notNullable(F32), null));
+        for (String c : FLOAT_COLS) {
+            fields.add(new Field(c, FieldType.notNullable(F32), null));
+        }
         for (String c : FLOAT_LISTS) {
             fields.add(listOf(c, F32));
         }
@@ -426,6 +449,12 @@ public final class ShardWriter {
                 ((BitVector) root.getVector("is_draw")).setSafe(i, (Boolean) r.get("is_draw") ? 1 : 0);
                 ((Float4Vector) root.getVector("result")).setSafe(i, (Float) r.get("result"));
                 ((Float4Vector) root.getVector("search_root_value")).setSafe(i, (Float) r.get("search_root_value"));
+                for (String c : FLOAT_COLS) {
+                    ((Float4Vector) root.getVector(c)).setSafe(i, (Float) r.get(c));
+                }
+                for (String c : STRING_COLS) {
+                    ((VarCharVector) root.getVector(c)).setSafe(i, ((String) r.get(c)).getBytes(StandardCharsets.UTF_8));
+                }
             }
             for (String c : FLOAT_LISTS) {
                 UnionListWriter w = ((ListVector) root.getVector(c)).getWriter();

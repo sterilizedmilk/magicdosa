@@ -403,3 +403,84 @@ combat leaf forge-ai in both arms, reproducible, `SearchReplay -Dfollow=true`, t
 The walk rarely goes deeper than the next turn: at 12 simulations per candidate the tree leaves within a turn in 3 of
 4 simulations either way, so lifting the horizon mostly turns the 2,995 boundary values into tree-exit values a few
 decisions later.
+
+## Copies know what the shadow session knows (2026-11-29 pre-gen0 audit B1, `-Dmagicdosa.search.inheritKnowledge`)
+
+Before, each simulation's copy got a fresh `ForgeGameSession` that knew only Forge's own view. The leaf network
+therefore valued copy requests whose observation knew less than the real game's of the same state: no mulligans, the
+opponent's hand cards the seat had seen were hidden, library cards whose place it knew were hidden, and the match
+context was rebuilt from the shadow's registered decks. In games 2 and 3 those decks are belief samples, so the
+opponent's main deck and `seen_in_earlier_games` were wrong. `deal()` also dealt those known cards anew.
+
+- `ForgeGameSession.inheritKnowledge(shadowSession)` (after `attachToCopy`, cards matched by Forge card number) carries
+  over:
+  - the objects each seat has seen (taken at the copy's first ID sync, for a card still in the zone it is in now in
+    the shadow; an anchored copy is older);
+  - the library places it knows;
+  - the mulligans and the opponents' cards seen in this game;
+  - `seenInEarlierGames`, the first player, and the shadow seat's match context (the real game's);
+  - protocol 25-26 session state: each object's entry turn and step and its control turn (the copy's first sync would
+    date every object to the root's turn), and the library looks a shuffle made stale.
+  - Nothing is matched by entity ID: the copy issues its own IDs (protocol 26's salted first order and shuffle re-issue
+    included), and only the root observation renumbered by content is compared.
+- `deal()` keeps fixed every hidden card the shadow session knows now (`knowsNow`: what its observation shows, so not a
+  library look a shuffle made stale, plus `identityKnown`: a hand card seen as that object, a library card whose place
+  is known or that is shown for the choice under way). Without inheritance it keeps what Forge shows, as before.
+- **Check** (`-Dmagicdosa.search.checkRootObservation=true`, measurement only): every simulation compares the copy's root
+  request with the real one (`CanonicalKey.observation`: IDs renumbered by content, identical objects sharing a number;
+  candidates, constraints, the combat summary and the available mana left out: agent-core derives the last two from the
+  copy's game at its leaves). It is counted in the search counts.
+  - Test: `SearchScenarioTest.copiesObserveTheRootAsTheRealGameDoes` (mulligans and a seen opponent hand card): 40 of 40
+    copy roots differed without the knowledge, 0 of 36 with it.
+  - Replay of 6 gate1-gumbel-vs-greedy games (`gg1-0-g1..g3`, `gg2-11-g1..g3`, 30 decisions each, `SearchReplay 1 1 30`,
+    follow, reproducible): 384 of 384 copy roots differed before (mulligans, game 2 and 3 match context, seen hand and
+    library cards), 10 of 384 after.
+  - The 10 are copier differences, not knowledge: a stack copy counting a spell cast once more
+    (`spells_cast_this_turn`, 2; fixed with S2 below), a stack item's `source_id` (2, not fixed), and a two-colour mana
+    pool copied in another order (6, not fixed).
+  - After the rebase onto protocol 26 (encoder 7 reads `cards_drawn_this_turn`), every copy read 0 draws this turn: the
+    copier left the player's draw counters out. `GameCopier` copies them now (draws this turn, extra draws, the draw
+    step's, last turn's, cards in hand at turn start, explores; `docs/upstream-candidates.md` 22).
+- `-Dmagicdosa.search.inheritKnowledge=false` gives the old copies, for comparison only. Protocol 27 records the setting
+  as `SearchRun.copy_knowledge` (shard column `search_copy_knowledge`).
+- No encoder or shard change: the real requests the shards encode are unchanged. Searches and their targets change,
+  because the leaf values do.
+- `CanonicalKey.of` (tree reuse, UCB1 only) still leaves mulligans and library objects out of its key. The copies now
+  match the real session there too, so these exclusions could go, but tree reuse is off under Gumbel and changing the
+  key was not measured; it is left as it was.
+
+## Settings that change the targets, in the shards (protocol 27, shard schema 5; 2026-11-29 pre-gen0 audit S3)
+
+Shards could not tell apart searches whose targets differ by settings `SearchRun` recorded only in the protocol log
+(the combat leaf, the completed-Q constants), or did not record at all (root arms, copy knowledge). Protocol 27 adds
+`SearchRun.root_arms` and `SearchRun.copy_knowledge` (false in older runs, whatever they did).
+
+Shard schema 5 adds these columns per row, set where search ran and 0, NaN or empty otherwise. Python's reader fills
+the same "not recorded" values for older shards:
+
+- `search_gumbel_k`;
+- `search_c_visit`, `search_c_scale`;
+- `search_q_normalize`;
+- `search_combat_leaf` (the protocol's `CombatLeaf` value);
+- `search_root_arms`, `search_copy_knowledge`;
+- `search_leaf_model`, `search_leaf_model_sha256`.
+
+## A stack copy no longer changes the shadow (2026-11-29 pre-gen0 audit S2)
+
+`GameCopier.copyStack` puts each spell on the copy's stack with `MagicStack.add`, which also records a cast.
+
+**What went wrong.** The spell's paying mana was the original players' mana, so the add counted it as spent by the
+original player (`Player.addExpentThisTurn`). That queued a `ManaExpend` trigger in the original game, which is the live
+shadow or the anchor, and raised its `expentThisTurn`. The guard in `determinize` only counted this: 72 times in
+229,968 copies on gate1's Gumbel side, and 1 in 16 replayed games, where it now names the trigger (`ManaExpend`). The
+add also counted the spell once more in the copy's cast lists, giving one extra `spells_cast_this_turn`.
+
+**The fix.**
+
+- The add sees no paying mana.
+- The copy's spell then gets the original's paying mana as mana of the copy's players.
+- The copy's cast lists and spells cast this game are put back as they were before the stack copy. `copyCastLists`
+  rebuilds them from the original.
+
+Test: `GameCopierStackTest.copyingAPaidSpellLeavesTheOriginalAlone`, plus the flashback test. Without the fix the
+original's waiting triggers go from 0 to 1, and the copy shows 2 spells cast instead of 1.
