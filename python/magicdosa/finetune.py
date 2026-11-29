@@ -41,11 +41,14 @@ def match_key(path: Path, run: Path) -> str:
     return f"{run.name}/{path.stem.rsplit('-g', 1)[0]}"
 
 
-def split_runs(runs: Sequence[Path | str], val: float, test: float) -> Dict[str, List[Path]]:
+def split_runs(runs: Sequence[Path | str], val: float, test: float,
+               exclude: Sequence[Path | str] = ()) -> Dict[str, List[Path]]:
+    """Games of the runs by match hash into train / val / test; `exclude` (e.g. the league holdout) is left out."""
+    skip = {Path(x).resolve() for x in exclude}
     split = {"train": [], "val": [], "test": []}
     for run in map(Path, runs):
         for path in sorted(run.rglob("*.arrow")):
-            if "repro" in path.relative_to(run).parts:
+            if "repro" in path.relative_to(run).parts or (skip and path.resolve() in skip):
                 continue
             h = zlib.crc32(match_key(path, run).encode()) % 10000
             part = "test" if h < test * 10000 else "val" if h < (test + val) * 10000 else "train"
@@ -68,19 +71,61 @@ def data_mix(tables) -> Dict[str, int]:
     return dict(sorted(mix.items()))
 
 
-def load(paths: Sequence[Path], protocols: Sequence[int], mix: Dict[str, int] | None = None):
+def matchup(table) -> str:
+    """The shard's matchup from the agent's side: "<our deck> vs <opponent deck>" (shard metadata)."""
+    from . import shards
+    m = shards.metadata(table)
+    return f"{m.get('our_deck', '?')} vs {m.get('opponent_deck', '?')}"
+
+
+def load(paths: Sequence[Path], protocols: Sequence[int], mix: Dict[str, int] | None = None,
+         matchups: List[str] | None = None):
     """One table of the given games. Columns that only some shards carry (protocol 15 added the search's horizon and
-    leaf evaluation, which training does not read) are dropped; the model's input and target columns are in all."""
+    leaf evaluation, which training does not read) are dropped; the model's input and target columns are in all.
+    `matchups`, if given, gets each row's matchup label."""
     from . import imitation, shards
     tables = [shards.read_shard(p, protocols) for p in paths]
     if mix is not None:
         for k, v in data_mix(tables).items():
             mix[k] = mix.get(k, 0) + v
+    if matchups is not None:
+        for t in tables:
+            matchups.extend([matchup(t)] * t.num_rows)
     common = [c for c in tables[0].column_names if all(c in t.column_names for t in tables)]
     return imitation.concat([t.select(common) for t in tables])
 
 
 VISITS = {"kind": "visits"}
+
+
+def balanced_rows(rows: np.ndarray, labels: np.ndarray, rng) -> np.ndarray:
+    """Per-matchup balanced sample of the same size as `rows`: every matchup gets len(rows) / matchups rows, drawn
+    without replacement where it has enough and with replacement where it has fewer (drawn again every epoch)."""
+    keys = np.unique(labels[rows])
+    if len(keys) <= 1:
+        return rows
+    each = len(rows) // len(keys)
+    out = []
+    for k in keys:
+        mine = rows[labels[rows] == k]
+        out.append(rng.choice(mine, size=each, replace=len(mine) < each))
+    return np.sort(np.concatenate(out))
+
+
+def league_defaults(path: str | Path) -> Dict[str, object]:
+    """finetune defaults from a league.json "generation" entry (docs/league.md, generation loop): lr, weight decay,
+    loss weights, per-matchup balancing and epochs = passes per sample / buffer generations (each sample stays in the
+    sliding buffer for that many generations and is passed over once per generation)."""
+    g = json.loads(Path(path).read_text(encoding="utf-8")).get("generation", {})
+    if g.get("optimizer", "adamw") != "adamw":
+        raise ValueError(f"optimizer {g['optimizer']}: finetune only has AdamW")
+    out: Dict[str, object] = {}
+    for k in ("lr", "weight_decay", "value_weight", "policy_weight", "balance_matchups"):
+        if k in g:
+            out[k] = g[k]
+    if "passes_per_sample" in g:
+        out["epochs"] = max(1, round(g["passes_per_sample"] / g.get("buffer_generations", 1)))
+    return out
 
 
 def completed_q_target(c_visit: float = 50.0, c_scale: float = 0.1, q_normalize: bool = True) -> Dict[str, object]:
@@ -290,7 +335,15 @@ def load_net(path: str | Path):
 
 
 def main(argv: Iterable[str] | None = None) -> None:
+    pre = argparse.ArgumentParser(add_help=False)
+    pre.add_argument("--league-config")
+    known, _ = pre.parse_known_args(argv)
     p = argparse.ArgumentParser()
+    p.add_argument("--league-config", help="league.json: its \"generation\" entry sets the defaults below")
+    p.add_argument("--exclude", help="file of shard paths left out of every split (the league holdout.txt)")
+    p.add_argument("--policy-weight", type=float, default=1.0)
+    p.add_argument("--balance-matchups", action=argparse.BooleanOptionalAction, default=False,
+                   help="draw training rows balanced per matchup (our deck vs opponent deck), anew each epoch")
     p.add_argument("--runs", nargs="+", required=True)
     p.add_argument("--init", required=True)
     p.add_argument("--out", required=True)
@@ -317,6 +370,8 @@ def main(argv: Iterable[str] | None = None) -> None:
     p.add_argument("--reset-policy-head", action="store_true",
                    help="keep the init checkpoint's encoder and value head, re-initialize the policy head")
     p.add_argument("--seed", type=int, default=1)
+    if known.league_config:
+        p.set_defaults(**league_defaults(known.league_config))
     a = p.parse_args(argv)
     from .pretrain import _setup_threads
     _setup_threads(a.threads)
@@ -334,7 +389,8 @@ def main(argv: Iterable[str] | None = None) -> None:
         log.flush()
         print(json.dumps(entry), flush=True)
 
-    split = split_runs(a.runs, a.val, a.test)
+    exclude = Path(a.exclude).read_text(encoding="utf-8").split() if a.exclude else []
+    split = split_runs(a.runs, a.val, a.test, exclude)
     rng = np.random.default_rng(a.seed)
     imit_paths: List[Path] = []
     if a.imitation and a.imitation_games:
@@ -344,7 +400,9 @@ def main(argv: Iterable[str] | None = None) -> None:
                                                 "imitation": [str(x) for x in imit_paths]}, indent=0))
     t0 = time.time()
     mix: Dict[str, int] = {}
-    tables = {k: load(v, a.protocols, mix) for k, v in split.items()}
+    labels: List[str] = []
+    tables = {k: load(v, a.protocols, mix, labels if k == "train" else None) for k, v in split.items()}
+    labels_arr = np.array(labels)
     imit = imitation.concat([imitation.read_imitation_shard(q, a.protocols) for q in imit_paths]) if imit_paths \
         else None
     from . import shards
@@ -359,6 +417,8 @@ def main(argv: Iterable[str] | None = None) -> None:
            "policy_rows": {k: int(policy_mask(t, np.arange(t.num_rows), target).sum()) for k, t in tables.items()},
            "imitation_rows": int(imit.num_rows) if imit is not None else 0,
            "shards_by_protocol_and_leaf": mix,
+           "train_rows_by_matchup": {k: int(v) for k, v in zip(*np.unique(labels_arr, return_counts=True))},
+           "excluded_holdout_shards": len(exclude),
            "load_s": round(time.time() - t0, 1), "args": vars(a)})
 
     init, ck = load_net(a.init)
@@ -393,10 +453,11 @@ def main(argv: Iterable[str] | None = None) -> None:
         net.train()
         sums = {"policy": 0.0, "value": 0.0, "imit_value": 0.0, "n": 0}
         imit_iter = None
-        for b in batches(tables["train"], train_rows, a.batch, rng, shuffle=True, target=target):
+        epoch_rows = balanced_rows(train_rows, labels_arr, rng) if a.balance_matchups else train_rows
+        for b in batches(tables["train"], epoch_rows, a.batch, rng, shuffle=True, target=target):
             net.train()
             terms = losses(net, b)
-            loss = terms["policy"] + a.value_weight * terms["value"]
+            loss = a.policy_weight * terms["policy"] + a.value_weight * terms["value"]
             if imit is not None:
                 rows = np.sort(rng.choice(imit.num_rows, size=a.imitation_batch, replace=False))
                 it = losses(net, batch(imit, rows, value_only=True))

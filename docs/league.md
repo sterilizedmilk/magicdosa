@@ -117,6 +117,31 @@ definition, including its source and seed range, in `state.json`.
 - **Overlap check:** `register --split` counts how many holdout shards a generation trained on (`holdout_overlap` in
   `meta.json`).
 
+## Generation loop
+
+User directive 2026-11-29, item 4 (planning issue 2). These starting values live in `league.json` under `generation`.
+
+| setting | value | read by |
+| --- | --- | --- |
+| `games` | 500 self-play games per generation | Nothing yet: the loop runner that plays self-play is not written. chain.sh has its own batch sizes. |
+| `buffer_generations` | 4, a sliding window | `league add-selfplay <root> <generation> <runs...>` records which generation played which runs. `league buffer <root>` prints the runs of the last 4 generations that played, rejected ones included, to pass as `finetune --runs`. |
+| `balance_matchups` | true | finetune `--balance-matchups`. Each epoch draws train rows evenly per matchup (shard metadata `our_deck vs opponent_deck`), without replacement where a matchup has enough rows and with replacement where it has fewer. |
+| `passes_per_sample` | 4 | finetune `epochs = passes_per_sample / buffer_generations` = 1. Each sample stays in the buffer for 4 generations and is passed over once per generation, so about 4 passes in all. |
+| `optimizer`, `lr`, `weight_decay` | AdamW, 1e-3, 1e-4 | finetune `--lr`, `--weight-decay`. finetune only has AdamW and refuses any other optimizer. Its OneCycle schedule uses `lr` as the peak. |
+| `policy_weight`, `value_weight` | 1 : 1 | finetune `--policy-weight`, `--value-weight` |
+| `promote_every_generation` | true | `league-at.sh`. Each new net plays the champion in an SPRT promotion run. |
+
+To train with these values, run
+`python -m magicdosa.finetune --league-config <root>/league.json --exclude <root>/holdout.txt --runs $(python -m magicdosa.league buffer <root>) --init <champion model.pt> --out ...`.
+Options given on the command line override `league.json`.
+
+Missing pieces:
+
+- No loop runner yet. Nothing chains self-play (500 games by the champion), `add-selfplay`, finetune,
+  ONNX export, `register` and `league-at.sh`.
+- "Passes per sample" is reached through the buffer window, not counted per sample. A sample that leaves the buffer
+  early, or a generation trained twice, changes the count.
+
 ## Not decided here (defaults chosen, configurable)
 
 - Promotion cap: 800 games. Benchmark cell length: 100 games.

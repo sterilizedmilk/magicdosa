@@ -180,3 +180,59 @@ def test_completed_q_leaves_shards_without_stats_value_only(table):
     t = t.set_column(t.column_names.index("cand_visits"), "cand_visits", empty)       # a protocol-16 shard
     y = finetune.batch(t, np.arange(t.num_rows), target=finetune.completed_q_target())["targets"]
     assert not y["policy_mask"].any() and y["value_mask"].any()
+
+
+def test_split_leaves_out_excluded_shards(run):
+    s = finetune.split_runs([run], val=0.3, test=0.3)
+    gone = s["test"][:3]
+    t = finetune.split_runs([run], val=0.3, test=0.3, exclude=[str(p) for p in gone])
+    assert sum(len(v) for v in t.values()) == 37 and not set(gone) & set(t["test"])
+
+
+def test_balanced_rows_equalize_matchups():
+    labels = np.array(["a"] * 90 + ["b"] * 10)
+    rows = np.arange(100)
+    out = finetune.balanced_rows(rows, labels, np.random.default_rng(0))
+    assert len(out) == 100 and (labels[out] == "a").sum() == 50 and (labels[out] == "b").sum() == 50
+    assert len(np.unique(out[labels[out] == "a"])) == 50  # enough rows: no repeats
+    assert (finetune.balanced_rows(rows[:90], labels, np.random.default_rng(0)) == rows[:90]).all()  # one matchup
+
+
+def test_league_defaults_from_generation_entry(tmp_path):
+    import json
+    from magicdosa import league
+    f = tmp_path / "league.json"
+    f.write_text(json.dumps(league.DEFAULT_CONFIG, ensure_ascii=False), encoding="utf-8")
+    d = finetune.league_defaults(f)
+    assert d == {"lr": 1e-3, "weight_decay": 1e-4, "value_weight": 1.0, "policy_weight": 1.0,
+                 "balance_matchups": True, "epochs": 1}  # 4 passes per sample over a 4-generation buffer
+    f.write_text(json.dumps({"generation": {"optimizer": "sgd"}}))
+    with pytest.raises(ValueError):
+        finetune.league_defaults(f)
+
+
+def test_main_with_league_config(table, config, tmp_path):
+    torch = pytest.importorskip("torch")
+    import json
+    from dataclasses import asdict
+    from magicdosa import league
+    from magicdosa.model import PlayNet
+    d = tmp_path / "sp"
+    for m in range(12):
+        deck = "Izzet Prowess" if m % 2 else "Esper Blink"
+        write(table, d / "w0" / "shards-x1" / f"s{m}-g1.arrow", our_deck=deck)
+    init = tmp_path / "init.pt"
+    torch.save({"config": asdict(config), "state": PlayNet(config).state_dict(),
+                "model_version": versions.MODEL_VERSION}, init)
+    cfg = tmp_path / "league.json"
+    cfg.write_text(json.dumps(league.DEFAULT_CONFIG, ensure_ascii=False), encoding="utf-8")
+    ex = tmp_path / "holdout.txt"
+    ex.write_text(str(d / "w0" / "shards-x1" / "s0-g1.arrow") + "\n")
+    out = tmp_path / "out"
+    finetune.main(["--league-config", str(cfg), "--exclude", str(ex), "--runs", str(d), "--init", str(init),
+                   "--out", str(out), "--val", "0.3", "--test", "0.3", "--batch", "16", "--threads", "1"])
+    start = json.loads((out / "log.jsonl").read_text().splitlines()[0])
+    assert start["args"]["epochs"] == 1 and start["args"]["lr"] == 1e-3 and start["args"]["balance_matchups"]
+    assert start["args"]["weight_decay"] == 1e-4 and start["excluded_holdout_shards"] == 1
+    assert sum(start["games"].values()) == 11 and len(start["train_rows_by_matchup"]) == 2
+    assert (out / "best.pt").exists()
