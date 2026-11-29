@@ -70,12 +70,19 @@ decisions did not see what they were for.
 - **Stack items:** `mode_0`..`mode_7` instead of the mode count; `face` of a spell.
 - **Potential casts:** `potential_cast` on the source token, and a token of their own (kind 6: card, key, `face`,
   `mine`) related to the source token.
-- **Option candidates** keep only their index (and X). All of them are `CHOOSE_OPTION` requests; the index has a
-  stable meaning through the context for modes, yes/no (optional trigger, pay or not, confirm, binary choice: 0 no,
-  1 yes) and the first/second of a binary choice. It has none for cost-change order, optional-cost combinations,
-  which ability to play, colour choice, mana combination, counter kind, spell choice, replacement order and
-  opening-hand actions; the colour and the counter kind are engine-neutral words that a field of `OptionCandidate`
-  could carry. Not encoded now (no label text, by decision).
+- **Option candidates** (`CHOOSE_OPTION`; protocol 23, audit B3/B4): mode options are numbered by the mode's oracle
+  index (before, by Forge's list of modes still available); yes/no options are 0 no, 1 yes. Options carry typed
+  content where the index says nothing: the named spell or ability's source token, card and key (opening-hand
+  actions, which ability to play, spells for an effect, replacement effects), colours and mana combinations in the
+  pool columns, the counter kind (`counter:` string), optional costs (`optional_cost:` string of the first,
+  `optional_costs` count). An announced number's context says whether it is X (`ctx_choice_x`) or a number of the
+  card's own (`ctx_choice_other`, March of Otherworldly Light's exile count). Cost-change order stays index-only.
+  Label text is never encoded.
+- **Library places** count from 1 (`(place + 1) / 60`), so a known top card and a known bottom card differ (audit
+  logs 4).
+- **Adapter fields now filled** (protocol 23): `can_attack` (Forge's `CombatUtil.canAttack` against the controller's
+  opponent, audit logs 3), a copy's `copy_of_id` and a delayed trigger's `effect_id` on stack items, a spell copy's
+  `ObjectCreated.copy_of_id` (audit S2; `ObjectCreated.source_id` stays unset).
 - **Characteristics** (the adapter sets them on every object whose identity the viewer knows since protocol 23,
   keywords sorted): `chars_known`, `color_w`..`color_g`, `colorless`, and the `keyword:`/`type:` attributes. They
   are the current ones; the printed ones are in the card embedding, so a change shows as the difference.
@@ -105,7 +112,7 @@ change. Unread fields are listed apart: expected ones (bookkeeping, debugging te
 with its reason in `InputCoverage.EXPECTED`) and the rest, which a generation's check reviews. A field read only in a
 state no log has (a token without a Scryfall card) is listed as expected with the unit test that covers it.
 
-Run on 2026-11-29 (342 requests from `exp-forge-ids/fm-allpairings-t8`, encoder 7): 260 leaf fields, 214 read, 46
+Run on 2026-11-29 (342 requests from `exp-forge-ids/fm-allpairings-t8`, encoder 7): 278 leaf fields, 232 read, 46
 unread as expected, 0 other. Its first runs found, and encoder 7 now reads: a mana source's produced mana, the card
 face of casts, land plays, stack spells and the context, trigger-order candidates' token, an effect's source, a
 delayed trigger's effect, player counters by kind. The generation loop runs it after `collect` (docs/league.md).
