@@ -142,6 +142,96 @@ Missing pieces:
 - "Passes per sample" is reached through the buffer window, not counted per sample. A sample that leaves the buffer
   early, or a generation trained twice, changes the count.
 
+## Self-play exploration and cycle check
+
+User directive 2026-11-29, item 6.
+
+- **Exploration:** self-play explores with Gumbel noise only (`-Dmagicdosa.search.gumbelNoise=true`). There is no
+  opening randomisation, and every game is pure self-play (the champion against itself). This is recorded in
+  `league.json` under `selfplay` for the loop runner.
+- **Cycle check:** every `cycle.every` generations (3, counted in registration order), `plan` adds short matches
+  of the new net (B) against the nets `cycle.back` generations earlier (2 and 3, A). Both sides play search, and
+  the runs use kind `bench` (100 games).
+- **Trend table:** `league cycle-summary <root> <gen>` (`league-at.sh` runs it) writes `generations/<gen>/cycle.json`
+  and rebuilds `<root>/cycle-trend.md`, flagging scores at or below 50%. It is recorded only and raises no alarm.
+
+## Phase-4 gates
+
+User directive 2026-11-29, item 7. `league gate-plan <root> <gen>` lists these runs. It refuses until the policy
+health check has passed: an `alarms.json` that ran the holdout policy check with no entropy or KL alarm. Other
+alarms do not block the attempt.
+
+| gate | B (the generation) | A (opponent) | kind | pass |
+| --- | --- | --- | --- | --- |
+| (a) | net alone, policy argmax | plain Forge AI | `net45`: fixed 600 games | Wilson 95% lower end of the match score above 45% |
+| (a), reported only | net sampled (T = 1), value greedy | plain Forge AI | `bench` | none |
+| (b) | search 1× | Forge AI with FlatMC at Forge defaults | `win55`: SPRT H0 .50 / H1 .60, α = β = .05, cap 800 | SPRT, or the cap rule |
+
+All gates are Bo3 with seats alternating and paired seeds. The run notes record the FlatMC settings: Forge AiProps
+defaults of 5 candidates, 4 rollouts per candidate, 6 / 14 playout plays, a 450 ms decision budget and a 2000 ms
+turn budget. These are wall-clock budgets, so FlatMC games are not reproducible even in reproducible mode, and the
+notes should also record the worker count and machine load.
+
+The runner lacks three things, so `gate-plan` marks each run `REQUIRES ...` and `league-at.sh` does not play them.
+Each item is also listed in `league.json` under `phase4_gates.runner_support`:
+
+- **Plain Forge AI as a HeadToHead side.** HeadToHead spawns an agent-core for both sides. The real game's Forge AI
+  exists only as the `forge-ai` agent spec (`ForgeAiClient`), which RandomGames can use but only in seat 0. A
+  per-side spec is needed, proposed as `-Dmagicdosa.sideA.agentSpec=forge-ai`. Until then, the benchmark's
+  `forge-ai` opponent is the shadow game's Forge AI (`shadow-forge-ai`), which decides on belief samples of the
+  hidden cards. It is not plain Forge AI.
+- **A FlatMC switch.** Our runner creates games through `GameCreation`, which never sets
+  `Game.AI_FLAT_MONTE_CARLO`. Forge's `HostedMatch` would set it from the `MATCH_AI_FLAT_MONTE_CARLO` preference
+  (default true). So every Forge AI in our runs, including the "plain Forge AI" opponents so far, has played
+  without FlatMC. A per-seat switch is needed, proposed as `-Dmagicdosa.forgeAi.flatMonteCarlo.sideA=true` calling
+  `AiController.setFlatMonteCarloOverride(true)` on that seat.
+- **Paired seeds.** Match j uses seed base + j. Pairing needs seed base + j // 2, so that matches 2k and 2k+1 are the
+  same deal with the seats swapped.
+
+## Progress table
+
+User directive 2026-11-29, item 8. `python -m magicdosa.league_report <root> [--runs ...]` writes
+`<root>/progress.md` and `<root>/progress.html`. Each row is one generation:
+
+- match score against plain Forge AI (the benchmark cell `forge-ai/search`, so the shadow Forge AI until the runner
+  support above exists);
+- net alone against plain Forge AI (gate a);
+- search against FlatMC (gate b);
+- Elo against each opponent, 400 log10(p / (1 − p));
+- cumulative compute hours (self-play / training / evaluation);
+- promoted or not.
+
+The HTML page draws cumulative compute hours against Elo as an inline SVG.
+
+Compute time is counted from logs, not from OS accounting:
+
+- **Self-play and evaluation:** the runner's `throughput: <s> s` line of every `summary.txt`. A runner plays one game
+  at a time and its agent-cores decide in turn, so this is about one busy core. Self-play runs come from
+  `add-selfplay` and count toward the next generation registered. Evaluation runs are the generation's promotion,
+  benchmark, cycle and gate runs.
+- **Training:** the finetune log given to `register --train-log`, taken as the last `elapsed_s` × torch threads,
+  an upper bound.
+
+## Imitation data for the new gen0
+
+User directive 2026-11-29, item 2. The existing data, measured 2026-11-29:
+
+- **imitation-p14:** `E:/magicdosa-runs/imitation-p14/{fin3-layer,fin4-layer}`, protocol 14, encoder 5. Encoder 5 is
+  refused on main (encoder 6).
+- **Each set:** 2,273 games and about 706k decisions over 16 pairings (60 Bo3 matches each, AllPairings seeds 1000+).
+- **Izzet mirror:** 150 games and 24,459 rows per set. The fin3 and fin4 mirror games have identical row counts,
+  so they are very likely the same deals (same seeds), not 300 different games.
+- **imitation/:** `E:/magicdosa-runs/imitation` holds an older conversion of the same logs (4,546 shards).
+
+`scripts/chain/imitation-regen.sh` is prepared but not started. It plays Forge AI (the real game's, through our
+decision layer, seat 0) against plain Forge AI in the Izzet mirror: 5 units × 84 matches (about 1,000 games),
+reproducible mode, fresh seeds 8,000,000+, one JVM per unit. `ImitationShards` then converts the logs, with no
+pass-weight correction. Two limits:
+
+- Only seat 0 is recorded, because RandomGames always seats the agent there.
+- The thread-parallel mode waits for the patched Forge and a runner entry point that runs RandomGames units on
+  threads.
+
 ## Not decided here (defaults chosen, configurable)
 
 - Promotion cap: 800 games. Benchmark cell length: 100 games.
