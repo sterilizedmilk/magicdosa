@@ -1835,7 +1835,13 @@ public class AgentPlayerController extends ObservedAiController {
             if (!sa.isTrigger() || id == 0) {
                 return super.orderSimultaneousSa(activePlayerSAs);
             }
-            candidates.add(Candidate.newBuilder().setTriggeredAbilityId(id).build());
+            magicdosa.protocol.v1.TriggerSource.Builder src = magicdosa.protocol.v1.TriggerSource.newBuilder()
+                .setSourceId(session.ids().idOf(sa.getHostCard())); // protocol 23
+            AbilityKey key = session.keys().abilityKey(sa);
+            if (key != null) {
+                src.setAbility(key);
+            }
+            candidates.add(Candidate.newBuilder().setTriggeredAbilityId(id).setTriggerSource(src).build());
         }
         int n = activePlayerSAs.size();
         List<Integer> chosen = decide(DecisionType.DECISION_TYPE_TRIGGER_ORDER, "orderSimultaneousSa", candidates,

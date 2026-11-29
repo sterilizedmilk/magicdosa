@@ -145,6 +145,14 @@ message Candidate {
     string named_oracle_id = 17;    // NAME: a card name, by the card's oracle_id
     string named_type = 18;         // NAME: a type, e.g. a creature type
   }
+  // protocol 23: with triggered_ability_id (TRIGGER_ORDER), what the trigger is: its source object and ability key
+  // (the trigger is not on the stack yet, so its ID names no object of the observation)
+  TriggerSource trigger_source = 19;
+}
+
+message TriggerSource {
+  uint64 source_id = 1;
+  AbilityKey ability = 2;
 }
 
 message PlayLandCandidate {
