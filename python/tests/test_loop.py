@@ -11,8 +11,9 @@ from magicdosa import league, league_report, loop
 class Fake(loop.Executor):
     """Plays every command by writing what the real one would leave behind. League commands run in process."""
 
-    def __init__(self, fail=(), crash_units=0, games_per_unit=100, shard=b""):
+    def __init__(self, fail=(), crash_units=0, games_per_unit=100, shard=b"", unit_tail=None):
         self.shard = shard
+        self.unit_tail = unit_tail or "unintended fallbacks: 0 {}\nRESULT PASS\n"
         self.calls = []
         self.fail = set(fail)
         self.crash_units = crash_units
@@ -46,7 +47,7 @@ class Fake(loop.Executor):
         (out / "shards-x1-A").mkdir(parents=True, exist_ok=True)
         (out / "shards-x1-A" / "s-0-g1.arrow").write_bytes(self.shard)
         (out / "summary.txt").write_text(f"x vs y: matches=40 games={self.games_per_unit} errors=0\n"
-                                         "throughput: 100.0 s, 1 s/game\n")
+                                         "throughput: 100.0 s, 1 s/game\n" + self.unit_tail)
         return 0
 
     def do_finetune(self, j):
@@ -79,7 +80,7 @@ class Fake(loop.Executor):
                 (d / "c0").mkdir(parents=True, exist_ok=True)
                 (d / "c0.range").write_text("0 30\n")
                 lines = [f"match x-{m}: a; games won a 0, b 2" for m in range(30)]
-                (d / "c0" / "summary.txt").write_text("\n".join(lines) + "\n")
+                (d / "c0" / "summary.txt").write_text("\n".join(lines) + "\nunintended fallbacks: 0 {}\nRESULT PASS\n")
                 (d / "GATE-DONE").write_text("")
         return 0
 
@@ -254,3 +255,14 @@ def test_holdout_refuses_unreadable_shards(root):
     (root / "league.json").write_text(json.dumps(cfg))
     with pytest.raises(SystemExit, match="holdout refused"):
         loop.Loop(root, executor=Fake(shard=b"not arrow")).make_holdout()
+
+
+def test_selfplay_units_with_problems_hold_the_step(root):
+    f = Fake(unit_tail="unintended fallbacks: 2 {x=2}\nRESULT FAIL\n")
+    with pytest.raises(loop.StepFailed, match="not accepted .*unintended fallbacks 2, RESULT FAIL"):
+        loop.Loop(root, executor=f).run(until="selfplay")
+    assert "selfplay" not in json.loads((root / "loop" / "gen1" / "state.json").read_text())["steps"]
+    lp = loop.Loop(root, executor=Fake(), accept_selfplay="looked at the two fallbacks")
+    lp.run(until="selfplay")  # the finished units are kept; accepted with the reason recorded
+    st = json.loads((root / "loop" / "gen1" / "state.json").read_text())
+    assert "selfplay" in st["steps"] and st["accepted"][0]["reason"] == "looked at the two fallbacks"

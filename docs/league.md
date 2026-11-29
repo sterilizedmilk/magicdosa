@@ -57,6 +57,25 @@ A promotion is held, not applied, when an alarm is triggered or `alarms.json` is
 and then either runs `promote --accept-alarms "<reason>"` (the reason is logged) or leaves the generation held.
 The old fixed-length kind `promote45` (Wilson lower bound ≥ 45%) is removed.
 
+## Run acceptance
+
+Direction A5, 2026-11-29. A run counts only when every `summary.txt` of its chunks (`c<first>/`), retries
+(`r<match>.<try>/`) and units reports all of these (`league.run_health`, `summary_problems`):
+
+- 0 unintended fallbacks;
+- 0 constraint refusals;
+- 0 engine refusals asked again;
+- `RESULT PASS`.
+
+Units moved aside after a crash are not part of the run.
+
+| run | when it does not count |
+| --- | --- |
+| promotion | `promote` holds the verdict, whichever way it went. `promote --accept-health "<reason>"` uses it anyway, and the reason is logged. `promotion.json` records `health` and `excluded_matches` (matches given up on after a retry). |
+| benchmark cell | `bench-summary` records `health` and `excluded_matches` per cell; an unhealthy cell is an alarm, which holds the promotion. |
+| phase-4 gate | `league gate-summary <root> <gen>` writes `gates.json`. A gate is PASS or FAIL by its kind's verdict only when its run is accepted, else `held`. |
+| self-play, holdout | the loop step stops (held). `loop run --accept-selfplay "<reason>"` accepts it, and the reason goes into the loop state. |
+
 ## Fixed benchmark
 
 Opponents and modes are fixed for every generation. Old generations (gen0 etc.) are never benchmark opponents.
