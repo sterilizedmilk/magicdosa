@@ -267,3 +267,15 @@ def test_capacity_check():
     overfit = [{"train_policy_ce": 0.6, "val_policy_ce": 1.1} for _ in range(8)]
     assert finetune.capacity_check(overfit)["signal"] is False     # flat but far apart: overfitting, not capacity
     assert finetune.capacity_check([])["signal"] is None
+
+
+def test_league_defaults_fill_keys_missing_from_league_json(tmp_path):
+    import json
+    from magicdosa import finetune
+    f = tmp_path / "league.json"
+    f.write_text(json.dumps({"generation": {"lr": 5e-4}}))
+    d = finetune.league_defaults(f)
+    assert d["lr"] == 5e-4 and d["weight_decay"] == 1e-4 and d["epochs"] == 0.5
+    assert d["balance_matchups"] is True and d["value_positions_per_game"] == 32
+    f.write_text("{}")
+    assert finetune.league_defaults(f)["epochs"] == 0.5
