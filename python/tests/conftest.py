@@ -25,4 +25,5 @@ def config(table):
     return ModelConfig(vocab=shards.vocab_sizes(VOCAB),
                        global_width=len(shards.feature_names(table, "global")),
                        token_width=len(shards.feature_names(table, "token")),
-                       candidate_width=len(shards.feature_names(table, "candidate")))
+                       candidate_width=len(shards.feature_names(table, "candidate")),
+                       d_model=64, n_layers=2, d_ff=128)  # small for test speed; the default is 128x3
