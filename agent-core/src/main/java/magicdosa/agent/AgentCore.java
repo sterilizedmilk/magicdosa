@@ -75,6 +75,13 @@ public final class AgentCore {
                     : magicdosa.agent.model.LeafNetwork.fileName())
                     + magicdosa.agent.policy.NetworkPolicy.temperatureTag(magicdosa.agent.policy.NetworkPolicy.TEMPERATURE)
                 : policyName;
+            // what answers without the shadow (search skipped: recovery 3, search failed, shadow stopped; and requests the
+            // shadow does not take): the network alone when a model is loaded (design 그림자·탐색: recovery 3 is "망 단독";
+            // 2026-11-29 audit S1: the policy head's most probable candidate, recorded with the learned prior and the skip
+            // reason), the uniform random policy without one
+            magicdosa.agent.model.Evaluator net = magicdosa.agent.model.LeafNetwork.get();
+            magicdosa.agent.policy.Policy alone = net == null ? random
+                : new magicdosa.agent.policy.NetworkPolicy(net, magicdosa.agent.model.LeafNetwork.fileName());
             policy = new magicdosa.agent.policy.Policy() {
                 @Override
                 public String modelVersion() {
@@ -83,7 +90,7 @@ public final class AgentCore {
 
                 @Override
                 public magicdosa.protocol.v1.DecisionResponse decide(magicdosa.protocol.v1.DecisionRequest request) {
-                    return random.decide(request);
+                    return alone.decide(request);
                 }
             };
         } else {
