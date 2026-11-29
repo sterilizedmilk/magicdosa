@@ -116,8 +116,23 @@ decisions did not see what they were for.
 - **Pass outcome** (protocol 24, `GameGlobal.pass_outcome`, read from Forge's priority bookkeeping): `pass_resolves`
   (everyone else passed: the top of the stack resolves), `pass_opponent` (the next player gets priority),
   `pass_advances` (everyone else passed on an empty stack: the step ends).
-- **Fingerprint:** the new player counts, entry and control turns and the pass outcome are minor fields: a shadow
-  rebuilt at a turn start has no history for them.
+- **Chosen values** (protocol 24, `GameObject.chosen`, from the card's public view: a secret choice stays out): a
+  token each (kind 7, chosen value) related to the permanent (source): a chosen card name as the card index (its
+  oracle id), a chosen type as a `type:` attribute, a chosen colour in the colour columns (Cavern of Souls, Disruptor
+  Flute).
+- **Entry and control turns** come from the session's own record of each zone move (the shadow sees the same moves; a
+  shadow rebuilt at a turn start takes them from the snapshot), not Forge's `turnInZone`, which a replayed move leaves
+  at 0.
+- **Fingerprint:** the new player counts, entry and control turns, chosen values and the pass outcome are minor
+  fields.
+- **Temporary effects** (2026-11-29 user decision; `EffectObservationTest`): an effect that remembers nothing acts on
+  the creator's targets, else the players its static or replacement abilities name (`Caster`/`Activator`/
+  `ValidPlayer`/`Affected`: You, Opponent); Silence now affects the opponent. An effect is never anonymous: a creator
+  without a description is named by its root ability's key, an effect without a creator by its source's spell (keys
+  exist for the decks' cards). Every effect token relates to its source object. Pumps and keyword grants that Forge
+  applies to the card itself show in its current P/T and keywords. Not covered, listed: a non-keyword ability granted
+  to a card (Forge's changed card traits, e.g. a granted trigger) and a replacement Forge adds to the card itself
+  (`LeaveBattlefield` on a pumped or flickered card): neither is an Effect nor an input (granted abilities deferred).
 - **Replacement and prevention effects** in the four decks (2026-11-29 check): no card creates a shield (an Effect of
   kind SHIELD). The replacements there are static abilities of permanents (shock and tap lands' entering tapped,
   Monumental Henge, Shifting Woodland, Theorist's Sanctum, Murktide Regent's counters, Quantum Riddler's draw,
