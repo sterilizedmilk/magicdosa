@@ -69,3 +69,44 @@ def test_stream_covers_every_row_once(run, table, shuffle):
         assert not any(k.startswith("priv_") for k in b["inputs"])
         seen += len(b["targets"]["chosen"])
     assert seen == len(paths) * table.num_rows
+
+
+def test_stream_value_subsample_per_game(run, table):
+    paths = sorted(run.glob("*.arrow"))
+    full = sum(int(b["targets"]["value_mask"].sum()) for b in imitation.stream(paths, 7, np.random.default_rng(0)))
+    sub = sum(int(b["targets"]["value_mask"].sum())
+              for b in imitation.stream(paths, 7, np.random.default_rng(0), value_per_game=5))
+    per_game = int(shards.value_target_rows(table).sum())
+    assert full == len(paths) * per_game and sub == len(paths) * min(5, per_game)
+
+
+def test_split_has_validation_and_reads_unit_folders(table, tmp_path):
+    d = tmp_path / "regen"
+    for u in ("u0", "u1", "u0.crashed.1"):
+        (d / u).mkdir(parents=True)
+        for m in range(20):
+            write(table, d / u / f"IzzetProwess-vs-IzzetProwess-m{m}-g1.arrow", source="imitation:forge-ai")
+    s = imitation.split_games([d], 0.2, val=0.3)
+    every = s.train + s.val + s.held_out
+    assert len(every) == 40 and len(set(every)) == 40 and s.val and s.held_out and s.train
+    assert not any("crashed" in str(p) for p in every)
+
+
+def test_pretrain_keeps_best_by_validation_value_loss(table, tmp_path):
+    pytest.importorskip("torch")
+    import json
+    from magicdosa import pretrain
+    d = tmp_path / "imit"
+    d.mkdir()
+    for m in range(12):
+        write(table, d / f"IzzetProwess-vs-IzzetProwess-m{m}-g1.arrow", source="imitation:forge-ai")
+    out = tmp_path / "out"
+    pretrain.main(["--runs", str(d), "--out", str(out), "--threads", "1", "--max-steps", "4", "--evals", "2",
+                   "--batch", "32", "--d-model", "32", "--layers", "1", "--heads", "2", "--holdout", "0.1",
+                   "--val", "0.4", "--log-every", "1000"])
+    curves = json.loads((out / "curves.json").read_text())
+    assert [c["step"] for c in curves] == [2, 4] and all("val_auc" in c and "val_ece" in c for c in curves)
+    assert (out / "best.pt").exists() and (out / "curves.csv").exists()
+    m = json.loads((out / "metrics.json").read_text())
+    assert m["best_by"] == "validation value loss" and m["best_val_value_bce"] == min(c["val_value_bce"] for c in curves)
+    assert {"auc", "ece", "value_bce"} <= set(m["val"])
