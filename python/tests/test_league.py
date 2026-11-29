@@ -288,6 +288,7 @@ def test_policy_outputs_runs_a_checkpoint(tmp_path, table, config):
     from magicdosa.model import PlayNet
     ck = tmp_path / "m.pt"
     torch.save({"config": asdict(config), "state": PlayNet(config).state_dict(),
+                "encoder_version": versions.ENCODER_VERSION,
                 "model_version": versions.MODEL_VERSION}, ck)
     p, mask, dtype, trained = league.policy_outputs(ck, [table])
     assert p.shape == mask.shape and len(dtype) == table.num_rows == len(trained)
