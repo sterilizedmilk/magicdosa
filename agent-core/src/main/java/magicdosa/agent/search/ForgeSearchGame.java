@@ -68,13 +68,39 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names {
      * copy's spent mana queue ManaExpend triggers in the shadow, which then held every copy).
      */
     static int waiting(Game g) {
+        List<?> w = waitingList(g);
+        return w == null ? -1 : w.size();
+    }
+
+    private static final Field WAITING_TRIGGERS;
+
+    static {
+        Field f = null;
         try {
-            java.lang.reflect.Field f = forge.game.trigger.TriggerHandler.class.getDeclaredField("waitingTriggers");
+            f = forge.game.trigger.TriggerHandler.class.getDeclaredField("waitingTriggers");
             f.setAccessible(true);
-            return ((List<?>) f.get(g.getTriggerHandler())).size();
         } catch (ReflectiveOperationException e) {
-            return -1;
+            // left null: waiting() reports -1
         }
+        WAITING_TRIGGERS = f;
+    }
+
+    /** The trigger handler's waiting list itself (never changed here), or null. */
+    static List<?> waitingList(Game g) {
+        try {
+            return WAITING_TRIGGERS == null ? null : (List<?>) WAITING_TRIGGERS.get(g.getTriggerHandler());
+        } catch (IllegalAccessException e) {
+            return null;
+        }
+    }
+
+    /** What a waiting list holds, by trigger mode ("ManaExpend", ...), for the diagnosis of a changed source. */
+    static List<String> waitingModes(List<?> w) {
+        List<String> out = new ArrayList<>();
+        for (Object o : w) {
+            out.add(o instanceof forge.game.trigger.TriggerWaiting t ? String.valueOf(t.getMode()) : String.valueOf(o));
+        }
+        return out;
     }
 
     /** Types the rollout policy answers even in the tree (3단계 기획 쟁점 2: delegated, rates recorded). */
@@ -567,11 +593,17 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names {
     public Simulation determinize(SplittableRandom rng) {
         long t0 = magicdosa.agent.Timing.start(); // measurement only
         Game source = anchor == null ? shadow : anchor.game();
-        int w0 = waiting(source);
+        List<?> wl = waitingList(source);
+        List<Object> w0 = wl == null ? List.of() : new ArrayList<>(wl);
         GameCopier copier = new GameCopier(source).withStack(true);
         Game copy = copier.makeCopy();
-        if (waiting(source) != w0) {
-            count("problem: copying changed the source's waiting triggers");
+        if (wl != null && !w0.equals(wl)) {
+            List<Object> added = new ArrayList<>(wl);
+            added.removeAll(w0);
+            List<Object> removed = new ArrayList<>(w0);
+            removed.removeAll(wl);
+            count("problem: copying changed the " + (anchor == null ? "shadow's" : "anchor's") + " waiting triggers: added "
+                + waitingModes(added) + " removed " + waitingModes(removed));
         }
         copy.AI_TIMEOUT = 600; // Forge AI's wall-clock limit as a safeguard only (as in the shadow), never a budget
         PhaseState.copy(source, copy, copier);
