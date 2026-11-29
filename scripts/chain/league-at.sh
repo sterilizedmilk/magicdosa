@@ -1,0 +1,37 @@
+#!/bin/bash
+# League runs of one generation (phase 4 anti-degeneration, docs/league.md): the promotion match against the champion
+# and the fixed benchmark cells, each played with sprt_gate_run from `python -m magicdosa.league plan`, then the
+# benchmark summary, the alarms and the promotion decision. Starts game runs: only with the coordinator's go.
+#   league-at.sh <league root> <generation> <build hash> [only: promote|bench]
+# Build: chain/builds/<hash> (a frozen build, freeze-build.sh). Cancel: chain/GATE-STOP (running chunks finish).
+# Runs go to $RUNS/league-runs/league-<generation>-<promote|bench-<opponent>-<mode>>/.
+C=/e/magicdosa-runs/chain
+RUNS=/e/magicdosa-runs
+DECKS=${DECKS:-E:/workspace/magicdosa/decks}
+FORGE_GUI=E:/workspace/magicdosa/forge/forge-gui
+JAVA=/e/jdk/jdk17/bin/java
+ROOT=$1 GEN=$2 B=$3 ONLY=${4:-}
+[ -n "$B" ] || { echo "usage: league-at.sh <league root> <generation> <build hash> [promote|bench]"; exit 2; }
+BUILD=$C/builds/$B
+[ -d $BUILD ] || { echo "no build $BUILD"; exit 2; }
+CP=$(cat $C/cp-template.txt); CP=${CP//__CLASSES__/$(cygpath -w $BUILD)}
+G3=$ROOT/generations/$GEN/model.onnx  # seeds.txt records it; the models each side uses are in the run props
+log() { echo "$(date '+%F %T') $*" >> $C/diag.log; }
+stop() { [ -f $C/GATE-STOP ]; }
+. $C/sprt-gate.sh
+OUT=$RUNS/league-runs
+mkdir -p $OUT
+log "league-at: $GEN on build $B (${ONLY:-all runs})"
+python -m magicdosa.league plan "$ROOT" $GEN --runs "$(cygpath -w $OUT)" | tr -d '\r' > $OUT/$GEN-plan.tsv || exit 1
+while IFS="$(printf '\t')" read -r dir seed kind prefix label notes props; do
+  d=$(cygpath -u "$dir")
+  case "$ONLY:$(basename $d)" in promote:*-bench-*|bench:*-promote) continue ;; esac
+  [ -f $d/GATE-DONE ] && continue
+  stop && { log "league-at: stopped before $(basename $d)"; exit 0; }
+  # shellcheck disable=SC2086
+  sprt_gate_run $d $seed $kind $prefix $label "$notes" $props || { log "league-at: $(basename $d) stopped"; exit 0; }
+done < $OUT/$GEN-plan.tsv
+[ "$ONLY" = promote ] || python -m magicdosa.league bench-summary "$ROOT" $GEN --runs "$(cygpath -w $OUT)" \
+  --metrics "$(cygpath -w $RUNS/metrics)" > /dev/null
+python -m magicdosa.league alarms "$ROOT" $GEN >> $C/diag.log 2>&1
+[ "$ONLY" = bench ] || log "league-at: $GEN $(python -m magicdosa.league promote "$ROOT" $GEN --runs "$(cygpath -w $OUT)" | head -1)"
