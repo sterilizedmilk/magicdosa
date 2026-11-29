@@ -169,6 +169,11 @@ final class GameFacts {
             .setDescription(eff.getName());
         if (creator != null) {
             AbilityKey key = session.keys().abilityKeyIfNamed(creator.getRootAbility());
+            if (key == null && creator.hasParam("Adventure")) {
+                // the adventure rule's own exile-and-may-cast effect: its root is the rule's exile ability, which has no
+                // text, so the permission it grants names it (Q17 rule key; "ability of Petty Theft" unmapped before)
+                key = CardKeys.ruleKey("adventure");
+            }
             if (key == null) {
                 // protocol 25: an effect is never anonymous; a creator without a description is named by its root
                 // ability's key all the same
