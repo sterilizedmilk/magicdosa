@@ -313,3 +313,16 @@ Root-cause analysis of every entry (Forge file:line, minimal repro, scope, fix o
   the `com.google.common.eventbus.EventBus` logger); every other EventBus record is logged.
 - **Fix upstream:** fire the event only when there is a phase (or make `GameLogFormatter` and `toString` accept a null
   phase).
+
+## 21. GameCopier drops a player's draw counts this turn (2026-11-30)
+
+- **What:** `forge.ai.simulation.GameCopier` copies the player's per-turn counters it has setters for (life lost and
+  gained, lands played, spells cast) but not `numDrawnThisTurn`, `numExtraDrawnThisTurn`, `numDrawnThisDrawStep`
+  (private, no setter), nor `numDrawnLastTurn`, `numCardsInHandStartedThisTurnWith` and `numExploredThisTurn`. A copy
+  therefore counts the next draw as the turn's first ("second card each turn" triggers, the draw-step replacement
+  effects' extra-draw count) and its `getNumDrawnThisTurn()` reads 0.
+- **How we hit it:** the search's root-observation check (pre-gen0 audit B1): every copy's `cards_drawn_this_turn`
+  (encoder 7) was 0 where the real request's was 1.
+- **Our workaround:** our `GameCopier` sets the three draw fields by reflection and the others through their public
+  methods.
+- **Fix upstream:** a setter for the draw counts (or copy them in `GameCopier` from inside the package).

@@ -131,6 +131,14 @@ public class GameCopier {
             for (int j = 0; j < origPlayer.getSpellsCastThisTurn(); j++) {
                 newPlayer.addSpellCastThisTurn();
             }
+            // per-turn counters Forge's copier left out (pre-gen0 audit B1 check: cards_drawn_this_turn read 0 in every
+            // copy; "second card drawn this turn" and draw-step triggers count them too)
+            copyDrawCounts(origPlayer, newPlayer);
+            newPlayer.setNumDrawnLastTurn(origPlayer.getNumDrawnLastTurn());
+            newPlayer.setNumCardsInHandStartedThisTurnWith(origPlayer.getNumCardsInHandStartedThisTurnWith());
+            for (int j = 0; j < origPlayer.getNumExploredThisTurn(); j++) {
+                newPlayer.addExploredThisTurn();
+            }
             newPlayer.setMaxHandSize(origPlayer.getMaxHandSize());
             newPlayer.setUnlimitedHandSize(origPlayer.isUnlimitedHandSize());
             newPlayer.setCrankCounter(origPlayer.getCrankCounter());
@@ -325,6 +333,31 @@ public class GameCopier {
             PAYING_MANA.setAccessible(true);
         } catch (NoSuchFieldException e) {
             throw new ExceptionInInitializerError(e);
+        }
+    }
+
+    /** Player's draw counters (private, no setter): this turn's, the extra draws, the draw step's. Upstream candidate. */
+    private static final java.lang.reflect.Field[] DRAW_COUNTS;
+
+    static {
+        try {
+            DRAW_COUNTS = new java.lang.reflect.Field[] {Player.class.getDeclaredField("numDrawnThisTurn"),
+                Player.class.getDeclaredField("numExtraDrawnThisTurn"), Player.class.getDeclaredField("numDrawnThisDrawStep")};
+            for (java.lang.reflect.Field f : DRAW_COUNTS) {
+                f.setAccessible(true);
+            }
+        } catch (NoSuchFieldException e) {
+            throw new ExceptionInInitializerError(e);
+        }
+    }
+
+    private static void copyDrawCounts(Player from, Player to) {
+        try {
+            for (java.lang.reflect.Field f : DRAW_COUNTS) {
+                f.setInt(to, f.getInt(from));
+            }
+        } catch (IllegalAccessException e) {
+            throw new IllegalStateException(e);
         }
     }
 

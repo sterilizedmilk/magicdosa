@@ -438,6 +438,9 @@ opponent's main deck and `seen_in_earlier_games` were wrong. `deal()` also dealt
   - The 10 are copier differences, not knowledge: a stack copy counting a spell cast once more
     (`spells_cast_this_turn`, 2; fixed with S2 below), a stack item's `source_id` (2, not fixed), and a two-colour mana
     pool copied in another order (6, not fixed).
+  - After the rebase onto protocol 26 (encoder 7 reads `cards_drawn_this_turn`), every copy read 0 draws this turn: the
+    copier left the player's draw counters out. `GameCopier` copies them now (draws this turn, extra draws, the draw
+    step's, last turn's, cards in hand at turn start, explores; `docs/upstream-candidates.md` 21).
 - `-Dmagicdosa.search.inheritKnowledge=false` gives the old copies, for comparison only. Protocol 27 records the setting
   as `SearchRun.copy_knowledge` (shard column `search_copy_knowledge`).
 - No encoder or shard change: the real requests the shards encode are unchanged. Searches and their targets change,
