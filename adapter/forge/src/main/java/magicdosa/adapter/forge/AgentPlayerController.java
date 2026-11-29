@@ -198,6 +198,7 @@ public class AgentPlayerController extends ObservedAiController {
         } finally {
             checkingCosts = false;
         }
+        out = withoutRepeats(out);
         if (potential.isEmpty()) {
             // 3단계 기획 쟁점 3 (2026-11-16): nothing more mana could pay for, so mana that does nothing else is never
             // better than passing (it empties at the end of the step and only the sources stay tapped)
@@ -212,6 +213,38 @@ public class AgentPlayerController extends ObservedAiController {
         }
         priorityAsks++;
         session.priorityCheck().check(player, priorityAsks, out, considered, session.stats());
+        return out;
+    }
+
+    /**
+     * The actions without repeats of one the seat cannot tell apart: Forge offers a card cast under a permission to play
+     * it from exile twice (Quantum Riddler after warp, Brazen Borrower on an adventure, a card Expressive Iteration
+     * exiled), with the same candidate and the same cost (audit 2026-11-29, S1; both copies paid the same in every
+     * logged case). The first is kept. Two actions with the same candidate but different costs are both kept and
+     * counted: the candidate list then cannot show the difference (an adapter defect to fix).
+     */
+    private List<SpellAbility> withoutRepeats(List<SpellAbility> actions) {
+        List<SpellAbility> out = new ArrayList<>();
+        Map<Candidate, List<SpellAbility>> byCandidate = new java.util.HashMap<>();
+        for (SpellAbility sa : actions) {
+            List<SpellAbility> same = byCandidate.computeIfAbsent(candidate(sa), k -> new ArrayList<>());
+            boolean repeat = false;
+            for (SpellAbility other : same) {
+                if (String.valueOf(other.getPayCosts()).equals(String.valueOf(sa.getPayCosts()))) {
+                    repeat = true;
+                }
+            }
+            if (repeat) {
+                session.stats().note("chooseSpellAbilityToPlay: repeated action left out: " + sa.getHostCard().getName());
+                continue;
+            }
+            if (!same.isEmpty()) {
+                session.stats().note("chooseSpellAbilityToPlay: two actions under one candidate, different costs: "
+                    + sa.getHostCard().getName() + " (" + same.get(0).getPayCosts() + " / " + sa.getPayCosts() + ")");
+            }
+            same.add(sa);
+            out.add(sa);
+        }
         return out;
     }
 
@@ -842,6 +875,20 @@ public class AgentPlayerController extends ObservedAiController {
         return candidates > 0 ? 0 : -1;
     }
 
+    /**
+     * Pool mana groups merged where the seat sees the same mana: ManaPayments groups by Forge's source card, but two
+     * sources that are gone (two sacrificed Eldrazi Spawn) both show as source 0, which made two identical candidates
+     * (audit 2026-11-29, S1). Groups keep their first appearance's place.
+     */
+    private List<List<Mana>> sameCandidateGroups(List<List<Mana>> groups) {
+        Map<magicdosa.protocol.v1.PoolMana, List<Mana>> merged = new java.util.LinkedHashMap<>();
+        for (List<Mana> g : groups) {
+            magicdosa.protocol.v1.PoolMana shown = observations().poolMana(g.get(0));
+            merged.computeIfAbsent(shown, k -> new ArrayList<>()).addAll(g);
+        }
+        return new ArrayList<>(merged.values());
+    }
+
     /** The index of a single answer in {@code options}; null when it is not there (or no answer). */
     static List<Integer> indexOf(List<?> options, Object answer) {
         return answer == null ? null : indicesOf(options, List.of(answer));
@@ -1121,14 +1168,15 @@ public class AgentPlayerController extends ObservedAiController {
             while (!toPay.isPaid()) {
                 ManaPool pool = player.getManaPool();
                 int budget = ManaPayments.lifeBudget(player, ability, effect) - lifeToPay;
-                List<List<Mana>> groups = new ArrayList<>();
+                List<List<Mana>> payable = new ArrayList<>();
                 for (List<Mana> g : ManaPayments.groups(ManaPayments.usable(player, toPay, ability)).values()) {
                     ManaCostBeingPaid after = new ManaCostBeingPaid(toPay);
                     if (after.payMana(g.get(0), pool)
                             && (effect || ManaPayments.payable(player, after, ability, List.of(g.get(0)), budget))) {
-                        groups.add(g);
+                        payable.add(g);
                     }
                 }
+                List<List<Mana>> groups = sameCandidateGroups(payable);
                 boolean life = false;
                 if (toPay.containsPhyrexianMana() && budget >= 2) {
                     ManaCostBeingPaid after = new ManaCostBeingPaid(toPay);
