@@ -39,6 +39,7 @@ for f in units:
                            ("constraint refusals", r"refusals of answers that broke a stated constraint \(agent-core bug\): (\d+)"),
                            ("unmapped", r"^unmapped: (\d+)"), ("log problems", r"log problems: (\d+)"),
                            ("protocol errors", r"protocol errors seen by agent-core \S+: (\d+)"),
+                           ("shadow errors", r"shadow errors seen by agent-core \S+: (\d+)"),
                            ("shard errors", r"training shards \S+: \d+ written, (\d+) errors"),
                            ("failed matches", r"matches=\d+ games=\d+ errors=(\d+)"),
                            ("failed-match games ended", r"their games left out of the totals: (\d+) ended"),

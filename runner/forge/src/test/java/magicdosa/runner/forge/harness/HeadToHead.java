@@ -243,7 +243,9 @@ public final class HeadToHead {
             if (c.shardReport() != null) {
                 lines.add("training shards " + (c == a ? labelA : labelB) + ": " + c.shardReport());
             }
-            pass &= errors == 0 && c.shardsClean();
+            int shadowErrors = c.shadowErrorCount();
+            lines.add("shadow errors seen by agent-core " + (c == a ? labelA : labelB) + ": " + shadowErrors);
+            pass &= errors == 0 && c.shardsClean() && shadowErrors == 0;
         }
         lines.add("RESULT " + (pass ? "PASS" : "FAIL"));
         lines.forEach(System.out::println);

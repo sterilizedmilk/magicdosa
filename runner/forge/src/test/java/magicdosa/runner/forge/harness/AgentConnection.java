@@ -31,6 +31,7 @@ final class AgentConnection implements AutoCloseable, RandomGames.Agents {
     private static final Pattern LISTENING = Pattern.compile("agent-core listening on port (\\d+)");
     private static final Pattern ERRORS = Pattern.compile("protocolErrors=(\\d+)");
     private static final Pattern SHARDS = Pattern.compile("shards=(\\d+) shardErrors=(\\d+) oov=(\\d+)(.*)");
+    private static final Pattern SHADOW_ERRORS = Pattern.compile("shadowErrors=(\\d+)");
 
     private DecisionClient client;
     private Process process;
@@ -255,6 +256,24 @@ final class AgentConnection implements AutoCloseable, RandomGames.Agents {
                 return -1; // -1: agent-core did not report
             }
             total += Integer.parseInt(m.group(1));
+        }
+        return total;
+    }
+
+    /**
+     * Shadow games that failed (2026-11-29: an in-process client's failure inside the shadow is thrown, never a silent
+     * Forge AI answer, and ends that shadow with an error), over agent-core's summaries; 0 without a shadow. Call after
+     * {@link #close()}.
+     */
+    int shadowErrorCount() {
+        List<String> all = new java.util.ArrayList<>(earlier);
+        all.add(client instanceof LocalDecisionClient l ? l.agent().summary() : currentSummary());
+        int total = 0;
+        for (String s : all) {
+            Matcher m = SHADOW_ERRORS.matcher(s);
+            if (m.find()) {
+                total += Integer.parseInt(m.group(1));
+            }
         }
         return total;
     }
