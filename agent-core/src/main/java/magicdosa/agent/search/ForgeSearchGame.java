@@ -256,6 +256,16 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names {
     /** The root request's candidates by name, in candidate order. */
     private final List<String> rootNames;
 
+    /** Merge identical root candidates into one arm (default; {@code -Dmagicdosa.search.rootArms=false} to compare). */
+    static final boolean ROOT_ARMS = Boolean.parseBoolean(System.getProperty("magicdosa.search.rootArms", "true"));
+    /** Root actions that are identical to an earlier one (same action on objects of identical content) -> that one. */
+    private final Map<String, String> rootArms = new HashMap<>();
+
+    @Override
+    public Map<String, String> rootArms() {
+        return rootArms;
+    }
+
     /** Tree reuse for this search: {@link TreeReuse#MODE}, off with Gumbel search ({@link #withSettings}). */
     private TreeReuse.Mode reuse = TreeReuse.MODE;
     /** Tree reuse measurement: a tree node's information key -> its canonical key ({@link CanonicalKey}). */
@@ -423,6 +433,21 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names {
         }
         // the root decision's first step: its fitting candidates and, where it may stop at once, "done"
         this.rootActions = List.copyOf(stepActions(rootNames, fitting(root, all, List.of()), doneAllowed(root, List.of())));
+        // identical candidates are one arm (2026-11-29 log review, finding 5): the first of each class stands for it
+        Map<String, String> firstOfClass = new HashMap<>();
+        for (int i = 0; i < root.getCandidatesCount(); i++) {
+            String name = rootNames.get(i);
+            if (!ROOT_ARMS || !rootActions.contains(name) || rootArms.containsKey(name)) {
+                continue;
+            }
+            String rep = firstOfClass.computeIfAbsent(CanonicalKey.contentName(root, root.getCandidates(i)), k -> name);
+            if (!rep.equals(name)) {
+                rootArms.put(name, rep);
+            }
+        }
+        if (!rootArms.isEmpty()) {
+            count("root arms: " + rootArms.size() + " identical candidates merged");
+        }
     }
 
     @Override

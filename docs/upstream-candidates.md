@@ -299,3 +299,17 @@ Root-cause analysis of every entry (Forge file:line, minimal repro, scope, fix o
   under the plain-Forge-AI rollout; the network leaf does not roll out).
 - **Fix upstream:** a cheaper `notNeededAsBlockers` on large boards (cap the predicted combats, or reuse one block
   assignment), or a step budget for the AI's combat prediction.
+
+## 20. A dev phase set with no phase fires a turn-phase event with a null phase (2026-11-29)
+
+- **What:** `PhaseHandler.devModeSet(null, player, turn)` (what `GameState.applyToGame` calls for `activephase=NONE`)
+  fires `GameEventTurnPhase(playerTurn, null, "dev")`. `GameLogFormatter.visit(GameEventTurnPhase)` reads
+  `ev.phase().nameForUi` and throws; Guava's EventBus logging handler then calls the event's `toString()`, which reads
+  `phase.nameForUi` too and throws again, and EventBus logs that at SEVERE (about 30 lines with stacks).
+- **How we hit it:** every rebuild of a game-start snapshot in a shadow game (`SnapshotBuilder`, turn 0 before the
+  mulligans, no phase yet): 200-400 lines per worker log. Harmless: EventBus isolates subscribers, so only Forge's
+  game-log line for the pregame state is lost.
+- **Our workaround:** `ForgeLogNoise` filters exactly that record (an NPE thrown from `GameEventTurnPhase.toString` on
+  the `com.google.common.eventbus.EventBus` logger); every other EventBus record is logged.
+- **Fix upstream:** fire the event only when there is a phase (or make `GameLogFormatter` and `toString` accept a null
+  phase).

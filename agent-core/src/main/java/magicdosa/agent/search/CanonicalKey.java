@@ -78,6 +78,49 @@ public final class CanonicalKey {
         return r.toBuilder().setObservation(o).build();
     }
 
+    /**
+     * Equal for two candidates of one request exactly when they are the same action on objects of identical content
+     * (2026-11-29 log review, finding 5: two Mountains of a library search split the budget): the candidate with its
+     * entity IDs cleared, then the content (every field but IDs) of each object it refers to, in field order. An ID
+     * that names no object of the observation keeps its number, so such candidates never compare equal.
+     */
+    public static String contentName(DecisionRequest r, Candidate c) {
+        Map<Long, String> content = new HashMap<>();
+        collect(r.getObservation(), content);
+        StringBuilder out = new StringBuilder(com.google.protobuf.TextFormat.shortDebugString(renumber(c, Map.of())));
+        List<Long> ids = new ArrayList<>();
+        ids(c, ids);
+        for (long id : ids) {
+            String obj = content.get(id);
+            out.append(" | ").append(obj == null ? "#" + id : obj);
+        }
+        return out.toString();
+    }
+
+    /** The entity IDs a message refers to, in field order. */
+    private static void ids(Message m, List<Long> out) {
+        for (Map.Entry<FieldDescriptor, Object> e : new TreeMap<>(m.getAllFields()).entrySet()) {
+            FieldDescriptor f = e.getKey();
+            if (isId(f)) {
+                if (f.isRepeated()) {
+                    for (Object o : (List<?>) e.getValue()) {
+                        out.add((Long) o);
+                    }
+                } else {
+                    out.add((Long) e.getValue());
+                }
+            } else if (f.getJavaType() == FieldDescriptor.JavaType.MESSAGE) {
+                if (f.isRepeated()) {
+                    for (Object o : (List<?>) e.getValue()) {
+                        ids((Message) o, out);
+                    }
+                } else {
+                    ids((Message) e.getValue(), out);
+                }
+            }
+        }
+    }
+
     /** The objects of the key (game objects, stack items, effects) by entity ID: their contents without IDs. */
     private static void collect(Message m, Map<Long, String> content) {
         String type = m.getDescriptorForType().getName();

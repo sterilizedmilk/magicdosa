@@ -111,7 +111,15 @@ public final class IsMcts {
             root.edges.put(a, new Edge(a, rng.nextLong()));
         }
         long[] nodes = {1};
-        long budget = config.budgetFor(n);
+        // identical root candidates are one arm (SearchGame.rootArms): the budget and the halving count arms
+        java.util.Map<String, String> arms = game.rootArms();
+        List<String> representatives = new ArrayList<>();
+        for (String a : rootActions) {
+            if (!arms.containsKey(a)) {
+                representatives.add(a);
+            }
+        }
+        long budget = config.budgetFor(representatives.size());
         out.budget = budget;
         long simulations = budget;
         SearchConfig.Gumbel gumbel = config.gumbel();
@@ -125,7 +133,8 @@ public final class IsMcts {
             out.inheritedNodes = inherited.nodes();
             simulations = Math.max(budget - root.visits, n);
         }
-        Halving halving = gumbel == null ? null : new Halving(rootActions, gumbel, budget, seed, game.rootValue());
+        Halving halving = gumbel == null ? null
+            : new Halving(representatives, gumbel, budget, seed, game.rootValue());
         for (long it = 0; it < simulations; it++) {
             String forced = null;
             if (halving != null) {
@@ -148,6 +157,7 @@ public final class IsMcts {
                 continue;
             }
             Walk walk = new Walk(root, rootActions, simRng, nodes, forced);
+            walk.rootArms = arms;
             double v;
             try {
                 v = sim.play(walk);
@@ -189,19 +199,25 @@ public final class IsMcts {
             visits[i] = e.visits;
             reward += e.reward;
         }
+        for (int i = 0; i < n; i++) {
+            String repr = arms.get(rootActions.get(i));
+            if (repr != null) {
+                visits[i] = root.edges.get(repr).visits; // a member reports its arm's statistics
+            }
+        }
         out.nodes = nodes[0];
         last = new Tree(root, rootActions);
         if (halving != null) {
             out.gumbelK = halving.k;
             return out.build(visits, root.visits == 0 ? Double.NaN : reward / root.visits,
-                gumbelSteps(root, halving, new SplittableRandom(seed ^ 0x5DEECE66DL)));
+                withArms(gumbelSteps(root, halving, new SplittableRandom(seed ^ 0x5DEECE66DL)), arms));
         }
         // ties the visits and the mean values leave are drawn from the seed (its own stream: the simulations' draws
         // above do not depend on it)
         return out.build(visits, root.visits == 0 ? Double.NaN : reward / root.visits,
-            steps(root, new SplittableRandom(seed ^ 0x5DEECE66DL),
+            withArms(steps(root, new SplittableRandom(seed ^ 0x5DEECE66DL),
                 SAMPLE_TURNS > 0 && game.rootTurn() > 0 && game.rootTurn() <= SAMPLE_TURNS
-                    ? new SplittableRandom(seed ^ 0x9E3779B97F4A7C15L) : null));
+                    ? new SplittableRandom(seed ^ 0x9E3779B97F4A7C15L) : null), arms));
     }
 
     /**
@@ -504,6 +520,30 @@ public final class IsMcts {
         return GumbelMath.sigmas(null, visits, q, netValue, null, gm.cVisit(), gm.cScale(), gm.normalize());
     }
 
+    /**
+     * The first step with every member of an arm given its representative's visits and mean value (the chosen action,
+     * picked among representatives, stays), so the recorded statistics treat identical candidates alike.
+     */
+    private static List<SearchResult.Step> withArms(List<SearchResult.Step> steps, java.util.Map<String, String> arms) {
+        if (arms.isEmpty() || steps.isEmpty()) {
+            return steps;
+        }
+        SearchResult.Step first = steps.get(0);
+        long[] v = first.visits().clone();
+        double[] mean = first.mean().clone();
+        for (int i = 0; i < first.actions().size(); i++) {
+            String repr = arms.get(first.actions().get(i));
+            int j = repr == null ? -1 : first.actions().indexOf(repr);
+            if (j >= 0) {
+                v[i] = v[j];
+                mean[i] = mean[j];
+            }
+        }
+        List<SearchResult.Step> out = new ArrayList<>(steps);
+        out.set(0, new SearchResult.Step(first.actions(), v, mean, first.chosen(), first.tie()));
+        return out;
+    }
+
     /** An action drawn in proportion to its visits; {@code fallback} when nothing was visited. */
     static SearchResult.Choice sampled(long[] visits, SplittableRandom rng, SearchResult.Choice fallback) {
         long total = 0;
@@ -541,6 +581,8 @@ public final class IsMcts {
         private final String forcedRoot;
         /** The node this walk added (at most one), for its network value. */
         Node created;
+        /** Root members of an arm -> its representative: never selected at the root. */
+        java.util.Map<String, String> rootArms = java.util.Map.of();
         /** Why the root decision did not match, also when the engine swallowed the exception. */
         String mismatch;
 
@@ -670,8 +712,8 @@ public final class IsMcts {
                     e = new Edge(a, rng.nextLong());
                     node.edges.put(a, e);
                 }
-                if (avail.stream().noneMatch(j -> actions.get(j).equals(a))) {
-                    avail.add(i); // a key offered twice is one action
+                if (avail.stream().noneMatch(j -> actions.get(j).equals(a)) && !(node == root && rootArms.containsKey(a))) {
+                    avail.add(i); // a key offered twice is one action; an arm's member is its representative's
                 }
             }
             for (int i : avail) {
