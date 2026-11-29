@@ -27,6 +27,34 @@ evidence, our workaround, the fix we would propose upstream. Newest first.
   This applies to the runner, the gates, agent-core and ShadowCheck. We go back to threads once the fix below is in
   the Forge commit we pin.
 - **Fix upstream:** `AtomicInteger` counters, or per-game counters.
+- **Pinned with our patch (2026-11-29, user decision: a one-time exception to "never modify forge/"):** `forge/` now
+  points at a local-only commit, upstream master `6c75e33` plus `forge-patches/0001-*.patch` (per-game ability ID
+  counters, per-game `AiCache` kept on the `Game`). No remote has it; `scripts/install-forge.ps1` recreates the same
+  hash from `forge-patches/` (see its README). Forge version 2.0.17-SNAPSHOT. Engine label `forge@bb13cb2`.
+  - Upstream changes we had to follow: `MagicStack.setResolving` is gone; `chooseCardsToDiscardFrom` takes a
+    `DelayedReveal` and DiscardEffect no longer reveals to the chooser (the adapter reveals); `GameCopier` carries
+    upstream's copy changes since 87cb532; `MyRandom` is now one random per thread, so `ForgeRandom` points it at the
+    seeded stream on every seeded thread (without that, 140 of 160 threaded matches did not replay).
+  - A first version kept the per-game `AiCache` stores in a `WeakHashMap<Game, ...>`. The cached values hold the
+    game's players, so no game was ever freed and agent-core ran out of a 2 GB heap within a game or two of a real
+    search run. The store now lives on the `Game`; `CopyReleaseTest` checks that search copies are freed.
+  - Results on this build (seeds 82,000-82,009 and 83,000-83,009 AllPairings, 80,000-80,003 and 80,010-80,011
+    HeadToHead):
+    - Sequential determinism harness `different=0`; its 8-thread pass equals the sequential run (40 of 40).
+    - AdapterDeterminism 20/20, LogReplay 10/10.
+    - AllPairings 16 x 10 on 8 threads of one JVM: every pairing passes, 0 unintended fallbacks, 0 copy failures,
+      and `ReplayCheck` replays all 160 matches identically one at a time (73 games/min on 8 threads).
+    - Real configuration (HeadToHead, search 1x both sides, gen3-d leaf, live shadow, reproducible mode, Izzet
+      mirror, 2 matches = 5 games): two lanes on threads of one runner JVM, each agent-core serving both games,
+      against the same matches one per JVM. Every record of all 5 games is the same; only the order of records
+      (and of the seat blocks inside `game_over`) differs, because `Set.of` iterates in a per-JVM order. 0 fallbacks,
+      refusals, shadow errors, OOM. Wall 862 s threads vs 919 s processes; peak java working set 11.3 vs 11.6 GB
+      (other sessions' JVMs included).
+  - Entry points that run several games on threads of one JVM today: `ParallelDeterminismHarness`, AllPairings
+    `--threads` (still reports FAIL by the 11-11 rule), ShadowCheck `--threads`, HeadToHead
+    `-Dmagicdosa.h2hThreads=N`. agent-core serves concurrent games. RandomGames alone and the chain run one game per
+    JVM; the chain needs `h2hThreads`, memory settings and a 2.0.17 classpath template to use threads.
+  - The 11-11 rule (one game per JVM) stays in CLAUDE.md until the user decides otherwise.
 
 ## 2. Two private steps of the game start (2026-11-11)
 

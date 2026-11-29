@@ -1,6 +1,6 @@
 # PlayerController decision methods
 
-Every abstract method of Forge's `PlayerController` (forge@87cb532) and how the adapter answers it for an agent seat
+Every abstract method of Forge's `PlayerController` (forge@87cb532; on forge@bb13cb2 the one change is `chooseCardsToDiscardFrom`, which now takes a `DelayedReveal`) and how the adapter answers it for an agent seat
 (2026-11-06 plan, section 2: no unrecorded decision). Generated from the sources; regenerate when the controllers
 change.
 

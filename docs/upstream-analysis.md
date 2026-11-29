@@ -5,6 +5,8 @@ Analysis behind each entry of `docs/upstream-candidates.md`, as material for wri
 
 - **Pinned Forge commit:** `87cb532e9f088958ff367d293dc98076a091f9cb` (2026-10-29, "Keep each player's reveal history
   in their own GUI (#12503)").
+  Since 2026-11-29 the pin is the local-only commit `bb13cb2` (upstream master `6c75e33` plus `forge-patches/`); this
+  analysis was not redone on it.
 - **Forge `master` at time of writing:** 682 commits ahead of the pin.
 - **Line numbers:** `file:line` refers to the pinned commit unless the text says "master".
 - **Method:** source reading in `forge/`, `git blame`, and GitHub (REST API, web search). Statements marked
