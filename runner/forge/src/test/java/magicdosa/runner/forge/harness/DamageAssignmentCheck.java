@@ -79,7 +79,7 @@ public final class DamageAssignmentCheck {
         int errors = 0;
         int protocolErrors;
         try (AgentConnection agent = AgentConnection.open(agentSpec)) {
-            ForgeMatchRunner runner = new ForgeMatchRunner(agent.client(), keys, Mode.MODE_TRAINING, "forge@87cb532", false)
+            ForgeMatchRunner runner = new ForgeMatchRunner(agent.client(), keys, Mode.MODE_TRAINING, ForgeMatchRunner.ENGINE, false)
                 .onGame((game, session) -> game.subscribeToEvents(new Tramplers(game)));
             for (int m = 0; m < matches; m++) {
                 try {

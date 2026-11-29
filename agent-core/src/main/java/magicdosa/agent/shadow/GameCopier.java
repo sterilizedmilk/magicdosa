@@ -15,6 +15,8 @@ import forge.game.*;
 import forge.game.ability.effects.DetachedCardEffect;
 import forge.game.card.Card;
 import forge.game.card.CardCloneStates;
+import forge.game.card.CardCollection;
+import forge.game.card.CardCollectionView;
 import forge.game.card.CardCopyService;
 import forge.game.card.CardFactory;
 import forge.game.card.CounterType;
@@ -35,6 +37,7 @@ import forge.item.PaperCard;
 
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -81,8 +84,30 @@ public class GameCopier {
         return origGame;
     }
 
+    /**
+     * Cuts every link to the game this copy was made from (and the maps between the two). Only the copied game stays
+     * alive. For search nodes that are kept for a long time; after this {@link #find} and {@link #reverseFind} find
+     * nothing, and {@link #makeCopy} must not be called again. (Upstream Forge cec1aaea3c5.)
+     */
+    public void release() {
+        if (gameObjectMap != null) {
+            releasedGame = gameObjectMap.getGame();
+        }
+        origGame = null;
+        playerMap = HashBiMap.create();
+        cardMap = HashBiMap.create();
+        stackMap.clear();
+        gameObjectMap = null;
+        snapshot = null;
+    }
+
+    private Game releasedGame;
+
+    /** Tests only: sees every copy this class makes (to check that finished copies can be freed). */
+    static volatile java.util.function.Consumer<Game> copyWatcher;
+
     public Game getCopiedGame() {
-        return gameObjectMap.getGame();
+        return gameObjectMap != null ? gameObjectMap.getGame() : releasedGame;
     }
 
     public Game makeCopy() {
@@ -104,6 +129,10 @@ public class GameCopier {
         Match newMatch = new Match(currentRules, newPlayers, origGame.getView().getTitle());
         Game newGame = GameCreation.newGame(newPlayers, currentRules, newMatch);
         newGame.markAsSimulationCopy();
+        java.util.function.Consumer<Game> watcher = copyWatcher;
+        if (watcher != null) {
+            watcher.accept(newGame);
+        }
         newGame.setNoGUIUser();
         newGame.dangerouslySetTimestamp(origGame.getTimestamp());
 
@@ -198,8 +227,15 @@ public class GameCopier {
         }
 
         // Undo effects first before calculating them below, to avoid them applying twice.
+        // The effects hold the card they came from as it was when the state was last checked, and GameAction checks
+        // with the copies a zone change made: such a source is a different object than the card in the zone, with the
+        // same id. Find it by id too, and skip an effect whose card is no longer in the game at all, there is nothing
+        // to undo for it in the copy. (Upstream Forge 9c77436427f.)
+        final IEntityMap lenient = lenientMap(newGame);
         for (StaticEffect effect : origGame.getStaticEffects().getEffects()) {
-            effect.removeMapped(gameObjectMap);
+            if (lenient.map(effect.getSource()) != null) {
+                effect.removeMapped(lenient);
+            }
         }
 
         if (origPhaseHandler.getCombat() != null) {
@@ -521,6 +557,16 @@ public class GameCopier {
                 // this matters for correct MayPlay matching
                 otherCard.setEffectSource(cardMap.get(card.getEffectSource()));
             }
+        }
+
+        // Planechase: the planes sit in the command zone, but which of them are face up is a field of the game
+        // (upstream Forge f818e4b2751)
+        if (origGame.getActivePlanes() != null) {
+            final List<Card> planes = new ArrayList<>();
+            for (Card plane : origGame.getActivePlanes()) {
+                planes.add(plane == null ? null : cardMap.get(plane));
+            }
+            newGame.setActivePlanes(planes);
         }
 
         copyLeftThisTurn(newGame, aiPlayer);
@@ -1181,8 +1227,63 @@ public class GameCopier {
         }
     }
 
+    /**
+     * Maps what a static effect refers to, as far as the copy has it: a card is looked up by identity, then by id (a
+     * card that changed zones is a new object with the same id), and what is not there is left out instead of throwing.
+     * Only for undoing effects; {@link #find} stays strict for everything that must exist in the copy.
+     */
+    private IEntityMap lenientMap(final Game newGame) {
+        final Map<Integer, Card> byId = new HashMap<>();
+        for (final Card c : newGame.getCardsInGame()) {
+            byId.put(c.getId(), c);
+        }
+        return new IEntityMap() {
+            @Override
+            public Game getGame() {
+                return newGame;
+            }
+
+            @Override
+            public GameObject map(final GameObject o) {
+                if (o instanceof Card) {
+                    final Card found = cardMap.get(o);
+                    return found != null ? found : byId.get(((Card) o).getId());
+                }
+                if (o instanceof Player) {
+                    return playerMap.get(o);
+                }
+                return null;
+            }
+
+            @Override
+            public CardCollection mapCollection(final CardCollectionView cards) {
+                final CardCollection out = new CardCollection();
+                for (final Card c : cards) {
+                    final Card m = map(c);
+                    if (m != null) {
+                        out.add(m);
+                    }
+                }
+                return out;
+            }
+
+            @Override
+            @SuppressWarnings("unchecked")
+            public <T extends GameObject> List<T> mapList(final List<T> objects) {
+                final List<T> out = new ArrayList<>();
+                for (final T o : objects) {
+                    final GameObject m = map(o);
+                    if (m != null) {
+                        out.add((T) m);
+                    }
+                }
+                return out;
+            }
+        };
+    }
+
     public <T extends GameObject> T find(T o) {
-        if (origGame.EXPERIMENTAL_RESTORE_SNAPSHOT) {
+        if (origGame != null && origGame.EXPERIMENTAL_RESTORE_SNAPSHOT) {
             return (T) snapshot.find(o);
         }
 
@@ -1220,7 +1321,7 @@ public class GameCopier {
     }
 
     public GameObject reverseFind(GameObject o) {
-        if (origGame.EXPERIMENTAL_RESTORE_SNAPSHOT) {
+        if (origGame != null && origGame.EXPERIMENTAL_RESTORE_SNAPSHOT) {
             return snapshot.reverseFind(o);
         }
 

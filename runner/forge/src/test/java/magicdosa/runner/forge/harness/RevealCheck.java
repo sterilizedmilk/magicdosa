@@ -48,7 +48,7 @@ public final class RevealCheck {
         DecisionStats total = new DecisionStats();
         int errors = 0;
         try (AgentConnection agent = AgentConnection.open(agentSpec)) {
-            ForgeMatchRunner runner = new ForgeMatchRunner(agent.client(), keys, Mode.MODE_TRAINING, "forge@87cb532", false);
+            ForgeMatchRunner runner = new ForgeMatchRunner(agent.client(), keys, Mode.MODE_TRAINING, ForgeMatchRunner.ENGINE, false);
             for (int m = 0; m < matches; m++) {
                 try {
                     total.add(runner.playMatch("v" + m, deck0, deck1, Set.of(0, 1), 8000 + m, logDir).stats());

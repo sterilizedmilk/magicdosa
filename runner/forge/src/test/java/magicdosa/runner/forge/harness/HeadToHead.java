@@ -33,6 +33,9 @@ import java.util.Set;
  * defaults, recorded in the summary). {@code -Dmagicdosa.pairedSeeds=true}: matches 2k and 2k+1 share a seed, so each
  * deal is played from both seats.
  *
+ * {@code -Dmagicdosa.h2hThreads=N} plays N blocks of matches on threads of this JVM at once, against the same two
+ * agent-cores (needs a Forge with per-game ability IDs, forge-patches/; one JVM per game stays the default).
+ *
  * <pre>HeadToHead &lt;abs decks dir&gt; deck0 deck1 matches &lt;abs log dir&gt; [match prefix]</pre>
  */
 public final class HeadToHead {
@@ -130,90 +133,118 @@ public final class HeadToHead {
         AgentConnection a = plainA ? null : AgentConnection.spawn(settings(logDir, "A", labelA));
         AgentConnection b = plainB ? null : AgentConnection.spawn(settings(logDir, "B", labelB));
         AgentConnection any = a != null ? a : b;
-        SeatRouter router = new SeatRouter();
+        // -Dmagicdosa.h2hThreads=N (2026-11-29, with Forge's per-game IDs): N lanes on threads of this JVM, each playing
+        // its own block of matches with its own seat router; both agent-cores serve the lanes' games at the same time.
+        // An agent-core restart would cut every lane's game, so lanes > 1 do not restart (a stuck thread fails the match).
+        // With paired seeds, keep blocks even-sized (matches a multiple of 2 x lanes) so a pair stays in one lane.
+        int lanes = Math.max(1, Math.min(Integer.getInteger("magicdosa.h2hThreads", 1), matches));
         int[] gamesWon = new int[2]; // A, B
         int[] matchesWon = new int[2];
         int[] gamesAsSeat0 = new int[2];
         int[] wonAsSeat0 = new int[2];
-        List<String> perMatch = new ArrayList<>();
-        RandomGames.Agents both = new RandomGames.Agents() {
-            @Override
-            public DecisionClient client() {
-                return router;
+        java.util.TreeMap<Integer, String> perMatch = new java.util.TreeMap<>();
+        java.util.concurrent.ExecutorService pool = java.util.concurrent.Executors.newFixedThreadPool(lanes);
+        List<java.util.concurrent.Future<RandomGames.Summary>> laneRuns = new ArrayList<>();
+        List<String> laneNames = new ArrayList<>();
+        int per = (matches + lanes - 1) / lanes;
+        for (int lane = 0; lane < lanes; lane++) {
+            int first = RandomGames.FIRST_MATCH + lane * per;
+            int count = Math.min(per, matches - lane * per);
+            if (count <= 0) {
+                break;
             }
-
-            @Override
-            public boolean restartable() {
-                return true;
-            }
-
-            @Override
-            public void restart() throws Exception {
-                if (a != null) {
-                    a.restart();
+            laneNames.add("lane " + lane + ": matches " + first + "-" + (first + count - 1));
+            SeatRouter router = new SeatRouter();
+            RandomGames.Agents both = new RandomGames.Agents() {
+                @Override
+                public DecisionClient client() {
+                    return router;
                 }
-                if (b != null) {
-                    b.restart();
-                }
-            }
 
-            @Override
-            public int restarts() {
-                return any.restarts();
-            }
-        };
-        RandomGames.Seating seating = new RandomGames.Seating() {
-            @Override
-            public Set<Integer> seats(int match) {
-                return agentSeats(match, plainA, plainB);
-            }
+                @Override
+                public boolean restartable() {
+                    return lanes == 1;
+                }
 
-            @Override
-            public Set<Integer> flatMonteCarloSeats(int match) {
-                Set<Integer> seats = new java.util.TreeSet<>();
-                if (flatA) {
-                    seats.add(match % 2);
+                @Override
+                public void restart() throws Exception {
+                    if (a != null) {
+                        a.restart();
+                    }
+                    if (b != null) {
+                        b.restart();
+                    }
                 }
-                if (flatB) {
-                    seats.add(1 - match % 2);
-                }
-                return seats;
-            }
 
-            @Override
-            public void beforeMatch(int match) {
-                DecisionClient ca = a == null ? null : a.client();
-                DecisionClient cb = b == null ? null : b.client();
-                if (match % 2 == 0) {
-                    router.assign(ca, cb);
-                } else {
-                    router.assign(cb, ca);
+                @Override
+                public int restarts() {
+                    return any.restarts();
                 }
-            }
+            };
+            RandomGames.Seating seating = new RandomGames.Seating() {
+                @Override
+                public Set<Integer> seats(int match) {
+                    return agentSeats(match, plainA, plainB);
+                }
 
-            @Override
-            public void afterMatch(int match, ForgeMatchRunner.Result r) {
-                int seatOfA = match % 2;
-                int wa = r.gamesWon()[seatOfA];
-                int wb = r.gamesWon()[1 - seatOfA];
-                gamesWon[0] += wa;
-                gamesWon[1] += wb;
-                if (wa != wb) {
-                    matchesWon[wa > wb ? 0 : 1]++;
+                @Override
+                public Set<Integer> flatMonteCarloSeats(int match) {
+                    Set<Integer> seats = new java.util.TreeSet<>();
+                    if (flatA) {
+                        seats.add(match % 2);
+                    }
+                    if (flatB) {
+                        seats.add(1 - match % 2);
+                    }
+                    return seats;
                 }
-                gamesAsSeat0[seatOfA == 0 ? 0 : 1] += r.games();
-                wonAsSeat0[seatOfA == 0 ? 0 : 1] += r.gamesWon()[0];
-                perMatch.add(String.format("match %s%d: %s in seat 0; games won %s %d, %s %d", prefix, match,
-                    seatOfA == 0 ? labelA : labelB, labelA, wa, labelB, wb));
-            }
-        };
-        RandomGames.Summary s = RandomGames.run(deckDir, args[1], args[2], matches, logDir, both, keys, prefix, seating);
+
+                @Override
+                public void beforeMatch(int match) {
+                    DecisionClient ca = a == null ? null : a.client();
+                    DecisionClient cb = b == null ? null : b.client();
+                    if (match % 2 == 0) {
+                        router.assign(ca, cb);
+                    } else {
+                        router.assign(cb, ca);
+                    }
+                }
+
+                @Override
+                public void afterMatch(int match, ForgeMatchRunner.Result r) {
+                    int seatOfA = match % 2;
+                    int wa = r.gamesWon()[seatOfA];
+                    int wb = r.gamesWon()[1 - seatOfA];
+                    synchronized (perMatch) {
+                        gamesWon[0] += wa;
+                        gamesWon[1] += wb;
+                        if (wa != wb) {
+                            matchesWon[wa > wb ? 0 : 1]++;
+                        }
+                        gamesAsSeat0[seatOfA == 0 ? 0 : 1] += r.games();
+                        wonAsSeat0[seatOfA == 0 ? 0 : 1] += r.gamesWon()[0];
+                        perMatch.put(match, String.format("match %s%d: %s in seat 0; games won %s %d, %s %d", prefix, match,
+                            seatOfA == 0 ? labelA : labelB, labelA, wa, labelB, wb));
+                    }
+                }
+            };
+            // each lane logs to its own folder: a lane checks its folder's logs when it ends, while others still write
+            Path laneLogs = lanes == 1 ? logDir : logDir.resolve("lane" + lane);
+            Files.createDirectories(laneLogs);
+            laneRuns.add(pool.submit(() -> RandomGames.run(deckDir, args[1], args[2], first, count, laneLogs, both, keys,
+                prefix, seating)));
+        }
+        pool.shutdown();
+        List<RandomGames.Summary> summaries = new ArrayList<>();
+        for (java.util.concurrent.Future<RandomGames.Summary> f : laneRuns) {
+            summaries.add(f.get());
+        }
         for (AgentConnection c : new AgentConnection[] {a, b}) {
             if (c != null) {
                 c.close();
             }
         }
-        List<String> lines = new ArrayList<>(perMatch);
+        List<String> lines = new ArrayList<>(perMatch.values());
         lines.add(String.format("HEAD TO HEAD %s (A) vs %s (B): games won %d / %d, matches won %d / %d", labelA, labelB,
             gamesWon[0], gamesWon[1], matchesWon[0], matchesWon[1]));
         double[] ci = wilson(gamesWon[1], gamesWon[0] + gamesWon[1]);
@@ -227,8 +258,14 @@ public final class HeadToHead {
                 lines.add("leaf " + (side.equals("A") ? labelA : labelB) + ": " + leaf);
             }
         }
-        lines.addAll(s.lines());
-        boolean pass = s.pass();
+        boolean pass = true;
+        for (int k = 0; k < summaries.size(); k++) {
+            if (summaries.size() > 1) {
+                lines.add("== " + laneNames.get(k) + " (" + summaries.size() + " lanes on threads of one JVM)");
+            }
+            lines.addAll(summaries.get(k).lines());
+            pass &= summaries.get(k).pass();
+        }
         if (plainA || plainB) {
             lines.add("plain Forge AI side (no agent-core): " + (plainA ? labelA : labelB)
                 + ((flatA || flatB) ? ", Flat Monte Carlo on" : ", Flat Monte Carlo off"));

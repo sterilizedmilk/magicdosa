@@ -82,7 +82,23 @@ public final class ReplayDecisionClient implements DecisionClient {
             throw new IllegalStateException("decision not in the log");
         }
         if (!logged.getRequest().equals(request)) {
-            mismatches.add(request.getGameId() + " decision " + request.getDecisionId() + ": request differs from the log");
+            String[] a = com.google.protobuf.TextFormat.printer().printToString(logged.getRequest()).split("\n");
+            String[] b = com.google.protobuf.TextFormat.printer().printToString(request).split("\n");
+            String dump = System.getProperty("replayDumpDir");
+            if (dump != null) {
+                try {
+                    String n = request.getGameId() + "-d" + request.getDecisionId();
+                    java.nio.file.Files.write(java.nio.file.Path.of(dump, n + "-log.txt"), java.util.Arrays.asList(a));
+                    java.nio.file.Files.write(java.nio.file.Path.of(dump, n + "-replay.txt"), java.util.Arrays.asList(b));
+                } catch (java.io.IOException e) {
+                    throw new java.io.UncheckedIOException(e);
+                }
+            }
+            int i = 0;
+            while (i < Math.min(a.length, b.length) && a[i].equals(b[i])) i++;
+            String where = " (line " + i + ": log=" + (i < a.length ? a[i].trim() : "-") + " replay=" + (i < b.length ? b[i].trim() : "-")
+                + " lines " + a.length + "/" + b.length + ")";
+            mismatches.add(request.getGameId() + " decision " + request.getDecisionId() + ": request differs from the log" + where);
         }
         replayed++;
         return logged.getResponse();

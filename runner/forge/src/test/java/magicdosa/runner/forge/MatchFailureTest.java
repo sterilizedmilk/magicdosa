@@ -120,10 +120,10 @@ class MatchFailureTest {
 
     @Test
     void gameStoppedMidPlayEndsWithAnAbortedRecord(@TempDir Path dir) throws Exception {
-        ForgeMatchRunner runner = new ForgeMatchRunner(new DyingClient(false, 15), keys, Mode.MODE_TRAINING, "test", true);
+        ForgeMatchRunner runner = new ForgeMatchRunner(new DyingClient(false, 5), keys, Mode.MODE_TRAINING, "test", true);
         var e = assertThrows(ForgeMatchRunner.MatchFailed.class,
             () -> runner.playMatch("a", deck, deck, Set.of(0), 91_002, dir));
-        assertEquals(0, e.ended().size());
+        assertEquals(0, e.ended().size(), () -> "the seeded game ended before the failing decision: " + e.ended());
         assertNotNull(e.aborted());
         assertTrue(e.aborted().getCause().contains("agent-core stream failed"), e.aborted().getCause());
         LogRecord last = last(dir.resolve("a-g1.pb.gz"));

@@ -27,6 +27,36 @@ evidence, our workaround, the fix we would propose upstream. Newest first.
   This applies to the runner, the gates, agent-core and ShadowCheck. We go back to threads once the fix below is in
   the Forge commit we pin.
 - **Fix upstream:** `AtomicInteger` counters, or per-game counters.
+- **Pinned with our patch (2026-11-29, user decision: a one-time exception to "never modify forge/"):** `forge/` now
+  points at a local-only commit, upstream master `6c75e33` plus `forge-patches/0001-*.patch` (per-game ability ID
+  counters, per-game `AiCache` kept on the `Game`). No remote has it; `scripts/install-forge.ps1` recreates the same
+  hash from `forge-patches/` (see its README). Forge version 2.0.17-SNAPSHOT. Engine label `forge@bb13cb2`.
+  - Upstream changes we had to follow: `MagicStack.setResolving` is gone; `chooseCardsToDiscardFrom` takes a
+    `DelayedReveal` and DiscardEffect no longer reveals to the chooser (the adapter reveals); `GameCopier` carries
+    upstream's copy changes since 87cb532; `MyRandom` is now one random per thread, so `ForgeRandom` points it at the
+    seeded stream on every seeded thread (without that, 140 of 160 threaded matches did not replay).
+  - A first version kept the per-game `AiCache` stores in a `WeakHashMap<Game, ...>`. The cached values hold the
+    game's players, so no game was ever freed and agent-core ran out of a 2 GB heap within a game or two of a real
+    search run. The store now lives on the `Game`; `CopyReleaseTest` checks that search copies are freed.
+  - Results on this build (seeds 82,000-82,009 and 83,000-83,009 AllPairings, 80,000-80,003 and 80,010-80,011
+    HeadToHead):
+    - Sequential determinism harness `different=0`; its 8-thread pass equals the sequential run (40 of 40).
+      Rebased onto main (protocol 22), six more runs: 3 single-match differences (1 sequential, 2 in the 8-thread
+      pass), all the forced-attacker order of section 23, which the old pin has too.
+    - AdapterDeterminism 20/20, LogReplay 10/10.
+    - AllPairings 16 x 10 on 8 threads of one JVM: every pairing passes, 0 unintended fallbacks, 0 copy failures,
+      and `ReplayCheck` replays all 160 matches identically one at a time (73 games/min on 8 threads).
+    - Real configuration (HeadToHead, search 1x both sides, gen3-d leaf, live shadow, reproducible mode, Izzet
+      mirror, 2 matches = 5 games): two lanes on threads of one runner JVM, each agent-core serving both games,
+      against the same matches one per JVM. Every record of all 5 games is the same; only the order of records
+      (and of the seat blocks inside `game_over`) differs, because `Set.of` iterates in a per-JVM order. 0 fallbacks,
+      refusals, shadow errors, OOM. Wall 862 s threads vs 919 s processes; peak java working set 11.3 vs 11.6 GB
+      (other sessions' JVMs included).
+  - Entry points that run several games on threads of one JVM today: `ParallelDeterminismHarness`, AllPairings
+    `--threads` (still reports FAIL by the 11-11 rule), ShadowCheck `--threads`, HeadToHead
+    `-Dmagicdosa.h2hThreads=N`. agent-core serves concurrent games. RandomGames alone and the chain run one game per
+    JVM; the chain needs `h2hThreads`, memory settings and a 2.0.17 classpath template to use threads.
+  - The 11-11 rule (one game per JVM) stays in CLAUDE.md until the user decides otherwise.
 
 ## 2. Two private steps of the game start (2026-11-11)
 
@@ -367,3 +397,36 @@ Root-cause analysis of every entry (Forge file:line, minimal repro, scope, fix o
 - **Our workaround:** our `GameCopier` sets the three draw fields by reflection and the others through their public
   methods.
 - **Fix upstream:** a setter for the draw counts (or copy them in `GameCopier` from inside the package).
+
+## 23. Forced attackers are added in thread completion order (2026-11-29)
+
+- **Where:** `AiAttackController.declareAttackers` checks each attacker's attack requirement on a fixed thread pool
+  (`newFixedThreadPool(availableProcessors())`, then `invokeAll`), and each task calls `combat.addAttacker` itself when
+  the attacker must attack. The order of the attackers in combat is the order the tasks finished in. Same code at our
+  old pin 87cb532 and at master 6c75e33.
+- **Evidence:** the agent-core sequential determinism harness (Forge AI vs Forge AI, `AI_TIMEOUT` 600) on the
+  bb13cb2 build: seed 5030 (Izzet Prowess vs Esper Blink, turn 10) played its two Dragon's Rage Channelers, which must
+  attack under delirium, as "(14), (13)" in one run and "(13), (14)" in another. Seen 3 times in 6 harness runs
+  (once between the two sequential passes, twice in the 8-thread pass); the rest of the game, winner included, was the
+  same. Logs: `E:/magicdosa-runs/exp-forge-ids/rb-dump-6/par-5030-{a,b}.log`.
+- **Why it matters:** combat order shows up in logs, damage and trigger order, so seeded games are not reproducible
+  whenever Forge AI has two or more forced attackers, one game per JVM included. It answers the open question in
+  `upstream-analysis.md` ("Should we confirm the in-game race through the AiAttackController thread pool?").
+- **Also seen:** seed 5008 (Izzet Prowess vs Esper Blink) on the build rebased onto main bfa0a42: two Dragon's Rage
+  Channelers, "(12), (11)" against "(11), (12)", in both the sequential and the 8-thread pass
+  (`E:/magicdosa-runs/exp-forge-ids/rb2-dump/`).
+- **Status: PR candidate for the user** (user decision 2026-11-30). We keep no second local Forge patch for it and
+  accept it as known nondeterminism. Nothing is posted upstream; the user decides whether to open the PR.
+- **Our side (2026-11-30):** the reproducibility checks classify a difference whose first change is this one and report
+  it as `knownCause`, apart from differences of unknown cause. The gate rule is that differences of unknown cause must
+  be 0 (`different=0`); `knownCause` may be above 0.
+  - agent-core `ParallelDeterminismHarness` (Forge game log): the first differing line is an "assigned ... to attack"
+    line with the same player, defender and attacker IDs in another order.
+  - `runner/forge` `AdapterDeterminism` and `LogReplay` (protocol log, `harness.KnownCause`): from the first differing
+    record to the next `declare_attackers` event there are only the attackers' tap events, the same ones in another
+    order, and the declaration names the same attacks (two or more) in another order.
+  - `RESULT ... different=<unknown cause> ... knownCause=<n>` (last, so `grep "different=0 errors=0"` in the chain
+    scripts still works); each known-cause match is printed with
+    "known cause (candidate 23)". `-DdumpDir` on the determinism harness still writes both logs.
+- **Fix upstream:** let the tasks only decide the defender, then add the forced attackers on the calling thread in
+  the order of `this.attackers`.
