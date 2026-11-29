@@ -52,11 +52,7 @@ final class Scenario {
     /** Forge and the card keys, once per JVM (Forge reads res/ from forge-gui, the tests' working directory). */
     static synchronized CardKeys keys() {
         if (keys == null) {
-            System.setProperty("java.awt.headless", "true");
-            System.setProperty("java.util.Arrays.useLegacyMergeSort", "true");
-            forge.gui.GuiBase.setInterface(new forge.GuiDesktop());
-            forge.model.FModel.initialize(null, null);
-            keys = CardKeys.load();
+            keys = magicdosa.agent.ForgeTestSetup.keys(); // shared with the adapter tests: Forge initialises once per JVM
         }
         return keys;
     }

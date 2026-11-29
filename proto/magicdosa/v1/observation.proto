@@ -41,7 +41,10 @@ message Observation {
   MatchContext match = 2;
   GameGlobal game = 3;
   repeated PlayerState players = 4;   // index == seat
-  repeated GameObject objects = 5;    // every object the viewer can name, in all zones (see GameObject.zone)
+  // Every object the viewer can name, in all zones (see GameObject.zone), by player and zone. A library is listed in
+  // entity ID order, never in its real order (hidden: Privileged.libraries); where the viewer knows a card's place it
+  // is in GameObject.position / library_position (protocol 24). Other zones keep the engine's order.
+  repeated GameObject objects = 5;
   repeated StackItem stack = 6;       // top of stack first
   CombatState combat = 7;             // set during combat steps
   // Effects living in the game state (Q5). Optional: some engines cannot list them. `effects_provided` tells an
