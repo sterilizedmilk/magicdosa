@@ -91,10 +91,10 @@ class CombatFeaturesTest {
         assertEquals(s, resp.getCombatSummary());
         assertEquals(withSummary, CombatFeatures.asEncoded(r, resp));
         assertEquals(r, CombatFeatures.asEncoded(r, DecisionResponse.getDefaultInstance()));
-        assertTrue(withSummary.getObservation().hasAvailableMana(), "protocol 23: attached with the combat summary");
+        assertTrue(withSummary.getObservation().hasAvailableMana(), "protocol 24: attached with the combat summary");
         assertEquals(withSummary.getObservation().getAvailableMana(), resp.getAvailableMana());
 
-        // available mana (protocol 23): Mountain, Island and a Llanowar Elves able to tap; the tapped Forest does not count
+        // available mana (protocol 24): Mountain, Island and a Llanowar Elves able to tap; the tapped Forest does not count
         Game mana = newGame("MAIN1", "Mountain;Island;Llanowar Elves;Forest|Tapped", "", "", 20);
         AvailableMana m = ManaFeatures.summary(mana, 0);
         assertEquals(3, m.getTotal());

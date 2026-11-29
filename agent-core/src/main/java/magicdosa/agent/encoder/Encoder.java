@@ -62,7 +62,7 @@ public final class Encoder {
         "opp_atk_max_ratio", "opp_atk_lethal", "opp_atk_approx");
 
     /**
-     * Encoder 7 (protocol 23): the deciding seat's available mana agent-core derives ({@code Observation.available_mana},
+     * Encoder 7 (protocol 24): the deciding seat's available mana agent-core derives ({@code Observation.available_mana},
      * {@code magicdosa.agent.search.ManaFeatures}). {@code mana_known} 0: none (all zero). {@code mana_total} (/10), the
      * approximate flag, then for each non-empty set of colours (letters in WUBRG order) the most mana of those colours
      * together (/10; Hall's condition).
@@ -114,7 +114,7 @@ public final class Encoder {
      * Candidate columns. pool_* and pool_amount: the mana a POOL_MANA candidate spends or (encoder 7) a MANA_SOURCE
      * candidate makes; face (encoder 7): the card face a land play or a cast uses (/2); source_count (encoder 7): how
      * many identical sources a MANA_SOURCE candidate stands for (/10); optional_costs (encoder 7): how many optional
-     * costs an option pays (/4). An option's colours or mana combination go in pool_*; what it names (protocol 23) in
+     * costs an option pays (/4). An option's colours or mana combination go in pool_*; what it names (protocol 24) in
      * the reference, card, key and string indices.
      */
     public static final List<String> CANDIDATE = List.of("x", "x_set", "option_index", "mana_ability", "keep", "play",
@@ -346,7 +346,7 @@ public final class Encoder {
             }
             modes(f, x.getModesList());
             f[T.get("ctx_new_targets")] = x.getNewTargets() ? 1 : 0;
-            // what an announced number is (protocol 23): X, or a number of the card's own (March's exile count)
+            // what an announced number is (protocol 24): X, or a number of the card's own (March's exile count)
             if (!x.getChoiceKind().isEmpty()) {
                 f[T.get(x.getChoiceKind().equals("x") ? "ctx_choice_x" : "ctx_choice_other")] = 1;
             }
@@ -704,7 +704,7 @@ public final class Encoder {
                     cf[base + C.get("x")] = op.getX() / 10f;
                     cf[base + C.get("x_set")] = 1;
                 }
-                // protocol 23 (audit B4): what the option names
+                // protocol 24 (audit B4): what the option names
                 if (op.getSourceId() != 0) {
                     r0[i] = idx(ofEntity.get(op.getSourceId()));
                 }
@@ -745,7 +745,7 @@ public final class Encoder {
                 }
             }
             case TRIGGERED_ABILITY_ID -> {
-                // protocol 23: the trigger's source token and ability key (the trigger itself is not on the stack yet)
+                // protocol 24: the trigger's source token and ability key (the trigger itself is not on the stack yet)
                 Integer t = ofEntity.get(c.getTriggeredAbilityId());
                 r0[i] = idx(t != null ? t : ofEntity.get(c.getTriggerSource().getSourceId()));
                 ckey[i] = vocab.ability(c.getTriggerSource().getAbility());

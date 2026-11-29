@@ -238,7 +238,7 @@ class EncoderTest {
     }
 
     /**
-     * Encoder 7 candidates: a trigger to order points at its source's token with its ability key (protocol 23); a mana
+     * Encoder 7 candidates: a trigger to order points at its source's token with its ability key (protocol 24); a mana
      * source carries the mana it makes and how many identical sources it stands for.
      */
     @Test
@@ -263,7 +263,7 @@ class EncoderTest {
     }
 
     /**
-     * Protocol 23 options (audit B4): an option naming an ability points at its source with the key; colours and counter
+     * Protocol 24 options (audit B4): an option naming an ability points at its source with the key; colours and counter
      * kinds are typed; an announced number says whether it is X (context choice_kind). Library places count from 1, so
      * the top and bottom cards differ (audit logs 4).
      */

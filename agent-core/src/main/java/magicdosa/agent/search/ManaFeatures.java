@@ -15,7 +15,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * The deciding seat's available mana for the observation (protocol 23, encoder 7; design 관측·행동 "사용 가능 마나",
+ * The deciding seat's available mana for the observation (protocol 24, encoder 7; design 관측·행동 "사용 가능 마나",
  * 2026-11-29): read from a Forge game that holds the request's state, like {@link CombatFeatures}. Each mana source
  * on the seat's battlefield counts once, with its best activatable mana ability; the pool counts as it is. Colour
  * combinations are given as Hall's condition ({@link AvailableMana}). Nothing here changes the game's rules state

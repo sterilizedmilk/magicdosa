@@ -1072,7 +1072,7 @@ public final class ForgeGameSession {
                     .setKind(ObjectCreatedKind.OBJECT_CREATED_KIND_SPELL_COPY).setZone(magicdosa.protocol.v1.Zone.ZONE_STACK)
                     .setOwnerSeat(seat(c.getOwner())).setControllerSeat(seat(c.getController()))
                     .setOracleId(keys.oracleId(c)).setFace(keys.face(c))
-                    // protocol 23 (audit S2): the spell it copies (the copying effect's source is not known here)
+                    // protocol 24 (audit S2): the spell it copies (the copying effect's source is not known here)
                     .setCopyOfId(c.getCopiedPermanent() == null ? 0 : ids.idOf(c.getCopiedPermanent()))));
                 continue;
             }

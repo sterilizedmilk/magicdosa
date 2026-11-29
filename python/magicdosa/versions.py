@@ -18,11 +18,11 @@ COMPATIBLE_PROTOCOLS = (15, 16, 17, 18, 19, 20, 21, 22, 23)
 # Protocol 23 (SearchHorizon NONE, the horizon lifted: a new value of search_horizon) changes no column; 22 is read as is.
 # Protocol 24 (SearchSkipReason VALUE_NETWORK: pregame decisions by the value net, a new value of search_skip_reason,
 # never a policy target) changes no column; 23 is read as is.
-# 4 (protocol 23, encoder 7): attr_token, attr_string, attr_value (token attributes). Older shards have another encoder
+# 4 (protocol 24, encoder 7): attr_token, attr_string, attr_value (token attributes). Older shards have another encoder
 # version and are refused anyway.
 SHARD_SCHEMA_VERSION = 4
 # Encoder 6 (2026-11-29, protocol 21): the combat summary columns at the end of 'global' (combat_known first).
-# Encoder 7 (2026-11-29, protocol 23): decision-context token (kind 5), available-mana 'global' columns, current
+# Encoder 7 (2026-11-29, protocol 24): decision-context token (kind 5), available-mana 'global' columns, current
 # characteristics, mode multi-hot, potential casts, token fallback key, attribute lists (attr_*). docs/encoder.md.
 ENCODER_VERSION = 7
 # 4 (2026-11-29): keyword:, counter: and type: strings for every Forge keyword, counter kind and type word.

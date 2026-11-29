@@ -305,7 +305,7 @@ final class ObservationBuilder {
             || z == ZoneType.Hand && session.seen(viewerSeat, session.ids().idOf(c));
         if (visible || known) {
             b.setOracleId(session.keys().oracleId(c)).setFace(session.keys().face(c)).setCopy(c.isCloned());
-            // protocol 23: current characteristics of every object whose identity the viewer knows (encoder 7 reads
+            // protocol 24: current characteristics of every object whose identity the viewer knows (encoder 7 reads
             // the current keywords, types and colours); before, tokens only (Q3)
             b.setCharacteristics(characteristics(c));
             if (c.isToken()) {
@@ -338,7 +338,7 @@ final class ObservationBuilder {
             }
             if (c.isCreature()) {
                 b.setPower(c.getNetPower()).setToughness(c.getNetToughness());
-                // protocol 23 (audit logs 3): whether it could attack its controller's opponent now (sickness, tapped,
+                // protocol 24 (audit logs 3): whether it could attack its controller's opponent now (sickness, tapped,
                 // "can't attack" effects), Forge's own legality
                 Player opp = c.getController() == null ? null : c.getController().getWeakestOpponent();
                 if (opp != null) {
@@ -417,7 +417,7 @@ final class ObservationBuilder {
             }
         }
         b.addAllTargets(session.targets(sa)).addAllModes(session.stackModes(si, sa));
-        // protocol 23 (audit S2): what a copy copies, and the effect a delayed trigger was registered as
+        // protocol 24 (audit S2): what a copy copies, and the effect a delayed trigger was registered as
         if (sa.isSpell() && sa.getHostCard().getCopiedPermanent() != null && sa.isCopied()) {
             b.setCopyOfId(session.ids().idOf(sa.getHostCard().getCopiedPermanent()));
         } else if (sa.isCopied() && sa.getOriginalAbility() != null) {

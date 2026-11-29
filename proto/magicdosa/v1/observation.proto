@@ -55,7 +55,7 @@ message Observation {
   // from its shadow game. Engines never set it (agent-core refuses a request that has it); agent-core sets it on its own
   // copy of the request before encoding and records it on the answer (DecisionResponse.combat_summary), so the log keeps it.
   CombatSummary combat_summary = 11;
-  // protocol 23 (2026-11-29, design 관측·행동 "사용 가능 마나"): the mana the deciding seat can make now, derived by
+  // protocol 24 (2026-11-29, design 관측·행동 "사용 가능 마나"): the mana the deciding seat can make now, derived by
   // agent-core from its shadow game like combat_summary (engines never set it; recorded on DecisionResponse.available_mana).
   AvailableMana available_mana = 12;
 }
@@ -180,7 +180,7 @@ message GameObject {
   // Such tokens are logged for review.
   TokenFallbackKey token_fallback = 11;
   // Characteristics as they are now. Always set for tokens (Q3); optional for other objects. The Forge adapter sets
-  // them on every object whose identity the viewer knows, keywords included (protocol 23).
+  // them on every object whose identity the viewer knows, keywords included (protocol 24).
   Characteristics characteristics = 12;
 
   // Battlefield state.
