@@ -20,7 +20,10 @@ import java.util.stream.Stream;
 /**
  * Phase-1 check "로그로 한 판을 재연해 같은 결과가 나오는지": plays N matches with the random policy and writes their logs,
  * then replays each match from its logs alone (agent-core's logged responses, same seed) and requires every decision
- * request and every game log to come out identical. Main program in the test sources:
+ * request and every game log to come out identical. The replays' logs go to {@code <log dir>/replay}. A match whose first
+ * difference has a known cause (KnownCause: upstream candidate 23, the order of forced attackers) is counted on its own
+ * and does not fail the check (user decision 2026-11-30); {@code different} counts only differences of unknown cause.
+ * Main program in the test sources:
  *
  * <pre>mvn -pl runner/forge exec:exec "-Dexec.mainClass=magicdosa.runner.forge.harness.LogReplay"
  *     "-Dexec.args=&lt;abs decks dir&gt; IzzetProwess.dck EsperBlink.dck 10 &lt;abs empty log dir&gt; [spawn|local|host:port]"</pre>
@@ -46,7 +49,9 @@ public final class LogReplay {
         AgentConnection agent = AgentConnection.open(agentSpec);
         int identical = 0;
         int different = 0;
+        int knownCause = 0;
         long decisions = 0;
+        Path replayDir = logDir.resolve("replay");
         for (int m = 0; m < matches; m++) {
             String id = "r" + m;
             long seed = 9000 + m;
@@ -60,19 +65,25 @@ public final class LogReplay {
             }
             ReplayDecisionClient replay = new ReplayDecisionClient(logs);
             ForgeMatchRunner again = new ForgeMatchRunner(replay, keys, Mode.MODE_TRAINING, ForgeMatchRunner.ENGINE, true);
-            List<String> after = again.playMatch(id, deck0, deck1, Set.of(0), seed, null).logDigests();
+            List<String> after = again.playMatch(id, deck0, deck1, Set.of(0), seed, replayDir).logDigests();
             decisions += replay.replayed();
             boolean same = before.equals(after) && replay.mismatches().isEmpty() && replay.replayed() == replay.recorded();
             if (same) {
                 identical++;
             } else {
-                different++;
-                System.out.println("match " + id + ": games " + before.size() + " vs " + after.size() + ", replayed "
+                String cause = KnownCause.ofMatch(logDir, replayDir, id);
+                if (cause != null) {
+                    knownCause++;
+                } else {
+                    different++;
+                }
+                System.out.println("match " + id + (cause != null ? ", known cause (" + cause + ")" : ", unknown cause") + ": games " + before.size() + " vs " + after.size() + ", replayed "
                     + replay.replayed() + "/" + replay.recorded() + ", " + replay.mismatches().subList(0, Math.min(5, replay.mismatches().size())));
             }
         }
         agent.close();
-        System.out.printf("RESULT matches=%d identical=%d different=%d replayedDecisions=%d%n", matches, identical, different, decisions);
+        System.out.printf("RESULT matches=%d identical=%d different=%d knownCause=%d replayedDecisions=%d%n", matches, identical,
+            different, knownCause, decisions);
         System.exit(different == 0 ? 0 : 1);
     }
 }
