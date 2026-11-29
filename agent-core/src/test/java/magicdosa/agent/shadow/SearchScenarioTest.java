@@ -39,6 +39,53 @@ class SearchScenarioTest {
         assertEquals(r.decisions, r.decisionsMatched, why);
     }
 
+    /**
+     * 2026-11-29 audit B1: a search copy observes what the real game does at the root. Both seats took mulligans and
+     * seat 0 has seen one card in the other seat's hand; without the shadow session's knowledge a copy showed no
+     * mulligans and that card hidden.
+     */
+    @Test
+    void copiesObserveTheRootAsTheRealGameDoes() throws Exception {
+        boolean check = magicdosa.agent.search.ForgeSearchGame.CHECK_ROOT_OBSERVATION;
+        try {
+            magicdosa.agent.search.ForgeSearchGame.CHECK_ROOT_OBSERVATION = true;
+            for (boolean inherit : new boolean[] {false, true}) {
+                magicdosa.agent.search.ForgeSearchGame.INHERIT_KNOWLEDGE = inherit;
+                magicdosa.agent.search.ForgeSearchGame.ROOT_OBSERVATION_CHECKED.reset();
+                magicdosa.agent.search.ForgeSearchGame.ROOT_OBSERVATION_DIFFERENT.reset();
+                magicdosa.agent.search.ForgeSearchGame.ROOT_OBSERVATION_SAMPLES.clear();
+                Scenario s = new Scenario("search-knowledge-" + inherit, 5, 0);
+                s.seat(0).deck("Mountain", 30).deck("Lightning Bolt", 15).deck("Monastery Swiftspear", 15)
+                    .library("Mountain", "Lightning Bolt", "Mountain", "Monastery Swiftspear", "Mountain", "Mountain")
+                    .hand("Lightning Bolt", "Monastery Swiftspear", "Mountain")
+                    .battlefield("Mountain", "Mountain");
+                s.seat(0).mulligans = 1;
+                s.seat(1).deck("Forest", 40).deck("Ancient Stirrings", 20)
+                    .library("Forest", "Forest", "Forest", "Forest")
+                    .hand("Forest").seenInHand("Ancient Stirrings")
+                    .battlefield("Forest", "Forest");
+                s.seat(1).mulligans = 2;
+                s.search = SearchConfig.of(4);
+                ShadowGame.Result r = s.play(1);
+                long checked = magicdosa.agent.search.ForgeSearchGame.ROOT_OBSERVATION_CHECKED.sum();
+                long different = magicdosa.agent.search.ForgeSearchGame.ROOT_OBSERVATION_DIFFERENT.sum();
+                String why = "checked=" + checked + " different=" + different + " "
+                    + magicdosa.agent.search.ForgeSearchGame.ROOT_OBSERVATION_SAMPLES.stream().limit(2).toList();
+                System.out.println("search knowledge scenario (inherit " + inherit + "): " + why);
+                assertTrue(checked > 0, why);
+                assertEquals(r.decisions, r.decisionsMatched, why);
+                if (inherit) {
+                    assertEquals(0, different, why);
+                } else {
+                    assertEquals(checked, different, why); // the scenario does test the knowledge
+                }
+            }
+        } finally {
+            magicdosa.agent.search.ForgeSearchGame.CHECK_ROOT_OBSERVATION = check;
+            magicdosa.agent.search.ForgeSearchGame.INHERIT_KNOWLEDGE = true;
+        }
+    }
+
     /** Combat declarations are searched at the root: the copy goes back a step and Forge's loop asks again. */
     @Test
     void combatDeclarationsAreSearched() throws Exception {

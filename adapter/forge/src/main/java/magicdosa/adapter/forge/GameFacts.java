@@ -331,6 +331,20 @@ final class GameFacts {
     }
 
     /**
+     * Search copy ({@link ForgeGameSession#inheritKnowledge}): every seat's knowledge of library order in {@code from},
+     * on this game's cards ({@code toCopy}; cards it has no counterpart for are left out).
+     */
+    void inherit(GameFacts from, java.util.function.Function<Card, Card> toCopy) {
+        from.library.forEach((seat, cards) -> cards.forEach((c, k) -> {
+            Card mine = toCopy.apply(c);
+            if (mine != null) {
+                known(seat).put(mine, k);
+            }
+        }));
+        from.groups.forEach((seat, g) -> groups.merge(seat, g, Math::max));
+    }
+
+    /**
      * Shadow game rebuilt from a turn-start snapshot: what {@code seat} knew of library order, its pool and its
      * designations as the snapshot showed them.
      */

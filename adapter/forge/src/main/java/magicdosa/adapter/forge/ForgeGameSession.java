@@ -319,6 +319,62 @@ public final class ForgeGameSession {
     }
 
     /**
+     * Search copy (2026-11-29 audit B1): this session's seats know what they know in {@code from}, the session of the
+     * game this one's game was copied from (cards matched by Forge card number, which the copier keeps): the objects each
+     * seat has seen (taken over at the copy's first ID sync, for a card still in the zone it is in now in {@code from}),
+     * the library cards whose place it knows, the mulligans taken, the opponents' cards seen in this game and in earlier
+     * games, and the first player. Without it a copy's observations know less than the real game's of the same state.
+     * Call after {@link #attachToCopy()}, before the copy plays.
+     */
+    public void inheritKnowledge(ForgeGameSession from) {
+        Map<Integer, Card> byNumber = new HashMap<>();
+        for (Card c : EntityIds.allCards(game)) {
+            byNumber.put(c.getId(), c);
+        }
+        Map<Integer, Map<Card, ZoneType>> seen = new HashMap<>();
+        from.ids.forEachCurrent((c, id) -> {
+            Card mine = byNumber.get(c.getId());
+            if (mine == null || c.getZone() == null) {
+                return;
+            }
+            for (int s : agentSeats) {
+                Set<Long> v = from.visibleIds.get(s);
+                if (v != null && v.contains(id)) {
+                    seen.computeIfAbsent(s, k -> new java.util.IdentityHashMap<>()).put(mine, c.getZone().getZoneType());
+                }
+            }
+        });
+        pendingSeen = seen;
+        facts.inherit(from.facts, c -> byNumber.get(c.getId()));
+        mulligans.putAll(from.mulligans);
+        from.seenOpponentCards.forEach((s, m) -> seenOpponentCards.put(s, new HashMap<>(m)));
+        seenInEarlierGames = from.seenInEarlierGames;
+        for (int s : from.agentSeats) {
+            if (agentSeats.contains(s)) {
+                // a shadow's match context is the real game's (its own registered decks hold sampled 60s)
+                observations.fixMatchContext(s, from.observations.matchContext(s));
+            }
+        }
+        if (from.firstPlayer != null) {
+            firstPlayer = player(from.seat(from.firstPlayer));
+        }
+    }
+
+    /** {@link #inheritKnowledge}: the objects each seat has seen, by the copy's card, until the first ID sync. */
+    private Map<Integer, Map<Card, ZoneType>> pendingSeen;
+
+    /**
+     * Search (2026-11-29 audit B1): whether {@code seat} knows the identity of {@code c} without seeing it now: a card in
+     * a hand it has seen as this object, a library card whose place it knows or that it is shown for the choice under
+     * way. Forge's own view does not tell these (the observation does).
+     */
+    public boolean identityKnown(int seat, Card c) {
+        ZoneType z = c.getZone() == null ? null : c.getZone().getZoneType();
+        return z == ZoneType.Library && (facts.knows(seat, c) || shownForChoice(seat, c))
+            || z == ZoneType.Hand && seen(seat, ids.idOf(c));
+    }
+
+    /**
      * Shadow game (agent-core, phase 2): the game was rebuilt from {@code snapshot} with {@code idsByCard} naming its
      * objects as the real game does. The stream of the snapshot's seat continues from the snapshot's sequence number,
      * with what the seat knew then (seen objects, library positions, pool, designations, mulligans). No handshake and
@@ -1050,6 +1106,18 @@ public final class ForgeGameSession {
     /** Issues IDs for zone changes since the last call and streams them, with reveals (design: 사건 ② ③). */
     void syncZones() {
         List<EntityIds.Move> moves = ids.sync(game);
+        if (pendingSeen != null) {
+            // a search copy's first sync (inheritKnowledge): seen objects that are still where they were
+            Map<Integer, Map<Card, ZoneType>> p = pendingSeen;
+            pendingSeen = null;
+            p.forEach((s, cards) -> cards.forEach((c, zone) -> {
+                Card now = game.getCardState(c);
+                long id = ids.idOf(now);
+                if (id != 0 && now.getZone() != null && now.getZone().getZoneType() == zone) {
+                    visibleIds.get(s).add(id);
+                }
+            }));
+        }
         movedInLastSync.clear();
         for (EntityIds.Move m : moves) {
             movedInLastSync.add(m.card().getId());
