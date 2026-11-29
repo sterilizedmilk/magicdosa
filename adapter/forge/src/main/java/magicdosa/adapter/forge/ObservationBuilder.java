@@ -115,7 +115,21 @@ final class ObservationBuilder {
         this.fixedContext = context;
     }
 
+    /**
+     * Search copy ({@link ForgeGameSession#inheritKnowledge}): the match context one viewer's observations carry, as the
+     * session the game was copied from gave it (a shadow's is the real game's; its registered decks are samples).
+     */
+    void fixMatchContext(int viewerSeat, MatchContext context) {
+        contextByViewer.put(viewerSeat, context);
+    }
+
+    private final java.util.Map<Integer, MatchContext> contextByViewer = new java.util.HashMap<>();
+
     MatchContext matchContext(int viewerSeat) {
+        MatchContext byViewer = contextByViewer.get(viewerSeat);
+        if (byViewer != null) {
+            return byViewer;
+        }
         if (fixedContext != null) {
             return fixedContext;
         }

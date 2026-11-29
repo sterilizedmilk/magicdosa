@@ -67,6 +67,17 @@ final class Scenario {
         /** Counters on battlefield cards: card name -> (counter kind -> count), for every copy of that name. */
         final Map<String, Map<String, Integer>> counters = new LinkedHashMap<>();
         int life = 20;
+        /** Mulligans this seat took (the turn-start state shows them). */
+        int mulligans;
+        /** Cards of {@link #hand} that seat 0 has seen there (other seats only: revealed from that hand). */
+        final List<String> seenInHand = new ArrayList<>();
+
+        /** In hand, and seen there by seat 0. */
+        Seat seenInHand(String... names) {
+            hand.addAll(List.of(names));
+            seenInHand.addAll(List.of(names));
+            return this;
+        }
 
         /** On the battlefield with {@code count} {@code kind} counters (e.g. "lore"). */
         Seat battlefieldWith(String name, String kind, int count) {
@@ -146,7 +157,7 @@ final class Scenario {
             match.addPlayers(mp);
             h.addCurrentDecks(current);
             o.addPlayers(PlayerState.newBuilder().setSeat(s).setLife(seat.life).setHandSize(seat.hand.size())
-                .setLibrarySize(seat.library.size()));
+                .setLibrarySize(seat.library.size()).setMulligans(seat.mulligans));
             // the library: the cards listed on top, then the rest of the 60 (every card of the deck is in the game, as
             // in a real one: the shadow's sample takes hidden identities from them)
             Map<String, Integer> rest = new LinkedHashMap<>(seat.deck);
@@ -171,10 +182,11 @@ final class Scenario {
                 h.addIdentities(HiddenIdentity.newBuilder().setId(id).setOracleId(oracle(k, c)).setFace(1));
             }
             h.addLibraries(lib);
+            List<String> seenHere = new ArrayList<>(seat.seenInHand);
             for (String c : seat.hand) {
                 long id = nextId++;
                 GameObject.Builder g = object(id, Zone.ZONE_HAND, s);
-                if (s == 0) {
+                if (s == 0 || seenHere.remove(c)) {
                     g.setOracleId(oracle(k, c)).setFace(1);
                 } else {
                     h.addIdentities(HiddenIdentity.newBuilder().setId(id).setOracleId(oracle(k, c)).setFace(1));

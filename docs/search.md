@@ -403,3 +403,43 @@ combat leaf forge-ai in both arms, reproducible, `SearchReplay -Dfollow=true`, t
 The walk rarely goes deeper than the next turn: at 12 simulations per candidate the tree leaves within a turn in 3 of
 4 simulations either way, so lifting the horizon mostly turns the 2,995 boundary values into tree-exit values a few
 decisions later.
+
+## Copies know what the shadow session knows (2026-11-29 pre-gen0 audit B1, `-Dmagicdosa.search.inheritKnowledge`)
+
+Before, each simulation's copy got a fresh `ForgeGameSession` that knew only Forge's own view. The leaf network
+therefore valued copy requests whose observation knew less than the real game's of the same state: no mulligans, the
+opponent's hand cards the seat had seen were hidden, library cards whose place it knew were hidden, and the match
+context was rebuilt from the shadow's registered decks. In games 2 and 3 those decks are belief samples, so the
+opponent's main deck and `seen_in_earlier_games` were wrong. `deal()` also dealt those known cards anew.
+
+- `ForgeGameSession.inheritKnowledge(shadowSession)` (after `attachToCopy`, cards matched by Forge card number) carries
+  over:
+  - the objects each seat has seen (taken at the copy's first ID sync, for a card still in the zone it is in now in
+    the shadow; an anchored copy is older);
+  - the library places it knows;
+  - the mulligans and the opponents' cards seen in this game;
+  - `seenInEarlierGames`, the first player, and the shadow seat's match context (the real game's);
+  - protocol 25-26 session state: each object's entry turn and step and its control turn (the copy's first sync would
+    date every object to the root's turn), and the library looks a shuffle made stale.
+  - Nothing is matched by entity ID: the copy issues its own IDs (protocol 26's salted first order and shuffle re-issue
+    included), and only the root observation renumbered by content is compared.
+- `deal()` keeps fixed every hidden card the shadow session knows now (`knowsNow`: what its observation shows, so not a
+  library look a shuffle made stale, plus `identityKnown`: a hand card seen as that object, a library card whose place
+  is known or that is shown for the choice under way). Without inheritance it keeps what Forge shows, as before.
+- **Check** (`-Dmagicdosa.search.checkRootObservation=true`, measurement only): every simulation compares the copy's root
+  request with the real one (`CanonicalKey.observation`: IDs renumbered by content, identical objects sharing a number;
+  candidates, constraints and the combat summary left out). It is counted in the search counts.
+  - Test: `SearchScenarioTest.copiesObserveTheRootAsTheRealGameDoes` (mulligans and a seen opponent hand card): 40 of 40
+    copy roots differed without the knowledge, 0 of 36 with it.
+  - Replay of 6 gate1-gumbel-vs-greedy games (`gg1-0-g1..g3`, `gg2-11-g1..g3`, 30 decisions each, `SearchReplay 1 1 30`,
+    follow, reproducible): 384 of 384 copy roots differed before (mulligans, game 2 and 3 match context, seen hand and
+    library cards), 10 of 384 after.
+  - The 10 are copier differences, not knowledge (not fixed): a stack copy counting a spell cast once more
+    (`spells_cast_this_turn`, 2), a stack item's `source_id` (2), and a two-colour mana pool copied in another order (6).
+- `-Dmagicdosa.search.inheritKnowledge=false` gives the old copies, for comparison only. Protocol 24 records the setting
+  as `SearchRun.copy_knowledge` (shard column `search_copy_knowledge`).
+- No encoder or shard change: the real requests the shards encode are unchanged. Searches and their targets change,
+  because the leaf values do.
+- `CanonicalKey.of` (tree reuse, UCB1 only) still leaves mulligans and library objects out of its key. The copies now
+  match the real session there too, so these exclusions could go, but tree reuse is off under Gumbel and changing the
+  key was not measured; it is left as it was.
