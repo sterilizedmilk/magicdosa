@@ -56,7 +56,7 @@ public final class ReplayCheck {
                 ReplayDecisionClient replay = new ReplayDecisionClient(logs);
                 String line;
                 try {
-                    new ForgeMatchRunner(replay, keys, Mode.MODE_TRAINING, "forge@87cb532", true)
+                    new ForgeMatchRunner(replay, keys, Mode.MODE_TRAINING, ForgeMatchRunner.ENGINE, true)
                         .playMatch(id, deck0, deck1, Set.of(0), 1000 + m, null);
                     boolean same = replay.mismatches().isEmpty() && replay.replayed() == replay.recorded();
                     line = id + " " + (same ? "SAME" : "DIFF") + " " + replay.replayed() + "/" + replay.recorded()

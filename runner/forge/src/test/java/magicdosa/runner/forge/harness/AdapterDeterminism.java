@@ -57,7 +57,7 @@ public final class AdapterDeterminism {
 
     private static List<List<String>> run(String agentSpec, CardKeys keys, Deck deck0, Deck deck1, int matches) throws Exception {
         try (AgentConnection agent = AgentConnection.open(agentSpec)) {
-            ForgeMatchRunner runner = new ForgeMatchRunner(agent.client(), keys, Mode.MODE_TRAINING, "forge@87cb532", true);
+            ForgeMatchRunner runner = new ForgeMatchRunner(agent.client(), keys, Mode.MODE_TRAINING, ForgeMatchRunner.ENGINE, true);
             List<List<String>> out = new ArrayList<>();
             for (int m = 0; m < matches; m++) {
                 out.add(runner.playMatch("m" + m, deck0, deck1, Set.of(0), 7000 + m, null).logDigests());

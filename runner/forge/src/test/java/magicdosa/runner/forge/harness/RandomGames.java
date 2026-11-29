@@ -95,7 +95,7 @@ public final class RandomGames {
      * Index of the first match (default 0): {@code -Dmagicdosa.firstMatch=4} with one match plays match 4 of a run
      * again (its ID and seed), to regenerate one game of an earlier run.
      */
-    private static final int FIRST_MATCH = Integer.getInteger("magicdosa.firstMatch", 0);
+    static final int FIRST_MATCH = Integer.getInteger("magicdosa.firstMatch", 0);
     /**
      * Paired seeds (phase-4 gates, 2026-11-29): {@code -Dmagicdosa.pairedSeeds=true} gives matches 2k and 2k+1 the same
      * seed, base + k, so with seats alternating by match (HeadToHead) each deal is played from both seats. Default off:
@@ -171,9 +171,15 @@ public final class RandomGames {
 
     static Summary run(String deckDir, String deck0Name, String deck1Name, int matches, Path logDir, Agents agent,
                        CardKeys keys, String matchPrefix, Seating seating) throws Exception {
+        return run(deckDir, deck0Name, deck1Name, FIRST_MATCH, matches, logDir, agent, keys, matchPrefix, seating);
+    }
+
+    /** Plays matches {@code firstMatch} to {@code firstMatch + matches - 1} (HeadToHead lanes give each its own block). */
+    static Summary run(String deckDir, String deck0Name, String deck1Name, int firstMatch, int matches, Path logDir,
+                       Agents agent, CardKeys keys, String matchPrefix, Seating seating) throws Exception {
         Deck deck0 = DeckFiles.load(new File(deckDir, deck0Name));
         Deck deck1 = DeckFiles.load(new File(deckDir, deck1Name));
-        ForgeMatchRunner runner = new ForgeMatchRunner(agent.client(), keys, Mode.MODE_TRAINING, "forge@87cb532",
+        ForgeMatchRunner runner = new ForgeMatchRunner(agent.client(), keys, Mode.MODE_TRAINING, ForgeMatchRunner.ENGINE,
             Boolean.getBoolean("magicdosa.reproducible")); // debugging: Forge AI without its wall-clock limit
         DecisionStats total = new DecisionStats();
         int[] matchWins = new int[2];
@@ -188,7 +194,7 @@ public final class RandomGames {
         Set<String> unmappedBefore = new TreeSet<>(keys.unmapped());
         long start = System.nanoTime();
         Set<Integer> retried = new java.util.HashSet<>();
-        for (int m = FIRST_MATCH; m < FIRST_MATCH + matches; m++) {
+        for (int m = firstMatch; m < firstMatch + matches; m++) {
             try {
                 seating.beforeMatch(m);
                 runner.flatMonteCarloSeats(seating.flatMonteCarloSeats(m));

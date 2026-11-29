@@ -74,6 +74,11 @@ public final class ForgeMatchRunner {
     private final DecisionClient client;
     private final CardKeys keys;
     private final Mode mode;
+    /**
+     * The engine version written into game logs and shards: the pinned Forge commit (upstream master 6c75e33 plus the
+     * local per-game ID patch, forge-patches/).
+     */
+    public static final String ENGINE = "forge@8be1bd8";
     private final String engineVersion;
 
     private final boolean reproducible;

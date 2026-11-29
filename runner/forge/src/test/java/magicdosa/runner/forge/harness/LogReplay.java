@@ -51,7 +51,7 @@ public final class LogReplay {
             String id = "r" + m;
             long seed = 9000 + m;
             ForgeMatchRunner original = new ForgeMatchRunner(agent.client(), keys, Mode.MODE_TRAINING,
-                "forge@87cb532", true);
+                ForgeMatchRunner.ENGINE, true);
             List<String> before = original.playMatch(id, deck0, deck1, Set.of(0), seed, logDir).logDigests();
 
             List<Path> logs;
@@ -59,7 +59,7 @@ public final class LogReplay {
                 logs = files.filter(p -> p.getFileName().toString().startsWith(id + "-g")).sorted().toList();
             }
             ReplayDecisionClient replay = new ReplayDecisionClient(logs);
-            ForgeMatchRunner again = new ForgeMatchRunner(replay, keys, Mode.MODE_TRAINING, "forge@87cb532", true);
+            ForgeMatchRunner again = new ForgeMatchRunner(replay, keys, Mode.MODE_TRAINING, ForgeMatchRunner.ENGINE, true);
             List<String> after = again.playMatch(id, deck0, deck1, Set.of(0), seed, null).logDigests();
             decisions += replay.replayed();
             boolean same = before.equals(after) && replay.mismatches().isEmpty() && replay.replayed() == replay.recorded();
