@@ -2,6 +2,8 @@ package magicdosa.agent.encoder;
 
 import magicdosa.protocol.v1.Candidate;
 import magicdosa.protocol.v1.CardCount;
+import magicdosa.protocol.v1.CombatOutlook;
+import magicdosa.protocol.v1.CombatSummary;
 import magicdosa.protocol.v1.DecisionRequest;
 import magicdosa.protocol.v1.DecisionType;
 import magicdosa.protocol.v1.GameGlobal;
@@ -79,6 +81,46 @@ class EncoderTest {
         assertEquals(v.card("bolt"), e.tokenCard()[known]);
         // the candidate points at the hand card's token
         assertEquals(e.tokenOfEntity().get(10L), e.candRef0()[0]);
+    }
+
+    /** Encoder 6: the combat summary's columns; without a summary they are all zero and combat_known is 0. */
+    @Test
+    void combatSummary() throws Exception {
+        Vocab v = vocab();
+        float[] none = new Encoder(v).encode(request(1)).global();
+        for (String name : Encoder.COMBAT) {
+            assertEquals(0f, none[Encoder.globalColumn(name)], name);
+        }
+        DecisionRequest.Builder b = request(1).toBuilder();
+        b.getObservationBuilder().setCombatSummary(CombatSummary.newBuilder()
+            .setMyAttack(CombatOutlook.newBuilder().setThisTurn(true).setMinDamage(4).setMaxDamage(9).setDefenderLife(6))
+            .setOpponentAttack(CombatOutlook.newBuilder().setMinDamage(20).setMaxDamage(30).setDefenderLife(20)
+                .setApproximate(true))
+            .setMyNoncombatDamage(3));
+        float[] g = new Encoder(v).encode(b.build()).global();
+        Map<String, Float> want = new HashMap<>();
+        want.put("combat_known", 1f);
+        want.put("my_atk_this_turn", 1f);
+        want.put("my_atk_min", 4 / 20f);
+        want.put("my_atk_max", 9 / 20f);
+        want.put("my_atk_min_ratio", 4 / 6f);
+        want.put("my_atk_max_ratio", 1.5f);
+        want.put("my_atk_lethal", 0f);           // 4 < 6
+        want.put("my_atk_approx", 0f);
+        want.put("my_noncombat", 3 / 20f);
+        want.put("my_lethal_with_noncombat", 1f); // 4 + 3 >= 6
+        want.put("opp_atk_this_turn", 0f);
+        want.put("opp_atk_min", 1f);
+        want.put("opp_atk_max", 1.5f);
+        want.put("opp_atk_min_ratio", 1f);
+        want.put("opp_atk_max_ratio", 1.5f);
+        want.put("opp_atk_lethal", 1f);
+        want.put("opp_atk_approx", 1f);
+        assertEquals(Encoder.COMBAT.size(), want.size());
+        for (var e : want.entrySet()) {
+            assertEquals(e.getValue(), g[Encoder.globalColumn(e.getKey())], 1e-6f, e.getKey());
+        }
+        assertEquals(Encoder.GLOBAL.size(), g.length);
     }
 
     @Test

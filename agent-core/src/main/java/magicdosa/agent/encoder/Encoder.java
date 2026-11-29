@@ -2,6 +2,8 @@ package magicdosa.agent.encoder;
 
 import magicdosa.protocol.v1.Candidate;
 import magicdosa.protocol.v1.CardCount;
+import magicdosa.protocol.v1.CombatOutlook;
+import magicdosa.protocol.v1.CombatSummary;
 import magicdosa.protocol.v1.Counter;
 import magicdosa.protocol.v1.DecisionRequest;
 import magicdosa.protocol.v1.Effect;
@@ -27,16 +29,31 @@ import java.util.TreeMap;
  * are never inputs themselves. Variable-length groups are flat lists; the feature names (and so the widths) are part of
  * the shard metadata, so Python batches the tensors without knowing how they were made.
  *
- * Not in this version (E4, E7 and the 2026-11-06 plan): event history, derived features, belief, strategy labels, the
+ * Derived features: only the combat summary (encoder 6, {@link #COMBAT}). Not in this version (E4, E7 and the
+ * 2026-11-06 plan): event history, other derived features, belief, strategy labels, the
  * number of refusals, granted ability lists. Optional fields have a "known" column; masking them for training is done
  * in Python.
  */
 public final class Encoder {
     // ---- feature layouts (names in order; Python reads them from the shard metadata) ----
 
-    public static final List<String> GLOBAL = names(List.of("turn", "my_turn", "my_priority", "nobody_priority", "day",
-        "night", "sel_min", "sel_max", "ordered", "game_number", "my_games_won", "opp_games_won", "on_the_play",
-        "start_known", "acting_for_other", "effects_provided"), "step_", 15, "type_", 15);
+    /**
+     * Encoder 6 (protocol 21): the combat summary agent-core derives ({@code Observation.combat_summary},
+     * {@code magicdosa.agent.search.CombatFeatures}). {@code combat_known} 0: no summary (all zero). Per side
+     * ({@code my_atk_} the deciding seat attacking, {@code opp_atk_} the opponent attacking it): this turn's attack (1) or
+     * the attacker's next turn (0), least and most damage to the defender (/20, as life), the same over the defender's
+     * life (capped at 2), lethal (least damage >= life), and KillCheck's approximate flag. {@code my_noncombat}: Forge
+     * AI's estimate of the seat's damage outside combat (/20); {@code my_lethal_with_noncombat}: least combat damage of
+     * the seat's attack plus that reaches the opponent's life.
+     */
+    public static final List<String> COMBAT = List.of("combat_known", "my_atk_this_turn", "my_atk_min", "my_atk_max",
+        "my_atk_min_ratio", "my_atk_max_ratio", "my_atk_lethal", "my_atk_approx", "my_noncombat",
+        "my_lethal_with_noncombat", "opp_atk_this_turn", "opp_atk_min", "opp_atk_max", "opp_atk_min_ratio",
+        "opp_atk_max_ratio", "opp_atk_lethal", "opp_atk_approx");
+
+    public static final List<String> GLOBAL = concat(names(List.of("turn", "my_turn", "my_priority", "nobody_priority",
+        "day", "night", "sel_min", "sel_max", "ordered", "game_number", "my_games_won", "opp_games_won", "on_the_play",
+        "start_known", "acting_for_other", "effects_provided"), "step_", 15, "type_", 15), COMBAT);
 
     public static final List<String> TOKEN = names(List.of(
         "mine", "life", "poison", "hand", "library", "lands_played", "mulligans", "pool_w", "pool_u", "pool_b", "pool_r",
@@ -59,6 +76,12 @@ public final class Encoder {
         MY_REMAINING = 6, OPP_REMAINING = 7;
     /** Candidate kind of the "done" step candidate (Q9); others are Candidate.ActionCase numbers. */
     public static final int DONE = 31;
+
+    private static List<String> concat(List<String> a, List<String> b) {
+        List<String> out = new ArrayList<>(a);
+        out.addAll(b);
+        return List.copyOf(out);
+    }
 
     private static List<String> names(List<String> base, String p1, int n1, String p2, int n2) {
         List<String> out = new ArrayList<>(base);
@@ -368,7 +391,27 @@ public final class Encoder {
         }
         f[G.get("acting_for_other")] = q.hasActingSeat() && q.getActingSeat() != me ? 1 : 0;
         f[G.get("effects_provided")] = o.getEffectsProvided() ? 1 : 0;
+        if (o.hasCombatSummary()) {
+            CombatSummary c = o.getCombatSummary();
+            f[G.get("combat_known")] = 1;
+            outlook(f, "my_atk_", c.getMyAttack());
+            outlook(f, "opp_atk_", c.getOpponentAttack());
+            f[G.get("my_noncombat")] = c.getMyNoncombatDamage() / 20f;
+            f[G.get("my_lethal_with_noncombat")] =
+                (long) c.getMyAttack().getMinDamage() + c.getMyNoncombatDamage() >= c.getMyAttack().getDefenderLife() ? 1 : 0;
+        }
         return f;
+    }
+
+    private static void outlook(float[] f, String p, CombatOutlook a) {
+        float life = Math.max(1, a.getDefenderLife());
+        f[G.get(p + "this_turn")] = a.getThisTurn() ? 1 : 0;
+        f[G.get(p + "min")] = a.getMinDamage() / 20f;
+        f[G.get(p + "max")] = a.getMaxDamage() / 20f;
+        f[G.get(p + "min_ratio")] = Math.min(2f, a.getMinDamage() / life);
+        f[G.get(p + "max_ratio")] = Math.min(2f, a.getMaxDamage() / life);
+        f[G.get(p + "lethal")] = a.getMinDamage() >= a.getDefenderLife() ? 1 : 0;
+        f[G.get(p + "approx")] = a.getApproximate() ? 1 : 0;
     }
 
     private void candidate(Candidate c, int i, Map<Long, Integer> ofEntity, Map<Integer, Integer> ofPlayer, int[] ck,
@@ -459,6 +502,10 @@ public final class Encoder {
     }
 
     /** Feature column of {@code name} in token rows (for the "selected" flag of multi-select steps). */
+    public static int globalColumn(String name) {
+        return G.get(name);
+    }
+
     public static int tokenColumn(String name) {
         return T.get(name);
     }
