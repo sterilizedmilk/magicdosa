@@ -1,4 +1,4 @@
-#version 5
+#version 6
 # agent-core vocabulary (encoder E1): kind<TAB>value, indices in file order per kind from 3
 # (0 padding, 1 hidden card, 2 not in the vocabulary). Append only. Built by tools.VocabBuilder.
 ability	k:basic_land_mana:{B}
@@ -1403,3 +1403,25 @@ string	keyword:you may pay 0 rather than pay the echo cost for permanents you co
 string	keyword:your deck can't have basic land cards.
 string	keyword:your minimum deck size is reduced by five.
 string	keyword:your starting hand size is five.
+string	keyword:prismatic
+string	type:Bajoran
+string	type:Betazoid
+string	type:Bolian
+string	type:Brikar
+string	type:Cardassian
+string	type:Denobulan
+string	type:Edosian
+string	type:El-Aurian
+string	type:Excalbian
+string	type:Ferengi
+string	type:Hirogen
+string	type:Illyrian
+string	type:Jem'Hadar
+string	type:Kwejian
+string	type:Medusan
+string	type:Melkotian
+string	type:Na'kuhl
+string	type:Ocampa
+string	type:Talaxian
+string	type:Tamarian
+string	type:Vau-N'Akat
