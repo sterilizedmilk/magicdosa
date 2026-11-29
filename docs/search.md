@@ -332,3 +332,40 @@ same build). The current build (after the library-identity fix 90734c4) no longe
 
 The merged roots were nearly all priority decisions with two or three copies of a land or spell in hand. The Arid Mesa
 library search of the log review is not among these roots (no library search root in their first 30 decisions).
+
+## Combat leaf (2026-11-29 user directive item 1, `-Dmagicdosa.search.combatLeaf`, off by default)
+
+With a leaf network, a simulation that leaves the tree between declare attackers and combat damage is not valued
+where it leaves. The copy plays on with a fast policy (`forge-ai`: Forge AI on the decision layer, `random`: the
+uniform random policy; never the policy head) until combat damage is over. The network then values the first request
+after combat; a game that ends meanwhile gets its exact result. Types the search always delegates (damage assignment,
+trigger order, mana payment) stay with Forge AI, and the rest of an attack declaration the walk left part-way is
+finished at random, as in a rollout. The plain Forge AI rollout swap and `session.quiet()` are skipped while the
+combat playout runs. Protocol 21 records the setting in effect as `SearchRun.combat_leaf` (OFF without a leaf model).
+
+**Measurement** (build a0174e6 + this change, gen3-d leaf, Gumbel 1x, 12 per candidate, reproducible,
+`SearchReplay -Dfollow=true`, logs of `gate1-gumbel-vs-greedy` from build 9b2b3a1; the Gumbel side's seat only):
+
+- Set A: every attack declaration of the Gumbel side whose recorded kill-check verdict was KILL (272 roots in 478
+  games; `-Dmagicdosa.replayKillRoots=true` searches only those and follows the log elsewhere; the kill checker judges
+  the search's own answer). All 272 were searched and judged on the current build.
+
+  | | off | forge-ai |
+  | --- | ---: | ---: |
+  | kill missed (no or partial attack) | 33 / 272 = 12.1% | 5 / 272 = 1.8% |
+  | per root: missed -> taken / taken -> missed / missed both | | 30 / 2 / 3 |
+
+  The log itself had 29 / 272 (10.7%). Arms ran in parallel, so set A's times are not compared.
+- Set B: the first game of each unit (5 games, 362 searched decisions, 12,564 simulations), every decision searched,
+  arms run one after the other (another session's JVM was running throughout):
+
+  | | off | forge-ai |
+  | --- | ---: | ---: |
+  | tree exits inside combat | 2,098 of 9,958 network tree exits (21.1%; 16.7% of all simulations) | 2,111 played on: 1,803 valued after combat, 308 game over |
+  | ms per searched decision | 1,052 | 1,129 (+7%) |
+  | ms per simulation | 23.0 | 25.8 (+12%) |
+  | simulations ending in game over | 111 | 408 |
+
+- The 5 roots still missed with forge-ai have root values 0.98-0.9996 or exact visit ties between attacking and not
+  (for example gg0-10-g3 D128: visits 12 / 12, value 0.835, answered "no attack"): no preference for winning sooner
+  (log review 2026-11-29 finding 2), not combat valuation. Renderings: `E:/magicdosa-runs/log-samples/combat-leaf/`.
