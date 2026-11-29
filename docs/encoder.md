@@ -24,7 +24,7 @@ vocabulary misses.
 - Every value is from the deciding seat's point of view; entity IDs are never inputs, only token positions.
 - Feature names, in order, are in the shard metadata (`global_features`, `token_features`, `candidate_features`), so
   the widths travel with the data. The names are the constants `Encoder.GLOBAL`, `Encoder.TOKEN`, `Encoder.CANDIDATE`.
-- Tokens: kind (1 player, 2 object, 3 stack item, 4 effect, 5 decision context), card index, key index (ability key
+- Tokens: kind (1 player, 2 object, 3 stack item, 4 effect, 5 decision context, 6 potential cast), card index, key index (ability key
   of a stack item or effect; a spell's cast method; the maker's ability of a token without a Scryfall card), features.
   A spell on the stack is its stack item's token only; a spell being cast (its card on the stack, not a stack item
   yet) is the decision-context token.
@@ -39,8 +39,10 @@ vocabulary misses.
 - Relations (E2): attached, attacks, blocks, targets, source of a stack item, affected by an effect; encoder 7 adds
   the context token's source and chosen targets, an effect's source and a delayed trigger's effect (kind "source").
 - Candidates: kind (Candidate field number; 31 = done), references to tokens (-1 none), card / key / string indices,
-  features (X, option index, mana ability, keep, play, pay life, pool mana colour and amount, done, card face). A mana
-  source candidate's pool columns are the mana it makes (encoder 7); a trigger-order candidate points at its token.
+  features (X, option index, mana ability, keep, play, pay life, pool mana colour and amount, done, card face, source
+  count). A mana source candidate's pool columns are the mana it makes and `source_count` how many identical sources
+  it stands for (encoder 7); a trigger-order candidate points at its source's token with the trigger's ability key
+  (protocol 23 `Candidate.trigger_source`: the trigger is not on the stack yet).
 - E7: optional fields have a "known" column (`power_known`, `can_attack_known`, `spells_cast_known`, `start_known`);
   hiding them for training is done in Python.
 - Derived features: the combat summary (encoder 6) and the available mana (encoder 7), below. Not in this version
@@ -66,7 +68,14 @@ decisions did not see what they were for.
 - **Context modes** are filled by the adapter since protocol 23 (`AgentPlayerController.context`), empty at the mode
   choice itself.
 - **Stack items:** `mode_0`..`mode_7` instead of the mode count; `face` of a spell.
-- **Potential casts:** `potential_cast` on the source token (which spell or ability is not encoded).
+- **Potential casts:** `potential_cast` on the source token, and a token of their own (kind 6: card, key, `face`,
+  `mine`) related to the source token.
+- **Option candidates** keep only their index (and X). All of them are `CHOOSE_OPTION` requests; the index has a
+  stable meaning through the context for modes, yes/no (optional trigger, pay or not, confirm, binary choice: 0 no,
+  1 yes) and the first/second of a binary choice. It has none for cost-change order, optional-cost combinations,
+  which ability to play, colour choice, mana combination, counter kind, spell choice, replacement order and
+  opening-hand actions; the colour and the counter kind are engine-neutral words that a field of `OptionCandidate`
+  could carry. Not encoded now (no label text, by decision).
 - **Characteristics** (the adapter sets them on every object whose identity the viewer knows since protocol 23,
   keywords sorted): `chars_known`, `color_w`..`color_g`, `colorless`, and the `keyword:`/`type:` attributes. They
   are the current ones; the printed ones are in the card embedding, so a change shows as the difference.
@@ -96,10 +105,10 @@ change. Unread fields are listed apart: expected ones (bookkeeping, debugging te
 with its reason in `InputCoverage.EXPECTED`) and the rest, which a generation's check reviews. A field read only in a
 state no log has (a token without a Scryfall card) is listed as expected with the unit test that covers it.
 
-Run on 2026-11-29 (342 requests from `exp-forge-ids/fm-allpairings-t8`, encoder 7): 254 leaf fields, 196 read, 58
+Run on 2026-11-29 (342 requests from `exp-forge-ids/fm-allpairings-t8`, encoder 7): 260 leaf fields, 214 read, 46
 unread as expected, 0 other. Its first runs found, and encoder 7 now reads: a mana source's produced mana, the card
 face of casts, land plays, stack spells and the context, trigger-order candidates' token, an effect's source, a
-delayed trigger's effect, player counters by kind.
+delayed trigger's effect, player counters by kind. The generation loop runs it after `collect` (docs/league.md).
 
 ## Combat summary (encoder 6, protocol 21)
 
