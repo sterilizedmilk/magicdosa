@@ -333,7 +333,9 @@ same build). The current build (after the library-identity fix 90734c4) no longe
 The merged roots were nearly all priority decisions with two or three copies of a land or spell in hand. The Arid Mesa
 library search of the log review is not among these roots (no library search root in their first 30 decisions).
 
-## Combat leaf (2026-11-29 user directive item 1, `-Dmagicdosa.search.combatLeaf`, off by default)
+## Combat leaf (2026-11-29 user directive item 1, `-Dmagicdosa.search.combatLeaf`, on by default)
+
+Default `forge-ai` since the user's 2026-11-29 decision after the measurement below; `off` and `random` are switches.
 
 With a leaf network, a simulation that leaves the tree between declare attackers and combat damage is not valued
 where it leaves. The copy plays on with a fast policy (`forge-ai`: Forge AI on the decision layer, `random`: the
@@ -373,8 +375,7 @@ combat playout runs. Protocol 21 records the setting in effect as `SearchRun.com
 ## Horizon lifted (2026-11-29 user directive item 3, `-Dmagicdosa.search.horizon=none`, protocol 23)
 
 `SEARCH_HORIZON_NONE` cuts no simulation at a turn boundary. With a leaf network the leaf is where the walk leaves the
-tree; inside combat the combat leaf plays on through combat damage, and its default under this horizon is `forge-ai`
-(an explicit `-Dmagicdosa.search.combatLeaf` still wins). Without a network a simulation plays to the game's end.
+tree; inside combat the combat leaf plays on through combat damage (default `forge-ai`, as under every horizon). Without a network a simulation plays to the game's end.
 `SearchRun.horizon` and `SearchRun.combat_leaf` record the settings in effect. It is a switch until the gen0
 regeneration; then `SearchConfig.DEFAULT_HORIZON` becomes `NONE` (one build, one setting) and `next-turn` stays a switch.
 For the later SPRT (same net, horizon on vs off, 1x): `-Dmagicdosa.sideB.magicdosa.search.horizon=none` with

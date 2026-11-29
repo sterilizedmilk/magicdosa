@@ -147,20 +147,20 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names {
     }
 
     /**
-     * Combat leaf (2026-11-29 user directive, item 1: confirmed kills left unclosed; off by default until measured):
-     * with a network leaf, {@code -Dmagicdosa.search.combatLeaf=forge-ai|random} keeps a simulation that leaves the tree
+     * Combat leaf (2026-11-29 user directive, item 1: confirmed kills left unclosed; on by default since the user's
+     * 2026-11-29 decision after the measurement in docs/search.md): with a network leaf, the combat leaf ({@code
+     * -Dmagicdosa.search.combatLeaf=forge-ai}, the default, or {@code random}) keeps a simulation that leaves the tree
      * inside combat (declare attackers through combat damage, {@link #inCombat}) from being valued there: the copy plays
      * on with a fast policy (Forge AI on the decision layer, or the uniform random policy from each request's seed; never
      * the policy head) until combat damage is over, and the network then values the first request asked after it (a
      * game that ends meanwhile is valued exactly: 1 / 0). Types the search always delegates (damage assignment, trigger
      * order, mana payment) stay Forge AI's, and the rest of a multi-step selection the walk left part-way (an attack
-     * declaration) is finished at random, as in a rollout. {@code off} (default) values the tree exit wherever it is.
-     * With the horizon lifted ({@code SEARCH_HORIZON_NONE}, 2026-11-29 directive item 3) the default is {@code forge-ai}.
+     * declaration) is finished at random, as in a rollout. {@code off} (a switch) values the tree exit wherever it is.
      * Read when a search starts.
      */
     public static String combatLeafSetting(magicdosa.protocol.v1.SearchHorizon h) {
         String set = System.getProperty("magicdosa.search.combatLeaf");
-        return combatLeaf(set != null ? set : h == magicdosa.protocol.v1.SearchHorizon.SEARCH_HORIZON_NONE ? "forge-ai" : "off");
+        return combatLeaf(set != null ? set : "forge-ai");
     }
 
     static String combatLeaf(String v) {
