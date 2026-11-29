@@ -2,8 +2,9 @@
 
 What the design fixes and this module follows:
 - a shared encoder over the entity tokens ("공통 인코더(엔티티 Transformer)");
-- one pointer head per decision type over the engine-given candidates ("결정 유형 + 후보 목록 → 포인터 선택",
-  "결정 유형별 헤드"); multi-select is one step per pick, so a step is one softmax over its candidates;
+- one shared pointer head over the engine-given candidates ("결정 유형 + 후보 목록 → 포인터 선택"), conditioned on a
+  decision-type embedding (model version 2, 2026-11-29 planning issue 4: it replaced the 15 per-decision-type heads,
+  most of which saw almost no rows); multi-select is one step per pick, so a step is one softmax over its candidates;
 - an observation-only value head (win probability; used for search leaves and mulligan / play-draw tables);
 - a training-only critic that alone sees the hidden cards, on its own path, and is dropped at inference
   ("critic 격리 규칙");
@@ -126,9 +127,25 @@ class Encoder(nn.Module):
         return h[:, 0], h[:, 1:1 + n_tok]                              # pooled (global slot), entity tokens
 
 
+class PolicyHead(nn.Module):
+    """The shared candidate-scoring head: score(candidate, observation, decision type). The decision type enters twice:
+    in the context (pooled observation + type embedding, as before) and as a per-type bias of the hidden layer, so one
+    set of weights can still score differently per type (PLACEHOLDER form)."""
+
+    def __init__(self, d: int):
+        super().__init__()
+        self.hidden = nn.Linear(2 * d, d)
+        self.type_bias = nn.Embedding(N_DECISION_TYPES, d)
+        self.out = nn.Linear(d, 1)
+
+    def forward(self, cand: Tensor, ctx: Tensor, decision_type: Tensor) -> Tensor:
+        h = self.hidden(torch.cat([cand, ctx], dim=-1)) + self.type_bias(decision_type).unsqueeze(1)
+        return self.out(torch.nn.functional.gelu(h)).squeeze(-1)          # [B, C]
+
+
 class PlayNet(nn.Module):
-    """Policy (per-decision-type pointer heads over candidates) + observation-only value head. This is what is
-    exported to ONNX; it takes no privileged input."""
+    """Policy (one shared pointer head over candidates, given the decision type) + observation-only value head. This
+    is what is exported to ONNX; it takes no privileged input."""
 
     def __init__(self, c: ModelConfig):
         super().__init__()
@@ -143,9 +160,7 @@ class PlayNet(nn.Module):
         self.ref0 = nn.Linear(d, d)
         self.ref1 = nn.Linear(d, d)
         self.type_emb = nn.Embedding(N_DECISION_TYPES, d)
-        # one pointer head per decision type: score(candidate, context)
-        self.heads = nn.ModuleList(nn.Sequential(nn.Linear(2 * d, d), nn.GELU(), nn.Linear(d, 1))
-                                   for _ in range(N_DECISION_TYPES))
+        self.head = PolicyHead(d)
         self.value = nn.Sequential(nn.Linear(d, d), nn.GELU(), nn.Linear(d, 1))
 
     def candidates(self, x: Mapping[str, Tensor], tokens: Tensor) -> Tensor:
@@ -161,18 +176,14 @@ class PlayNet(nn.Module):
         pooled, tokens = self.encoder(x)
         cand = self.candidates(x, tokens)
         ctx = (pooled + self.type_emb(x["decision_type"])).unsqueeze(1).expand_as(cand)
-        z = torch.cat([cand, ctx], dim=-1)
-        all_heads = torch.cat([h(z) for h in self.heads], dim=-1)       # [B, C, types]
-        pick = _one_hot(x["decision_type"], N_DECISION_TYPES).unsqueeze(1)
-        logits = (all_heads * pick).sum(-1)
-        logits = logits.masked_fill(~x["cand_mask"], NEG)
+        logits = self.head(cand, ctx, x["decision_type"]).masked_fill(~x["cand_mask"], NEG)
         value = torch.sigmoid(self.value(pooled)).squeeze(-1)          # P(win) of the deciding seat
         return logits, value, pooled
 
 
 # The policy head: everything that turns (pooled observation, tokens) into candidate scores. The encoder (which also
 # owns the card and ability-key embeddings the candidates share) and the value head are not part of it.
-POLICY_HEAD = ("cand_kind", "cand_string", "cand_feat", "ref0", "ref1", "type_emb", "heads")
+POLICY_HEAD = ("cand_kind", "cand_string", "cand_feat", "ref0", "ref1", "type_emb", "head")
 
 
 def reset_policy_head(net: PlayNet, seed: int = 0) -> PlayNet:

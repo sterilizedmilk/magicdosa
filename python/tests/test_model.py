@@ -33,6 +33,27 @@ def test_padding_does_not_change_outputs(table, config):
     assert torch.allclose(vf[0], vo[0], atol=1e-5)
 
 
+def test_one_policy_head_for_every_decision_type(table, config):
+    """Model version 2: a single candidate-scoring head; the decision type is an input, so the same candidates
+    score differently under another type, and the head's size does not grow with the number of types."""
+    from magicdosa.model import N_DECISION_TYPES, PolicyHead
+    net = PlayNet(config).eval()
+    heads = [m for m in net.modules() if isinstance(m, PolicyHead)]
+    assert len(heads) == 1 and not hasattr(net, "heads")
+    d = config.d_model
+    assert sum(p.numel() for p in heads[0].parameters()) == (2 * d * d + d) + N_DECISION_TYPES * d + (d + 1)
+    b = shards.training_batch(table)
+    x = to_tensors(b["inputs"])
+    other = dict(x)
+    other["decision_type"] = (x["decision_type"] + 1) % N_DECISION_TYPES
+    with torch.no_grad():
+        a, va, _ = net(x)
+        o, vo, _ = net(other)
+    mask = torch.from_numpy(b["inputs"]["cand_mask"])
+    assert not torch.allclose(a[mask], o[mask])
+    assert torch.allclose(va, vo)          # the value head does not read the decision type
+
+
 def test_critic_gradient_stays_off_the_shared_encoder(table, config):
     b = shards.training_batch(table)
     net, critic = PlayNet(config), Critic(config)

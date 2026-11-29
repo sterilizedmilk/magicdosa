@@ -22,7 +22,7 @@ public final class AgentCore {
      * Structure of the play network agent-core can run (inputs, heads, outputs: the ONNX contract of
      * docs/python-training.md); Python's {@code versions.MODEL_VERSION}. A model of another structure is refused.
      */
-    public static final int MODEL_VERSION = 1;
+    public static final int MODEL_VERSION = 2; // 2 (2026-11-29): one shared policy head instead of 15 per decision type
 
     public static final int DEFAULT_PORT = 50051;
 
