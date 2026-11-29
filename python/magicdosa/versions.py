@@ -33,7 +33,9 @@ SHARD_SCHEMA_VERSION = 5
 # characteristics, mode multi-hot, potential casts, token fallback key, attribute lists (attr_*). docs/encoder.md.
 ENCODER_VERSION = 7
 # 4 (2026-11-29): keyword:, counter: and type: strings for every Forge keyword, counter kind and type word.
-VOCAB_VERSION = 4
+# 5 (2026-11-30): keyword: strings for Forge's internal keywords too (Chapter, etbCounter, ETBReplacement,
+# MayEffectFromOpeningHand, rule sentences): every name the card scripts can give (adapter KeywordNames).
+VOCAB_VERSION = 5
 # Play-network structure (inputs, layers, heads, outputs). Raise it whenever a checkpoint of the old structure can no
 # longer be loaded or the ONNX contract changes. 1: generation-0 placeholder network (2026-11-26).
 # 2 (2026-11-29, planning issue 4): one shared candidate-scoring head given the decision type, instead of 15 heads.

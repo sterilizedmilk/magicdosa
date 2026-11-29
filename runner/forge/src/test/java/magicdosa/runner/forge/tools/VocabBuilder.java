@@ -34,7 +34,8 @@ import java.util.zip.GZIPInputStream;
 /**
  * Builds or extends agent-core's vocabulary file (encoder E1): every card and token of the oracle table, every printed
  * ability paragraph of the decks' cards, every ability key, keyword name, counter kind, designation and type that
- * appears in the given game logs, and (encoder 7 attributes) every Forge keyword, counter kind and card type word as
+ * appears in the given game logs, and (encoder 7 attributes) every keyword name of Forge's card scripts and enum
+ * ({@link magicdosa.adapter.forge.KeywordNames}), counter kind and card type word as
  * {@code keyword:}, {@code counter:} and {@code type:} strings. Existing entries keep their place (append-only); new ones are appended, sorted.
  *
  * <pre>VocabBuilder &lt;decks dir&gt; &lt;existing vocab.tsv or -&gt; &lt;out vocab.tsv&gt; &lt;version&gt; &lt;log dir&gt;...</pre>
@@ -92,10 +93,10 @@ public final class VocabBuilder {
             }
         }
         // encoder 7 attributes: Forge's whole keyword, counter and type lists, named as the adapter names them
-        for (forge.game.keyword.Keyword k : forge.game.keyword.Keyword.values()) {
-            if (k != forge.game.keyword.Keyword.UNDEFINED) {
-                found.get("string").add("keyword:" + k.toString().toLowerCase(java.util.Locale.ROOT));
-            }
+        // keywords (vocab 5): the enum's and Forge's internal ones (Chapter, etbCounter, ETBReplacement, rule sentences),
+        // every name the card scripts can give the adapter (KeywordNames)
+        for (String k : magicdosa.adapter.forge.KeywordNames.all(Path.of(forge.localinstance.properties.ForgeConstants.CARD_DATA_DIR))) {
+            found.get("string").add("keyword:" + k);
         }
         for (forge.game.card.CounterEnumType c : forge.game.card.CounterEnumType.values()) {
             found.get("string").add("counter:" + c.getName().toLowerCase(java.util.Locale.ROOT));
