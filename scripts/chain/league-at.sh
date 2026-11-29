@@ -7,8 +7,11 @@
 # retried once and then excluded as in every sprt_gate_run. Benchmark cells and the cycle check (every 3rd generation,
 # against the nets 2 and 3 generations back) are fixed length (kind bench). The phase-4 gates are not played here:
 # `league gate-plan` lists them once the policy health check passed, with the runner support they still need.
-#   league-at.sh <league root> <generation> <build hash> [only: promote|bench]
-# Build: chain/builds/<hash> (a frozen build, freeze-build.sh). Cancel: chain/GATE-STOP (running chunks finish).
+#   league-at.sh <league root> <generation> <build hash> [only: promote|bench|cycle]
+# Build: chain/builds/<hash> (a frozen build, freeze-build.sh). Cancel: chain/GATE-STOP or <league root>/STOP (running
+# chunks finish). Environment: NO_DECIDE=1 plays the runs only (the generation loop, magicdosa.loop, runs the summaries,
+# alarms and the decision itself); LEAGUE_THREADS=N plays each chunk's N matches on N threads of one runner JVM
+# (-Dmagicdosa.h2hThreads=N, needs the Forge 2.0.17 branch) instead of one JVM per chunk of 2 (SPRT_WORKERS processes).
 # Runs go to $RUNS/league-runs/league-<generation>-<promote|bench-<opponent>-<mode>>/.
 C=/e/magicdosa-runs/chain
 RUNS=/e/magicdosa-runs
@@ -22,20 +25,28 @@ BUILD=$C/builds/$B
 CP=$(cat $C/cp-template.txt); CP=${CP//__CLASSES__/$(cygpath -w $BUILD)}
 G3=$ROOT/generations/$GEN/model.onnx  # seeds.txt records it; the models each side uses are in the run props
 log() { echo "$(date '+%F %T') $*" >> $C/diag.log; }
-stop() { [ -f $C/GATE-STOP ]; }
+stop() { [ -f $C/GATE-STOP ] || [ -f "$(cygpath -u "$ROOT")/STOP" ]; }
 . $C/sprt-gate.sh
+THREAD_PROPS=""
+if [ -n "${LEAGUE_THREADS:-}" ]; then
+  SPRT_WORKERS=1 SPRT_CHUNK=$LEAGUE_THREADS THREAD_PROPS="-Dmagicdosa.h2hThreads=$LEAGUE_THREADS"
+fi
 OUT=$RUNS/league-runs
 mkdir -p $OUT
 log "league-at: $GEN on build $B (${ONLY:-all runs})"
 python -m magicdosa.league plan "$ROOT" $GEN --runs "$(cygpath -w $OUT)" | tr -d '\r' > $OUT/$GEN-plan.tsv || exit 1
 while IFS="$(printf '\t')" read -r dir seed kind prefix label notes props; do
   d=$(cygpath -u "$dir")
-  case "$ONLY:$(basename $d)" in promote:*-bench-*|bench:*-promote) continue ;; esac
+  case "$ONLY:$(basename $d)" in
+    :*|promote:*-promote|bench:*-bench-*|cycle:*-cycle-*) ;;
+    *) continue ;;
+  esac
   [ -f $d/GATE-DONE ] && continue
   stop && { log "league-at: stopped before $(basename $d)"; exit 0; }
   # shellcheck disable=SC2086
-  sprt_gate_run $d $seed $kind $prefix $label "$notes" $props || { log "league-at: $(basename $d) stopped"; exit 0; }
+  sprt_gate_run $d $seed $kind $prefix $label "$notes" $props $THREAD_PROPS || { log "league-at: $(basename $d) stopped"; exit 0; }
 done < $OUT/$GEN-plan.tsv
+[ -n "${NO_DECIDE:-}" ] && exit 0
 [ "$ONLY" = promote ] || python -m magicdosa.league bench-summary "$ROOT" $GEN --runs "$(cygpath -w $OUT)" \
   --metrics "$(cygpath -w $RUNS/metrics)" > /dev/null
 [ "$ONLY" = promote ] || python -m magicdosa.league cycle-summary "$ROOT" $GEN --runs "$(cygpath -w $OUT)" > /dev/null
