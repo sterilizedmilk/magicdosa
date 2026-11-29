@@ -7,9 +7,12 @@ import java.util.Random;
 /**
  * Seeds Forge's global random per match thread (CLAUDE.md 재현: "스레드별 난수는 InheritableThreadLocal").
  *
- * {@link MyRandom} is one static Random shared by every game in the JVM. This replaces it with a Random that draws
- * from the calling thread's own stream; inheritable because Forge AI evaluates on threads it spawns per decision.
- * Sequential runs with the same seed then replay the same games (parallel runs are not required to).
+ * Forge's {@link MyRandom} keeps one Random per thread (inheritable; it was one static Random for the whole JVM before
+ * Forge 2.0.17). This points it at a Random that draws from the calling thread's own seeded stream; inheritable because
+ * Forge AI evaluates on threads it spawns per decision. Because MyRandom's source is per thread too, every seeded thread
+ * sets it ({@link #seed}): a thread that was created before {@link #install} ran, or by a thread that never installed
+ * (pool threads of a run with several games on threads, gRPC threads that start shadow games) would otherwise keep
+ * Forge's own unseeded SecureRandom and play a different game for the same seed.
  */
 public final class ForgeRandom {
     private static final InheritableThreadLocal<Random> CURRENT = new InheritableThreadLocal<>() {
@@ -40,21 +43,19 @@ public final class ForgeRandom {
         }
     }
 
-    private static volatile boolean installed;
+    private static final PerThread SOURCE = new PerThread();
 
     private ForgeRandom() {}
 
-    /** Installs the per-thread Random into Forge (once per JVM). */
-    public static synchronized void install() {
-        if (!installed) {
-            MyRandom.setRandom(new PerThread());
-            installed = true;
-        }
+    /** Points Forge's random for the calling thread (and the threads it spawns from now on) at the per-thread streams. */
+    public static void install() {
+        MyRandom.setRandom(SOURCE);
     }
 
-    /** Seeds the calling thread's stream (and the threads it spawns from now on). */
+    /** Seeds the calling thread's stream (and the threads it spawns from now on), and points Forge's random at it. */
     public static void seed(long seed) {
         CURRENT.set(new Random(seed));
+        install();
     }
 
     /** The calling thread's stream, to put back with {@link #restore} (a search seeds its simulations on the shadow thread). */
