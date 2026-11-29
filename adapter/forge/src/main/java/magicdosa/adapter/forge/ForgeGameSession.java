@@ -342,9 +342,7 @@ public final class ForgeGameSession {
             ZoneType zone = c.getZone().getZoneType();
             int[] in = from.entered.get(id);
             long[] ctl = from.controlSince.get(id);
-            if (in != null || ctl != null) {
-                pendingTurns.put(mine, new Object[] {zone, in, ctl});
-            }
+            pendingTurns.put(mine, new Object[] {zone, in, ctl}); // unknown there: unknown here too
             for (int s : agentSeats) {
                 Set<Long> v = from.visibleIds.get(s);
                 if (v != null && v.contains(id)) {
@@ -1342,6 +1340,8 @@ public final class ForgeGameSession {
                     }
                     if (t[2] != null) {
                         controlSince.put(id, ((long[]) t[2]).clone());
+                    } else {
+                        controlSince.remove(id);
                     }
                 }
             });

@@ -62,13 +62,13 @@ public final class CanonicalKey {
 
     /**
      * The whole observation of a request (the deciding seat's, hidden objects and what its session knows included), with
-     * the entity IDs renumbered as in {@link #of} and without the candidates, constraints and the combat summary
-     * (agent-core's own): equal for the real request and a search copy's request of the same state exactly when the copy
+     * the entity IDs renumbered as in {@link #of} and without the candidates, constraints, the combat summary and the
+     * available mana (agent-core's own, derived from the copy's game at its leaves): equal for the real request and a search copy's request of the same state exactly when the copy
      * observes what the real game does (2026-11-29 audit B1).
      */
     public static Message observation(DecisionRequest r) {
         DecisionRequest n = magicdosa.agent.shadow.Fingerprint.normalise(r.toBuilder().clearCandidates().clearConstraints()
-            .setObservation(r.getObservation().toBuilder().clearCombatSummary()).build());
+            .setObservation(r.getObservation().toBuilder().clearCombatSummary().clearAvailableMana()).build());
         Map<Long, String> content = new HashMap<>();
         collect(n, content);
         // objects of identical content share a number: which of three identical tapped lands made a pool's mana is not

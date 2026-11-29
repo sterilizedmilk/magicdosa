@@ -428,7 +428,8 @@ opponent's main deck and `seen_in_earlier_games` were wrong. `deal()` also dealt
   is known or that is shown for the choice under way). Without inheritance it keeps what Forge shows, as before.
 - **Check** (`-Dmagicdosa.search.checkRootObservation=true`, measurement only): every simulation compares the copy's root
   request with the real one (`CanonicalKey.observation`: IDs renumbered by content, identical objects sharing a number;
-  candidates, constraints and the combat summary left out). It is counted in the search counts.
+  candidates, constraints, the combat summary and the available mana left out: agent-core derives the last two from the
+  copy's game at its leaves). It is counted in the search counts.
   - Test: `SearchScenarioTest.copiesObserveTheRootAsTheRealGameDoes` (mulligans and a seen opponent hand card): 40 of 40
     copy roots differed without the knowledge, 0 of 36 with it.
   - Replay of 6 gate1-gumbel-vs-greedy games (`gg1-0-g1..g3`, `gg2-11-g1..g3`, 30 decisions each, `SearchReplay 1 1 30`,
