@@ -139,8 +139,9 @@ definition, including its source and seed range, in `state.json`.
 - **Refusal:** `init`, `holdout-add` and `loop holdout` refuse a holdout whose first shard `read_shard` cannot read
   (other encoder, vocabulary or protocol). The old default, gen3-d's test split, is encoder 5 and is no longer the
   default.
-- **Protocols:** the current protocol and `versions.COMPATIBLE_PROTOCOLS` are always accepted. `holdout_protocols`
-  only lists further older ones (default none).
+- **Protocols:** holdout shards are read at `league.holdout_protocols()`, which is `versions.PROTOCOL_VERSION` and
+  `versions.COMPATIBLE_PROTOCOLS` and follows `versions.py` with no edit to `league.json`. A `holdout_protocols` list
+  that an older `league.json` froze is ignored. `holdout_extra_protocols` may add older ones (default none).
 - **Additions:** `holdout-add <root> <runs...> --seed-range ... --reason ...` appends shards only when decks or
   matchups are added. Shards already in the holdout never change.
 - **Training:** finetune `--exclude <root>/holdout.txt` leaves the holdout out of every split.

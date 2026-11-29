@@ -477,3 +477,14 @@ def test_holdout_value_runs_a_checkpoint(tmp_path, table, config):
                 "encoder_version": versions.ENCODER_VERSION, "model_version": versions.MODEL_VERSION}, ck)
     v = league.holdout_value(ck, [table])
     assert v["rows"] > 0 and {"auc", "ece", "bce", "brier"} <= set(v)
+
+
+def test_holdout_protocols_follow_versions(lg):
+    from magicdosa import versions
+    assert league.holdout_protocols(lg)[-1] == versions.PROTOCOL_VERSION
+    assert set(versions.COMPATIBLE_PROTOCOLS) <= set(league.holdout_protocols(lg))
+    lg.config["holdout_protocols"] = [14]  # a list frozen by an older league.json is ignored
+    assert 14 not in league.holdout_protocols(lg)
+    lg.config["holdout_extra_protocols"] = [14]
+    assert 14 in league.holdout_protocols(lg)
+    assert "holdout_protocols" not in league.DEFAULT_CONFIG

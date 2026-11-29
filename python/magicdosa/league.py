@@ -111,9 +111,9 @@ DEFAULT_CONFIG: Dict = {
         # -Dmagicdosa.flatMonteCarloA=true, paired seeds -Dmagicdosa.pairedSeeds=true (HeadToHead / RandomGames)
         "runner_support": {},
     },
-    # Further older protocols accepted for holdout shards. The current protocol and versions.COMPATIBLE_PROTOCOLS are
-    # always accepted (shards.read_shard), so this follows versions.py by itself.
-    "holdout_protocols": [],
+    # Holdout shards are read at the protocols versions.py accepts (holdout_protocols(): PROTOCOL_VERSION and
+    # COMPATIBLE_PROTOCOLS), never at a list frozen in league.json. A league.json may still add older ones under
+    # "holdout_extra_protocols" (default none).
     # Gen0 acceptance (user decision 2026-11-29, direction A3): `league gen0-acceptance <root> <gen0>` lists the runs
     # (fresh league seed blocks, Bo3 match unit, seats alternating as HeadToHead does, paired seeds) and, with
     # --summary, decides. Gen0 passes only if every run that is not report-only passes on an accepted run (run_health)
@@ -235,6 +235,14 @@ def holdout_paths(h: Dict) -> List[str]:
     raise ValueError(f"unknown holdout kind {h['kind']}")
 
 
+def holdout_protocols(lg: League) -> tuple:
+    """Protocols the holdout shards are read at: versions.py's current and compatible ones, plus any
+    league.json "holdout_extra_protocols". A "holdout_protocols" list a league.json froze earlier is ignored."""
+    from . import versions
+    extra = lg.config.get("holdout_extra_protocols") or ()
+    return tuple(sorted({versions.PROTOCOL_VERSION, *versions.COMPATIBLE_PROTOCOLS, *map(int, extra)}))
+
+
 def check_holdout(lg: League, paths: Sequence[str]) -> None:
     """Refuses a holdout whose first shard cannot be read with this package's versions (encoder, vocabulary,
     protocol): every alarm and gate attempt would fail on it later (pre-gen0 audit B4)."""
@@ -242,7 +250,7 @@ def check_holdout(lg: League, paths: Sequence[str]) -> None:
         return
     from . import shards
     try:
-        shards.read_shard(paths[0], lg.config.get("holdout_protocols") or ())
+        shards.read_shard(paths[0], holdout_protocols(lg))
     except Exception as e:  # missing file, not Arrow, other versions
         raise SystemExit(f"holdout refused: first shard {paths[0]}: {e}")
 
@@ -586,7 +594,7 @@ def gen0_acceptance(lg: League, name: str, runs: str | Path, value_fn=holdout_va
     holdout = holdout_shards(lg)
     if holdout:
         from . import shards
-        tables = [shards.read_shard(q, lg.config.get("holdout_protocols") or ()) for q in holdout]
+        tables = [shards.read_shard(q, holdout_protocols(lg)) for q in holdout]
         value = value_fn(lg.model(name, "pt"), tables)
         floors = cfg["value"]
         value["auc_ok"] = value["auc"] >= floors["auc_min"]
@@ -910,7 +918,7 @@ def alarms(lg: League, name: str, use_policy: bool = True, policy_fn=policy_outp
         notes.append("policy entropy/KL skipped: no holdout shards (holdout.txt missing or empty)")
     else:
         from . import shards
-        tables = [shards.read_shard(p, lg.config["holdout_protocols"]) for p in holdout.read_text(encoding="utf-8").split()]
+        tables = [shards.read_shard(p, holdout_protocols(lg)) for p in holdout.read_text(encoding="utf-8").split()]
         p_new, mask, dtype, *rest = policy_fn(lg.model(name, "pt"), tables)
         trained = rest[0] if rest else None
         p_ref = None
