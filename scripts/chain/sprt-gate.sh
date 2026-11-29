@@ -14,6 +14,11 @@
 # again (3 tries). GATE-STOP / DIAG-STOP (stop()): no new chunks, running ones finish, the run returns 1.
 # Outputs: <dir>/sprt.txt (verdict), gate-summary.txt (verdict + eval summary + search stats of all finished chunks),
 # metrics/<run>.md, log-samples/<run>/, <dir>/GATE-DONE.
+# Heap (2026-11-29, gate1-gumbel-4x-vs-1x): each agent-core gets 2g by default (-Dmagicdosa.agentXmx); a later -D in the
+# props wins, and -Dmagicdosa.sideA./sideB.magicdosa.agentXmx=<size> sets one side. A Gumbel 1x agent-core peaked at about
+# 2.0 GB, a 4x one at 2.9-3.4 GB (2g ran out of memory once), so give 4x sides -Dmagicdosa.sideB.magicdosa.agentXmx=3500m.
+# A chunk commits about 1g (runner) + both agent-core heaps; check the PC's commit limit (RAM 32 GB + pagefile 16 GB)
+# against SPRT_WORKERS x that sum before a run, and run 4x gates on fewer workers (e.g. SPRT_WORKERS=3).
 SPRT_WORKERS=${SPRT_WORKERS:-5}
 SPRT_CHUNK=${SPRT_CHUNK:-2}
 
