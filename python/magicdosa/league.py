@@ -83,6 +83,37 @@ DEFAULT_CONFIG: Dict = {
     "generation": {"games": 500, "buffer_generations": 4, "balance_matchups": True, "passes_per_sample": 4,
                    "optimizer": "adamw", "lr": 1e-3, "weight_decay": 1e-4, "policy_weight": 1.0, "value_weight": 1.0,
                    "promote_every_generation": True},
+    # Self-play exploration (user directive 2026-11-29 item 6): Gumbel noise only, no opening randomisation, pure
+    # self-play (the champion against itself). Recorded for the loop runner; `props` go on every self-play run.
+    "selfplay": {"exploration": "gumbel-noise", "opening_randomisation": False, "opponents": "self",
+                 "props": ["-Dmagicdosa.search.gumbelNoise=true"]},
+    # Cycle check (item 6): every `every` generations (registration order), a short match of the new net against the
+    # nets `back` generations earlier, in `mode`; results go to <root>/cycle-trend.md. Recorded, not an alarm.
+    "cycle": {"every": 3, "back": [2, 3], "kind": "bench", "mode": "search"},
+    # Phase-4 gates (item 7). Attempted only after the generation's policy health check passed (alarms.json with no
+    # policy alarm). (a) net alone (policy argmax) vs plain Forge AI, Wilson 95% lower end of the match score > 45%,
+    # with sampling and value greedy reported only; (b) search 1x vs Forge AI with FlatMC at Forge defaults, SPRT
+    # H0 .50 / H1 .60. Bo3, seats alternating, paired seeds. `runner_support` lists what HeadToHead lacks today.
+    "phase4_gates": {
+        "net": {"kind": "net45", "mode": "net-argmax", "opponent": "forge-ai-plain",
+                "report_only": ["net-sample", "value-greedy"]},
+        "search": {"kind": "win55", "mode": "search", "opponent": "forge-ai-flatmc"},
+        "flatmc": {"settings": "Forge defaults (forge-ai AiProps FLAT_MC_*: max candidates 5, rollouts per candidate 4, "
+                               "max playout plays 6, combo playout plays 14, decision budget 450 ms, turn budget 2000 ms, "
+                               "attack refinement per profile FLAT_MC_ATTACK)",
+                   "time_dependent": True},
+        "paired_seeds": True,
+        "runner_support": {
+            "forge-ai-plain": "HeadToHead spawns an agent-core for both sides; a side played by the real game's Forge "
+                              "AI (AgentConnection spec forge-ai, ForgeAiClient) needs a per-side spec, e.g. "
+                              "-Dmagicdosa.sideA.agentSpec=forge-ai",
+            "forge-ai-flatmc": "the runner creates games through GameCreation, which never sets Game.AI_FLAT_MONTE_CARLO "
+                               "(HostedMatch reads the MATCH_AI_FLAT_MONTE_CARLO preference; ours stays false), so "
+                               "FlatMC is off everywhere; needs a per-seat switch, e.g. -Dmagicdosa.forgeAi.flatMonteCarlo="
+                               "<seat> calling AiController.setFlatMonteCarloOverride(true) on that seat",
+            "paired_seeds": "match j uses seed base + j; pairing needs seed base + j // 2 (both seatings of one deal)",
+        },
+    },
     "holdout_protocols": [14, 15, 16, 17, 18, 19],
     "chain_dir": None,  # folder with sprt_status.py (default: <repo>/scripts/chain)
 }
@@ -278,8 +309,12 @@ def side_props(side: str, mode: str, model: Optional[str]) -> List[str]:
     s = f"-Dmagicdosa.side{side}.magicdosa."
     if mode == "random":
         return [f"-Dmagicdosa.agentPolicy{side}=random"]
-    if mode == "forge-ai":  # plain Forge AI deciding through the shadow game (intended delegation), not a model
+    if mode == "forge-ai":  # Forge AI deciding through the shadow game (intended delegation), not a model
         return [f"-Dmagicdosa.agentPolicy{side}=shadow-forge-ai"]
+    if mode == "forge-ai-plain":  # the real game's Forge AI (proposed property: runner support missing)
+        return [f"-Dmagicdosa.side{side}.agentSpec=forge-ai"]
+    if mode == "forge-ai-flatmc":  # the real game's Forge AI with FlatMC (proposed properties: runner support missing)
+        return [f"-Dmagicdosa.side{side}.agentSpec=forge-ai", f"-Dmagicdosa.forgeAi.flatMonteCarlo.side{side}=true"]
     leaf = [f"{s}search.leafModel={model}"]
     if mode == "search":
         return [f"-Dmagicdosa.agentPolicy{side}=search", f"{s}search.algorithm=gumbel"] + leaf
@@ -295,6 +330,16 @@ def side_props(side: str, mode: str, model: Optional[str]) -> List[str]:
 
 def run_name(name: str, what: str) -> str:
     return f"league-{name}-{what}"
+
+
+def cycle_opponents(lg: League, name: str) -> List[tuple]:
+    """(generation, how far back) of the cycle check for this generation, if it is due (every N registrations)."""
+    order = list(lg.state["generations"])
+    i = order.index(name)
+    c = lg.config["cycle"]
+    if c["every"] <= 0 or i == 0 or i % c["every"]:
+        return []
+    return [(order[i - k], k) for k in c["back"] if i - k >= 0]
 
 
 def plan(lg: League, name: str, runs: str | Path) -> List[Dict]:
@@ -323,8 +368,79 @@ def plan(lg: League, name: str, runs: str | Path) -> List[Dict]:
                         "notes": f"league benchmark: A {opp}{' ' + champ + ' (' + mode + ')' if opp == 'champion' else ''}, "
                                  f"B {name} ({mode})",
                         "props": COMMON + a + side_props("B", mode, new)})
+    cyc = lg.config["cycle"]
+    for old, back in cycle_opponents(lg, name):
+        r = run_name(name, f"cycle-{old}")
+        out.append({"run": r, "dir": str(Path(runs) / r), "seed": lg.seeds_for(r), "kind": cyc["kind"],
+                    "prefix": f"lc{name}-", "label": name, "cycle": {"opponent": old, "back": back},
+                    "notes": f"league cycle check: A {old} ({back} generations back), B {name} ({cyc['mode']})",
+                    "props": COMMON + side_props("A", cyc["mode"], str(lg.model(old)))
+                    + side_props("B", cyc["mode"], new)})
     lg.save()
     return out
+
+
+def policy_healthy(lg: League, name: str) -> tuple[bool, str]:
+    """Precondition of the phase-4 gates: alarms.json exists, was computed with the policy check, and no policy
+    (entropy or KL) alarm is triggered."""
+    f = lg.gen_dir(name) / "alarms.json"
+    if not f.exists():
+        return False, "no alarms.json"
+    al = json.loads(f.read_text(encoding="utf-8"))
+    if not al.get("policy"):
+        return False, "alarms.json has no policy check (holdout missing or --no-policy)"
+    bad = [t for t in al["triggered"] if t.startswith("policy")]
+    return (not bad), ("; ".join(bad) if bad else "policy entropy and KL within limits")
+
+
+def gate_plan(lg: League, name: str, runs: str | Path) -> List[Dict]:
+    """Phase-4 gate runs of a generation; refuses while the policy health check has not passed. Each entry lists the
+    runner support it still needs (`requires`), so nothing is started with properties the runner ignores."""
+    ok, why = policy_healthy(lg, name)
+    if not ok:
+        raise SystemExit(f"phase-4 gates of {name} not attempted: policy health check not passed ({why})")
+    g = lg.config["phase4_gates"]
+    new = str(lg.model(name))
+    out = []
+    for key in ("net", "search"):
+        cfg = g[key]
+        for mode, report in [(cfg["mode"], False)] + [(m, True) for m in cfg.get("report_only", [])]:
+            r = run_name(name, f"gate-{key}-{mode}")
+            out.append({"run": r, "dir": str(Path(runs) / r), "seed": lg.seeds_for(r),
+                        "kind": "bench" if report else cfg["kind"], "prefix": f"lg{name}-", "label": name,
+                        "gate": key, "report_only": report,
+                        "notes": f"phase-4 gate {key}: A {cfg['opponent']}, B {name} ({mode})"
+                                 + (f"; FlatMC {g['flatmc']['settings']}" if "flatmc" in cfg["opponent"] else "")
+                                 + ("; paired seeds" if g["paired_seeds"] else ""),
+                        "requires": [k for k in (cfg["opponent"], "paired_seeds" if g["paired_seeds"] else None)
+                                     if k in g["runner_support"]],
+                        "props": COMMON + side_props("A", cfg["opponent"], None) + side_props("B", mode, new)})
+    lg.save()
+    return out
+
+
+def cycle_summary(lg: League, name: str, runs: str | Path) -> List[Dict]:
+    """Cycle-check results of a generation into generations/<name>/cycle.json and the trend table cycle-trend.md."""
+    rows = []
+    for p in plan(lg, name, runs):
+        if "cycle" not in p:
+            continue
+        results, _ = run_results(lg, p["dir"]) if Path(p["dir"]).exists() else ([], {})
+        rows.append({"generation": name, **p["cycle"], **cell_score(results)})
+    (lg.gen_dir(name) / "cycle.json").write_text(json.dumps(rows, indent=1), encoding="utf-8")
+    lines = ["# Cycle check trend", "",
+             "New net (B) against the net 2-3 generations back (A); a match score at or below 50% hints at a cycle.", "",
+             "| generation | against | back | matches | match score | 95% Wilson |", "| --- | --- | ---: | ---: | ---: | --- |"]
+    for g in lg.state["generations"]:
+        f = lg.gen_dir(g) / "cycle.json"
+        for r in json.loads(f.read_text(encoding="utf-8")) if f.exists() else []:
+            flag = " (at or below 50%)" if r["matches"] and r["score"] <= 0.5 else ""
+            lines.append(f"| {r['generation']} | {r['opponent']} | {r['back']} | {r['matches']} | "
+                         f"{100 * r['score']:.1f}%{flag} | {100 * r['lo']:.1f}-{100 * r['hi']:.1f}% |")
+    (lg.root / "cycle-trend.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    lg.event("cycle", name, runs=len(rows))
+    lg.save()
+    return rows
 
 
 # ---------------------------------------------------------------- reading runs
@@ -621,7 +737,7 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
         s.add_argument(k, required=True)
     s.add_argument("--data", default=""); s.add_argument("--seeds", default=""); s.add_argument("--split")
     s.add_argument("--bootstrap", action="store_true")
-    for c in ("plan", "bench-summary", "promote"):
+    for c in ("plan", "bench-summary", "promote", "gate-plan", "cycle-summary"):
         s = sub.add_parser(c); s.add_argument("root"); s.add_argument("name")
         s.add_argument("--runs", default="E:/magicdosa-runs/league-runs")
         if c == "bench-summary":
@@ -647,6 +763,13 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
     elif a.cmd == "register":
         meta = register(lg, a.name, a.checkpoint, a.onnx, a.build, a.data, a.seeds, a.split, a.bootstrap)
         print(json.dumps(meta, ensure_ascii=False))
+    elif a.cmd == "gate-plan":
+        for p in gate_plan(lg, a.name, a.runs):
+            need = f"\tREQUIRES {','.join(p['requires'])}" if p["requires"] else ""
+            print("\t".join([p["dir"], str(p["seed"]), p["kind"], p["prefix"], p["label"], p["notes"],
+                             " ".join(p["props"])]) + need)
+    elif a.cmd == "cycle-summary":
+        print(json.dumps(cycle_summary(lg, a.name, a.runs), indent=1))
     elif a.cmd == "plan":
         # one run per line, tab-separated: dir, seed base, kind, prefix, label, notes, props (space-separated)
         for p in plan(lg, a.name, a.runs):
@@ -660,7 +783,7 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
         out = alarms(lg, a.name, not a.no_policy)
         print(json.dumps({k: out[k] for k in ("triggered", "notes")}, indent=1, ensure_ascii=False))
     elif a.cmd == "promote":
-        p = [x for x in plan(lg, a.name, a.runs) if "cell" not in x]
+        p = [x for x in plan(lg, a.name, a.runs) if "cell" not in x and "cycle" not in x]
         if not p:
             raise SystemExit("no champion to play against (register with --bootstrap)")
         results, _ = run_results(lg, p[0]["dir"])

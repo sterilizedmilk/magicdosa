@@ -4,7 +4,9 @@
 # benchmark summary, the alarms and the promotion decision. Starts game runs: only with the coordinator's go.
 # The promotion run stops by SPRT (H0 45% / H1 55%, alpha = beta = 0.05, cap 800 games with the cap rule "match score
 # >= 50%"): its kind is <league root>/promotion-sprt.json, written by `plan` from league.json. Failed matches are
-# retried once and then excluded as in every sprt_gate_run. Benchmark cells are fixed length (kind bench).
+# retried once and then excluded as in every sprt_gate_run. Benchmark cells and the cycle check (every 3rd generation,
+# against the nets 2 and 3 generations back) are fixed length (kind bench). The phase-4 gates are not played here:
+# `league gate-plan` lists them once the policy health check passed, with the runner support they still need.
 #   league-at.sh <league root> <generation> <build hash> [only: promote|bench]
 # Build: chain/builds/<hash> (a frozen build, freeze-build.sh). Cancel: chain/GATE-STOP (running chunks finish).
 # Runs go to $RUNS/league-runs/league-<generation>-<promote|bench-<opponent>-<mode>>/.
@@ -36,5 +38,6 @@ while IFS="$(printf '\t')" read -r dir seed kind prefix label notes props; do
 done < $OUT/$GEN-plan.tsv
 [ "$ONLY" = promote ] || python -m magicdosa.league bench-summary "$ROOT" $GEN --runs "$(cygpath -w $OUT)" \
   --metrics "$(cygpath -w $RUNS/metrics)" > /dev/null
+[ "$ONLY" = promote ] || python -m magicdosa.league cycle-summary "$ROOT" $GEN --runs "$(cygpath -w $OUT)" > /dev/null
 python -m magicdosa.league alarms "$ROOT" $GEN >> $C/diag.log 2>&1
 [ "$ONLY" = bench ] || log "league-at: $GEN $(python -m magicdosa.league promote "$ROOT" $GEN --runs "$(cygpath -w $OUT)" | head -1)"

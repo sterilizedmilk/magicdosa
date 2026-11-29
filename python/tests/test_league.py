@@ -269,3 +269,41 @@ def test_policy_outputs_runs_a_checkpoint(tmp_path, table, config):
     p, mask, dtype = league.policy_outputs(ck, [table])
     assert p.shape == mask.shape and len(dtype) == table.num_rows
     assert np.allclose(np.where(mask, p, 0).sum(-1)[mask.sum(-1) > 0], 1, atol=1e-4)
+
+
+def test_cycle_check_every_third_generation(lg, tmp_path):
+    for k in range(5, 10):
+        pt, onnx = _files(tmp_path, f"gen{k}")
+        league.register(lg, f"gen{k}", pt, onnx, "b")
+    # registration order gen3 gen4 gen5 gen6 gen7 gen8 gen9: index 3 (gen6) and 6 (gen9) are due
+    assert league.cycle_opponents(lg, "gen5") == []
+    assert league.cycle_opponents(lg, "gen6") == [("gen4", 2), ("gen3", 3)]
+    assert league.cycle_opponents(lg, "gen9") == [("gen7", 2), ("gen6", 3)]
+    runs = tmp_path / "runs"
+    cyc = [p for p in league.plan(lg, "gen6", runs) if "cycle" in p]
+    assert [c["cycle"]["opponent"] for c in cyc] == ["gen4", "gen3"] and cyc[0]["kind"] == "bench"
+    assert any("gen4" in s and "sideA" in s for s in cyc[0]["props"])
+    _chunk(Path(cyc[0]["dir"]), 0, [(2, 0), (2, 1), (0, 2)])
+    rows = league.cycle_summary(lg, "gen6", runs)
+    assert rows[0]["matches"] == 3 and rows[1]["matches"] == 0
+    trend = (lg.root / "cycle-trend.md").read_text(encoding="utf-8")
+    assert "| gen6 | gen4 | 2 | 3 | 33.3% (at or below 50%)" in trend
+
+
+def test_phase4_gates_need_a_policy_health_check(lg, tmp_path):
+    with pytest.raises(SystemExit, match="no alarms.json"):
+        league.gate_plan(lg, "gen4", tmp_path)
+    f = lg.gen_dir("gen4") / "alarms.json"
+    f.write_text(json.dumps({"triggered": [], "policy": None}))
+    with pytest.raises(SystemExit, match="no policy check"):
+        league.gate_plan(lg, "gen4", tmp_path)
+    f.write_text(json.dumps({"triggered": ["policy KL vs reference: mean over 3 decision types 0.9 > 0.5"],
+                             "policy": {"1": {}}}))
+    with pytest.raises(SystemExit, match="policy KL"):
+        league.gate_plan(lg, "gen4", tmp_path)
+    f.write_text(json.dumps({"triggered": ["benchmark random/search: ..."], "policy": {"1": {}}}))
+    p = league.gate_plan(lg, "gen4", tmp_path)  # other alarms do not block the gate attempt
+    assert [(x["gate"], x["kind"], x["report_only"]) for x in p] == [
+        ("net", "net45", False), ("net", "bench", True), ("net", "bench", True), ("search", "win55", False)]
+    assert p[0]["requires"] == ["forge-ai-plain", "paired_seeds"] and "FlatMC" in p[3]["notes"]
+    assert "-Dmagicdosa.forgeAi.flatMonteCarlo.sideA=true" in p[3]["props"]
