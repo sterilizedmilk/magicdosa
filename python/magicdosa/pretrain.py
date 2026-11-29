@@ -2,10 +2,18 @@
 
     python -m magicdosa.pretrain --runs <run dir>... --out <dir> [--threads 4] [--epochs 1] [--max-steps N]
 
-Writes to --out: `log.jsonl` (training and evaluation lines), `checkpoint.pt` (latest), `metrics.json` (final
-held-out evaluation), `split.json` (which games went where).
+Writes to --out: `log.jsonl` (training and evaluation lines), `best.pt` (lowest validation value loss),
+`checkpoint.pt` (latest), `curves.csv` / `curves.json` (per evaluation point, a fixed training sample and validation,
+value and policy apart; `curves.png` with matplotlib), `metrics.json` (best.pt on validation and the held-out sets),
+`split.json` (which games went where).
 Losses: cross-entropy of the policy against Forge AI's chosen candidate (policy rows) + binary cross-entropy of the
-value against the game result (value rows), weights 1/1 (placeholder).
+value against the game result (value rows), weights 1/1.
+
+The decided phase-4 value recipe applies to gen0 too (coordinator 2026-11-29, pre-gen0 audit B3): the value loss reads
+at most `--value-positions-per-game` (32) rows of each game, drawn anew each pass; the run is evaluated at `--evals`
+points; best.pt is the checkpoint with the lowest validation value loss (the value head overfits within the first
+half epoch). Games are split by match (crc32 of the match key), so every game is in exactly one of train,
+validation (`--val`, picks best.pt) and held out (`--holdout`, reported only).
 """
 
 from __future__ import annotations
@@ -46,14 +54,17 @@ def losses(net, b) -> Dict[str, "object"]:
 
 
 def evaluate(net, paths: List[Path], batch_size: int = 512) -> Dict[str, object]:
-    """Top-1 agreement with Forge AI's choice (policy rows), overall, on steps with 2+ candidates, and per decision
-    type; value Brier score and accuracy (P(win) > 0.5 vs result) on value rows."""
+    """Top-1 agreement with Forge AI's choice and policy cross-entropy (policy rows), overall, on steps with 2+
+    candidates, and per decision type; value BCE, Brier score, accuracy (P(win) > 0.5 vs result), AUC and ECE over
+    every value row (evaluation takes no per-game subsample)."""
     import torch
     from . import imitation
+    from .finetune import auc
+    from .measure import value_errors
     net.eval()
     hit, n_type, hit_type, multi_hit, multi_n = 0, {}, {}, 0, 0
-    sq, acc, nv, wins = 0.0, 0, 0, 0.0
-    n = 0
+    ce, n = 0.0, 0
+    v_all, r_all = [], []
     rng = np.random.default_rng(0)
     with torch.no_grad():
         for b in imitation.stream(paths, batch_size, rng, shuffle=False):
@@ -61,7 +72,9 @@ def evaluate(net, paths: List[Path], batch_size: int = 512) -> Dict[str, object]
             y = b["targets"]
             pred = out["logits"].argmax(-1).numpy()
             ok = (pred == y["chosen"]) & y["policy_mask"]
-            n += int(y["policy_mask"].sum())
+            k = int(y["policy_mask"].sum())
+            n += k
+            ce += float(out["policy"]) * k
             hit += int(ok.sum())
             multi = y["policy_mask"] & (y["n_candidates"] >= 2)
             multi_n += int(multi.sum())
@@ -71,18 +84,19 @@ def evaluate(net, paths: List[Path], batch_size: int = 512) -> Dict[str, object]
                 sel = (dtypes == t) & y["policy_mask"]
                 n_type[int(t)] = n_type.get(int(t), 0) + int(sel.sum())
                 hit_type[int(t)] = hit_type.get(int(t), 0) + int((ok & sel).sum())
-            v = out["value_out"].numpy()[y["value_mask"]]
-            r = y["result"][y["value_mask"]]
-            sq += float(((v - r) ** 2).sum())
-            acc += int(((v > 0.5) == (r > 0.5)).sum())
-            nv += len(r)
-            wins += float(r.sum())
-    base = wins / max(nv, 1)
+            v_all.append(out["value_out"].numpy()[y["value_mask"]])
+            r_all.append(y["result"][y["value_mask"]])
+    v = np.concatenate(v_all) if v_all else np.zeros(0)
+    r = np.concatenate(r_all) if r_all else np.zeros(0)
+    ve = value_errors(v, r)
+    base = float(r.mean()) if len(r) else 0.0
     return {
-        "policy_rows": n, "top1": hit / max(n, 1),
+        "policy_rows": n, "policy_ce": ce / max(n, 1), "top1": hit / max(n, 1),
         "multi_rows": multi_n, "top1_multi": multi_hit / max(multi_n, 1),
         "per_type": {t: {"rows": n_type[t], "top1": hit_type[t] / n_type[t]} for t in sorted(n_type)},
-        "value_rows": nv, "brier": sq / max(nv, 1), "value_accuracy": acc / max(nv, 1),
+        "value_rows": int(len(r)), "value_bce": ve.get("bce", float("nan")), "brier": ve.get("brier", float("nan")),
+        "ece": ve.get("ece", float("nan")), "auc": auc(v, r) if len(r) else float("nan"),
+        "value_accuracy": float(((v > 0.5) == (r > 0.5)).mean()) if len(r) else float("nan"),
         "brier_base_rate": base * (1 - base),
     }
 
@@ -98,12 +112,22 @@ def main(argv: Iterable[str] | None = None) -> None:
     p.add_argument("--max-steps", type=int, default=0)
     p.add_argument("--batch", type=int, default=256)
     p.add_argument("--lr", type=float, default=1e-3)
+    p.add_argument("--weight-decay", type=float, default=1e-4)
     p.add_argument("--d-model", type=int, default=128, help="default 128x3, ModelConfig's size; FF is 2 x d_model")
     p.add_argument("--layers", type=int, default=3)
     p.add_argument("--heads", type=int, default=4)
-    p.add_argument("--holdout", type=float, default=0.05)
-    p.add_argument("--holdout-pairing", default="fin4-layer:IzzetProwess-vs-EsperBlink")
-    p.add_argument("--eval-limit", type=int, default=0, help="games per held-out set (0 = all)")
+    p.add_argument("--holdout", type=float, default=0.05, help="fraction of matches held out (reported only)")
+    p.add_argument("--val", type=float, default=0.05, help="fraction of matches for validation (picks best.pt)")
+    p.add_argument("--holdout-pairing", default="",
+                   help="<run>:<our deck>-vs-<opponent deck>: every game of that pairing in that run is a second "
+                        "held-out set (default none)")
+    p.add_argument("--value-positions-per-game", type=int, default=32,
+                   help="value loss on at most N rows per game, drawn anew each pass (0: every row)")
+    p.add_argument("--evals", type=int, default=0,
+                   help="evaluation points over the run (0: max(4, ceil(epochs))); best.pt = lowest val value loss")
+    p.add_argument("--train-eval-games", type=int, default=-1,
+                   help="training games evaluated at each point for the train curves (-1: as many as validation)")
+    p.add_argument("--eval-limit", type=int, default=0, help="games per held-out set in the final evaluation (0 = all)")
     p.add_argument("--log-every", type=int, default=100)
     p.add_argument("--checkpoint-every", type=int, default=1000)
     p.add_argument("--seed", type=int, default=1)
@@ -112,25 +136,34 @@ def main(argv: Iterable[str] | None = None) -> None:
 
     import torch
     from . import imitation, shards, versions
+    from .finetune import write_curves
     from .model import ModelConfig, PlayNet
 
     out = Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
     run, name = a.holdout_pairing.split(":") if a.holdout_pairing else (None, None)
-    split = imitation.split_games(a.runs, a.holdout, run, name)
+    split = imitation.split_games(a.runs, a.holdout, run, name, val=a.val)
+    if not split.train or not split.val:
+        raise SystemExit(f"pretrain needs training and validation games: {split.summary()}")
     (out / "split.json").write_text(json.dumps({k: [str(x) for x in v] for k, v in vars(split).items()}, indent=0))
     first = imitation.read_imitation_shard(split.train[0])
+    features = {g: shards.feature_names(first, g) for g in ("global", "token", "candidate")}
     config = ModelConfig(vocab=shards.vocab_sizes(a.vocab),
-                         global_width=len(shards.feature_names(first, "global")),
-                         token_width=len(shards.feature_names(first, "token")),
-                         candidate_width=len(shards.feature_names(first, "candidate")),
+                         global_width=len(features["global"]), token_width=len(features["token"]),
+                         candidate_width=len(features["candidate"]),
                          d_model=a.d_model, n_layers=a.layers, n_heads=a.heads, d_ff=2 * a.d_model)
     torch.manual_seed(a.seed)
     net = PlayNet(config)
-    opt = torch.optim.AdamW(net.parameters(), lr=a.lr, weight_decay=1e-4)
+    opt = torch.optim.AdamW(net.parameters(), lr=a.lr, weight_decay=a.weight_decay)
     rows = imitation.count_rows(split.train)
-    total = a.max_steps or int(a.epochs * rows / a.batch)
-    sched = torch.optim.lr_scheduler.OneCycleLR(opt, max_lr=a.lr, total_steps=max(total, 1), pct_start=0.05)
+    steps_per_epoch = max(1, rows // a.batch)
+    total = max(a.max_steps or int(a.epochs * rows / a.batch), 1)
+    sched = torch.optim.lr_scheduler.OneCycleLR(opt, max_lr=a.lr, total_steps=total, pct_start=0.05)
+    n_evals = a.evals or max(4, int(np.ceil(a.epochs)))
+    eval_at = sorted({max(1, int(round(total * (i + 1) / n_evals))) for i in range(n_evals)})
+    n_tr = len(split.val) if a.train_eval_games < 0 else a.train_eval_games
+    pick = np.random.default_rng(a.seed + 7).choice(len(split.train), size=min(n_tr, len(split.train)), replace=False)
+    train_eval = [split.train[i] for i in sorted(pick.tolist())]
     log = open(out / "log.jsonl", "a", encoding="utf-8")
 
     def write(entry):
@@ -138,18 +171,20 @@ def main(argv: Iterable[str] | None = None) -> None:
         log.flush()
         print(json.dumps(entry), flush=True)
 
-    write({"event": "start", "split": split.summary(), "train_rows": rows, "steps": total, "threads": a.threads,
-           "params": sum(p.numel() for p in net.parameters()), "args": vars(a)})
+    write({"event": "start", "split": split.summary(), "train_rows": rows, "steps": total, "eval_at": eval_at,
+           "threads": a.threads, "params": sum(p.numel() for p in net.parameters()), "args": vars(a)})
     rng = np.random.default_rng(a.seed)
     step, t0, acc = 0, time.time(), {"policy": 0.0, "value": 0.0, "top1": 0.0, "n": 0}
+    curves: List[Dict[str, object]] = []
+    best, best_step = float("inf"), 0
 
-    def save():
+    def save(file):
         torch.save({"config": config.__dict__, "state": net.state_dict(), "step": step,
                     "model_version": versions.MODEL_VERSION, "encoder_version": versions.ENCODER_VERSION,
-                    "vocab_version": versions.VOCAB_VERSION}, out / "checkpoint.pt")
+                    "vocab_version": versions.VOCAB_VERSION, "features": features}, out / file)
 
     while step < total:
-        for b in imitation.stream(split.train, a.batch, rng):
+        for b in imitation.stream(split.train, a.batch, rng, value_per_game=a.value_positions_per_game):
             net.train()
             terms = losses(net, b)
             loss = terms["policy"] + terms["value"]
@@ -173,13 +208,29 @@ def main(argv: Iterable[str] | None = None) -> None:
                        "elapsed_s": round(time.time() - t0, 1)})
                 acc = {"policy": 0.0, "value": 0.0, "top1": 0.0, "n": 0}
             if step % a.checkpoint_every == 0:
-                save()
+                save("checkpoint.pt")
+            if step in eval_at:
+                ev, tr = evaluate(net, split.val), evaluate(net, train_eval)
+                point = {"step": step, "epoch": round(step / steps_per_epoch, 3),
+                         "train_policy_ce": tr["policy_ce"], "val_policy_ce": ev["policy_ce"],
+                         "train_value_bce": tr["value_bce"], "val_value_bce": ev["value_bce"],
+                         "train_auc": tr["auc"], "val_auc": ev["auc"], "train_ece": tr["ece"], "val_ece": ev["ece"],
+                         "val_top1": ev["top1"], "val_brier": ev["brier"], "elapsed_s": round(time.time() - t0, 1)}
+                curves.append(point)
+                write({"event": "eval", **point})
+                if ev["value_bce"] < best:
+                    best, best_step = ev["value_bce"], step
+                    save("best.pt")
+                write_curves(out, curves)
             if step >= total:
                 break
-    save()
+    save("checkpoint.pt")
     train_s = time.time() - t0
-    metrics = {"train_seconds": round(train_s, 1), "steps": step, "threads": a.threads}
-    for key, games in (("held_out", split.held_out), ("held_out_pairing", split.held_out_pairing)):
+    net.load_state_dict(torch.load(str(out / "best.pt"), map_location="cpu")["state"])
+    metrics = {"train_seconds": round(train_s, 1), "steps": step, "threads": a.threads, "best_step": best_step,
+               "best_epoch": round(best_step / steps_per_epoch, 3), "best_by": "validation value loss",
+               "best_val_value_bce": best}
+    for key, games in (("val", split.val), ("held_out", split.held_out), ("held_out_pairing", split.held_out_pairing)):
         if games:
             games = games[:a.eval_limit] if a.eval_limit else games
             t1 = time.time()
