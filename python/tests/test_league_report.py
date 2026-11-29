@@ -57,3 +57,14 @@ def test_progress_rows_and_files(tmp_path):
     assert "| gen4 | candidate | no | 75.0% (4) | +191 |" in md
     page = (root / "progress.html").read_text(encoding="utf-8")
     assert page.count("<circle") == 2 and "prefers-color-scheme" in page
+
+
+def test_summary_seconds_counts_concurrent_games_and_prefers_process_cpu():
+    nl = chr(10)
+    one = nl.join(["match x-0: a", "match x-1: a", "throughput: 100.0 s, 50 s/game, 1 match at a time on 1 thread"])
+    assert league_report.summary_seconds(one) == 100.0
+    assert league_report.summary_seconds(one, threads=8) == 200.0  # threads mode, two matches in the summary
+    eight = "throughput: 100.0 s, 5 s/game, 8 matches at a time on 8 threads"
+    assert league_report.summary_seconds(eight) == 800.0
+    assert league_report.summary_seconds("process cpu: 654.5 s" + nl + eight) == 654.5
+    assert league_report.summary_seconds("no throughput") == 0.0

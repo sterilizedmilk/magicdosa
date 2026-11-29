@@ -6,9 +6,10 @@ evaluation) and whether it was promoted, plus a cumulative compute time vs Elo g
 
 Writes <root>/progress.md and <root>/progress.html (inline SVG, no external files). Rerun after every generation.
 
-Compute time (no OS CPU accounting is logged, so these are the logged wall-clock times of single-threaded processes):
-- self-play and evaluation: the "throughput: <s> s" line of every runner summary.txt under the runs (a runner plays
-  one game at a time; its agent-cores decide in turn, so one runner unit keeps about one core busy). Self-play runs
+Compute time, in core-seconds:
+- self-play and evaluation: summary_seconds of every runner summary.txt under the runs. A "process cpu" line when
+  the runner writes one; otherwise the "throughput: <s> s" wall time times the games played at once (the stated
+  concurrency, or loop.parallel.threads in threads mode; one game at a time in processes mode). Self-play runs
   are the league's add-selfplay records, counted toward the next generation registered after them; evaluation runs
   are the generation's promotion, benchmark, cycle and phase-4 gate runs.
 - training: the finetune log (register --train-log): the last elapsed_s times the torch threads it ran with
@@ -30,16 +31,44 @@ from typing import Dict, List, Optional
 from . import league
 
 THROUGHPUT = re.compile(r"^throughput: ([\d.]+) s,", re.M)
+# concurrency the runner states on its throughput line ("1 match at a time on 1 thread", "8 matches at a time on 8
+# threads") and process CPU time when the runner reports it ("process cpu: <s> s", runner JVM plus its agent-cores)
+CONCURRENT = re.compile(r"(\d+) match(?:es)? at a time", re.M)
+PROCESS_CPU = re.compile(r"^process cpu: ([\d.]+) s", re.M)
+MATCH_LINE = re.compile(r"^match \S+: ", re.M)
 
 
-def run_seconds(run_dir: str | Path) -> float:
-    """Sum of the runner wall-clock seconds of every summary.txt under a run folder."""
+def summary_seconds(text: str, threads: int = 1) -> float:
+    """Core-seconds of one runner summary (direction A8). Process CPU time when the summary has it. Otherwise the
+    wall-clock throughput seconds times the games played at once: the concurrency the throughput line states, or, when
+    it states one match at a time but the run used threads mode (`threads` > 1, loop.parallel.mode), the smaller of
+    `threads` and the matches the summary lists. Wall time alone counts one busy core and undercounts threads mode by
+    about the thread count."""
+    m = PROCESS_CPU.search(text)
+    if m:
+        return float(m.group(1))
+    m = THROUGHPUT.search(text)
+    if not m:
+        return 0.0
+    c = CONCURRENT.search(text)
+    stated = int(c.group(1)) if c else 1
+    if stated <= 1 and threads > 1:
+        stated = max(1, min(threads, len(MATCH_LINE.findall(text)) or threads))
+    return float(m.group(1)) * stated
+
+
+def run_seconds(run_dir: str | Path, threads: int = 1) -> float:
+    """Sum of the core-seconds (summary_seconds) of every summary.txt under a run folder."""
     total = 0.0
     for f in glob.glob(os.path.join(str(run_dir), "**", "summary.txt"), recursive=True):
-        m = THROUGHPUT.search(Path(f).read_text(encoding="utf-8", errors="replace"))
-        if m:
-            total += float(m.group(1))
+        total += summary_seconds(Path(f).read_text(encoding="utf-8", errors="replace"), threads)
     return total
+
+
+def loop_threads(lg: league.League) -> int:
+    """Games played at once per runner JVM in this league's loop: loop.parallel.threads in threads mode, else 1."""
+    par = (lg.config.get("loop") or {}).get("parallel") or {}
+    return int(par.get("threads", 1)) if par.get("mode") == "threads" else 1
 
 
 def training_seconds(log: Optional[str]) -> float:
@@ -84,13 +113,14 @@ def rows(lg: league.League, runs: str | Path) -> List[Dict]:
         elif e["event"] == "registered":
             before[e["name"]], pending = pending, []
     out, cum = [], {"selfplay": 0.0, "training": 0.0, "evaluation": 0.0}
+    threads = loop_threads(lg)
     for g in gens:
         info = lg.state["generations"][g]
         meta_f = lg.gen_dir(g) / "meta.json"
         meta = json.loads(meta_f.read_text(encoding="utf-8")) if meta_f.exists() else {}
-        sp = sum(run_seconds(r) for r in before.get(g, []))
+        sp = sum(run_seconds(r, threads) for r in before.get(g, []))
         tr = training_seconds(meta.get("training_log"))
-        ev = sum(run_seconds(runs / league.run_name(g, w)) for w in _eval_runs(lg, g))
+        ev = sum(run_seconds(runs / league.run_name(g, w), threads) for w in _eval_runs(lg, g))
         cum = {"selfplay": cum["selfplay"] + sp, "training": cum["training"] + tr, "evaluation": cum["evaluation"] + ev}
         plain = _score(lg, runs / league.run_name(g, "bench-forge-ai-search"))
         net = _score(lg, runs / league.run_name(g, "gate-net-net-argmax"))
