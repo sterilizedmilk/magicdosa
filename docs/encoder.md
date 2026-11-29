@@ -102,6 +102,50 @@ decisions did not see what they were for.
   schema 4. Tests: `EncoderTest.contextToken`, `damageAssignment`, `attributesManaAndFlags`, `CombatFeaturesTest`
   (available mana on a Forge board), Python `test_attributes_reach_their_token`.
 
+- **Player state** (protocol 24, directive "input enrichment addendum"; the adapter fills optional engine fields from
+  Forge): `land_plays_left` ((max plays − lands played) / 3, `land_plays_known`) and `land_plays_unlimited`
+  (`PlayerState.max_land_plays_this_turn`, `land_plays_unlimited`); the two this-turn conditions the four decks check
+  that were not inputs yet: `cards_drawn` (/5, Narset, Parter of Veils) and `left_battlefield` (Fatal Push's Revolt),
+  each with a `_known` column. Lands played (River of Tears) and spells cast (Cori-Steel Cutter, High Noon) were
+  inputs already. No general event history.
+- **Zone entry and control** (protocol 24, directive "input check"; design 관측 스키마 "존 진입 턴(과 단계)·조종 시작
+  턴"): on public objects, `entered_turns_ago` and `controlled_turns_ago` (/10, capped at 1), `entered_this_turn`,
+  `entered_step` (step value / 14, this turn only), with `entered_known` and `control_known`. The adapter takes the
+  entry turn from Forge (`Card.getTurnInZone`), the step from the zone move it saw, and the control start from its own
+  tracking of each battlefield object's controller.
+- **Pass outcome** (protocol 24, `GameGlobal.pass_outcome`, read from Forge's priority bookkeeping): `pass_resolves`
+  (everyone else passed: the top of the stack resolves), `pass_opponent` (the next player gets priority),
+  `pass_advances` (everyone else passed on an empty stack: the step ends).
+- **Fingerprint:** the new player counts, entry and control turns and the pass outcome are minor fields: a shadow
+  rebuilt at a turn start has no history for them.
+- **Replacement and prevention effects** in the four decks (2026-11-29 check): no card creates a shield (an Effect of
+  kind SHIELD). The replacements there are static abilities of permanents (shock and tap lands' entering tapped,
+  Monumental Henge, Shifting Woodland, Theorist's Sanctum, Murktide Regent's counters, Quantum Riddler's draw,
+  Grafdigger's Cage, Supreme Verdict's "can't be countered"): they are named by the object and its ability key, not
+  Effects (Q5). The rest apply at once inside a resolution (Force of Negation and No More Lies exiling the countered
+  spell, Ephemerate's rebound). The deck cards that create Effects make continuous ones (Orim's Chant, Silence,
+  Expressive Iteration, Teferi's +1) or a delayed trigger (Devourer of Destiny).
+
+## Input checks
+
+Three scripts, run whenever the encoder version changes and whenever the decks or cards change (the first also every
+generation, in the loop):
+
+1. **Protocol vs encoder:** `InputCoverage` (below): request fields the encoder does not read.
+2. **Design vs protocol:** `DesignCoverage` reads `docs/checks/design-observation-schema.tsv`, a checked-in copy of
+   the design doc's "관측 스키마" and "확정 정보" tables (tab revision 8, 2026-11-29) with the request fields each item
+   is carried by, checks the fields exist and lists items without one. The copy is kept current by hand: when the
+   tab's tables change, the change that follows them edits the file.
+3. **Card text vs inputs:** `CardTextCheck` splits the oracle text of every deck card (Forge's card scripts, main and
+   sideboard, reminder text removed) into sentences, keeps those with a state marker ("this turn", "entered", "dies",
+   "counter", "instead", "chosen", "kicked", ...) and pairs each with a row of `docs/checks/card-text-inputs.tsv`
+   (regex, kind input / rule / unpaired, the input). It lists sentences no row covers and the unpaired ones.
+
+```powershell
+mvn -pl agent-core exec:exec "-Djvm.args=-Xmx1g" "-Dexec.mainClass=magicdosa.agent.encoder.DesignCoverage" "-Dexec.args=<abs repo>/docs/checks/design-observation-schema.tsv"
+mvn -pl agent-core exec:exec "-Djvm.args=-Xmx1g" "-Dexec.mainClass=magicdosa.agent.encoder.CardTextCheck" "-Dexec.args=<abs decks> <abs forge-gui>/res/cardsfolder <abs repo>/docs/checks/card-text-inputs.tsv"
+```
+
 ## Input coverage
 
 `InputCoverage` (agent-core test sources) changes each leaf field of `DecisionRequest` in turn on logged requests (up
