@@ -316,6 +316,13 @@ message SearchRun {
   // leaf network valued the first request after it (a game that ended meanwhile: its result). OFF, and protocol 21 and
   // older runs: valued where it left the tree. OFF whenever no leaf network is loaded.
   CombatLeaf combat_leaf = 22;
+  // protocol 25 (2026-11-29 pre-gen0 audit, S3): settings that change the targets, not recorded before (false in
+  // protocol 24 and older runs, whatever they did). root_arms: identical root candidates were searched as one arm, each
+  // member reporting the arm's N and Q (on by default since 2026-11-29). copy_knowledge (audit B1): each simulation's
+  // copy session knew what the shadow session knows (seen objects, library places, mulligans, the match context), so
+  // the requests the leaf network valued observed what the real game's would; before, a copy knew only Forge's view.
+  bool root_arms = 23;
+  bool copy_knowledge = 24;
 }
 
 enum CombatLeaf {

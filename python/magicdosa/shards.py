@@ -100,7 +100,22 @@ def with_schema2_columns(table: pa.Table) -> pa.Table:
     for name, kind in (("cand_visits", pa.int32()), ("cand_q", pa.float32()), ("cand_prior", pa.float32())):
         if name not in table.column_names:
             table = table.append_column(name, pa.array([[] for _ in range(n)], type=pa.list_(kind)))
+    # shard schema 4 (protocol 25): settings not recorded before read as unknown (0, NaN, empty)
+    for name in SCHEMA4_INT:
+        if name not in table.column_names:
+            table = table.append_column(pa.field(name, pa.int32(), nullable=False), pa.array(np.zeros(n, dtype=np.int32)))
+    for name in ("search_c_visit", "search_c_scale"):
+        if name not in table.column_names:
+            table = table.append_column(pa.field(name, pa.float32(), nullable=False),
+                                        pa.array(np.full(n, np.nan, dtype=np.float32)))
+    for name in ("search_leaf_model", "search_leaf_model_sha256"):
+        if name not in table.column_names:
+            table = table.append_column(pa.field(name, pa.string(), nullable=False), pa.array([""] * n, type=pa.string()))
     return table
+
+
+# shard schema 4 integer columns (search settings that change the targets; agent-core ShardWriter)
+SCHEMA4_INT = ("search_gumbel_k", "search_q_normalize", "search_combat_leaf", "search_root_arms", "search_copy_knowledge")
 
 
 def feature_names(table: pa.Table, group: str) -> List[str]:

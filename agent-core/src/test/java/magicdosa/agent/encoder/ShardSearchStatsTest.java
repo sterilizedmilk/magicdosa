@@ -70,7 +70,10 @@ class ShardSearchStatsTest {
     void searchStatisticsAndStatusAreWritten(@TempDir Path dir) throws Exception {
         Vocab v = Vocab.read(new ByteArrayInputStream("#version 1\ncard\tbolt\n".getBytes(StandardCharsets.UTF_8)));
         ShardWriter w = new ShardWriter(new Encoder(v), dir, ShardWriter.NO_MODEL, "search");
-        Method ran = Method.newBuilder().setRan(SearchRun.newBuilder().setBudget(5).setRootEstimate(0.625f)).build();
+        Method ran = Method.newBuilder().setRan(SearchRun.newBuilder().setBudget(5).setRootEstimate(0.625f)
+            .setGumbelK(2).setCVisit(50).setCScale(0.1f).setQNormalize(true)
+            .setCombatLeaf(magicdosa.protocol.v1.CombatLeaf.COMBAT_LEAF_FORGE_AI).setRootArms(true).setCopyKnowledge(true)
+            .setLeafModel("m.onnx").setLeafModelSha256("0123456789abcdef")).build();
         Method stopped = Method.newBuilder().setSkipped(SearchSkipReason.SEARCH_SKIP_REASON_SHADOW_STOPPED).build();
         Path file = w.write(Hello.newBuilder().setGameId("g1").setMatchId("m1").setGameNumber(1).build(), List.of(
             new ShardWriter.Decided(request(1), answer(1, ran, List.of(CandidateStats.newBuilder().setVisits(0).build(),
@@ -99,6 +102,21 @@ class ShardSearchStatsTest {
             IntVector kill = (IntVector) root.getVector("kill_check");
             assertEquals(magicdosa.protocol.v1.KillCheckOutcome.KILL_CHECK_OUTCOME_NONE_VALUE, kill.get(0));
             assertEquals(magicdosa.protocol.v1.KillCheckOutcome.KILL_CHECK_OUTCOME_DEATH_VALUE, kill.get(1));
+            // shard schema 4: the search settings that change the targets, unknown (0, NaN, empty) without search
+            assertEquals(2, ((IntVector) root.getVector("search_gumbel_k")).get(0));
+            assertEquals(50f, ((Float4Vector) root.getVector("search_c_visit")).get(0), 1e-6);
+            assertEquals(0.1f, ((Float4Vector) root.getVector("search_c_scale")).get(0), 1e-6);
+            assertTrue(Float.isNaN(((Float4Vector) root.getVector("search_c_scale")).get(1)));
+            assertEquals(1, ((IntVector) root.getVector("search_q_normalize")).get(0));
+            assertEquals(magicdosa.protocol.v1.CombatLeaf.COMBAT_LEAF_FORGE_AI_VALUE,
+                ((IntVector) root.getVector("search_combat_leaf")).get(0));
+            assertEquals(0, ((IntVector) root.getVector("search_combat_leaf")).get(1));
+            assertEquals(1, ((IntVector) root.getVector("search_root_arms")).get(0));
+            assertEquals(1, ((IntVector) root.getVector("search_copy_knowledge")).get(0));
+            assertEquals(0, ((IntVector) root.getVector("search_copy_knowledge")).get(1));
+            assertEquals("m.onnx", root.getVector("search_leaf_model").getObject(0).toString());
+            assertEquals("0123456789abcdef", root.getVector("search_leaf_model_sha256").getObject(0).toString());
+            assertEquals("", root.getVector("search_leaf_model").getObject(1).toString());
         }
     }
 }
