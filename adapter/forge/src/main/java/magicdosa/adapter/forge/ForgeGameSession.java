@@ -173,7 +173,8 @@ public final class ForgeGameSession {
     private PriorityCheck priorityCheck = PriorityCheck.NONE;
     private final Mode mode;
     private final String gameId;
-    private final SplittableRandom seeds;
+    /** The session seed, kept for {@link #requestSeed}: never sent. */
+    private final long sessionSeed;
 
     private final EntityIds ids = new EntityIds();
     private final ObservationBuilder observations = new ObservationBuilder(this);
@@ -276,7 +277,7 @@ public final class ForgeGameSession {
         this.log = log;
         this.mode = mode;
         this.gameId = matchId + "-g" + gameNumber;
-        this.seeds = new SplittableRandom(seed);
+        this.sessionSeed = seed;
         ids.salt(entityOrderSalt(seed));
         for (int s : agentSeats) {
             seq.put(s, 0L);
@@ -1149,10 +1150,50 @@ public final class ForgeGameSession {
      * reproducible) while nothing sent to agent-core lets it be worked out.
      */
     static long entityOrderSalt(long seed) {
+        return keyedHash("magicdosa/entity-order/v1", seed, -1);
+    }
+
+    /**
+     * The seed of a decision request (agent-core's own randomness, so runs reproduce): a keyed hash of the session seed
+     * and the decision number. Before protocol 28 it was the session seed's SplittableRandom stream, whose outputs
+     * invert (mix64 is a bijection): the first request seed gave back the session seed, and from it the match seed,
+     * Forge's shuffles and the entity order salt (leak re-audit L1).
+     */
+    static long requestSeed(long seed, long decisionId) {
+        return keyedHash("magicdosa/request-seed/v1", seed, decisionId);
+    }
+
+    private static final java.util.regex.Pattern CARD_NUMBER = java.util.regex.Pattern.compile("\\s*\\(\\d+\\)");
+
+    /**
+     * Engine text without Forge's own card numbers ("No More Lies (118)", "Teferi, Time Raveler (37)'s Effect"; leak
+     * re-audit L2). Forge numbers its cards in decklist order and keeps the number through every zone change, so a
+     * number names one physical card across moves that give it new entity IDs (a shuffle among them, protocol 26).
+     * The text is for debugging only, but it reaches agent-core.
+     */
+    public static String withoutCardNumbers(String text) {
+        return text == null || text.indexOf('(') < 0 ? text : CARD_NUMBER.matcher(text).replaceAll("");
+    }
+
+    private static List<Candidate> withoutCardNumbers(List<Candidate> candidates) {
+        List<Candidate> out = new ArrayList<>(candidates.size());
+        for (Candidate c : candidates) {
+            if (c.hasOption() && c.getOption().getLabel().indexOf('(') >= 0) {
+                c = c.toBuilder().setOption(c.getOption().toBuilder().setLabel(withoutCardNumbers(c.getOption().getLabel()))).build();
+            }
+            out.add(c);
+        }
+        return out;
+    }
+
+    private static long keyedHash(String label, long seed, long counter) {
         try {
             java.security.MessageDigest d = java.security.MessageDigest.getInstance("SHA-256");
             d.update("magicdosa/entity-order/v1".getBytes(java.nio.charset.StandardCharsets.UTF_8));
             d.update(java.nio.ByteBuffer.allocate(8).putLong(seed).array());
+            if (counter >= 0) {
+                d.update(java.nio.ByteBuffer.allocate(8).putLong(counter).array());
+            }
             return java.nio.ByteBuffer.wrap(d.digest()).getLong();
         } catch (java.security.NoSuchAlgorithmException e) {
             throw new IllegalStateException(e);
@@ -2247,9 +2288,10 @@ public final class ForgeGameSession {
         long decisionId = ++decisions;
         DecisionRequest.Builder requestBuilder = DecisionRequest.newBuilder()
             .setProtocolVersion(Versions.PROTOCOL).setGameId(gameId).setDecisionId(decisionId).setSeat(seat)
-            .setAppliedSeq(seq.get(seat)).setSeed(seeds.nextLong()).setType(type)
-            .addAllCandidates(candidates).setConstraints(constraints)
-            .setContext(context == null ? DecisionContext.getDefaultInstance() : context)
+            .setAppliedSeq(seq.get(seat)).setSeed(requestSeed(sessionSeed, decisionId)).setType(type)
+            .addAllCandidates(withoutCardNumbers(candidates)).setConstraints(constraints)
+            .setContext(context == null ? DecisionContext.getDefaultInstance()
+                : context.toBuilder().setEnginePrompt(withoutCardNumbers(context.getEnginePrompt())).build())
             .addAllRejections(rejections);
         if (!quiet) {
             requestBuilder.setObservation(observation(seat));
