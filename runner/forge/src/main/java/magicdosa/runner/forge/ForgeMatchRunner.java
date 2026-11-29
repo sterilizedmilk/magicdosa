@@ -78,7 +78,7 @@ public final class ForgeMatchRunner {
      * The engine version written into game logs and shards: the pinned Forge commit (upstream master 6c75e33 plus the
      * local per-game ID patch, forge-patches/).
      */
-    public static final String ENGINE = "forge@8be1bd8";
+    public static final String ENGINE = "forge@bb13cb2";
     private final String engineVersion;
 
     private final boolean reproducible;

@@ -1,4 +1,4 @@
-From 8be1bd80b6c795c171e6cd752302b6ec589fec48 Mon Sep 17 00:00:00 2001
+From bb13cb22c33dd43eb329aeaa9a3e786b373b5f6f Mon Sep 17 00:00:00 2001
 From: sterilizedmilk <28434608+sterilizedmilk@users.noreply.github.com>
 Date: Sun, 29 Nov 2026 13:27:18 +0900
 Subject: [PATCH] Count ability IDs per game and keep AiCache per game
@@ -20,42 +20,41 @@ game's counter. Trigger.resetIDs() is replaced by Game.resetTriggerIds()
 for RestartGameEffect; a new game's trigger counter already starts at
 50000. dangerouslySyncCardIdCounters also moves the ability counters, so
 copies (GameCopier, GameSnapshot) don't reuse IDs of the source game.
-AiCache keeps game-state results in a store per game; deck statistics
+AiCache keeps game-state results in a store held by the game itself (so
+they are freed with it; cached values hold its players), deck statistics
 stay shared.
 
 Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
 ---
- forge-ai/src/main/java/forge/ai/AiCache.java  | 34 ++++++++++++++--
+ forge-ai/src/main/java/forge/ai/AiCache.java  | 46 +++++++++++++++++--
  .../src/main/java/forge/ai/AiController.java  |  2 +-
- .../src/main/java/forge/ai/ComputerUtil.java  |  5 ++-
+ .../src/main/java/forge/ai/ComputerUtil.java  |  5 +-
  .../java/forge/ai/ComputerUtilCombat.java     |  2 +-
- forge-game/src/main/java/forge/game/Game.java | 39 ++++++++++++++++++-
+ forge-game/src/main/java/forge/game/Game.java | 44 +++++++++++++++++-
  .../src/main/java/forge/game/Match.java       |  3 --
  .../ability/effects/RestartGameEffect.java    |  2 +-
- .../game/replacement/ReplacementEffect.java   | 13 +++++--
- .../forge/game/spellability/SpellAbility.java | 13 +++++--
- .../SpellAbilityStackInstance.java            | 13 +++++--
- .../game/staticability/StaticAbility.java     | 13 +++++--
- .../main/java/forge/game/trigger/Trigger.java | 21 +++++-----
+ .../game/replacement/ReplacementEffect.java   | 13 ++++--
+ .../forge/game/spellability/SpellAbility.java | 13 ++++--
+ .../SpellAbilityStackInstance.java            | 13 ++++--
+ .../game/staticability/StaticAbility.java     | 13 ++++--
+ .../main/java/forge/game/trigger/Trigger.java | 21 ++++-----
  .../main/java/forge/game/zone/MagicStack.java |  2 +-
  .../gamesimulationtests/util/GameWrapper.java |  2 -
- 14 files changed, 120 insertions(+), 44 deletions(-)
+ 14 files changed, 137 insertions(+), 44 deletions(-)
 
 diff --git a/forge-ai/src/main/java/forge/ai/AiCache.java b/forge-ai/src/main/java/forge/ai/AiCache.java
-index b98f7defca0..65d8e647c8f 100644
+index b98f7defca0..9a89f62dded 100644
 --- a/forge-ai/src/main/java/forge/ai/AiCache.java
 +++ b/forge-ai/src/main/java/forge/ai/AiCache.java
-@@ -5,15 +5,28 @@ import com.google.common.collect.Lists;
+@@ -5,15 +5,27 @@ import com.google.common.collect.Lists;
  import com.google.common.collect.Multimap;
  import com.google.common.collect.Multimaps;
  
 +import forge.game.Game;
 +
  import java.util.Arrays;
-+import java.util.Collections;
  import java.util.List;
 +import java.util.Map;
-+import java.util.WeakHashMap;
  import java.util.function.BiFunction;
  import java.util.function.Supplier;
  
@@ -65,9 +64,10 @@ index b98f7defca0..65d8e647c8f 100644
 -    private final static Multimap<String, List<Object>> dataMap = Multimaps.synchronizedMultimap(ArrayListMultimap.create());
 +    // results that depend only on their args (e.g. a decklist) and can be shared between games
 +    private final static Multimap<String, List<Object>> sharedData = newStore();
-+    // results about the state of a game: each game has its own store, so games running at the
-+    // same time in one JVM don't clear or reuse each other's results
-+    private final static Map<Game, Multimap<String, List<Object>>> gameData = Collections.synchronizedMap(new WeakHashMap<>());
++    // results about the state of a game: each game has its own store, kept on the game itself, so games
++    // running at the same time in one JVM don't clear or reuse each other's results, and a finished game's
++    // results (which hold its players and cards) are freed with it
++    private static final String GAME_STORE = "AiCache";
 +
 +    private static Multimap<String, List<Object>> newStore() {
 +        return Multimaps.synchronizedMultimap(ArrayListMultimap.create());
@@ -75,7 +75,7 @@ index b98f7defca0..65d8e647c8f 100644
  
      public static boolean identity(Object a, Object b) {
          return a == b;
-@@ -23,6 +36,15 @@ public class AiCache {
+@@ -23,6 +35,15 @@ public class AiCache {
      // but that also means unwanted collisions need to be considered:
      // for that you can pass Functions that compare the args
      public static <T> T getCached(String key, Supplier<T> func, List<BiFunction<Object, Object, Boolean>> argsCheck, Object... args) {
@@ -84,24 +84,37 @@ index b98f7defca0..65d8e647c8f 100644
 +
 +    // cached for the given game until its next clear(game)
 +    public static <T> T getCached(Game game, String key, Supplier<T> func, List<BiFunction<Object, Object, Boolean>> argsCheck, Object... args) {
-+        return getCached(gameData.computeIfAbsent(game, g -> newStore()), key, func, argsCheck, args);
++        return getCached(gameStore(game, true), key, func, argsCheck, args);
 +    }
 +
 +    private static <T> T getCached(Multimap<String, List<Object>> dataMap, String key, Supplier<T> func, List<BiFunction<Object, Object, Boolean>> argsCheck, Object... args) {
          // TODO would like a good strategy to derive default key, but there's no clean way to obtain the method name
          for (List<Object> cached : Lists.newArrayList(dataMap.get(key))) {
              boolean hit = true;
-@@ -44,9 +66,13 @@ public class AiCache {
+@@ -44,9 +65,26 @@ public class AiCache {
          return result;
      }
  
 -    // TODO add different scopes + staleness indicator
 -    public static void clear() {
 -        dataMap.clear();
++    @SuppressWarnings("unchecked")
++    private static Multimap<String, List<Object>> gameStore(Game game, boolean create) {
++        Map<String, Object> data = game.getAiCache();
++        synchronized (data) {
++            Object store = data.get(GAME_STORE);
++            if (store == null && create) {
++                store = newStore();
++                data.put(GAME_STORE, store);
++            }
++            return (Multimap<String, List<Object>>) store;
++        }
++    }
++
 +    // TODO staleness indicator
 +    public static void clear(Game game) {
 +        sharedData.clear();
-+        Multimap<String, List<Object>> dataMap = gameData.get(game);
++        Multimap<String, List<Object>> dataMap = gameStore(game, false);
 +        if (dataMap != null) {
 +            dataMap.clear();
 +        }
@@ -158,7 +171,7 @@ index eeaed6a78a1..c59f626547a 100644
                  List.of(AiCache::identity), game);
      }
 diff --git a/forge-game/src/main/java/forge/game/Game.java b/forge-game/src/main/java/forge/game/Game.java
-index 90e80e7160e..37c0ee439da 100644
+index 90e80e7160e..97e7f0d7cfe 100644
 --- a/forge-game/src/main/java/forge/game/Game.java
 +++ b/forge-game/src/main/java/forge/game/Game.java
 @@ -44,6 +44,7 @@ import forge.game.replacement.ReplacementHandler;
@@ -188,7 +201,26 @@ index 90e80e7160e..37c0ee439da 100644
  
      private boolean noGUIUser;
  
-@@ -585,10 +587,17 @@ public class Game {
+@@ -97,6 +99,8 @@ public class Game {
+     private final ReplacementHandler replacementHandler = new ReplacementHandler(this);
+     private final EventBus events = new EventBus("game events");
+     private final GameLog gameLog = new GameLog();
++    // AI results cached for this game only (forge.ai.AiCache); kept on the game so they go away with it
++    private final Map<String, Object> aiCache = Maps.newHashMap();
+ 
+     private final Zone stackZone = new Zone(ZoneType.Stack, this);
+     public int AI_TIMEOUT = 5;
+@@ -499,6 +503,9 @@ public class Game {
+     public final ReplacementHandler getReplacementHandler() {
+         return replacementHandler;
+     }
++    public final Map<String, Object> getAiCache() {
++        return aiCache;
++    }
+     public final TriggerHandler getTriggerHandler() {
+         return triggerHandler;
+     }
+@@ -585,10 +592,17 @@ public class Game {
       * Snapshot support: aligns this game's fresh-card-id counters with the
       * source game's, so a copy that preserves original card ids can never
       * collide with ids handed out for cards created after the copy.
@@ -206,7 +238,7 @@ index 90e80e7160e..37c0ee439da 100644
      }
  
      public final GameOutcome getOutcome() {
-@@ -1173,6 +1182,32 @@ public class Game {
+@@ -1173,6 +1187,32 @@ public class Game {
          return ++hiddenCardIdCounter;
      }
  
