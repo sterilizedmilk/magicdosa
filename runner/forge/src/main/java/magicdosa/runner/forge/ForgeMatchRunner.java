@@ -77,6 +77,9 @@ public final class ForgeMatchRunner {
     private final String engineVersion;
 
     private final boolean reproducible;
+    /** Forge AI seats that play with Forge's Flat Monte Carlo on (per-player override, Forge's FLAT_MC_* defaults). */
+    private Set<Integer> flatMonteCarloSeats = Set.of();
+    private String flatMonteCarloSettings;
     /** Called with each game before it starts (test harnesses). */
     private java.util.function.BiConsumer<Game, ForgeGameSession> onGame = (g, s) -> { };
 
@@ -93,6 +96,33 @@ public final class ForgeMatchRunner {
         ForgeRandom.install();
     }
 
+    /**
+     * Seats whose Forge AI (not agent seats) plays with Flat Monte Carlo for the next matches. Our games come from
+     * {@code GameCreation}, which leaves {@code Game.AI_FLAT_MONTE_CARLO} false (Forge's {@code HostedMatch} would set it
+     * from a preference), so without this every Forge AI plays without it. The switch is
+     * {@code AiController.setFlatMonteCarloOverride(true)} on that player only; its settings stay the AI profile's.
+     */
+    public ForgeMatchRunner flatMonteCarloSeats(Set<Integer> seats) {
+        this.flatMonteCarloSeats = Set.copyOf(seats);
+        return this;
+    }
+
+    /** The FLAT_MC_* settings of the first Forge AI that played with Flat Monte Carlo, or null if none did. */
+    public String flatMonteCarloSettings() {
+        return flatMonteCarloSettings;
+    }
+
+    static String flatMonteCarloSettings(forge.ai.AiController ai) {
+        // our lobby players carry no AI profile file, so these are Forge's AiProps defaults unless a profile sets them
+        List<String> parts = new ArrayList<>();
+        for (forge.ai.AiProps p : forge.ai.AiProps.values()) {
+            if (p.name().startsWith("FLAT_MC_")) {
+                parts.add(p.name() + "=" + ai.getProperty(p));
+            }
+        }
+        return String.join(", ", parts);
+    }
+
     public ForgeMatchRunner onGame(java.util.function.BiConsumer<Game, ForgeGameSession> hook) {
         this.onGame = hook;
         return this;
@@ -104,6 +134,11 @@ public final class ForgeMatchRunner {
      * @throws MatchFailed when a game throws; the game's log ends with its game-over or {@code GameAborted} record
      */
     public Result playMatch(String matchId, Deck deck0, Deck deck1, Set<Integer> agentSeats, long seed, Path logDir) throws Exception {
+        for (int seat : flatMonteCarloSeats) {
+            if (agentSeats.contains(seat)) {
+                throw new IllegalArgumentException("Flat Monte Carlo is for Forge AI seats; seat " + seat + " is an agent seat");
+            }
+        }
         ForgeRandom.seed(seed);
         GameRules rules = new GameRules(GameType.Constructed);
         rules.setGamesPerMatch(3);
@@ -148,8 +183,15 @@ public final class ForgeMatchRunner {
                         p.dangerouslySetController(new AgentPlayerController(game, p, p.getLobbyPlayer(), session));
                         kinds.add("agent");
                     } else {
-                        p.dangerouslySetController(new ObservedAiController(game, p, p.getLobbyPlayer(), session));
-                        kinds.add("forge-ai");
+                        ObservedAiController ai = new ObservedAiController(game, p, p.getLobbyPlayer(), session);
+                        if (flatMonteCarloSeats.contains(seat)) {
+                            ai.getAi().setFlatMonteCarloOverride(true);
+                            if (flatMonteCarloSettings == null) {
+                                flatMonteCarloSettings = flatMonteCarloSettings(ai.getAi());
+                            }
+                        }
+                        p.dangerouslySetController(ai);
+                        kinds.add(flatMonteCarloSeats.contains(seat) ? "forge-ai-flatmc" : "forge-ai");
                     }
                 }
                 GameOver over;

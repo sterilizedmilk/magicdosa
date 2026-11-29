@@ -27,11 +27,34 @@ import java.util.Set;
  * {@code -Dmagicdosa.agentBudgetMultiplierA/B} and {@code -Dmagicdosa.agentPolicyA/B} replacing the shared ones, and
  * {@code -Dmagicdosa.sideA.<key>=<value>} (or {@code sideB}) setting any agent-core setting for one side only, e.g.
  * {@code -Dmagicdosa.sideA.magicdosa.search.algorithm=ucb1} or {@code -Dmagicdosa.sideA.magicdosa.agentBudgetPerCandidate=1}.
+ * Phase-4 gates (2026-11-29): {@code -Dmagicdosa.agentPolicyA=forge-ai} (or B) makes that side plain Forge AI with no
+ * agent-core (the seat is not an agent seat: Forge's own AI plays it, as RandomGames' Forge AI seat), and
+ * {@code -Dmagicdosa.flatMonteCarloA=true} turns Flat Monte Carlo on for that plain Forge AI side (Forge's FLAT_MC_*
+ * defaults, recorded in the summary). {@code -Dmagicdosa.pairedSeeds=true}: matches 2k and 2k+1 share a seed, so each
+ * deal is played from both seats.
  *
  * <pre>HeadToHead &lt;abs decks dir&gt; deck0 deck1 matches &lt;abs log dir&gt; [match prefix]</pre>
  */
 public final class HeadToHead {
     private HeadToHead() {
+    }
+
+    /** Whether a side is plain Forge AI (no agent-core). */
+    static boolean plainForgeAi(String side) {
+        return "forge-ai".equals(System.getProperty("magicdosa.agentPolicy" + side));
+    }
+
+    /** Agent seats of a match: the seats of the sides that have an agent-core (A sits in seat 0 in even matches). */
+    static Set<Integer> agentSeats(int match, boolean plainA, boolean plainB) {
+        int seatOfA = match % 2;
+        Set<Integer> seats = new java.util.TreeSet<>();
+        if (!plainA) {
+            seats.add(seatOfA);
+        }
+        if (!plainB) {
+            seats.add(1 - seatOfA);
+        }
+        return seats;
     }
 
     /** Routes each seat's messages to the agent-core playing it. */
@@ -63,6 +86,9 @@ public final class HeadToHead {
                 case DECISION_REQUEST -> bySeat[m.getDecisionRequest().getSeat()].send(m);
                 case GAME_OVER -> {
                     for (int seat = 0; seat < 2; seat++) {
+                        if (bySeat[seat] == null) {
+                            continue; // a plain Forge AI seat has no agent-core
+                        }
                         GameOver o = m.getGameOver();
                         List<PrivilegedRecord> own = new ArrayList<>();
                         for (PrivilegedRecord r : o.getPrivilegedList()) {
@@ -92,10 +118,18 @@ public final class HeadToHead {
         // self-play (1x vs 1x): each side keeps its own shards folder and its own name in the report
         String labelA = label("A", "1") + (same ? "-A" : "");
         String labelB = label("B", "4") + (same ? "-B" : "");
+        boolean plainA = plainForgeAi("A");
+        boolean plainB = plainForgeAi("B");
+        if (plainA && plainB) {
+            throw new IllegalArgumentException("both sides are plain Forge AI: use RandomGames -Dmagicdosa.agentSeats=none");
+        }
+        boolean flatA = plainA && Boolean.getBoolean("magicdosa.flatMonteCarloA");
+        boolean flatB = plainB && Boolean.getBoolean("magicdosa.flatMonteCarloB");
         RandomGames.initForge();
         CardKeys keys = CardKeys.load();
-        AgentConnection a = AgentConnection.spawn(settings(logDir, "A", labelA));
-        AgentConnection b = AgentConnection.spawn(settings(logDir, "B", labelB));
+        AgentConnection a = plainA ? null : AgentConnection.spawn(settings(logDir, "A", labelA));
+        AgentConnection b = plainB ? null : AgentConnection.spawn(settings(logDir, "B", labelB));
+        AgentConnection any = a != null ? a : b;
         SeatRouter router = new SeatRouter();
         int[] gamesWon = new int[2]; // A, B
         int[] matchesWon = new int[2];
@@ -115,27 +149,45 @@ public final class HeadToHead {
 
             @Override
             public void restart() throws Exception {
-                a.restart();
-                b.restart();
+                if (a != null) {
+                    a.restart();
+                }
+                if (b != null) {
+                    b.restart();
+                }
             }
 
             @Override
             public int restarts() {
-                return a.restarts();
+                return any.restarts();
             }
         };
         RandomGames.Seating seating = new RandomGames.Seating() {
             @Override
             public Set<Integer> seats(int match) {
-                return Set.of(0, 1);
+                return agentSeats(match, plainA, plainB);
+            }
+
+            @Override
+            public Set<Integer> flatMonteCarloSeats(int match) {
+                Set<Integer> seats = new java.util.TreeSet<>();
+                if (flatA) {
+                    seats.add(match % 2);
+                }
+                if (flatB) {
+                    seats.add(1 - match % 2);
+                }
+                return seats;
             }
 
             @Override
             public void beforeMatch(int match) {
+                DecisionClient ca = a == null ? null : a.client();
+                DecisionClient cb = b == null ? null : b.client();
                 if (match % 2 == 0) {
-                    router.assign(a.client(), b.client());
+                    router.assign(ca, cb);
                 } else {
-                    router.assign(b.client(), a.client());
+                    router.assign(cb, ca);
                 }
             }
 
@@ -156,8 +208,11 @@ public final class HeadToHead {
             }
         };
         RandomGames.Summary s = RandomGames.run(deckDir, args[1], args[2], matches, logDir, both, keys, prefix, seating);
-        a.close();
-        b.close();
+        for (AgentConnection c : new AgentConnection[] {a, b}) {
+            if (c != null) {
+                c.close();
+            }
+        }
         List<String> lines = new ArrayList<>(perMatch);
         lines.add(String.format("HEAD TO HEAD %s (A) vs %s (B): games won %d / %d, matches won %d / %d", labelA, labelB,
             gamesWon[0], gamesWon[1], matchesWon[0], matchesWon[1]));
@@ -174,7 +229,14 @@ public final class HeadToHead {
         }
         lines.addAll(s.lines());
         boolean pass = s.pass();
-        for (AgentConnection c : List.of(a, b)) {
+        if (plainA || plainB) {
+            lines.add("plain Forge AI side (no agent-core): " + (plainA ? labelA : labelB)
+                + ((flatA || flatB) ? ", Flat Monte Carlo on" : ", Flat Monte Carlo off"));
+        }
+        for (AgentConnection c : new AgentConnection[] {a, b}) {
+            if (c == null) {
+                continue;
+            }
             int errors = c.protocolErrorCount();
             lines.add("protocol errors seen by agent-core " + (c == a ? labelA : labelB) + ": "
                 + (errors < 0 ? "not reported" : errors));
@@ -192,6 +254,9 @@ public final class HeadToHead {
     /** "random" or "network" for a side on that policy (gates 2 and 1), else its budget multiplier ("x4"). */
     private static String label(String side, String multiplier) {
         String policy = System.getProperty("magicdosa.agentPolicy" + side, System.getProperty("magicdosa.agentPolicy", "random"));
+        if (policy.equals("forge-ai")) {
+            return Boolean.getBoolean("magicdosa.flatMonteCarlo" + side) ? "forge-ai-flatmc" : "forge-ai";
+        }
         return policy.equals("random") || policy.equals("network") ? policy
             : "x" + System.getProperty("magicdosa.agentBudgetMultiplier" + side, multiplier);
     }
