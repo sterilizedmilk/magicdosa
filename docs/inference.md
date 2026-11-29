@@ -15,7 +15,8 @@ agent-core runs the play network with ONNX Runtime on the CPU (design: 학습·�
   three fin3-layer games). Padding as `shards.make_batch`: an empty list is one masked slot, references -1,
   vocabulary indices 0, masks false.
 - Versions: the model's `metadata_props` must carry agent-core's `model_version` (`AgentCore.MODEL_VERSION` = 2 since 2026-11-29: one shared policy head given the decision type, instead of one
-  head per decision type; the ONNX inputs and outputs are unchanged, so agent-core's inference code is too,
+  head per decision type; 3 since 2026-11-29 (encoder 7): the attribute inputs `attr_token`, `attr_string`,
+  `attr_value`, `attr_mask` after `token_mask`, which `OnnxEvaluator` feeds,
   Python's `versions.MODEL_VERSION`), `encoder_version`, `vocab_version` and input order, and the encoder's feature
   names when present. Anything else is refused (`ModelMismatch`). `protocol_version` is not checked: the protocol
   does not shape the network's inputs (gen-0 was exported at protocol 13 and runs under protocol 14).

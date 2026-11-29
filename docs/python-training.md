@@ -50,6 +50,7 @@ Written by `agent-core/.../encoder/ShardWriter` (encoder 4, vocabulary 3, protoc
 | metadata `global_features`, `token_features`, `candidate_features` | comma list | input widths; `read_shards` refuses mixed names |
 | `global` | list<f32> | `[B, G]` |
 | `token_kind`, `token_card`, `token_key` / `token_feat` | list<i32> / list<f32> | `[B, T]` / `[B, T, F_tok]`, mask `token_mask` |
+| `attr_token`, `attr_string` / `attr_value` (encoder 7) | list<i32> / list<f32> | `[B, A]`, token position (-1 none), vocabulary string, value; mask `attr_mask` |
 | `rel_src`, `rel_dst`, `rel_kind` | list<i32> | `[B, R]`, positions in the row's token list, mask `rel_mask` |
 | `deck_card`, `deck_count`, `deck_group` | list<i32> | `[B, D]`, mask `deck_mask` |
 | `cand_kind`, `cand_ref0`, `cand_ref1`, `cand_card`, `cand_key`, `cand_string` / `cand_feat` | list<i32> / list<f32> | `[B, C]` / `[B, C, F_cand]`, mask `cand_mask`; refs are token positions, -1 none |
@@ -119,6 +120,9 @@ Inputs, in this order (`shards.MODEL_INPUTS`):
 | `token_kind`, `token_card`, `token_key` | int64 | [batch, tokens] |
 | `token_feat` | float32 | [batch, tokens, F_tok] |
 | `token_mask` | bool | [batch, tokens] |
+| `attr_token`, `attr_string` (model version 3) | int64 | [batch, attrs] |
+| `attr_value` | float32 | [batch, attrs] |
+| `attr_mask` | bool | [batch, attrs] |
 | `rel_src`, `rel_dst`, `rel_kind` | int64 | [batch, relations] |
 | `rel_mask` | bool | [batch, relations] |
 | `deck_card`, `deck_count`, `deck_group` | int64 | [batch, deck] |
