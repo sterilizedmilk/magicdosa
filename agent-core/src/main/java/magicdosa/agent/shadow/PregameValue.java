@@ -40,8 +40,10 @@ import java.util.TreeMap;
  * Samples come from the request's seed: the same request gives the same answer.
  */
 public final class PregameValue {
-    /** The switch (default off). */
-    public static final boolean ON = Boolean.getBoolean("magicdosa.pregame.valueNetwork");
+    /** The switch (default off), read at each decision. */
+    public static boolean on() {
+        return Boolean.getBoolean("magicdosa.pregame.valueNetwork");
+    }
     /** Hands dealt per estimate (mulligan, and each of play and draw). */
     static final int SAMPLES = Integer.getInteger("magicdosa.pregame.samples", 16);
     static final int HAND = 7;
@@ -56,7 +58,7 @@ public final class PregameValue {
 
     /** Whether the switch is on, a leaf network is loaded and this is a decision of the module. */
     static boolean applies(DecisionRequest r) {
-        return ON && magicdosa.agent.model.LeafNetwork.get() != null
+        return on() && magicdosa.agent.model.LeafNetwork.get() != null
             && (r.getType() == DecisionType.DECISION_TYPE_MULLIGAN || r.getType() == DecisionType.DECISION_TYPE_BOTTOM_CARDS
                 || r.getType() == DecisionType.DECISION_TYPE_PLAY_OR_DRAW);
     }

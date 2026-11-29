@@ -185,6 +185,7 @@ public final class SearchReplay {
             if (Boolean.getBoolean("magicdosa.search.debug")) {
                 result.replayMismatches.forEach(m -> System.out.println("  replay mismatch: " + m));
                 result.samples.forEach(m -> System.out.println("  sample: " + m));
+                result.eventSamples.forEach(m -> System.out.println("  event sample: " + m));
             }
         }
         // what the searches counted (depth stats with -Dmagicdosa.search.depthStats, root kinds, leaf ends), for

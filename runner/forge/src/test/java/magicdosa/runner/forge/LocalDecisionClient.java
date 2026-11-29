@@ -22,7 +22,12 @@ public final class LocalDecisionClient implements DecisionClient {
     private final Map<String, GameSession> sessions = new HashMap<>();
 
     public LocalDecisionClient(Policy policy) {
-        agent = new Agent(policy);
+        this(new Agent(policy));
+    }
+
+    /** An agent set up by the caller (a live shadow, search settings). */
+    public LocalDecisionClient(Agent agent) {
+        this.agent = agent;
     }
 
     public Agent agent() {
