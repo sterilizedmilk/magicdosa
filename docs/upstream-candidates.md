@@ -41,6 +41,8 @@ evidence, our workaround, the fix we would propose upstream. Newest first.
   - Results on this build (seeds 82,000-82,009 and 83,000-83,009 AllPairings, 80,000-80,003 and 80,010-80,011
     HeadToHead):
     - Sequential determinism harness `different=0`; its 8-thread pass equals the sequential run (40 of 40).
+      Rebased onto main (protocol 22), six more runs: 3 single-match differences (1 sequential, 2 in the 8-thread
+      pass), all the forced-attacker order of section 21, which the old pin has too.
     - AdapterDeterminism 20/20, LogReplay 10/10.
     - AllPairings 16 x 10 on 8 threads of one JVM: every pairing passes, 0 unintended fallbacks, 0 copy failures,
       and `ReplayCheck` replays all 160 matches identically one at a time (73 games/min on 8 threads).
