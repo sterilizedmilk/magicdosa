@@ -199,7 +199,7 @@ class Loop:
         if self.lg.state["champion"] is None:
             raise StepFailed("the league has no champion: register the first generation with --bootstrap")
         now = self.lg.state["champion"]
-        if not self.done("promote") and now != self.champion:
+        if not self.done("promote") and now not in (self.champion, self.gen):  # self.gen: promoted, not yet marked
             # one champion per generation (S7): self-play, the training init and the buffer entry use the one this
             # generation started with, while the promotion run and the champion cells would play the current one
             raise StepFailed(f"{self.gen} started with champion {self.champion}, the league's champion is now {now} "
