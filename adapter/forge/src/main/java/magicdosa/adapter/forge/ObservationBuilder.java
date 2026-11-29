@@ -459,6 +459,12 @@ final class ObservationBuilder {
                     .setOracleId(session.keys().oracleId(c)).setFace(session.keys().face(c)));
             }
         }
+        // protocol 26: the engine's creation order (Forge card IDs), which entity IDs no longer follow (training only)
+        List<Card> created = new java.util.ArrayList<>(EntityIds.allCards(game));
+        created.sort(java.util.Comparator.comparingInt(Card::getId));
+        for (Card c : created) {
+            b.addCreationOrder(session.ids().idOf(c));
+        }
         for (Player p : game.getRegisteredPlayers()) {
             LibraryOrder.Builder lib = LibraryOrder.newBuilder().setSeat(session.seat(p));
             for (Card c : p.getCardsIn(ZoneType.Library)) {

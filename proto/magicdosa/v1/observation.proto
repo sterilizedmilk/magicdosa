@@ -299,6 +299,10 @@ message Privileged {
   repeated LibraryOrder libraries = 2;
   // Each seat's current 60 (the opponent's is the belief label for games 2 and 3). Index == seat.
   repeated DeckList current_decks = 3;
+  // Protocol 26 (pre-gen0 audit B2): every card's entity ID in the engine's own creation order (Forge card IDs), for
+  // the shadow game's rebuild, whose engine breaks ties between equal cards by that order. Entity IDs no longer follow
+  // it (they are issued in an order that carries no information), so it is training-only hidden state.
+  repeated uint64 creation_order = 4;
 }
 
 message HiddenIdentity {

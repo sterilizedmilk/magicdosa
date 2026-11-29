@@ -277,6 +277,7 @@ public final class ForgeGameSession {
         this.mode = mode;
         this.gameId = matchId + "-g" + gameNumber;
         this.seeds = new SplittableRandom(seed);
+        ids.salt(entityOrderSalt(seed));
         for (int s : agentSeats) {
             seq.put(s, 0L);
             visibleIds.put(s, new HashSet<>());
@@ -759,6 +760,9 @@ public final class ForgeGameSession {
         // hidden zone since (a shadow's identity swap inside them takes a graveyard card's object into a library) would
         // still be judged by the public zone it left, and its identity taken as seen
         ZoneType now = c.getZone() == null ? null : c.getZone().getZoneType();
+        if (staleLook(c, viewer, now)) {
+            return false;
+        }
         if (now != c.getView().getZone() && (now == ZoneType.Library || now == ZoneType.Hand)) {
             return now == ZoneType.Hand && c.getController() == viewer || c.getView().mayPlayerLook(viewer.getView());
         }
@@ -1045,6 +1049,144 @@ public final class ForgeGameSession {
             stats.sendFailures++;
             throw new IllegalStateException("could not send to agent-core", e);
         }
+    }
+
+    /**
+     * The secret that orders entity IDs where no order may carry information (protocol 26, pre-gen0 audit B2): from the
+     * session seed (the game seed in a real game), through SHA-256, so that the same seed gives the same IDs (runs stay
+     * reproducible) while nothing sent to agent-core lets it be worked out.
+     */
+    static long entityOrderSalt(long seed) {
+        try {
+            java.security.MessageDigest d = java.security.MessageDigest.getInstance("SHA-256");
+            d.update("magicdosa/entity-order/v1".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            d.update(java.nio.ByteBuffer.allocate(8).putLong(seed).array());
+            return java.nio.ByteBuffer.wrap(d.digest()).getLong();
+        } catch (java.security.NoSuchAlgorithmException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    /** Shuffles re-identified so far (it varies the order key from one shuffle to the next). */
+    private long shuffleRound;
+
+    /**
+     * Shadow games: the real game's re-issue of a library at a shuffle, which the shadow takes instead of issuing its
+     * own: the real stream's LibraryShuffled (the new IDs) and, where the hidden state is known (verification 1), the
+     * identity of each new ID. Null: issue as a real game does.
+     */
+    public record ShufflePlan(LibraryShuffled real, Map<Long, String> identities) {}
+
+    private java.util.function.IntFunction<ShufflePlan> recordedShuffle;
+
+    public void recordedShuffle(java.util.function.IntFunction<ShufflePlan> source) {
+        recordedShuffle = source;
+    }
+
+    /**
+     * Protocol 26 (pre-gen0 audit B2): a shuffled library's cards get new IDs in an order that carries no information,
+     * and no stream is told which new ID a card had before (no seat can follow a card through a random shuffle; which
+     * cards the library holds stays known from the moves into it). A library card Forge still lets a seat look at from
+     * before the shuffle is hidden from it again ({@link #staleLook}).
+     */
+    private void reidentifyLibrary(Player p) {
+        List<Card> library = new ArrayList<>();
+        p.getCardsIn(ZoneType.Library).forEach(library::add);
+        if (library.isEmpty()) {
+            emitAll(false, b -> b.setLibraryShuffled(LibraryShuffled.newBuilder().setSeat(seat(p))));
+            return;
+        }
+        long round = ++shuffleRound;
+        Map<Card, Long> assignment = null;
+        ShufflePlan plan = recordedShuffle == null ? null : recordedShuffle.apply(seat(p));
+        if (plan != null) {
+            assignment = planned(plan, library);
+            if (assignment == null) {
+                stats.note("shuffle of seat " + seat(p) + ": the real re-issue does not fit this library; issued here");
+            }
+        }
+        if (assignment == null) {
+            List<Card> order = new ArrayList<>(library);
+            order.sort(java.util.Comparator.comparingLong((Card c) -> ids.orderKey(c.getId(), round))
+                .thenComparingInt(Card::getId));
+            assignment = new java.util.LinkedHashMap<>();
+            for (Card c : order) {
+                assignment.put(c, ids.issue());
+            }
+        }
+        List<EntityIds.Move> moves = ids.reissue(assignment);
+        List<Long> newIds = new ArrayList<>();
+        moves.forEach(m -> newIds.add(m.newId()));
+        java.util.Collections.sort(newIds);
+        for (int viewer : agentSeats) {
+            Player v = player(viewer);
+            Set<Integer> stale = staleLook.computeIfAbsent(viewer, k -> new HashSet<>());
+            for (Card c : library) {
+                if (c.getView().mayPlayerLook(v.getView())) {
+                    stale.add(c.getId());
+                }
+            }
+        }
+        emitAll(false, b -> b.setLibraryShuffled(LibraryShuffled.newBuilder().setSeat(seat(p)).addAllIds(newIds)));
+    }
+
+    /**
+     * Per agent seat, the Forge card IDs of library cards Forge let that seat look at before a shuffle and still does
+     * (it keeps a card it showed visible until the card changes zone): the seat does not know any more which of the
+     * library's new IDs that card is, so it is hidden from it until Forge's permission lapses or the card leaves the
+     * library (protocol 26).
+     */
+    private final Map<Integer, Set<Integer>> staleLook = new HashMap<>();
+
+    /** Whether {@code c} is a library card whose look permission from before a shuffle is stale for {@code viewer}. */
+    private boolean staleLook(Card c, Player viewer, ZoneType now) {
+        Set<Integer> stale = staleLook.get(seat(viewer));
+        if (stale == null || !stale.contains(c.getId())) {
+            return false;
+        }
+        if (now != ZoneType.Library || !c.getView().mayPlayerLook(viewer.getView())) {
+            stale.remove(c.getId()); // the card moved, or Forge's permission lapsed: a later look counts again
+            return false;
+        }
+        return !shownForChoice(seat(viewer), c); // a choice asked now shows it again
+    }
+
+    /**
+     * The real game's new IDs for this library (shadow): where identities are known, each new ID to a card of that
+     * identity, and the rest in ascending previous ID. Null when the real re-issue does not fit (another number of
+     * cards).
+     */
+    private Map<Card, Long> planned(ShufflePlan plan, List<Card> library) {
+        LibraryShuffled real = plan.real();
+        if (real.getIdsCount() != library.size()) {
+            return null;
+        }
+        Map<Card, Long> out = new java.util.LinkedHashMap<>();
+        List<Card> rest = new ArrayList<>(library);
+        rest.sort(java.util.Comparator.comparingLong(ids::idOf));
+        List<Long> free = new ArrayList<>(real.getIdsList());
+        if (plan.identities() != null && !plan.identities().isEmpty()) {
+            for (java.util.Iterator<Long> it = free.iterator(); it.hasNext(); ) {
+                long id = it.next();
+                String oracle = plan.identities().get(id);
+                if (oracle == null) {
+                    continue;
+                }
+                for (java.util.Iterator<Card> ct = rest.iterator(); ct.hasNext(); ) {
+                    Card c = ct.next();
+                    if (oracle.equals(keys.oracleId(c))) {
+                        out.put(c, id);
+                        ct.remove();
+                        it.remove();
+                        break;
+                    }
+                }
+            }
+        }
+        for (int i = 0; i < rest.size(); i++) {
+            out.put(rest.get(i), free.get(i));
+        }
+        return out;
     }
 
     /** Issues IDs for zone changes since the last call and streams them, with reveals (design: 사건 ② ③). */
@@ -1635,8 +1777,9 @@ public final class ForgeGameSession {
             libraryArranged(game.getPlayer(e.player()), e.toLibrary(), 0, e.toGraveyard());
         } else if (event instanceof GameEventShuffle e) {
             Player p = game.getPlayer(e.player());
+            syncZones(); // the cards' IDs before the shuffle
             facts.shuffled(p);
-            emitAll(false, b -> b.setLibraryShuffled(LibraryShuffled.newBuilder().setSeat(seat(p))));
+            reidentifyLibrary(p);
             recordPrivileged(0);
         } else if (event instanceof GameEventDayTimeChanged e) {
             emitAll(false, b -> b.setDayNight(DayNightChanged.newBuilder()
