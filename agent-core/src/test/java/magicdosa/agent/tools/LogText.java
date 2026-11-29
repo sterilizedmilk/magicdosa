@@ -731,6 +731,13 @@ public final class LogText {
             title.append(", ").append(d.getEngineDecision());
         }
         title.append(']');
+        // protocol 17+: the confirmed-kill checker's verdict (attack and block declarations), measurement only
+        var kill = d.getResponse().getKillCheck();
+        if (kill != magicdosa.protocol.v1.KillCheckOutcome.KILL_CHECK_OUTCOME_UNSPECIFIED
+            && kill != magicdosa.protocol.v1.KillCheckOutcome.KILL_CHECK_OUTCOME_NONE) {
+            title.append("  {kill check: ").append(nice(kill))
+                .append(d.getResponse().getKillCheckApproximate() ? ", approximate" : "").append('}');
+        }
         line(t, s, title.toString());
         for (var rej : req.getRejectionsList()) {
             line(t, s, "  rejected earlier: D" + rej.getDecisionId() + " " + rej.getChosenList() + " " + oneLine(rej.getReason()));
