@@ -460,6 +460,7 @@ public class AgentPlayerController extends ObservedAiController {
             // attempt fails and the seat goes on; here it passes (an intended delegation, counted)
             session.stats().note("chooseSpellAbilityToPlay(shadow Forge AI): unplayable action, passes: "
                 + ai.get(0).getHostCard().getName());
+            session.substituted("unplayable action: " + ai.get(0).getHostCard().getName());
             return List.of(0);
         }
         return r;

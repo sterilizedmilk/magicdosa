@@ -993,7 +993,7 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names {
         private long delegatedAt;
 
         @Override
-        public void delegated(DecisionRequest request, List<Integer> chosen, String engineDecision) {
+        public void delegated(DecisionRequest request, List<Integer> chosen, String engineDecision, boolean substituted) {
             count("rollout " + request.getType().name().replace("DECISION_TYPE_", ""));
             magicdosa.agent.Timing.addHistogram("search.forgeAi." + request.getType().name().replace("DECISION_TYPE_", ""),
                 delegatedAt);
