@@ -141,7 +141,10 @@ def league_defaults(path: str | Path) -> Dict[str, object]:
     loss weights, the per-game value subsample, per-matchup balancing and epochs = passes per sample / buffer
     generations (each sample stays in the sliding buffer for that many generations; a fraction of an epoch per
     generation when passes < buffer generations)."""
-    g = json.loads(Path(path).read_text(encoding="utf-8")).get("generation", {})
+    from .league import DEFAULT_CONFIG
+    # merged over the league defaults, as League itself reads league.json: a key left out of the file takes the
+    # league's value, never finetune's own CLI default (8 epochs, lr 3e-4; pre-gen0 audit S3)
+    g = {**DEFAULT_CONFIG["generation"], **json.loads(Path(path).read_text(encoding="utf-8")).get("generation", {})}
     if g.get("optimizer", "adamw") != "adamw":
         raise ValueError(f"optimizer {g['optimizer']}: finetune only has AdamW")
     out: Dict[str, object] = {}
