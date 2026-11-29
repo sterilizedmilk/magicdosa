@@ -37,13 +37,15 @@
 손패	내 것은 전부, 상대 것은 장수와 확정된 카드	observation.objects.zone,observation.objects.oracle_id,observation.players.hand_size
 라이브러리	장수	observation.players.library_size
 라이브러리	알려진 카드와 위치	observation.objects.library_position
-확정 정보	합법 행동 정리(행동별 비용 지불 가능 여부)	candidates	the engine's candidates are already the payable ones (deferred: 행동 후 남는 자원)
+확정 정보	합법 행동 정리(행동별 비용 지불 가능 여부)	candidates	the engine's candidates are already the payable ones (what is left after paying: encoder 8, candidate_outlooks.mana_after)
 확정 정보	잠재 시전 목록	observation.potential_casts
 확정 정보	사용 가능 마나(최대량, 색 조합)	observation.available_mana.total,observation.available_mana.color_sets
-확정 정보	행동 후 남는 자원	-	deferred 2026-11-29 (망 입력 목록: 미룸)
+확정 정보	상대 사용 가능 마나(공개 정보)	observation.opponent_available_mana.total,observation.opponent_available_mana.color_sets	encoder 8 (2026-11-30, 입력 추가 1)
+묘지 / 추방	묘지 집계(카드 유형 수, 장수, 순간·집중 마법 수)	observation.objects.zone,observation.objects.characteristics.types	encoder 8 (2026-11-30, 입력 추가 4): counted by the encoder
+확정 정보	행동 후 남는 자원	candidate_outlooks.mana_after.total,candidate_outlooks.mana_after.color_sets	encoder 8 (2026-11-30): mana left after a cast or activation
 확정 정보	카드별 공개 여부와 알려진 위치	observation.objects.oracle_id,observation.objects.library_position
 확정 정보	미지 카드 풀(멀티셋)	observation.match.players.current_deck	the encoder derives the remaining composition (deck tokens) from it
 확정 정보	다음 드로우 확률, N턴 내 드로우 확률	-	not in the protocol: agent-core derivable from the remaining composition; not computed yet
 확정 정보	상대 손패의 카드별 사전확률	-	deferred: 5단계 belief
-확정 정보	현재 보드 기준 치명타 여부, 블록 조합별 결과	observation.combat_summary	the combat summary (encoder 6)
+확정 정보	현재 보드 기준 치명타 여부, 블록 조합별 결과	observation.combat_summary,candidate_outlooks.combat	the combat summary (encoder 6); per attack and block candidate (encoder 8)
 확정 정보	Forge AI 평가값	-	out (망 입력 목록: 뺀)
