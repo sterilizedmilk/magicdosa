@@ -2609,6 +2609,15 @@ public final class ShadowGame {
                     live.searched(null, java.util.Map.of("delegated: no anchor in this step: " + real.getType().name()
                         .replace("DECISION_TYPE_", ""), 1));
                 }
+                if (stage != 3 && PregameValue.applies(real)) {
+                    // 2026-11-29 directive item 4: the value network decides the mulligan and the bottom cards
+                    PregameValue pv = new PregameValue(magicdosa.agent.model.LeafNetwork.get());
+                    resp = pv.decide(real);
+                    live.searched(null, pv.counts);
+                    live.answer(resp, "pregame value");
+                    decisionIdx++;
+                    afterAnswer(real);
+                } else
                 if (stage != 3 && (live.search() == null || !GameCopier.stackCopyable(game)
                         || !(magicdosa.agent.search.ForgeSearchGame.ROOTS.contains(real.getType())
                             || magicdosa.agent.search.ForgeSearchGame.INNER_ROOTS.contains(real.getType()) && anchorValid()))) {

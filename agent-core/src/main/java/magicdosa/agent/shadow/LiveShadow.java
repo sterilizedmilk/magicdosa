@@ -490,6 +490,14 @@ public final class LiveShadow implements ShadowGame.Live {
      * Forge AI seats keep their main deck between games, 2026-11-06). Null for any other request.
      */
     private DecisionResponse pregame(DecisionRequest r) {
+        if (r.getType() == DecisionType.DECISION_TYPE_PLAY_OR_DRAW && PregameValue.applies(r)) {
+            // 2026-11-29 directive item 4: the value network chooses play or draw (no shadow game yet: the request's
+            // own observation is dealt)
+            PregameValue pv = new PregameValue(magicdosa.agent.model.LeafNetwork.get());
+            DecisionResponse resp = pv.decide(r);
+            pv.counts.forEach((k, v) -> stats.search.merge(k, v, Integer::sum));
+            return resp;
+        }
         int pick = -1;
         for (int i = 0; i < r.getCandidatesCount(); i++) {
             var c = r.getCandidates(i);
