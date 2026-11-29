@@ -32,6 +32,10 @@ GATE_KINDS: dict[str, dict] = {
     # promote if the match score is at least 50%. League runs take their values from league.json (docs/league.md).
     "promote": dict(p0=0.45, p1=0.55, alpha=0.05, beta=0.05, cap_games=800, unit="match", draw="half",
                     cap_score=0.50),
+    # Phase-4 gate (a) (user directive 2026-11-29 item 7): network alone (policy argmax) vs plain Forge AI, fixed
+    # length, pass if the match score's Wilson 95% lower end is above 45% (the cap rule with p0).
+    "net45": dict(p0=0.45, p1=0.55, alpha=0.05, beta=0.05, cap_games=600, unit="match", draw="half",
+                  sequential=False),
     # League benchmark cell: fixed length (about 40 matches), a measurement; the verdict is not used.
     "bench": dict(p0=0.50, p1=0.60, alpha=0.05, beta=0.05, cap_games=100, unit="match", draw="half",
                   sequential=False),
