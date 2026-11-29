@@ -518,7 +518,7 @@ public final class LiveShadow implements ShadowGame.Live {
     }
 
     /**
-     * Search skipped (no network: the uniform random answer of {@code alone}), counted by cause and recorded with
+     * Search skipped (the answer of {@code alone}: the network alone with a model, else uniform random), counted by cause and recorded with
      * the skip reason (2026-11-24 directive: "shadow stop" is a cause of search skipped, not a category of its own).
      */
     private DecisionResponse skippedLocked(DecisionRequest r, String cause, magicdosa.protocol.v1.SearchSkipReason reason) {
