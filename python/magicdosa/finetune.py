@@ -126,17 +126,20 @@ def batch(table, rows: np.ndarray, value_only: bool = False,
     vr = vr[:, :width]
     turn = np.rint(b["inputs"]["global"][:, 0] * TURN_SCALE).astype(np.int64)
     pm = np.zeros(len(rows), bool) if value_only else policy_mask(table, rows, target)
+    n_all = _list(table, "cand_visits", rows, width, 0, np.float64)
+    q_all = _list(table, "cand_q", rows, width, np.nan, np.float64)
+    cls = targets.candidate_classes(b["inputs"], n_all, q_all, vr)
     if target["kind"] == "visits":
-        pt = vr
+        pt = targets.split_classes(vr, cls, mask)
     else:
         pt = np.zeros(vr.shape, np.float32)
         if pm.any():
-            n = _list(table, "cand_visits", rows, width, 0, np.float64)[pm]
-            q = _list(table, "cand_q", rows, width, np.nan, np.float64)[pm]
             prior = _list(table, "cand_prior", rows, width, np.nan, np.float64)[pm]
             root = table.column("search_root_value").to_numpy()[rows][pm].astype(np.float64)
-            pt[pm] = targets.completed_q(n, q, root, mask[pm], logits=prior, c_visit=target["c_visit"],
-                                         c_scale=target["c_scale"], q_normalize=target.get("q_normalize", True))
+            rep = targets.representatives(cls[pm], mask[pm])      # one candidate per root arm
+            arm = targets.completed_q(n_all[pm], q_all[pm], root, rep, logits=prior, c_visit=target["c_visit"],
+                                      c_scale=target["c_scale"], q_normalize=target.get("q_normalize", True))
+            pt[pm] = targets.split_classes(arm, cls[pm], mask[pm])
     return {"inputs": b["inputs"], "targets": {"policy_target": pt, "visit_ratio": vr, "policy_mask": pm,
                                                 "result": y["result"], "value_mask": y["value_mask"], "turn": turn}}
 

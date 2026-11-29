@@ -67,3 +67,40 @@ def test_shared_fixtures():
                                  else [nan(c["prior_logits"])], c_visit=c["c_visit"], c_scale=c["c_scale"],
                                  q_normalize=c["q_normalize"])
         assert np.allclose(pi[0], c["target"], atol=1e-6), c["name"]
+
+
+def _inputs(cards, refs_card, feats=None):
+    """One row of candidates: cand_card per candidate, the card of the token each refers to (None = no ref)."""
+    C = len(cards)
+    T = len(refs_card)
+    return {"cand_mask": np.ones((1, C), bool), "cand_kind": np.full((1, C), 1), "cand_card": np.array([cards]),
+            "cand_key": np.zeros((1, C), int), "cand_string": np.zeros((1, C), int),
+            "cand_feat": np.zeros((1, C, 3)) if feats is None else np.array([feats]),
+            "cand_ref0": np.array([list(range(C))]), "cand_ref1": np.full((1, C), -1),
+            "token_kind": np.full((1, T), 2), "token_card": np.array([refs_card]), "token_key": np.zeros((1, T), int),
+            "token_feat": np.zeros((1, T, 2))}
+
+
+def test_identical_candidates_with_the_arms_statistics_are_one_class():
+    # two copies of a land (same card, tokens of identical content) report the arm's N and Q; a third move differs
+    x = _inputs([7, 7, 9], [7, 7, 9])
+    n, q = np.array([[10, 10, 5]]), np.array([[0.6, 0.6, 0.6]])
+    cls = targets.candidate_classes(x, n, q)
+    assert cls.tolist() == [[0, 0, 2]]
+    # visit ratios as the search writes them for an arm: each member shows the arm's share
+    p = targets.split_classes(np.array([[10 / 15, 10 / 15, 5 / 15]]), cls, x["cand_mask"])
+    assert np.allclose(p, [[1 / 3, 1 / 3, 1 / 3]])                  # arm 2/3 split in two, other move 1/3
+    # the same copies searched separately (different N) stay apart
+    assert targets.candidate_classes(x, np.array([[4, 6, 5]]), q).tolist() == [[0, 1, 2]]
+
+
+def test_completed_q_counts_an_arm_once():
+    x = _inputs([7, 7, 9], [7, 7, 9])
+    n, q = np.array([[6, 6, 6]]), np.array([[0.4, 0.4, 0.6]])
+    cls = targets.candidate_classes(x, n, q)
+    rep = targets.representatives(cls, x["cand_mask"])
+    arm = targets.completed_q(n, q, [0.5], rep)
+    p = targets.split_classes(arm, cls, x["cand_mask"])
+    two_arms = targets.completed_q([[6, 6]], [[0.4, 0.6]], [0.5], [[True, True]])[0]
+    assert np.allclose(p[0], [two_arms[0] / 2, two_arms[0] / 2, two_arms[1]], atol=1e-6)
+    assert np.isclose(p.sum(), 1)

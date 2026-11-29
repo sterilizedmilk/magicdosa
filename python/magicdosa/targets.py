@@ -68,3 +68,59 @@ def normalized_q(q_hat: np.ndarray, mask: np.ndarray) -> np.ndarray:
     lo = np.where(mask, q_hat, np.inf).min(-1, keepdims=True)
     hi = np.where(mask, q_hat, -np.inf).max(-1, keepdims=True)
     return (q_hat - lo) / (hi - lo + EPSILON)
+
+
+# Root arms (agent-core 3ec6a92): the search merges candidates that are the same action on objects of identical content
+# into one arm; every member then reports the arm's N and Q. A target must give such a class the arm's probability
+# once, split evenly among its members, not once per member.
+
+def candidate_classes(inputs, *stats: np.ndarray) -> np.ndarray:
+    """[B, C] class id per candidate (the index of its class's first member; -1 on padding). Candidates are one class
+    when their encodings are identical (kind, card, key, string, features, and the content of the tokens they refer
+    to, not the token index) and they report the same search statistics (`stats`: [B, C] arrays such as N, Q and the
+    visit ratio; members of one arm report the same values, while in older shards identical copies were searched
+    separately and are only merged when their statistics happen to be equal, where splitting changes nothing)."""
+    mask = inputs["cand_mask"]
+    B, C = mask.shape
+    tok = np.concatenate([inputs["token_kind"][..., None], inputs["token_card"][..., None],
+                          inputs["token_key"][..., None], inputs["token_feat"]], -1).astype(np.float64)
+
+    def ref(r, b):
+        out = np.full((C, tok.shape[-1]), np.nan)
+        ok = r[b] >= 0
+        out[ok] = tok[b, r[b][ok]]
+        return out
+
+    cls = np.full((B, C), -1, np.int64)
+    for b in range(B):
+        sig = np.concatenate([np.stack([inputs[k][b] for k in ("cand_kind", "cand_card", "cand_key", "cand_string")],
+                                       -1).astype(np.float64), inputs["cand_feat"][b].astype(np.float64),
+                              ref(inputs["cand_ref0"], b), ref(inputs["cand_ref1"], b),
+                              *[np.asarray(a[b], np.float64)[:, None] for a in stats]], -1)
+        seen = {}
+        for i in np.where(mask[b])[0]:
+            key = np.nan_to_num(sig[i], nan=-1e30).tobytes()
+            cls[b, i] = seen.setdefault(key, i)
+    return cls
+
+
+def representatives(cls: np.ndarray, mask: np.ndarray) -> np.ndarray:
+    """[B, C] mask of each class's first member."""
+    return mask & (cls == np.arange(cls.shape[1])[None, :])
+
+
+def split_classes(p: np.ndarray, cls: np.ndarray, mask: np.ndarray) -> np.ndarray:
+    """A distribution in which each class gets its representative's probability once (renormalized over the
+    representatives), split evenly among its members."""
+    p = np.asarray(p, np.float64)
+    rep = representatives(cls, mask)
+    size = np.zeros(cls.shape)
+    for b in range(cls.shape[0]):
+        ids, counts = np.unique(cls[b][mask[b]], return_counts=True)
+        for i, k in zip(ids, counts):
+            size[b][cls[b] == i] = k
+    arm = np.where(rep, p, 0.0)
+    total = arm.sum(-1, keepdims=True)
+    arm = np.where(total > 0, arm / np.where(total > 0, total, 1), 0.0)
+    rep_prob = np.take_along_axis(arm, np.where(mask, cls, 0), -1)
+    return np.where(mask, rep_prob / np.maximum(size, 1), 0.0).astype(np.float32)
