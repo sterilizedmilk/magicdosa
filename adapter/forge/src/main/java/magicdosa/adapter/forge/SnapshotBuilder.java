@@ -204,6 +204,7 @@ public final class SnapshotBuilder {
         }
         GameState state = new GameState();
         state.parse(List.of(gs.toString().split("\n")));
+        ForgeLogNoise.install(); // a game-start snapshot's null phase makes Forge's game log throw (harmless, see there)
         state.applyToGame(game);
 
         Map<Integer, Card> tagged;
