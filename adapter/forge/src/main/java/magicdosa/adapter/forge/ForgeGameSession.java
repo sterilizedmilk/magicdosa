@@ -1072,10 +1072,11 @@ public final class ForgeGameSession {
 
     /**
      * Shadow games: the real game's re-issue of a library at a shuffle, which the shadow takes instead of issuing its
-     * own: the real stream's LibraryShuffled (the new IDs) and, where the hidden state is known (verification 1), the
-     * identity of each new ID. Null: issue as a real game does.
+     * own: the real stream's LibraryShuffled (the new IDs) and, where the hidden state is known (verification 1), each
+     * new ID's place in the engine's creation order (Privileged.creation_order), so that the new ID goes to the card
+     * the real game gave it (the shadow creates its cards in that order). Null: issue as a real game does.
      */
-    public record ShufflePlan(LibraryShuffled real, Map<Long, String> identities) {}
+    public record ShufflePlan(LibraryShuffled real, Map<Long, Integer> creationRank) {}
 
     private java.util.function.IntFunction<ShufflePlan> recordedShuffle;
 
@@ -1152,9 +1153,9 @@ public final class ForgeGameSession {
     }
 
     /**
-     * The real game's new IDs for this library (shadow): where identities are known, each new ID to a card of that
-     * identity, and the rest in ascending previous ID. Null when the real re-issue does not fit (another number of
-     * cards).
+     * The real game's new IDs for this library (shadow): the library's cards in the engine's creation order (Forge card
+     * IDs) take the new IDs in the real creation order where it is known (verification 1: the same card gets the same
+     * ID), else in ascending order. Null when the real re-issue does not fit (another number of cards).
      */
     private Map<Card, Long> planned(ShufflePlan plan, List<Card> library) {
         LibraryShuffled real = plan.real();
@@ -1162,29 +1163,15 @@ public final class ForgeGameSession {
             return null;
         }
         Map<Card, Long> out = new java.util.LinkedHashMap<>();
-        List<Card> rest = new ArrayList<>(library);
-        rest.sort(java.util.Comparator.comparingLong(ids::idOf));
+        List<Card> cards = new ArrayList<>(library);
+        cards.sort(java.util.Comparator.comparingInt(Card::getId));
         List<Long> free = new ArrayList<>(real.getIdsList());
-        if (plan.identities() != null && !plan.identities().isEmpty()) {
-            for (java.util.Iterator<Long> it = free.iterator(); it.hasNext(); ) {
-                long id = it.next();
-                String oracle = plan.identities().get(id);
-                if (oracle == null) {
-                    continue;
-                }
-                for (java.util.Iterator<Card> ct = rest.iterator(); ct.hasNext(); ) {
-                    Card c = ct.next();
-                    if (oracle.equals(keys.oracleId(c))) {
-                        out.put(c, id);
-                        ct.remove();
-                        it.remove();
-                        break;
-                    }
-                }
-            }
+        Map<Long, Integer> rank = plan.creationRank();
+        if (rank != null && !rank.isEmpty() && rank.keySet().containsAll(free)) {
+            free.sort(java.util.Comparator.comparingInt(rank::get));
         }
-        for (int i = 0; i < rest.size(); i++) {
-            out.put(rest.get(i), free.get(i));
+        for (int i = 0; i < cards.size(); i++) {
+            out.put(cards.get(i), free.get(i));
         }
         return out;
     }

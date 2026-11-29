@@ -2931,7 +2931,6 @@ public final class ShadowGame {
         return changed;
     }
 
-    /** Verification ①: after a shuffle, the shadow library takes the real order (from the privileged record). */
     /** Per seat, the real shuffle chosen for the shadow's shuffle under way (its IDs came from it), until its event. */
     private final Map<Integer, Long> plannedShuffle = new java.util.HashMap<>();
 
@@ -2980,21 +2979,20 @@ public final class ShadowGame {
             return null;
         }
         plannedShuffle.put(seat, realSeq);
-        Map<Long, String> identities = new java.util.HashMap<>();
+        Map<Long, Integer> rank = new java.util.HashMap<>();
         if (!beliefSamples) {
-            PrivilegedRecord p = null;
-            for (long q = realSeq; q >= Math.max(0, realSeq - 64) && p == null; q--) {
-                p = rec.privilegedAt(q); // recorded right after the shuffle (earlier when the shuffle was held back)
-            }
+            PrivilegedRecord p = rec.privilegedAt(realSeq); // recorded right after the shuffle, with the new IDs
             if (p != null) {
-                for (magicdosa.protocol.v1.HiddenIdentity h : p.getPrivileged().getIdentitiesList()) {
-                    identities.put(h.getId(), h.getOracleId());
+                List<Long> created = p.getPrivileged().getCreationOrderList();
+                for (int i = 0; i < created.size(); i++) {
+                    rank.putIfAbsent(created.get(i), i);
                 }
             }
         }
-        return new ForgeGameSession.ShufflePlan(real.getLibraryShuffled(), identities);
+        return new ForgeGameSession.ShufflePlan(real.getLibraryShuffled(), rank);
     }
 
+    /** Verification ①: after a shuffle, the shadow library takes the real order (from the privileged record). */
     private void reorderLibrary(int seat, long seq) {
         PrivilegedRecord p = rec.privilegedAt(seq);
         if (p == null) {

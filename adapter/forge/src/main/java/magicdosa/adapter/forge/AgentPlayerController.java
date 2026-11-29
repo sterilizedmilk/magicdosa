@@ -955,7 +955,7 @@ public class AgentPlayerController extends ObservedAiController {
 
     List<Card> chooseCostCards(String costPart, CardCollectionView options, int amount, SpellAbility sa,
                                java.util.function.Supplier<? extends java.util.Collection<Card>> forgeAiCards) {
-        List<Card> cards = toList(options);
+        List<Card> cards = byEntityId(options);
         List<Candidate> candidates = new ArrayList<>();
         for (Card c : cards) {
             candidates.add(Candidate.newBuilder().setCardId(session.ids().idOf(c)).build());
@@ -1323,7 +1323,7 @@ public class AgentPlayerController extends ObservedAiController {
             return new CardCollection(grave.subList(0, max)); // castability checks assume the largest reduction
         }
         int min = delveMinimum(player, player.getPaidForSA(), genericAmount, max);
-        List<Card> cards = toList(grave);
+        List<Card> cards = byEntityId(grave);
         List<Candidate> candidates = new ArrayList<>();
         cards.forEach(c -> candidates.add(Candidate.newBuilder().setCardId(session.ids().idOf(c)).build()));
         List<Integer> chosen = decide(DecisionType.DECISION_TYPE_CHOOSE_CARDS, "chooseCardsToDelve", candidates,
@@ -2086,7 +2086,7 @@ public class AgentPlayerController extends ObservedAiController {
     @Override
     protected CardCollectionView answerChooseCardsForEffect(CardCollectionView sourceList, SpellAbility sa, String title, int min,
                                                    int max, boolean isOptional, Map<String, Object> params) {
-        List<Card> options = toList(sourceList);
+        List<Card> options = byEntityId(sourceList);
         int lo = isOptional ? 0 : Math.min(min, options.size());
         int hi = Math.min(max, options.size());
         if (hi == 0 || (lo == hi && hi == options.size())) {
@@ -2142,7 +2142,7 @@ public class AgentPlayerController extends ObservedAiController {
                                               CardCollection fetchList, DelayedReveal delayedReveal, String selectPrompt,
                                               boolean isOptional, Player decider) {
         declinedZoneChange = false;
-        List<Card> options = toList(fetchList);
+        List<Card> options = byEntityId(fetchList);
         if (options.isEmpty()) {
             return null;
         }
@@ -2172,7 +2172,7 @@ public class AgentPlayerController extends ObservedAiController {
     protected List<Card> answerChooseCardsForZoneChange(ZoneType destination, List<ZoneType> origin, SpellAbility sa,
                                                CardCollection fetchList, int min, int max, DelayedReveal delayedReveal,
                                                String selectPrompt, Player decider) {
-        List<Card> options = toList(fetchList);
+        List<Card> options = byEntityId(fetchList);
         int lo = Math.min(min, options.size());
         int hi = Math.min(max, options.size());
         if (hi == 0 || (lo == hi && hi == options.size())) {
@@ -2201,7 +2201,7 @@ public class AgentPlayerController extends ObservedAiController {
 
     private CardCollectionView chooseGroup(String method, CardCollectionView valid, int min, int max, SpellAbility sa,
                                            String prompt, java.util.function.Supplier<CardCollectionView> forgeAi) {
-        List<Card> options = toList(valid);
+        List<Card> options = byEntityId(valid);
         int lo = Math.min(min, options.size());
         int hi = Math.min(max, options.size());
         if (hi == 0 || (lo == hi && hi == options.size())) {
@@ -2214,7 +2214,7 @@ public class AgentPlayerController extends ObservedAiController {
     @Override
     protected CardCollection answerChooseCardsToDiscardFrom(Player playerDiscard, SpellAbility sa, CardCollection validCards, int min,
                                                    int max, CardCollectionView visibleToChooser) {
-        List<Card> options = toList(validCards);
+        List<Card> options = byEntityId(validCards);
         int lo = Math.min(min, options.size());
         int hi = Math.min(max, options.size());
         if (hi == 0 || (lo == hi && hi == options.size())) {
@@ -3215,6 +3215,18 @@ public class AgentPlayerController extends ObservedAiController {
         }
         reportBottom(chosen);
         return chosen;
+    }
+
+    /**
+     * The cards of a choice among a set (search, effect, cost, sacrifice, discard), by entity ID (protocol 26): Forge
+     * lists them by its own card IDs, which follow the decklist; entity IDs carry no information, and the shadow game,
+     * which cannot know Forge's order of equal cards it has not seen created, lists them the same way. Lists whose order
+     * means something (the top of a library, a hand) keep the engine's order ({@link #toList}).
+     */
+    private List<Card> byEntityId(CardCollectionView view) {
+        List<Card> out = toList(view);
+        out.sort(java.util.Comparator.comparingLong((Card c) -> session.ids().idOf(c)).thenComparingInt(Card::getId));
+        return out;
     }
 
     private static List<Card> toList(CardCollectionView view) {
