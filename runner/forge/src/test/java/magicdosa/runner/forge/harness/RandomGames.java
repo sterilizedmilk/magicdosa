@@ -103,6 +103,21 @@ public final class RandomGames {
      */
     static final boolean PAIRED_SEEDS = Boolean.getBoolean("magicdosa.pairedSeeds");
 
+    /**
+     * Agent seats of a run ({@code -Dmagicdosa.agentSeats}): "0" (default), "1", "both" (seats 0 and 1 answer through
+     * the decision layer, one agent connection for both: the imitation teacher records both seats) or "none" (plain
+     * Forge AI in both seats, win-rate reference, no decision layer).
+     */
+    static Set<Integer> agentSeats(String spec) {
+        return switch (spec.trim()) {
+            case "none" -> Set.of();
+            case "0" -> Set.of(0);
+            case "1" -> Set.of(1);
+            case "both", "0,1" -> Set.of(0, 1);
+            default -> throw new IllegalArgumentException("magicdosa.agentSeats: none, 0, 1 or both, not " + spec);
+        };
+    }
+
     /** Seed of match m. */
     static long seedOf(long base, int m, boolean paired) {
         return base + (paired ? m / 2 : m);
@@ -111,8 +126,7 @@ public final class RandomGames {
     /** {@code matchPrefix} keeps match and game IDs unique when one agent-core serves several runs (shard file names). */
     static Summary run(String deckDir, String deck0Name, String deck1Name, int matches, Path logDir, AgentConnection agent,
                        CardKeys keys, String matchPrefix) throws Exception {
-        // -Dmagicdosa.agentSeats=none: plain Forge AI in both seats (win-rate reference, no decision layer)
-        Set<Integer> seats = "none".equals(System.getProperty("magicdosa.agentSeats")) ? Set.of() : Set.of(0);
+        Set<Integer> seats = agentSeats(System.getProperty("magicdosa.agentSeats", "0"));
         // -Dmagicdosa.flatMonteCarlo=true: the Forge AI in seat 1 plays with Flat Monte Carlo
         Set<Integer> flat = Boolean.getBoolean("magicdosa.flatMonteCarlo") ? Set.of(1) : Set.of();
         return run(deckDir, deck0Name, deck1Name, matches, logDir, agent, keys, matchPrefix, new Seating() {

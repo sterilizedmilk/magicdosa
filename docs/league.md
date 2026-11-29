@@ -227,13 +227,20 @@ User directive 2026-11-29, item 2. The existing data, measured 2026-11-29:
   so they are very likely the same deals (same seeds), not 300 different games.
 - **imitation/:** `E:/magicdosa-runs/imitation` holds an older conversion of the same logs (4,546 shards).
 
-`scripts/chain/imitation-regen.sh` is prepared but not started. It plays Forge AI (the real game's, through our
-decision layer, seat 0) against plain Forge AI in the Izzet mirror: 5 units × 84 matches (about 1,000 games),
-reproducible mode, fresh seeds 8,000,000+, one JVM per unit. `ImitationShards` then converts the logs, with no
-pass-weight correction. Two limits:
+`scripts/chain/imitation-regen.sh` is prepared but not started. It waits for the blocks-gen0 fixes (the mulligan)
+and the new Forge build. It plays the real game's Forge AI, answering through our decision layer, in both seats of
+the Izzet mirror (`-Dmagicdosa.agentSeats=both`, user decision 2026-11-29): 5 units × 84 matches (about 1,000
+games), reproducible mode, fresh seeds 8,000,000+, one JVM per unit. `ImitationShards` then converts the logs,
+with no pass-weight correction.
 
-- Only seat 0 is recorded, because RandomGames always seats the agent there.
-- The thread-parallel mode waits for the patched Forge and a runner entry point that runs RandomGames units on
+- **Both seats are recorded.** One shard per game holds both seats' rows. Each row carries its `seat`, and its
+  value target is that seat's game result (`result` = winner == row seat), so a game gives one win and one loss
+  label, never a duplicate.
+- **Audit S4 rows leave the policy target.** These are records where the shadow Forge AI's chosen action was not a
+  candidate, so the layer answered pass. Once the log marks them, the converter sets the shard column
+  `not_teacher_choice`, and `magicdosa.imitation.imitation_targets` drops those rows from the policy target and keeps
+  their value target. Shards without the column drop nothing.
+- **The thread-parallel mode** waits for the patched Forge and a runner entry point that runs RandomGames units on
   threads.
 
 ## Generation loop runner
