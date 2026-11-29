@@ -178,6 +178,10 @@ class SearchScenarioTest {
         assertTrue(off.keySet().stream().noneMatch(k -> k.startsWith("combat leaf")), off.toString());
         java.util.Map<String, Integer> random = killWithLeaf("search-combat-leaf-2", "random");
         assertTrue(random.getOrDefault("combat leaf: game over", 0) > 0, random.toString());
+        // the default since the user's 2026-11-29 decision: forge-ai, under the default horizon too
+        java.util.Map<String, Integer> unset = killWithLeaf("search-combat-leaf-3", null,
+            magicdosa.protocol.v1.SearchHorizon.SEARCH_HORIZON_NEXT_TURN);
+        assertTrue(unset.getOrDefault("combat leaf: game over", 0) > 0, unset.toString());
     }
 
     /**
