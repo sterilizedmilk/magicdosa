@@ -11,6 +11,9 @@ stops starting chunks). --dry-run prints every command the remaining steps would
   selfplay        the champion against itself, search 1x, Gumbel noise on (league.json selfplay.props, where the
                   combat-leaf / horizon switches also go), `generation.games` games on a fresh seed block
   collect         records the self-play run under the champion (league add-selfplay): the sliding buffer
+  input-coverage  agent-core's InputCoverage on the self-play logs: request fields that reach no network input
+                  (design 관측·행동 "망 입력 목록", checked every generation); <train dir>/input-coverage.txt, the
+                  count of unexpected unread fields in the state (a review item, not a stop)
   train           finetune --league-config (generation.*) over `league buffer`, holdout excluded, from the champion
   export          ONNX of best.pt
   register        league register (model, ONNX, split, training log, buffer runs, seeds, build)
@@ -43,7 +46,7 @@ from typing import Callable, Dict, List, Optional, Sequence
 
 from . import league
 
-STEPS = ["selfplay", "collect", "train", "export", "register", "alarms-policy", "promotion-run", "benchmark-runs",
+STEPS = ["selfplay", "collect", "input-coverage", "train", "export", "register", "alarms-policy", "promotion-run", "benchmark-runs",
          "bench-summary", "alarms", "promote", "cycle", "report"]
 
 DEFAULT_LOOP: Dict = {
@@ -292,6 +295,19 @@ class Loop:
             print(f"  league add-selfplay {self.root} {self.champion} {self.selfplay_dir()}",
                   file=getattr(self.ex, "out", sys.stdout))
         self.mark("collect")
+
+    def step_input_coverage(self) -> None:
+        out = self.train_dir() / "input-coverage.txt"
+        java = [self.cfg["java"], "-Xmx1g", "-XX:ParallelGCThreads=2", "-Dfile.encoding=UTF-8", "-cp", self.classpath(),
+                "magicdosa.agent.encoder.InputCoverage", str(self.selfplay_dir())]
+        if out.exists() and not self.dry:
+            out.unlink()  # the log appends; a rerun starts clean
+        self._run([{"argv": java, "cwd": self.cfg["forge_gui"], "log": str(out)}], "input coverage")
+        unexpected = None
+        if not self.dry:
+            m = re.search(r"(\d+) unread otherwise", out.read_text(encoding="utf-8", errors="replace"))
+            unexpected = int(m.group(1)) if m else None
+        self.mark("input-coverage", out=str(out), unread_unexpected=unexpected)
 
     def buffer(self) -> List[str]:
         runs = league.buffer_runs(self.lg)
