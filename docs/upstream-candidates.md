@@ -395,3 +395,22 @@ Root-cause analysis of every entry (Forge file:line, minimal repro, scope, fix o
 - **Our workaround:** our `GameCopier` sets the three draw fields by reflection and the others through their public
   methods.
 - **Fix upstream:** a setter for the draw counts (or copy them in `GameCopier` from inside the package).
+
+## 23. Forced attackers are added in thread completion order (2026-11-29)
+
+- **Where:** `AiAttackController.declareAttackers` checks each attacker's attack requirement on a fixed thread pool
+  (`newFixedThreadPool(availableProcessors())`, then `invokeAll`), and each task calls `combat.addAttacker` itself when
+  the attacker must attack. The order of the attackers in combat is the order the tasks finished in. Same code at our
+  old pin 87cb532 and at master 6c75e33.
+- **Evidence:** the agent-core sequential determinism harness (Forge AI vs Forge AI, `AI_TIMEOUT` 600) on the
+  bb13cb2 build: seed 5030 (Izzet Prowess vs Esper Blink, turn 10) played its two Dragon's Rage Channelers, which must
+  attack under delirium, as "(14), (13)" in one run and "(13), (14)" in another. Seen 3 times in 6 harness runs
+  (once between the two sequential passes, twice in the 8-thread pass); the rest of the game, winner included, was the
+  same. Logs: `E:/magicdosa-runs/exp-forge-ids/rb-dump-6/par-5030-{a,b}.log`.
+- **Why it matters:** combat order shows up in logs, damage and trigger order, so seeded games are not reproducible
+  whenever Forge AI has two or more forced attackers, one game per JVM included. It answers the open question in
+  `upstream-analysis.md` ("Should we confirm the in-game race through the AiAttackController thread pool?").
+- **Our side:** none yet. The harness and gate replays can show a rare one-line difference like this; the logs name
+  the line (`-DdumpDir` on the determinism harness).
+- **Fix upstream:** let the tasks only decide the defender, then add the forced attackers on the calling thread in
+  the order of `this.attackers`.

@@ -100,7 +100,7 @@ public final class ParallelDeterminismHarness {
             long t1 = System.nanoTime();
             Map<Long, Result> parallel = runAll(deckA, deckB, nMatches, threads, baseSeed);
             parMs = (System.nanoTime() - t1) / 1_000_000;
-            par = compare("par", first, parallel, false);
+            par = compare("par", first, parallel, true);
         }
 
         Runtime rt = Runtime.getRuntime();
@@ -133,10 +133,26 @@ public final class ParallelDeterminismHarness {
                 if (verbose) {
                     System.out.println(label + " seed " + seed + " DIFFERS: first winner=" + a.winner() + " other winner="
                             + b.winner() + " firstDiffLine=" + firstDiff(a.log(), b.log()));
+                    dump(label, seed, a.log(), b.log());
                 }
             }
         }
         return new int[] {same, diff, errors};
+    }
+
+    /** -DdumpDir=<dir>: writes both logs of every differing match there (label-seed-a.log, -b.log). */
+    static void dump(String label, long seed, String a, String b) {
+        String dir = System.getProperty("dumpDir");
+        if (dir == null) {
+            return;
+        }
+        try {
+            java.nio.file.Path d = java.nio.file.Files.createDirectories(java.nio.file.Path.of(dir));
+            java.nio.file.Files.writeString(d.resolve(label + "-" + seed + "-a.log"), a);
+            java.nio.file.Files.writeString(d.resolve(label + "-" + seed + "-b.log"), b);
+        } catch (java.io.IOException e) {
+            System.out.println("could not dump " + label + " seed " + seed + ": " + e);
+        }
     }
 
     static long usedAfterGc(Runtime rt) {
