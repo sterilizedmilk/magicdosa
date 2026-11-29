@@ -8,7 +8,9 @@
 # from its author date, so the result is the pinned commit itself; the script stops if the hash differs.
 # -CheckoutOnly: put the pinned commit into forge/ without installing.
 param([switch]$CheckoutOnly)
-$ErrorActionPreference = "Stop"
+# Native commands report through $LASTEXITCODE: with "Stop", Windows PowerShell 5.1 turns git's progress output on
+# stderr into terminating errors when the output is redirected.
+$ErrorActionPreference = "Continue"
 $root = Split-Path -Parent $PSScriptRoot
 $forge = Join-Path $root "forge"
 $pinned = ((git -C $root ls-tree HEAD forge) -split "\s+")[2]
@@ -17,7 +19,7 @@ git -C $root submodule update --init forge
 if ($LASTEXITCODE -ne 0) {
     Write-Host "submodule update failed (expected for the local-only pinned commit $pinned); recreating it from forge-patches/"
 }
-git -C $forge cat-file -e "$pinned^{commit}" 2>$null
+git -C $forge cat-file -e "$pinned^{commit}" 2>&1 | Out-Null
 if ($LASTEXITCODE -ne 0) {
     $base = (Get-Content (Join-Path $root "forge-patches/BASE") | Where-Object { $_ -match "^[0-9a-f]{40}" } | Select-Object -First 1).Substring(0, 40)
     $patches = Get-ChildItem (Join-Path $root "forge-patches") -Filter "*.patch" | Sort-Object Name
@@ -44,6 +46,7 @@ if ($CheckoutOnly) { return }
 Push-Location $forge
 try {
     mvn -pl forge-gui-desktop -am -DskipTests org.codehaus.mojo:flatten-maven-plugin:1.6.0:flatten install
+    if ($LASTEXITCODE -ne 0) { throw "Forge install failed" }
 } finally {
     Pop-Location
 }
