@@ -240,8 +240,12 @@ public final class CardKeys {
         if (sa.getMayPlay() != null) {
             return abilityKey(sa.getMayPlay());
         }
-        if (sa.getAlternativeCost() != null) {
-            AbilityKey kw = keywordOf(sa.getHostCard(), sa.getAlternativeCost().name());
+        // a printed "rather than pay this spell's mana cost" (Force of Negation) is a static ability of the card; Forge
+        // marks a spell cast that way with the optional cost AltCost, not with an alternative cost (without this the
+        // cast was keyed as a normal one: two identical candidates, audit 2026-11-29)
+        boolean staticAlt = sa.isOptionalCostPaid(forge.game.spellability.OptionalCost.AltCost);
+        if (sa.getAlternativeCost() != null || staticAlt) {
+            AbilityKey kw = sa.getAlternativeCost() == null ? null : keywordOf(sa.getHostCard(), sa.getAlternativeCost().name());
             if (kw != null) {
                 return kw;
             }
@@ -251,7 +255,7 @@ public final class CardKeys {
                     return abilityKey(st);
                 }
             }
-            unmapped.add("cast method " + sa.getAlternativeCost() + " of " + sa.getHostCard().getName());
+            unmapped.add("cast method " + (staticAlt ? "AltCost" : sa.getAlternativeCost()) + " of " + sa.getHostCard().getName());
         }
         return null;
     }
