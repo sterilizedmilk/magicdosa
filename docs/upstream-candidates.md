@@ -412,7 +412,21 @@ Root-cause analysis of every entry (Forge file:line, minimal repro, scope, fix o
 - **Why it matters:** combat order shows up in logs, damage and trigger order, so seeded games are not reproducible
   whenever Forge AI has two or more forced attackers, one game per JVM included. It answers the open question in
   `upstream-analysis.md` ("Should we confirm the in-game race through the AiAttackController thread pool?").
-- **Our side:** none yet. The harness and gate replays can show a rare one-line difference like this; the logs name
-  the line (`-DdumpDir` on the determinism harness).
+- **Also seen:** seed 5008 (Izzet Prowess vs Esper Blink) on the build rebased onto main bfa0a42: two Dragon's Rage
+  Channelers, "(12), (11)" against "(11), (12)", in both the sequential and the 8-thread pass
+  (`E:/magicdosa-runs/exp-forge-ids/rb2-dump/`).
+- **Status: PR candidate for the user** (user decision 2026-11-30). We keep no second local Forge patch for it and
+  accept it as known nondeterminism. Nothing is posted upstream; the user decides whether to open the PR.
+- **Our side (2026-11-30):** the reproducibility checks classify a difference whose first change is this one and report
+  it as `knownCause`, apart from differences of unknown cause. The gate rule is that differences of unknown cause must
+  be 0 (`different=0`); `knownCause` may be above 0.
+  - agent-core `ParallelDeterminismHarness` (Forge game log): the first differing line is an "assigned ... to attack"
+    line with the same player, defender and attacker IDs in another order.
+  - `runner/forge` `AdapterDeterminism` and `LogReplay` (protocol log, `harness.KnownCause`): from the first differing
+    record to the next `declare_attackers` event there are only the attackers' tap events, the same ones in another
+    order, and the declaration names the same attacks (two or more) in another order.
+  - `RESULT ... different=<unknown cause> ... knownCause=<n>` (last, so `grep "different=0 errors=0"` in the chain
+    scripts still works); each known-cause match is printed with
+    "known cause (candidate 23)". `-DdumpDir` on the determinism harness still writes both logs.
 - **Fix upstream:** let the tasks only decide the defender, then add the forced attackers on the calling thread in
   the order of `this.attackers`.
