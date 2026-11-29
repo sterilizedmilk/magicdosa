@@ -61,7 +61,11 @@ def split_runs(runs: Sequence[Path | str], val: float, test: float,
     """Games of the runs by match hash into train / val / test; `exclude` (e.g. the league holdout) is left out."""
     skip = {Path(x).resolve() for x in exclude}
     split = {"train": [], "val": [], "test": []}
+    seen = set()
     for run in map(Path, runs):
+        if run.resolve() in seen:  # a run listed twice is read once (S2)
+            continue
+        seen.add(run.resolve())
         for path in sorted(run.rglob("*.arrow")):
             parts = path.relative_to(run).parts
             if not_training_data(parts) or (skip and path.resolve() in skip):

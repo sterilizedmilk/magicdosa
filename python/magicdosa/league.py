@@ -281,12 +281,19 @@ def set_holdout(lg: League, runs: List[str], seed_range: str, source: str) -> in
     return len(paths)
 
 
-def add_selfplay(lg: League, by: str, runs: List[str]) -> None:
-    """Records self-play runs and the generation that played them (the training buffer's unit)."""
+def add_selfplay(lg: League, by: str, runs: List[str]) -> List[str]:
+    """Records self-play runs and the generation that played them (the training buffer's unit). Idempotent: a run
+    already recorded is not recorded again (a loop rerun after a crash between this save and the loop's own, S2).
+    Returns the runs newly recorded."""
     lg.gen(by)
-    lg.state.setdefault("selfplay", []).append({"time": _now(), "generation": by, "runs": list(runs)})
-    lg.event("selfplay", by, runs=len(runs))
+    known = {str(Path(r).resolve()) for e in lg.state.get("selfplay", []) for r in e["runs"]}
+    new = [r for r in runs if str(Path(r).resolve()) not in known]
+    if not new:
+        return []
+    lg.state.setdefault("selfplay", []).append({"time": _now(), "generation": by, "runs": list(new)})
+    lg.event("selfplay", by, runs=len(new))
     lg.save()
+    return new
 
 
 def buffer_runs(lg: League) -> List[str]:

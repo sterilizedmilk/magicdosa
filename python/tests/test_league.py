@@ -399,3 +399,15 @@ def test_gate_summary_passes_only_healthy_runs(lg, tmp_path):
     assert rows["league-gen4-gate-search-search"]["outcome"].startswith("held: c0: unintended fallbacks 3")
     assert "outcome" not in rows["league-gen4-gate-net-net-sample"]  # report only
     assert json.loads((lg.gen_dir("gen4") / "gates.json").read_text(encoding="utf-8"))
+
+
+def test_add_selfplay_is_idempotent_and_split_reads_a_run_once(lg, tmp_path):
+    from magicdosa import finetune
+    run = tmp_path / "sp" / "gen4"
+    (run / "u0").mkdir(parents=True)
+    (run / "u0" / "s-0-g1.arrow").write_bytes(b"")
+    assert league.add_selfplay(lg, "gen3", [str(run)]) == [str(run)]
+    assert league.add_selfplay(lg, "gen3", [str(run)]) == []  # a rerun records nothing
+    assert league.buffer_runs(lg) == [str(run)]
+    split = finetune.split_runs([run, str(run)], 0.0, 0.0)
+    assert len(split["train"]) == 1
