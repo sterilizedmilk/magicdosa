@@ -281,7 +281,6 @@ public final class SnapshotBuilder {
         Map<Long, Card> byId = new HashMap<>();
         ids.forEach((c, id) -> byId.put(id, c));
         game.getTriggerHandler().setSuppressAllTriggers(true);
-        game.getStack().setResolving(true);
         try {
             for (GameObject g : o.getObjectsList()) {
                 Card c = byId.get(g.getId());
@@ -337,7 +336,6 @@ public final class SnapshotBuilder {
             }
         } finally {
             game.getTriggerHandler().setSuppressAllTriggers(false);
-            game.getStack().setResolving(false);
             game.getStack().unfreezeStack();
         }
         for (PlayerState ps : o.getPlayersList()) {

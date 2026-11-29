@@ -1035,9 +1035,9 @@ public class ReplayAiController extends ObservedAiController {
 
     @Override
     protected CardCollection answerChooseCardsToDiscardFrom(Player playerDiscard, SpellAbility sa, CardCollection validCards, int min, int max,
-                                                            CardCollectionView visibleToChooser) {
+                                                            DelayedReveal delayedReveal) {
         ResolutionChoice r = choice("chooseCardsToDiscardFrom");
-        return r == null ? super.answerChooseCardsToDiscardFrom(playerDiscard, sa, validCards, min, max, visibleToChooser) : new CardCollection(cards(r));
+        return r == null ? super.answerChooseCardsToDiscardFrom(playerDiscard, sa, validCards, min, max, delayedReveal) : new CardCollection(cards(r));
     }
 
     @Override

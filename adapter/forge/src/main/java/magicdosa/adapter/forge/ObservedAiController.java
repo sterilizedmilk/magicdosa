@@ -537,8 +537,8 @@ public class ObservedAiController extends PlayerControllerAi {
     }
 
     protected CardCollection answerChooseCardsToDiscardFrom(Player playerDiscard, SpellAbility sa, CardCollection validCards, int min, int max,
-                                                       CardCollectionView visibleToChooser) {
-        CardCollection r = super.chooseCardsToDiscardFrom(playerDiscard, sa, validCards, min, max, visibleToChooser);
+                                                       DelayedReveal delayedReveal) {
+        CardCollection r = super.chooseCardsToDiscardFrom(playerDiscard, sa, validCards, min, max, delayedReveal);
         delegated("chooseCardsToDiscardFrom", DecisionType.DECISION_TYPE_CHOOSE_CARDS, new ArrayList<>(r));
         return r;
     }
@@ -959,11 +959,26 @@ public class ObservedAiController extends PlayerControllerAi {
 
     @Override
     public final CardCollection chooseCardsToDiscardFrom(Player playerDiscard, SpellAbility sa, CardCollection validCards, int min, int max,
-                                                       CardCollectionView visibleToChooser) {
+                                                       DelayedReveal delayedReveal) {
+        // Forge leaves the chooser out of a Reveal/Look discard's reveal and hands it the cards to show with the choice
+        // (upstream 4bff784b7a9). Reveal them here, before the choice, through reveal(CardCollectionView, ...), which
+        // shows them to the session as the reveal used to; the answers get no DelayedReveal, so nothing reveals twice.
+        if (delayedReveal != null && playerDiscard != player) {
+            for (ZoneType zone : delayedReveal.getZone()) {
+                CardCollection shown = new CardCollection();
+                for (forge.game.card.CardView cv : delayedReveal.getCards()) {
+                    Card c = player.getGame().findByView(cv);
+                    if (c != null && cv.getZone() == zone) {
+                        shown.add(c);
+                    }
+                }
+                reveal(shown, zone, playerDiscard, delayedReveal.getMessagePrefix(), true);
+            }
+        }
         CardCollection r;
         answering++;
         try {
-            r = answerChooseCardsToDiscardFrom(playerDiscard, sa, validCards, min, max, visibleToChooser);
+            r = answerChooseCardsToDiscardFrom(playerDiscard, sa, validCards, min, max, null);
         } finally {
             answering--;
         }

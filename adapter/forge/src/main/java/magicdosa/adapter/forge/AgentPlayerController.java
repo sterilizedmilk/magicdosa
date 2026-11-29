@@ -2265,7 +2265,7 @@ public class AgentPlayerController extends ObservedAiController {
 
     @Override
     protected CardCollection answerChooseCardsToDiscardFrom(Player playerDiscard, SpellAbility sa, CardCollection validCards, int min,
-                                                   int max, CardCollectionView visibleToChooser) {
+                                                   int max, DelayedReveal delayedReveal) {
         List<Card> options = byEntityId(validCards);
         int lo = Math.min(min, options.size());
         int hi = Math.min(max, options.size());
@@ -2273,9 +2273,9 @@ public class AgentPlayerController extends ObservedAiController {
             return new CardCollection(options.subList(0, hi));
         }
         List<Card> chosen = chooseCards("chooseCardsToDiscardFrom", options, lo, hi, false, sa, "discard",
-            () -> forgeAi(() -> super.answerChooseCardsToDiscardFrom(playerDiscard, sa, validCards, min, max, visibleToChooser)));
+            () -> forgeAi(() -> super.answerChooseCardsToDiscardFrom(playerDiscard, sa, validCards, min, max, delayedReveal)));
         return chosen == null
-            ? forgeAi(() -> super.answerChooseCardsToDiscardFrom(playerDiscard, sa, validCards, min, max, visibleToChooser))
+            ? forgeAi(() -> super.answerChooseCardsToDiscardFrom(playerDiscard, sa, validCards, min, max, delayedReveal))
             : new CardCollection(chosen);
     }
 
