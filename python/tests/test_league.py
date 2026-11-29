@@ -41,7 +41,8 @@ def test_register_keeps_files_and_metadata(lg):
 
 def test_plan_has_promotion_and_twelve_cells_with_fixed_fresh_seeds(lg, tmp_path):
     p = league.plan(lg, "gen4", tmp_path / "runs")
-    assert p[0]["kind"] == "promote45" and "cell" not in p[0]
+    assert p[0]["kind"].endswith("promotion-sprt.json") and "cell" not in p[0]
+    assert json.loads(Path(p[0]["kind"]).read_text())["p0"] == 0.45
     cells = [x["cell"] for x in p[1:]]
     assert len(cells) == 12 and "champion/net-sample" in cells and "forge-ai/search" in cells
     assert not any("gen0" in " ".join(x["props"]) for x in p)
@@ -59,10 +60,10 @@ def _alarms(lg, triggered=()):
     (lg.gen_dir("gen4") / "alarms.json").write_text(json.dumps({"triggered": list(triggered)}), encoding="utf-8")
 
 
-def test_promote_replaces_champion_at_lower_bound_45(lg):
+def test_promote_replaces_champion_when_sprt_accepts_h1(lg):
     _alarms(lg)
-    d = league.promote(lg, "gen4", [(0, 2), (2, 0)] * 250)  # 50% over 500 matches: Wilson lower end 45.6%
-    assert d["outcome"] == "promoted" and lg.state["champion"] == "gen4"
+    d = league.promote(lg, "gen4", [(0, 2), (0, 2), (2, 1)] * 100)  # 67%
+    assert d["outcome"] == "promoted" and d["decided_by"] == "sprt" and lg.state["champion"] == "gen4"
     assert lg.state["generations"]["gen3"]["status"] == "retired"
     assert json.loads((lg.gen_dir("gen4") / "promotion.json").read_text(encoding="utf-8"))["outcome"] == "promoted"
 
@@ -70,31 +71,44 @@ def test_promote_replaces_champion_at_lower_bound_45(lg):
 def test_promote_rejects_and_keeps_champion(lg):
     _alarms(lg)
     d = league.promote(lg, "gen4", [(0, 2), (2, 0), (2, 1)] * 170)  # 33%
-    assert d["outcome"] == "rejected" and lg.state["champion"] == "gen3"
+    assert d["outcome"] == "rejected" and d["decided_by"] == "sprt" and lg.state["champion"] == "gen3"
     assert (lg.gen_dir("gen4") / "model.pt").exists()  # rejected generations stay registered
+
+
+def test_promote_cap_decision_passes_equal_strength(lg):
+    _alarms(lg)
+    d = league.promote(lg, "gen4", [(0, 2), (2, 0)] * 400)  # 50% to the 800-game cap
+    assert d["outcome"] == "promoted" and d["decided_by"] == "cap" and "cap decision at 800 games" in d["reason"]
+
+
+def test_promote_settings_come_from_league_json(lg):
+    _alarms(lg)
+    lg.config["promotion"]["cap_score"] = 0.55
+    d = league.promote(lg, "gen4", [(0, 2), (2, 0)] * 400)
+    assert d["outcome"] == "rejected" and d["decided_by"] == "cap" and d["settings"]["cap_score"] == 0.55
 
 
 def test_promote_waits_for_a_finished_run(lg):
     _alarms(lg)
-    assert league.promote(lg, "gen4", [(0, 2)] * 40)["outcome"] == "not decided"
+    assert league.promote(lg, "gen4", [(0, 2), (2, 0)] * 5)["outcome"] == "not decided"
     assert lg.state["generations"]["gen4"]["status"] == "candidate"
 
 
 def test_alarm_holds_promotion_until_accepted(lg):
     _alarms(lg, ["policy entropy, decision type 1: 0.1 < 0.5 x reference 0.9"])
-    d = league.promote(lg, "gen4", [(0, 2), (2, 0)] * 250)
+    d = league.promote(lg, "gen4", [(0, 2), (0, 2), (2, 1)] * 100)
     assert d["outcome"] == "held" and lg.state["champion"] == "gen3"
-    d = league.promote(lg, "gen4", [(0, 2), (2, 0)] * 250, accept_alarms="entropy drop is the pass bias fix")
+    d = league.promote(lg, "gen4", [(0, 2), (0, 2), (2, 1)] * 100, accept_alarms="entropy drop is the pass bias fix")
     assert d["outcome"] == "promoted" and d["alarms_accepted"]
 
 
 def test_missing_alarms_holds(lg):
-    assert league.promote(lg, "gen4", [(0, 2), (2, 0)] * 250)["outcome"] == "held"
+    assert league.promote(lg, "gen4", [(0, 2), (0, 2), (2, 1)] * 100)["outcome"] == "held"
 
 
 def test_rollback_to_previous_champion(lg):
     _alarms(lg)
-    league.promote(lg, "gen4", [(0, 2), (2, 0)] * 250)
+    league.promote(lg, "gen4", [(0, 2), (0, 2), (2, 1)] * 100)
     assert league.rollback(lg, None, "gen4 loses to Forge AI") == "gen3"
     assert lg.state["generations"]["gen4"]["status"] == "rolled back"
     with pytest.raises(SystemExit):

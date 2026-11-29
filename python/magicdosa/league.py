@@ -39,9 +39,12 @@ from . import sprt
 REPO = Path(__file__).resolve().parents[2]
 
 DEFAULT_CONFIG: Dict = {
-    # Promotion: new generation (side B) vs champion (side A), both in search mode, fixed length; promote if the Wilson
-    # 95% lower end of the Bo3 match score is >= lower_bound. kind names the sprt.GATE_KINDS entry the run is played with.
-    "promotion": {"kind": "promote45", "lower_bound": 0.45, "mode": "search"},
+    # Promotion (user decision 2026-11-29): new generation (side B) vs champion (side A), both in search mode, Bo3 match
+    # SPRT of B's match score, H0 p0 vs H1 p1: H1 promotes (alarms permitting), H0 rejects. At cap_games, promote if the
+    # match score is >= cap_score (equal strength passes): a cap decision. The values over sprt.GATE_KINDS[base] go to
+    # <root>/promotion-sprt.json, which the run itself stops by (sprt_status.py) and promote reads.
+    "promotion": {"base": "promote", "p0": 0.45, "p1": 0.55, "alpha": 0.05, "beta": 0.05, "cap_games": 800,
+                  "cap_score": 0.50, "mode": "search"},
     # Fixed benchmark: every generation against the same opponents in every measured mode. Never old generations.
     "benchmark": {"kind": "bench", "opponents": ["random", "forge-ai", "champion"],
                   "modes": ["search", "net-argmax", "net-sample", "value-greedy"]},
@@ -126,6 +129,14 @@ class League:
             runs[run] = self.state["next_seed"]
             self.state["next_seed"] += self.config["seeds"]["block"]
         return runs[run]
+
+    def promotion_settings(self) -> tuple[sprt.Settings, Path]:
+        """SPRT settings of promotion runs (league.json over the base gate kind), written to promotion-sprt.json."""
+        cp = {k: v for k, v in self.config["promotion"].items() if k != "mode"}
+        f = self.root / "promotion-sprt.json"
+        self.root.mkdir(parents=True, exist_ok=True)
+        f.write_text(json.dumps(cp, indent=1), encoding="utf-8")
+        return sprt.Settings.of(str(f)), f
 
     def champion_chain(self) -> List[str]:
         """Champions in the order they took the title (promotions, bootstrap and rollbacks)."""
@@ -222,7 +233,8 @@ def plan(lg: League, name: str, runs: str | Path) -> List[Dict]:
     if champ is not None and champ != name:
         r = run_name(name, "promote")
         mode = cfg_p["mode"]
-        out.append({"run": r, "dir": str(Path(runs) / r), "seed": lg.seeds_for(r), "kind": cfg_p["kind"],
+        out.append({"run": r, "dir": str(Path(runs) / r), "seed": lg.seeds_for(r),
+                    "kind": str(lg.promotion_settings()[1]),
                     "prefix": f"lp{name}-", "label": name,
                     "notes": f"league promotion: A champion {champ} ({mode}), B {name} ({mode})",
                     "props": COMMON + side_props("A", mode, str(lg.model(champ))) + side_props("B", mode, new)})
@@ -435,31 +447,33 @@ def promote(lg: League, name: str, results: list, accept_alarms: Optional[str] =
     if g["status"] not in ("candidate", "held"):
         raise SystemExit(f"{name} is {g['status']}, not a candidate")
     champ = lg.state["champion"]
-    cp = lg.config["promotion"]
-    s = sprt.Settings(**{**sprt.GATE_KINDS[cp["kind"]], "cap_lower": cp["lower_bound"]})
+    s, _ = lg.promotion_settings()
     v = sprt.run(results, s)
     decision = {"generation": name, "champion": champ, "time": _now(), "verdict": v.line(), "matches": v.matches,
-                "score": v.score(), "lower_bound": cp["lower_bound"]}
+                "score": v.score(), "decided_by": v.reason, "settings": {"p0": s.p0, "p1": s.p1, "alpha": s.alpha,
+                "beta": s.beta, "cap_games": s.cap_games, "cap_score": s.cap_score}}
     if v.result == "running":
         decision["outcome"] = "not decided"
         decision["reason"] = f"{v.matches} matches, run not finished (cap {s.cap_games} games)"
         return _record(lg, name, decision)
-    lo = sprt.wilson(v.wins + 0.5 * v.draws, v.matches)[0]
-    decision["wilson_lo"] = lo
+    why = (f"SPRT accepted {'H1' if v.result == 'PASS' else 'H0'} (LLR {v.llr:.2f}) after {v.matches} matches"
+           if v.reason == "sprt" else
+           f"cap decision at {v.games} games: match score {100 * v.score():.1f}% "
+           f"{'>=' if v.result == 'PASS' else '<'} {100 * s.cap_score:.0f}%")
     if v.result == "FAIL":
         g["status"] = "rejected"
         decision["outcome"] = "rejected"
-        decision["reason"] = f"Wilson lower end {100 * lo:.1f}% < {100 * cp['lower_bound']:.0f}%; its data stays in the buffer"
+        decision["reason"] = why + "; its data stays in the buffer"
         return _record(lg, name, decision, event="rejected")
     af = lg.gen_dir(name) / "alarms.json"
     al = json.loads(af.read_text(encoding="utf-8")) if af.exists() else None
     if al is None and lg.config["alarms"]["require_alarms"] and not accept_alarms:
         g["status"] = "held"
-        decision.update(outcome="held", reason="no alarms.json: run `league alarms` first")
+        decision.update(outcome="held", reason=why + "; no alarms.json: run `league alarms` first")
         return _record(lg, name, decision, event="held")
     if al and al["triggered"] and not accept_alarms:
         g["status"] = "held"
-        decision.update(outcome="held", reason="alarms triggered: " + "; ".join(al["triggered"]))
+        decision.update(outcome="held", reason=why + "; alarms triggered: " + "; ".join(al["triggered"]))
         return _record(lg, name, decision, event="held")
     if accept_alarms:
         decision["alarms_accepted"] = accept_alarms
@@ -468,7 +482,7 @@ def promote(lg: League, name: str, results: list, accept_alarms: Optional[str] =
     g["status"] = "champion"
     lg.state["champion"] = name
     decision["outcome"] = "promoted"
-    decision["reason"] = f"Wilson lower end {100 * lo:.1f}% >= {100 * cp['lower_bound']:.0f}%"
+    decision["reason"] = why
     return _record(lg, name, decision, event="promoted", previous=champ)
 
 

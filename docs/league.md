@@ -2,7 +2,7 @@
 
 Coordinator directive 2026-11-28, item 4. Code: `python/magicdosa/league.py` (registry, plan, promotion, benchmark
 summary, alarms, rollback), `scripts/chain/league-at.sh` (plays one generation's runs with `sprt_gate_run`),
-fixed-length kinds `promote45` and `bench` in `python/magicdosa/sprt.py`. Tests: `python/tests/test_league.py`.
+gate kinds `promote` (SPRT) and `bench` (fixed length) in `python/magicdosa/sprt.py`. Tests: `python/tests/test_league.py`.
 
 ## Layout
 
@@ -35,19 +35,27 @@ Each step also runs alone.
 
 ## Promotion
 
-New generation (side B) against the champion (side A), both in Gumbel search 1x. The run is a Bo3 match unit run
-with seat alternation and fresh seeds, played from the shared chunk queue (`sprt_gate_run`, kind `promote45`).
-It has a fixed length: the cap is 1000 games, about 400 matches, and there is no early SPRT stop.
+Decided by the user on 2026-11-29. The new generation (side B) plays the champion (side A), both in Gumbel search 1×.
+The run uses Bo3 match units, alternating seats and fresh seeds, played from the shared chunk queue
+(`sprt_gate_run`). Matches are read in order up to the first unfinished one. A failed match is retried once and then
+excluded.
 
-- **Promote** if the Wilson 95% lower end of the match score is at least `promotion.lower_bound` (0.45) and no alarm is
-  triggered. The old champion becomes `retired`.
-- **Reject** if that lower end is below 0.45.
-- **Held** if an alarm is triggered, or if `alarms.json` is missing. A person checks the report, then either runs
-  `promote --accept-alarms "<reason>"` (the reason is logged) or leaves the generation held.
+The run stops by an SPRT on B's match score: H0 p = 0.45 against H1 p = 0.55, α = β = 0.05.
 
-Power note: if the true match score is 50%, the lower end at about 400 matches sits near 45%. So a generation equal
-in strength to the champion passes only about half the time. A clearly stronger one (55%+) almost always passes.
-Raise the cap to make an equal generation pass more often.
+| outcome | what happens |
+| --- | --- |
+| H1 accepted (LLR ≥ 2.944) | Promote. The old champion becomes `retired`. |
+| H0 accepted (LLR ≤ −2.944) | Reject. The generation's data stays in the buffer. |
+| Neither by the cap (800 games) | Cap decision: promote if the match score is at least 0.50 (equal strength passes), else reject. `promotion.json` records `decided_by: cap`. |
+
+All of these values are in `league.json` under `promotion` (`p0`, `p1`, `alpha`, `beta`, `cap_games`, `cap_score`),
+layered over the `promote` gate kind in `sprt.py`. `plan` writes them to `<root>/promotion-sprt.json`. That file is
+the gate kind the run stops by (`sprt_status.py` accepts a `.json` kind) and the one `promote` decides with, so the
+stop and the decision always agree.
+
+A promotion is held, not applied, when an alarm is triggered or `alarms.json` is missing. A person checks the report
+and then either runs `promote --accept-alarms "<reason>"` (the reason is logged) or leaves the generation held.
+The old fixed-length kind `promote45` (Wilson lower bound ≥ 45%) is removed.
 
 ## Fixed benchmark
 
@@ -99,7 +107,7 @@ Behaviour metrics and alarms are observation only. They never feed the training 
 
 - Thresholds: entropy ratio 0.5, KL 0.5, behaviour 10 points / 3 turns, win-rate drop 10 points.
 - Holdout: 40 shards of gen3-d's test split.
-- Promotion length: 1000 games. Benchmark cell length: 100 games.
+- Promotion cap: 800 games. Benchmark cell length: 100 games.
 - Seed block: 9,000,000+.
 - Champion-cell behaviour mixes both sides when they share a mode, because BehaviorMetrics rows are per mode, not
   per side.

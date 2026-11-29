@@ -2,6 +2,9 @@
 # League runs of one generation (phase 4 anti-degeneration, docs/league.md): the promotion match against the champion
 # and the fixed benchmark cells, each played with sprt_gate_run from `python -m magicdosa.league plan`, then the
 # benchmark summary, the alarms and the promotion decision. Starts game runs: only with the coordinator's go.
+# The promotion run stops by SPRT (H0 45% / H1 55%, alpha = beta = 0.05, cap 800 games with the cap rule "match score
+# >= 50%"): its kind is <league root>/promotion-sprt.json, written by `plan` from league.json. Failed matches are
+# retried once and then excluded as in every sprt_gate_run. Benchmark cells are fixed length (kind bench).
 #   league-at.sh <league root> <generation> <build hash> [only: promote|bench]
 # Build: chain/builds/<hash> (a frozen build, freeze-build.sh). Cancel: chain/GATE-STOP (running chunks finish).
 # Runs go to $RUNS/league-runs/league-<generation>-<promote|bench-<opponent>-<mode>>/.
