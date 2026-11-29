@@ -96,16 +96,34 @@ public final class RandomGames {
      * again (its ID and seed), to regenerate one game of an earlier run.
      */
     private static final int FIRST_MATCH = Integer.getInteger("magicdosa.firstMatch", 0);
+    /**
+     * Paired seeds (phase-4 gates, 2026-11-29): {@code -Dmagicdosa.pairedSeeds=true} gives matches 2k and 2k+1 the same
+     * seed, base + k, so with seats alternating by match (HeadToHead) each deal is played from both seats. Default off:
+     * match m has seed base + m.
+     */
+    static final boolean PAIRED_SEEDS = Boolean.getBoolean("magicdosa.pairedSeeds");
+
+    /** Seed of match m. */
+    static long seedOf(long base, int m, boolean paired) {
+        return base + (paired ? m / 2 : m);
+    }
 
     /** {@code matchPrefix} keeps match and game IDs unique when one agent-core serves several runs (shard file names). */
     static Summary run(String deckDir, String deck0Name, String deck1Name, int matches, Path logDir, AgentConnection agent,
                        CardKeys keys, String matchPrefix) throws Exception {
         // -Dmagicdosa.agentSeats=none: plain Forge AI in both seats (win-rate reference, no decision layer)
         Set<Integer> seats = "none".equals(System.getProperty("magicdosa.agentSeats")) ? Set.of() : Set.of(0);
+        // -Dmagicdosa.flatMonteCarlo=true: the Forge AI in seat 1 plays with Flat Monte Carlo
+        Set<Integer> flat = Boolean.getBoolean("magicdosa.flatMonteCarlo") ? Set.of(1) : Set.of();
         return run(deckDir, deck0Name, deck1Name, matches, logDir, agent, keys, matchPrefix, new Seating() {
             @Override
             public Set<Integer> seats(int match) {
                 return seats;
+            }
+
+            @Override
+            public Set<Integer> flatMonteCarloSeats(int match) {
+                return flat;
             }
         });
     }
@@ -126,6 +144,11 @@ public final class RandomGames {
         Set<Integer> seats(int match);
 
         default void beforeMatch(int match) {
+        }
+
+        /** Forge AI seats of this match that play with Flat Monte Carlo (none by default). */
+        default Set<Integer> flatMonteCarloSeats(int match) {
+            return Set.of();
         }
 
         default void afterMatch(int match, ForgeMatchRunner.Result result) {
@@ -154,7 +177,9 @@ public final class RandomGames {
         for (int m = FIRST_MATCH; m < FIRST_MATCH + matches; m++) {
             try {
                 seating.beforeMatch(m);
-                ForgeMatchRunner.Result r = runner.playMatch(matchPrefix + m, deck0, deck1, seating.seats(m), SEED_BASE + m, logDir);
+                runner.flatMonteCarloSeats(seating.flatMonteCarloSeats(m));
+                ForgeMatchRunner.Result r = runner.playMatch(matchPrefix + m, deck0, deck1, seating.seats(m),
+                    seedOf(SEED_BASE, m, PAIRED_SEEDS), logDir);
                 seating.afterMatch(m, r);
                 total.add(r.stats());
                 gameWins[0] += r.gamesWon()[0];
@@ -196,6 +221,11 @@ public final class RandomGames {
         out.add(String.format("%s (agent, random) vs %s (Forge AI): matches=%d games=%d errors=%d", deck0Name, deck1Name,
             matches, games, errors));
         // a failed match has no result: its games are in no total above (logs keep a game-over or aborted record each)
+        out.add("seeds: base " + SEED_BASE + (PAIRED_SEEDS ? ", paired (match m: base + m / 2)" : " (match m: base + m)"));
+        if (runner.flatMonteCarloSettings() != null) {
+            out.add("Flat Monte Carlo Forge AI settings: " + runner.flatMonteCarloSettings());
+            out.add("Flat Monte Carlo stats (this JVM): " + forge.ai.simulation.FlatMonteCarloStats.summary().replace('\n', ' '));
+        }
         out.add(String.format("failed matches: %d, their games left out of the totals: %d ended, %d aborted %s", failed.size(),
             failedEnded, failedAborted, failed));
         out.add(String.format("match wins agent/forge-ai: %d/%d; game wins: %d/%d; end reasons %s; avg turns %.1f",
