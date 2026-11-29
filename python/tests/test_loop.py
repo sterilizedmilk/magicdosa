@@ -266,3 +266,17 @@ def test_selfplay_units_with_problems_hold_the_step(root):
     lp.run(until="selfplay")  # the finished units are kept; accepted with the reason recorded
     st = json.loads((root / "loop" / "gen1" / "state.json").read_text())
     assert "selfplay" in st["steps"] and st["accepted"][0]["reason"] == "looked at the two fallbacks"
+
+
+def test_promote_step_after_an_applied_promotion_is_not_repeated(root):
+    f = Fake()
+    lp = loop.Loop(root, executor=f)
+    lp.run(until="promote")
+    st = json.loads((root / "loop" / "gen1" / "state.json").read_text())
+    del st["steps"]["promote"]  # the loop died after league promote, before its mark
+    (root / "loop" / "gen1" / "state.json").write_text(json.dumps(st))
+    f2 = Fake()
+    assert loop.Loop(root, executor=f2).run() == "finished"
+    assert not any("promote" in j["argv"] for _, j in f2.calls)  # no second league promote
+    st = json.loads((root / "loop" / "gen1" / "state.json").read_text())
+    assert st["steps"]["promote"]["outcome"] == "promoted" and st["steps"]["promote"]["recorded"]

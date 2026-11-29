@@ -464,7 +464,22 @@ class Loop:
         self._run([self.league_cmd("alarms", str(self.root), self.gen, log="alarms")], "alarms")
         self.mark("alarms")
 
+    def recorded_promotion(self) -> Optional[str]:
+        """The final outcome a previous `league promote` already applied (promoted or rejected), if any: a rerun
+        after a crash between that command and the loop's mark must not promote again (S6)."""
+        f = self.lg.gen_dir(self.gen) / "promotion.json"
+        g = self.lg.state["generations"].get(self.gen, {})
+        if not f.exists():
+            return None
+        outcome = json.loads(f.read_text(encoding="utf-8")).get("outcome")
+        final = {"promoted": ("champion", "retired", "rolled back"), "rejected": ("rejected",)}
+        return outcome if g.get("status") in final.get(outcome, ()) else None
+
     def step_promote(self) -> None:
+        done = None if self.dry else self.recorded_promotion()
+        if done:
+            self.mark("promote", outcome=done, recorded=True)
+            return
         self._run([self.league_cmd("promote", str(self.root), self.gen, "--runs", self.cfg["runs"], log="promote")],
                   "promote")
         outcome = None
