@@ -239,8 +239,13 @@ The HTML page draws cumulative compute hours against Elo as an inline SVG.
 
 Compute time is counted from logs, not from OS accounting:
 
-- **Self-play and evaluation:** the runner's `throughput: <s> s` line of every `summary.txt`. A runner plays one game
-  at a time and its agent-cores decide in turn, so this is about one busy core. Self-play runs come from
+- **Self-play and evaluation (direction A8):** core-seconds per `summary.txt` (`league_report.summary_seconds`).
+  - A `process cpu: <s> s` line (runner JVM and its agent-cores) is taken as it is, when the runner writes one.
+  - Otherwise the `throughput: <s> s` wall time is multiplied by the games played at once. That is the concurrency the
+    throughput line states (`<n> matches at a time`), or, when it says one at a time but the league's
+    `loop.parallel.mode` is `threads`, the smaller of `loop.parallel.threads` and the matches in that summary.
+  - In processes mode a runner plays one game at a time and its agent-cores decide in turn: about one busy core.
+  - Self-play runs come from
   `add-selfplay` and count toward the next generation registered. Evaluation runs are the generation's promotion,
   benchmark, cycle and gate runs.
 - **Training:** the finetune log given to `register --train-log`, taken as the last `elapsed_s` × torch threads,
@@ -274,7 +279,8 @@ pass-weight correction. Two limits:
 The steps run in this order:
 
 1. `selfplay`: the champion against itself in HeadToHead, search 1× on both sides with the champion's model.
-   It uses `selfplay.props` (Gumbel noise on; put the combat-leaf and horizon switches there too). The run is
+   It uses `selfplay.props` (Gumbel noise on). The search horizon and the combat leaf are agent-core defaults
+   (direction A1), not self-play properties: self-play, promotion, benchmark and gates must search alike. The run is
    `generation.games` games, sized as ceil(games / `loop.games_per_match`) matches, on a fresh league seed block.
    If the games fall short of the target, one more unit is added.
 2. `collect`: `add-selfplay` under the champion.

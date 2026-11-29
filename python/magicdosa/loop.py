@@ -9,8 +9,8 @@ stop skips the finished ones and redoes the interrupted one (game runs resume ch
 finished units keep their summary.txt). A file <root>/STOP halts the loop at the next step boundary (league-at.sh also
 stops starting chunks). --dry-run prints every command the remaining steps would run and changes nothing.
 
-  selfplay        the champion against itself, search 1x, Gumbel noise on (league.json selfplay.props, where the
-                  combat-leaf / horizon switches also go), `generation.games` games on a fresh seed block
+  selfplay        the champion against itself, search 1x, Gumbel noise on (league.json selfplay.props; horizon and
+                  combat leaf are agent-core defaults, direction A1), `generation.games` games on a fresh seed block
   collect         records the self-play run under the champion (league add-selfplay): the sliding buffer
   train           finetune --league-config (generation.*) over `league buffer`, holdout excluded, from the champion
   export          ONNX of best.pt
