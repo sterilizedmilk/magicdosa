@@ -184,7 +184,9 @@ class EncoderTest {
                 .setTokenFallback(magicdosa.protocol.v1.TokenFallbackKey.newBuilder().setOrdinal(2)
                     .setCreatedBy(magicdosa.protocol.v1.AbilityKey.newBuilder().setPrinted(
                         magicdosa.protocol.v1.PrintedAbility.newBuilder().setOracleId("maker").setFace(1).setIndex(1)))))
-            .addPotentialCasts(magicdosa.protocol.v1.PotentialCast.newBuilder().setSourceId(10))
+            .addPotentialCasts(magicdosa.protocol.v1.PotentialCast.newBuilder().setSourceId(10)
+                .setSpell(magicdosa.protocol.v1.SpellKey.newBuilder().setCard(magicdosa.protocol.v1.CardFaceKey.newBuilder()
+                    .setOracleId("bolt").setFace(1))))
             .addStack(magicdosa.protocol.v1.StackItem.newBuilder().setId(60).setSourceId(60).addModes(0).addModes(2))
             .setAvailableMana(magicdosa.protocol.v1.AvailableMana.newBuilder().setTotal(3).setApproximate(true)
                 .addColorSets(magicdosa.protocol.v1.ColorSetMana.newBuilder().setColors("UR").setAmount(2)));
@@ -209,6 +211,19 @@ class EncoderTest {
         assertEquals(1f, tf(e, token, "token_fallback"));
         assertEquals(0.4f, tf(e, token, "token_ordinal"), 1e-6f);
         assertEquals(1f, tf(e, e.tokenOfEntity().get(10L), "potential_cast"));
+        int potential = -1;
+        for (int i = 0; i < e.tokenKind().length; i++) {
+            if (e.tokenKind()[i] == Encoder.POTENTIAL) {
+                potential = i;
+            }
+        }
+        assertEquals(v.card("bolt"), e.tokenCard()[potential], "which spell it is");
+        boolean fromSource = false;
+        for (int i = 0; i < e.relKind().length; i++) {
+            fromSource |= e.relSrc()[i] == potential && e.relKind()[i] == Encoder.SOURCE
+                && e.relDst()[i] == e.tokenOfEntity().get(10L);
+        }
+        assertTrue(fromSource);
         int stack = e.tokenOfEntity().get(60L);
         assertEquals(1f, tf(e, stack, "mode_0"));
         assertEquals(0f, tf(e, stack, "mode_1"));
@@ -220,6 +235,31 @@ class EncoderTest {
         assertEquals(0.2f, g[Encoder.globalColumn("mana_ur")], 1e-6f);
         assertEquals(0f, g[Encoder.globalColumn("mana_u")]);
         assertEquals(0, v.oovCount(), "every looked-up string is in the vocabulary");
+    }
+
+    /**
+     * Encoder 7 candidates: a trigger to order points at its source's token with its ability key (protocol 23); a mana
+     * source carries the mana it makes and how many identical sources it stands for.
+     */
+    @Test
+    void triggerAndManaSourceCandidates() throws Exception {
+        Vocab v = vocab7();
+        magicdosa.protocol.v1.AbilityKey key = magicdosa.protocol.v1.AbilityKey.newBuilder().setPrinted(
+            magicdosa.protocol.v1.PrintedAbility.newBuilder().setOracleId("push").setFace(1).setIndex(1)).build();
+        DecisionRequest q = request(1).toBuilder().clearCandidates()
+            .addCandidates(Candidate.newBuilder().setTriggeredAbilityId(99).setTriggerSource(
+                magicdosa.protocol.v1.TriggerSource.newBuilder().setSourceId(20).setAbility(key)))
+            .addCandidates(Candidate.newBuilder().setManaSource(magicdosa.protocol.v1.ManaSourceCandidate.newBuilder()
+                .addSourceIds(20).addSourceIds(21)
+                .addProduced(magicdosa.protocol.v1.ManaUnit.newBuilder().setColor("R").setAmount(1))))
+            .build();
+        Encoder.Encoded e = new Encoder(v).encode(q);
+        assertEquals(e.tokenOfEntity().get(20L), e.candRef0()[0]);
+        assertEquals(v.ability(key), e.candKey()[0]);
+        int cw = Encoder.CANDIDATE.size();
+        assertEquals(0.1f, e.candFeat()[cw + Encoder.candidateColumn("pool_r")], 1e-6f);
+        assertEquals(0.1f, e.candFeat()[cw + Encoder.candidateColumn("pool_amount")], 1e-6f);
+        assertEquals(0.2f, e.candFeat()[cw + Encoder.candidateColumn("source_count")], 1e-6f);
     }
 
     @Test

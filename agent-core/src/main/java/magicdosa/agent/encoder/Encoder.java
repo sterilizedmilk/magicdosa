@@ -112,13 +112,19 @@ public final class Encoder {
 
     /**
      * Candidate columns. pool_* and pool_amount: the mana a POOL_MANA candidate spends or (encoder 7) a MANA_SOURCE
-     * candidate makes; face (encoder 7): the card face a land play or a cast uses (/2).
+     * candidate makes; face (encoder 7): the card face a land play or a cast uses (/2); source_count (encoder 7): how
+     * many identical sources a MANA_SOURCE candidate stands for (/10).
      */
     public static final List<String> CANDIDATE = List.of("x", "x_set", "option_index", "mana_ability", "keep", "play",
-        "pay_life", "pool_w", "pool_u", "pool_b", "pool_r", "pool_g", "pool_c", "pool_amount", "done", "face");
+        "pay_life", "pool_w", "pool_u", "pool_b", "pool_r", "pool_g", "pool_c", "pool_amount", "done", "face",
+        "source_count");
 
-    /** Token kinds. CONTEXT (encoder 7): the spell or ability the decision is about ({@code DecisionContext}). */
-    public static final int PLAYER = 1, OBJECT = 2, STACK = 3, EFFECT = 4, CONTEXT = 5;
+    /**
+     * Token kinds. CONTEXT (encoder 7): the spell or ability the decision is about ({@code DecisionContext}).
+     * POTENTIAL (encoder 7): a spell or ability the seat could pay for with more mana made ({@code potential_casts}),
+     * card and key, related to its source token.
+     */
+    public static final int PLAYER = 1, OBJECT = 2, STACK = 3, EFFECT = 4, CONTEXT = 5, POTENTIAL = 6;
     /** Relation kinds (E2). */
     public static final int ATTACHED = 1, ATTACKS = 2, BLOCKS = 3, TARGETS = 4, SOURCE = 5, AFFECTS = 6;
     /** Deck token groups (E3). */
@@ -367,8 +373,22 @@ public final class Encoder {
                 }
             }
         }
+        List<int[]> potentialOf = new ArrayList<>(); // (potential token, source token)
         for (PotentialCast pc : o.getPotentialCastsList()) {
-            mark(feat, ofEntity.get(pc.getSourceId()), "potential_cast");
+            Integer src = ofEntity.get(pc.getSourceId());
+            mark(feat, src, "potential_cast");
+            float[] f = new float[TOKEN.size()];
+            f[T.get("mine")] = 1; // the viewer's own (protocol: potential_casts are the viewer's)
+            int c = pc.hasSpell() ? vocab.card(pc.getSpell().getCard().getOracleId()) : Vocab.PAD;
+            int k = pc.hasAbility() ? vocab.ability(pc.getAbility())
+                : pc.hasSpell() && pc.getSpell().hasCastMethod() ? vocab.ability(pc.getSpell().getCastMethod()) : Vocab.PAD;
+            if (pc.hasSpell()) {
+                f[T.get("face")] = pc.getSpell().getCard().getFace() / 2f;
+            }
+            if (src != null) {
+                potentialOf.add(new int[] {kind.size(), src});
+            }
+            add(kind, card, key, feat, POTENTIAL, c, k, f);
         }
         // relations
         List<int[]> rel = new ArrayList<>();
@@ -403,6 +423,9 @@ public final class Encoder {
             if (e.getSourceId() != 0) { // encoder 7: the object that created it
                 relate(rel, ofEntity, ofPlayer, e.getId(), ObjectRef.newBuilder().setEntityId(e.getSourceId()).build(), SOURCE);
             }
+        }
+        for (int[] p : potentialOf) {
+            rel.add(new int[] {p[0], p[1], SOURCE});
         }
         if (ctxToken >= 0) {
             Integer src = x.getSourceId() == 0 ? null : ofEntity.get(x.getSourceId());
@@ -677,6 +700,8 @@ public final class Encoder {
             case CARD_ID -> r0[i] = idx(ofEntity.get(c.getCardId()));
             case MANA_SOURCE -> {
                 r0[i] = c.getManaSource().getSourceIdsCount() == 0 ? -1 : idx(ofEntity.get(c.getManaSource().getSourceIds(0)));
+                // encoder 7: identical sources are one candidate; how many there are
+                cf[base + C.get("source_count")] = c.getManaSource().getSourceIdsCount() / 10f;
                 ckey[i] = vocab.ability(c.getManaSource().getAbility());
                 // encoder 7: the mana it makes (a source that chooses a colour is one candidate per colour)
                 for (ManaUnit u : c.getManaSource().getProducedList()) {
@@ -687,7 +712,12 @@ public final class Encoder {
                     cf[base + C.get("pool_amount")] += u.getAmount() / 10f;
                 }
             }
-            case TRIGGERED_ABILITY_ID -> r0[i] = idx(ofEntity.get(c.getTriggeredAbilityId()));
+            case TRIGGERED_ABILITY_ID -> {
+                // protocol 23: the trigger's source token and ability key (the trigger itself is not on the stack yet)
+                Integer t = ofEntity.get(c.getTriggeredAbilityId());
+                r0[i] = idx(t != null ? t : ofEntity.get(c.getTriggerSource().getSourceId()));
+                ckey[i] = vocab.ability(c.getTriggerSource().getAbility());
+            }
             case POOL_MANA -> {
                 r0[i] = idx(ofEntity.get(c.getPoolMana().getSourceId()));
                 Integer col = C.get("pool_" + c.getPoolMana().getColor().toLowerCase());

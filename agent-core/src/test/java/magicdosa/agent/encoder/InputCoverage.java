@@ -62,8 +62,6 @@ public final class InputCoverage {
         EXPECTED.put("observation.players.mana_pool.restriction", "deferred 2026-11-29 (마나 풀 사용 제한)");
         EXPECTED.put("candidates.pool_mana.restriction", "deferred 2026-11-29 (마나 풀 사용 제한)");
         EXPECTED.put("candidates.pool_mana.persists", "deferred 2026-11-29 (마나 풀 지속)");
-        EXPECTED.put("observation.potential_casts.spell", "potential casts flag their source token (2026-11-29 directive); which spell or ability is not encoded");
-        EXPECTED.put("observation.potential_casts.ability", "potential casts flag their source token (2026-11-29 directive); which spell or ability is not encoded");
         EXPECTED.put("observation.players.mana_pool.persists", "deferred 2026-11-29 (마나 풀 지속)");
         EXPECTED.put("observation.players.mana_pool.source_id", "deferred 2026-11-29 (마나 풀)");
         EXPECTED.put("observation.objects.library_position.bottom_group.group", "a group number is a label; its size is read");

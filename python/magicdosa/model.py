@@ -25,7 +25,7 @@ from torch import Tensor, nn
 from .shards import MODEL_INPUTS
 
 N_DECISION_TYPES = 15        # DecisionType 0..14 (proto common.proto)
-N_TOKEN_KINDS = 6            # 0 padding, 1 player, 2 object, 3 stack item, 4 effect, 5 decision context (encoder 7)
+N_TOKEN_KINDS = 7            # 0 padding, 1 player, 2 object, 3 stack item, 4 effect, 5 decision context, 6 potential cast
 N_REL_KINDS = 7              # 0 padding, 1..6 attached, attacks, blocks, targets, source, affects
 N_DECK_GROUPS = 8            # 0 padding, 1..7 (Encoder MY_CURRENT .. OPP_REMAINING)
 N_CAND_KINDS = 32            # Candidate field numbers; 31 = "done"
