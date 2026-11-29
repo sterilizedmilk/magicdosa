@@ -119,8 +119,10 @@ public final class GameSession {
         if (r.getCandidatesCount() == 0) {
             throw error("decision " + r.getDecisionId() + " without candidates");
         }
-        if (r.getObservation().hasCombatSummary() || r.getObservation().hasAvailableMana()) {
-            throw error("decision " + r.getDecisionId() + ": combat_summary and available_mana are agent-core's to fill, not the engine's");
+        if (r.getObservation().hasCombatSummary() || r.getObservation().hasAvailableMana()
+                || r.getObservation().hasOpponentAvailableMana() || r.getCandidateOutlooksCount() > 0) {
+            throw error("decision " + r.getDecisionId() + ": combat_summary, available_mana, opponent_available_mana and"
+                + " candidate_outlooks are agent-core's to fill, not the engine's");
         }
         lastDecisionId = r.getDecisionId();
         decisions++;

@@ -303,7 +303,7 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names {
         DecisionRequest r = s.reask(header);
         magicdosa.protocol.v1.Observation.Builder o = r.getObservation().toBuilder();
         o.getGameBuilder().setStep(magicdosa.protocol.v1.Step.STEP_UPKEEP).setPrioritySeat(active);
-        r = CombatFeatures.attach(r.toBuilder().setObservation(o).build(), copy);
+        r = CombatFeatures.attach(r.toBuilder().setObservation(o).build(), copy, s);
         double v = leafNetwork.evaluate(r, List.of(0), List.of()).value();
         magicdosa.agent.Timing.addHistogram("search.boundaryValue", t);
         return seat == rootSeat ? v : 1 - v;
@@ -1113,7 +1113,7 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names {
                 }
                 if (!stepCandidates.isEmpty()) {
                     long tn = magicdosa.agent.Timing.start();
-                    double v = leafNetwork.evaluate(CombatFeatures.attach(r, copyGame), stepCandidates, List.of()).value();
+                    double v = leafNetwork.evaluate(CombatFeatures.attach(r, copyGame, session), stepCandidates, List.of()).value();
                     magicdosa.agent.Timing.addHistogram("search.leafNetwork", tn);
                     leafValue = r.getSeat() == rootSeat ? v : 1 - v;
                     throw new LeafReached();
@@ -1269,7 +1269,7 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names {
                             stepCandidates.add(-1);
                         }
                         long tn = magicdosa.agent.Timing.start();
-                        double v = leafNetwork.evaluate(CombatFeatures.attach(r, copyGame), stepCandidates, chosen).value();
+                        double v = leafNetwork.evaluate(CombatFeatures.attach(r, copyGame, session), stepCandidates, chosen).value();
                         magicdosa.agent.Timing.addHistogram("search.leafNetwork", tn);
                         leafValue = r.getSeat() == rootSeat ? v : 1 - v;
                         if (DEPTH_STATS) {

@@ -68,7 +68,8 @@ public final class CanonicalKey {
      */
     public static Message observation(DecisionRequest r) {
         DecisionRequest n = magicdosa.agent.shadow.Fingerprint.normalise(r.toBuilder().clearCandidates().clearConstraints()
-            .setObservation(r.getObservation().toBuilder().clearCombatSummary().clearAvailableMana()).build());
+            .clearCandidateOutlooks().setObservation(r.getObservation().toBuilder().clearCombatSummary()
+                .clearAvailableMana().clearOpponentAvailableMana()).build());
         Map<Long, String> content = new HashMap<>();
         collect(n, content);
         // objects of identical content share a number: which of three identical tapped lands made a pool's mana is not
@@ -87,7 +88,8 @@ public final class CanonicalKey {
     private static DecisionRequest sessionFree(DecisionRequest r) {
         magicdosa.protocol.v1.Observation.Builder o = r.getObservation().toBuilder().clearObjects()
             .clearCombatSummary() // protocol 21: derived by agent-core, on the root only
-            .clearAvailableMana(); // protocol 25: the same
+            .clearAvailableMana() // protocol 25: the same
+            .clearOpponentAvailableMana(); // protocol 28: the same
         for (magicdosa.protocol.v1.GameObject g : r.getObservation().getObjectsList()) {
             if (g.getZone() != magicdosa.protocol.v1.Zone.ZONE_LIBRARY) {
                 o.addObjects(g);
@@ -96,7 +98,7 @@ public final class CanonicalKey {
         for (int i = 0; i < o.getPlayersCount(); i++) {
             o.setPlayers(i, o.getPlayers(i).toBuilder().clearMulligans());
         }
-        return r.toBuilder().setObservation(o).build();
+        return r.toBuilder().clearCandidateOutlooks().setObservation(o).build();
     }
 
     /**

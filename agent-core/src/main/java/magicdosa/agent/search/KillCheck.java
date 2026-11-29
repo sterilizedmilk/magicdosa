@@ -46,7 +46,7 @@ public final class KillCheck {
         }
     }
 
-    private static final Set<TriggerType> COMBAT_TRIGGERS = Set.of(TriggerType.Attacks, TriggerType.AttackerBlocked,
+    static final Set<TriggerType> COMBAT_TRIGGERS = Set.of(TriggerType.Attacks, TriggerType.AttackerBlocked,
         TriggerType.AttackerBlockedByCreature, TriggerType.AttackerUnblocked, TriggerType.Blocks, TriggerType.AttackersDeclared,
         TriggerType.BlockersDeclared, TriggerType.DamageDone, TriggerType.DamageDoneOnce);
 

@@ -42,12 +42,24 @@ public final class CombatFeatures {
 
     /**
      * The request with what agent-core derives from {@code game} for the observation: {@code combat_summary}
-     * (protocol 21) and {@code available_mana} ({@link ManaFeatures}, protocol 25); each left out when it cannot be read.
+     * (protocol 21), {@code available_mana} ({@link ManaFeatures}, protocol 25) and the opponent's
+     * {@code opponent_available_mana} (protocol 28); each left out when it cannot be read. Without a session no
+     * candidate outlooks (they name objects by entity ID).
      */
     public static DecisionRequest attach(DecisionRequest r, Game game) {
+        return attach(r, game, null);
+    }
+
+    /**
+     * {@link #attach(DecisionRequest, Game)} plus the candidates' outlooks ({@link CandidateFeatures}, protocol 28),
+     * entity IDs read through {@code session} (the one naming {@code game}'s objects).
+     */
+    public static DecisionRequest attach(DecisionRequest r, Game game, magicdosa.adapter.forge.ForgeGameSession session) {
         CombatSummary s = summary(game, r.getSeat(), r.getType());
         magicdosa.protocol.v1.AvailableMana m = ManaFeatures.summary(game, r.getSeat());
-        if (s == null && m == null) {
+        magicdosa.protocol.v1.AvailableMana om = opponentMana(game, r.getSeat());
+        List<magicdosa.protocol.v1.CandidateOutlook> outlooks = CandidateFeatures.outlooks(r, game, session);
+        if (s == null && m == null && om == null && outlooks.isEmpty()) {
             return r;
         }
         DecisionRequest.Builder b = r.toBuilder();
@@ -57,29 +69,52 @@ public final class CombatFeatures {
         if (m != null) {
             b.getObservationBuilder().setAvailableMana(m);
         }
+        if (om != null) {
+            b.getObservationBuilder().setOpponentAvailableMana(om);
+        }
+        b.addAllCandidateOutlooks(outlooks);
         return b.build();
+    }
+
+    /** protocol 28: the opponent's available mana (its battlefield and pool are public), or null. */
+    static magicdosa.protocol.v1.AvailableMana opponentMana(Game game, int seat) {
+        List<Player> players = game.getRegisteredPlayers();
+        if (seat < 0 || seat >= players.size()) {
+            return null;
+        }
+        Player opp = players.get(seat).getWeakestOpponent();
+        return opp == null ? null : ManaFeatures.summary(game, players.indexOf(opp));
     }
 
     /** The answer records the derived fields the request carried (the logged request is the engine's, without them). */
     public static DecisionResponse record(DecisionRequest r, DecisionResponse resp) {
-        if (!r.getObservation().hasCombatSummary() && !r.getObservation().hasAvailableMana()) {
+        var o = r.getObservation();
+        if (!o.hasCombatSummary() && !o.hasAvailableMana() && !o.hasOpponentAvailableMana()
+                && r.getCandidateOutlooksCount() == 0) {
             return resp;
         }
         DecisionResponse.Builder b = resp.toBuilder();
-        if (r.getObservation().hasCombatSummary()) {
-            b.setCombatSummary(r.getObservation().getCombatSummary());
+        if (o.hasCombatSummary()) {
+            b.setCombatSummary(o.getCombatSummary());
         }
-        if (r.getObservation().hasAvailableMana()) {
-            b.setAvailableMana(r.getObservation().getAvailableMana());
+        if (o.hasAvailableMana()) {
+            b.setAvailableMana(o.getAvailableMana());
         }
+        if (o.hasOpponentAvailableMana()) {
+            b.setOpponentAvailableMana(o.getOpponentAvailableMana());
+        }
+        b.clearCandidateOutlooks().addAllCandidateOutlooks(r.getCandidateOutlooksList());
         return b.build();
     }
 
     /** A logged request with the derived fields its answer recorded, as agent-core encoded it. */
     public static DecisionRequest asEncoded(DecisionRequest r, DecisionResponse resp) {
-        boolean combat = resp.hasCombatSummary() && !r.getObservation().hasCombatSummary();
-        boolean mana = resp.hasAvailableMana() && !r.getObservation().hasAvailableMana();
-        if (!combat && !mana) {
+        var o = r.getObservation();
+        boolean combat = resp.hasCombatSummary() && !o.hasCombatSummary();
+        boolean mana = resp.hasAvailableMana() && !o.hasAvailableMana();
+        boolean oppMana = resp.hasOpponentAvailableMana() && !o.hasOpponentAvailableMana();
+        boolean outlooks = resp.getCandidateOutlooksCount() > 0 && r.getCandidateOutlooksCount() == 0;
+        if (!combat && !mana && !oppMana && !outlooks) {
             return r;
         }
         DecisionRequest.Builder b = r.toBuilder();
@@ -88,6 +123,12 @@ public final class CombatFeatures {
         }
         if (mana) {
             b.getObservationBuilder().setAvailableMana(resp.getAvailableMana());
+        }
+        if (oppMana) {
+            b.getObservationBuilder().setOpponentAvailableMana(resp.getOpponentAvailableMana());
+        }
+        if (outlooks) {
+            b.addAllCandidateOutlooks(resp.getCandidateOutlooksList());
         }
         return b.build();
     }

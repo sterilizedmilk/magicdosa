@@ -2612,7 +2612,7 @@ public final class ShadowGame {
             if (resp == null && stage != 3) {
                 // protocol 21: the combat summary from the shadow, which stands where the real game does
                 long tc = magicdosa.agent.Timing.start(); // measurement only
-                real = magicdosa.agent.search.CombatFeatures.attach(real, game);
+                real = magicdosa.agent.search.CombatFeatures.attach(real, game, session);
                 magicdosa.agent.Timing.add("shadow.combatSummary", tc);
             }
             if (resp == null) {

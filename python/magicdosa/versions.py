@@ -1,10 +1,12 @@
 """Versions checked against agent-core. Keep in step with magicdosa.protocol.Versions and AgentCore.ENCODER_VERSION."""
 
-PROTOCOL_VERSION = 27
+PROTOCOL_VERSION = 28
+# 28 (2026-11-30, encoder 8): Observation.opponent_available_mana, DecisionRequest.candidate_outlooks (derived by
+# agent-core, recorded on DecisionResponse); shard tensors unchanged apart from the encoder's widths.
 # Older protocols whose shards have the same tensors, read without being asked for: 15 (protocol 16 only added
 # LEAF_EVALUATION_NETWORK, a new value of the search_leaf_evaluation column, 2026-11-28) and 16 (protocol 17 added the
 # per-candidate search statistics; read_shard fills their columns for older shards).
-COMPATIBLE_PROTOCOLS = (15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26)
+COMPATIBLE_PROTOCOLS = (15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27)
 # Shard layout (schema metadata shard_schema_version; agent-core ShardWriter.SHARD_SCHEMA_VERSION). A shard without it
 # is 1. 2 (protocol 17): search_status, search_root_value, cand_visits, cand_q, cand_prior, search_tree_reuse,
 # search_inherited_visits, kill_check (0 not checked, 1 none, 2 confirmed kill, 3 confirmed death), kill_check_approximate.
@@ -31,7 +33,9 @@ SHARD_SCHEMA_VERSION = 5
 # Encoder 6 (2026-11-29, protocol 21): the combat summary columns at the end of 'global' (combat_known first).
 # Encoder 7 (2026-11-29, protocol 25): decision-context token (kind 5), available-mana 'global' columns, current
 # characteristics, mode multi-hot, potential casts, token fallback key, attribute lists (attr_*). docs/encoder.md.
-ENCODER_VERSION = 7
+# Encoder 8 (2026-11-30, protocol 28): opponent available-mana 'global' columns (opp_mana_*), graveyard aggregates on
+# player tokens (gy_*), candidate outlooks (cmb_*: attack/block pairing, after_*: mana left after a cast).
+ENCODER_VERSION = 8
 # 4 (2026-11-29): keyword:, counter: and type: strings for every Forge keyword, counter kind and type word.
 # 5 (2026-11-30): keyword: strings for Forge's internal keywords too (Chapter, etbCounter, ETBReplacement,
 # MayEffectFromOpeningHand, rule sentences): every name the card scripts can give (adapter KeywordNames).

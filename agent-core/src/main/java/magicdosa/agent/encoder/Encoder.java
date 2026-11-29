@@ -1,6 +1,8 @@
 package magicdosa.agent.encoder;
 
 import magicdosa.protocol.v1.Candidate;
+import magicdosa.protocol.v1.CandidateOutlook;
+import magicdosa.protocol.v1.CombatPairing;
 import magicdosa.protocol.v1.CardCount;
 import magicdosa.protocol.v1.CombatOutlook;
 import magicdosa.protocol.v1.CombatSummary;
@@ -77,6 +79,20 @@ public final class Encoder {
         return List.copyOf(out);
     }
 
+    /**
+     * Encoder 8 (protocol 28): the opponent's available mana from public information
+     * ({@code Observation.opponent_available_mana}), as {@link #MANA} with {@code opp_} names.
+     */
+    public static final List<String> OPP_MANA = oppManaNames();
+
+    private static List<String> oppManaNames() {
+        List<String> out = new ArrayList<>();
+        for (String m : manaNames()) {
+            out.add("opp_" + m);
+        }
+        return List.copyOf(out);
+    }
+
     /** The letters of a WUBRG bit set in WUBRG order (as ManaFeatures writes {@code ColorSetMana.colors}). */
     static String colorLetters(int set) {
         StringBuilder sb = new StringBuilder();
@@ -92,7 +108,7 @@ public final class Encoder {
         "nobody_priority", "day", "night", "sel_min", "sel_max", "ordered", "game_number", "my_games_won", "opp_games_won",
         "on_the_play", "start_known", "acting_for_other", "effects_provided",
         // encoder 7 (protocol 25): what passing priority now leads to (GameGlobal.pass_outcome)
-        "pass_resolves", "pass_opponent", "pass_advances"), "step_", 15, "type_", 15), COMBAT), MANA);
+        "pass_resolves", "pass_opponent", "pass_advances"), "step_", 15, "type_", 15), COMBAT), concat(MANA, OPP_MANA));
 
     /** Mode multi-hot columns: {@code mode_0} .. {@code mode_7}; mode_7 also holds every later mode. */
     static final int MODE_COLUMNS = 8;
@@ -116,7 +132,10 @@ public final class Encoder {
         "dmg_default",
         // encoder 7 (protocol 25): zone-entry and control-start turns, as turns ago (/10, capped at 1)
         "entered_known", "entered_turns_ago", "entered_this_turn", "entered_step", "control_known",
-        "controlled_turns_ago"), "zone_", 10, "duration_", 7), names(List.of(), "mode_", MODE_COLUMNS, "", 0));
+        "controlled_turns_ago"), "zone_", 10, "duration_", 7), concat(names(List.of(), "mode_", MODE_COLUMNS, "", 0),
+        // encoder 8 (player tokens): the graveyard's size (/20), its distinct card types (/8; delirium is 4), its
+        // instants and sorceries (/10), counted from the graveyard's objects (public)
+        List.of("gy_size", "gy_types", "gy_instants_sorceries")));
 
     /**
      * Candidate columns. pool_* and pool_amount: the mana a POOL_MANA candidate spends or (encoder 7) a MANA_SOURCE
@@ -127,7 +146,12 @@ public final class Encoder {
      */
     public static final List<String> CANDIDATE = List.of("x", "x_set", "option_index", "mana_ability", "keep", "play",
         "pay_life", "pool_w", "pool_u", "pool_b", "pool_r", "pool_g", "pool_c", "pool_amount", "done", "face",
-        "source_count", "optional_costs");
+        "source_count", "optional_costs",
+        // encoder 8 (protocol 28, DecisionRequest.candidate_outlooks): an ATTACK or BLOCK candidate's pairing (known,
+        // blockable alone, the attacker destroyed, the blocker destroyed, approximate), and a cast's or activation's
+        // available mana once paid (known, total /10, approximate, then the most of each colour /10)
+        "cmb_known", "cmb_blockable", "cmb_attacker_dies", "cmb_blocker_dies", "cmb_approx", "after_known", "after_total",
+        "after_approx", "after_w", "after_u", "after_b", "after_r", "after_g");
 
     /**
      * Token kinds. CONTEXT (encoder 7): the spell or ability the decision is about ({@code DecisionContext}).
@@ -240,6 +264,7 @@ public final class Encoder {
                 f[T.get("left_battlefield_known")] = 1;
                 f[T.get("left_battlefield")] = p.getPermanentLeftBattlefieldThisTurn() ? 1 : 0;
             }
+            graveyard(f, o, p.getSeat());
             ofPlayer.put(p.getSeat(), kind.size());
             add(kind, card, key, feat, PLAYER, Vocab.PAD, Vocab.PAD, f);
             for (var d : p.getDesignationsList()) {
@@ -522,6 +547,11 @@ public final class Encoder {
         for (int i = 0; i < n; i++) {
             candidate(q.getCandidates(i), i, ofEntity, ofPlayer, ck, r0, r1, cc, ckey, cs, cf);
         }
+        for (CandidateOutlook co : q.getCandidateOutlooksList()) {
+            if (co.getIndex() < n) {
+                outlook(cf, co.getIndex() * CANDIDATE.size(), co); // encoder 8
+            }
+        }
         float[] av = new float[attrVal.size()];
         for (int i = 0; i < av.length; i++) {
             av[i] = attrVal.get(i);
@@ -529,6 +559,34 @@ public final class Encoder {
         return new Encoded(global(q), ints(kind), ints(card), ints(key), floats(feat, TOKEN.size()),
             ints(attrTok), ints(attrStr), av, col(rel, 0), col(rel, 1), col(rel, 2), col(deck, 0), col(deck, 1), col(deck, 2),
             ck, r0, r1, cc, ckey, cs, cf, ofEntity, ofPlayer);
+    }
+
+    /** Card types delirium counts (CR 205.2a; Forge's type words). */
+    static final java.util.Set<String> CARD_TYPES = java.util.Set.of("Artifact", "Battle", "Creature", "Enchantment",
+        "Instant", "Kindred", "Tribal", "Land", "Planeswalker", "Sorcery");
+
+    /** Encoder 8: the player's graveyard size, distinct card types and instants and sorceries. */
+    private static void graveyard(float[] f, Observation o, int seat) {
+        int size = 0;
+        int spells = 0;
+        java.util.Set<String> types = new java.util.HashSet<>();
+        for (GameObject g : o.getObjectsList()) {
+            if (g.getZone() != Zone.ZONE_GRAVEYARD || g.getOwnerSeat() != seat) {
+                continue;
+            }
+            size++;
+            boolean spell = false;
+            for (String t : g.getCharacteristics().getTypesList()) {
+                if (CARD_TYPES.contains(t)) {
+                    types.add(t.equals("Tribal") ? "Kindred" : t);
+                }
+                spell |= t.equals("Instant") || t.equals("Sorcery");
+            }
+            spells += spell ? 1 : 0;
+        }
+        f[T.get("gy_size")] = Math.min(40, size) / 20f;
+        f[T.get("gy_types")] = types.size() / 8f;
+        f[T.get("gy_instants_sorceries")] = Math.min(20, spells) / 10f;
     }
 
     private int objectCard(GameObject g) {
@@ -712,18 +770,47 @@ public final class Encoder {
                 (long) c.getMyAttack().getMinDamage() + c.getMyNoncombatDamage() >= c.getMyAttack().getDefenderLife() ? 1 : 0;
         }
         if (o.hasAvailableMana()) {
-            AvailableMana m = o.getAvailableMana();
-            f[G.get("mana_known")] = 1;
-            f[G.get("mana_total")] = m.getTotal() / 10f;
-            f[G.get("mana_approx")] = m.getApproximate() ? 1 : 0;
+            mana(f, "", o.getAvailableMana());
+        }
+        if (o.hasOpponentAvailableMana()) {
+            mana(f, "opp_", o.getOpponentAvailableMana()); // encoder 8
+        }
+        return f;
+    }
+
+    private static void mana(float[] f, String p, AvailableMana m) {
+        f[G.get(p + "mana_known")] = 1;
+        f[G.get(p + "mana_total")] = m.getTotal() / 10f;
+        f[G.get(p + "mana_approx")] = m.getApproximate() ? 1 : 0;
+        for (ColorSetMana s : m.getColorSetsList()) {
+            Integer i = G.get(p + "mana_" + s.getColors().toLowerCase(java.util.Locale.ROOT));
+            if (i != null) {
+                f[i] = s.getAmount() / 10f;
+            }
+        }
+    }
+
+    /** Encoder 8: a candidate's derived numbers (protocol 28). */
+    private static void outlook(float[] cf, int base, CandidateOutlook x) {
+        if (x.hasCombat()) {
+            CombatPairing c = x.getCombat();
+            cf[base + C.get("cmb_known")] = 1;
+            cf[base + C.get("cmb_blockable")] = c.getBlockable() ? 1 : 0;
+            cf[base + C.get("cmb_attacker_dies")] = c.getAttackerDies() ? 1 : 0;
+            cf[base + C.get("cmb_blocker_dies")] = c.getBlockerDies() ? 1 : 0;
+            cf[base + C.get("cmb_approx")] = c.getApproximate() ? 1 : 0;
+        }
+        if (x.hasManaAfter()) {
+            AvailableMana m = x.getManaAfter();
+            cf[base + C.get("after_known")] = 1;
+            cf[base + C.get("after_total")] = m.getTotal() / 10f;
+            cf[base + C.get("after_approx")] = m.getApproximate() ? 1 : 0;
             for (ColorSetMana s : m.getColorSetsList()) {
-                Integer i = G.get("mana_" + s.getColors().toLowerCase(java.util.Locale.ROOT));
-                if (i != null) {
-                    f[i] = s.getAmount() / 10f;
+                if (s.getColors().length() == 1) {
+                    cf[base + C.get("after_" + s.getColors().toLowerCase(java.util.Locale.ROOT))] = s.getAmount() / 10f;
                 }
             }
         }
-        return f;
     }
 
     private static void outlook(float[] f, String p, CombatOutlook a) {

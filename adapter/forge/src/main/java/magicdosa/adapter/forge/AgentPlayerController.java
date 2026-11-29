@@ -356,6 +356,11 @@ public class AgentPlayerController extends ObservedAiController {
     }
 
     private Candidate candidate(SpellAbility sa) {
+        return candidateOf(session, sa);
+    }
+
+    /** The priority candidate the session names {@code sa} by (land play, cast, activation). */
+    public static Candidate candidateOf(ForgeGameSession session, SpellAbility sa) {
         Card host = sa.getHostCard();
         long id = session.ids().idOf(host);
         if (sa.isLandAbility()) {
@@ -372,6 +377,30 @@ public class AgentPlayerController extends ObservedAiController {
             a.setAbility(key);
         }
         return Candidate.newBuilder().setActivateAbility(a).build();
+    }
+
+    /**
+     * protocol 28 (encoder 8): the spell or ability of {@code p} a CAST_SPELL or ACTIVATE_ABILITY candidate names, as
+     * {@link #candidateOf} names it, or null. For agent-core's derived numbers only: the game is not changed (the
+     * actions' activating player is set, as Forge's own checks do).
+     */
+    public static SpellAbility actionFor(ForgeGameSession session, Player p, Candidate c) {
+        if (!c.hasCastSpell() && !c.hasActivateAbility()) {
+            return null;
+        }
+        long id = c.hasCastSpell() ? c.getCastSpell().getCardId() : c.getActivateAbility().getSourceId();
+        Card host = session.cardOf(id);
+        if (host == null) {
+            return null;
+        }
+        List<SpellAbility> all = ComputerUtilAbility.getSpellAbilities(new CardCollection(List.of(host)), p);
+        for (SpellAbility sa : ComputerUtilAbility.getOriginalAndAltCostAbilities(all, p)) {
+            sa.setActivatingPlayer(p);
+            if (!sa.isLandAbility() && candidateOf(session, sa).equals(c)) {
+                return sa;
+            }
+        }
+        return null;
     }
 
     private String poolText() {

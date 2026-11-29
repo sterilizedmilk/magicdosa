@@ -61,6 +61,10 @@ message Observation {
   // protocol 25 (2026-11-29, design 관측·행동 "사용 가능 마나"): the mana the deciding seat can make now, derived by
   // agent-core from its shadow game like combat_summary (engines never set it; recorded on DecisionResponse.available_mana).
   AvailableMana available_mana = 12;
+  // protocol 28 (2026-11-30, encoder 8): the opponent's available mana, from public information only (its untapped
+  // sources and its pool), derived like available_mana (engines never set it; recorded on
+  // DecisionResponse.opponent_available_mana). What it can still do at instant speed.
+  AvailableMana opponent_available_mana = 13;
 }
 
 // The deciding seat's mana now: its pool plus one activation of each untapped mana source it controls (each source's
