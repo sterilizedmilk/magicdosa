@@ -1868,8 +1868,9 @@ public class AgentPlayerController extends ObservedAiController {
 
     /**
      * The order simultaneous triggers go on the stack (TRIGGER_ORDER, Q9 ordered selection): candidates are the IDs
-     * issued when they triggered; the first one picked resolves first. Copies and other non-trigger entries keep
-     * Forge's order.
+     * issued when they triggered; the first one picked resolves first. Copies that nothing tells apart are put on in
+     * Forge's order (no choice); other lists with an entry that has no trigger ID are left to Forge AI (an intended
+     * delegation, watched by AllPairings).
      */
     @Override
     public List<SpellAbility> orderSimultaneousSa(List<SpellAbility> activePlayerSAs) {
@@ -1880,7 +1881,12 @@ public class AgentPlayerController extends ObservedAiController {
         for (SpellAbility sa : activePlayerSAs) {
             long id = session.triggerId(sa);
             if (!sa.isTrigger() || id == 0) {
-                return super.orderSimultaneousSa(activePlayerSAs);
+                if (sameCopies(activePlayerSAs)) {
+                    // copies of one spell or ability that do not differ yet (replicate: Consign to Memory's copies get
+                    // their new targets after they are on the stack): every order is the same (audit 2026-11-29, S3)
+                    return activePlayerSAs;
+                }
+                return super.orderSimultaneousSa(activePlayerSAs); // intended delegation, watched by AllPairings
             }
             candidates.add(Candidate.newBuilder().setTriggeredAbilityId(id).build());
         }
@@ -1906,6 +1912,35 @@ public class AgentPlayerController extends ObservedAiController {
         }
         session.reportAction(b -> b.setTriggerOrder(t));
         return out;
+    }
+
+    /**
+     * Whether every entry is a copy of the same spell or ability with the same choices so far (targets, X, modes, the
+     * permission to choose new targets): nothing tells the copies apart, so their order is no choice.
+     */
+    private boolean sameCopies(List<SpellAbility> entries) {
+        Object first = null;
+        for (SpellAbility sa : entries) {
+            if (!sa.isCopied()) {
+                return false;
+            }
+            List<Object> shown = new ArrayList<>();
+            shown.add(sa.isSpell() ? session.keys().spellKey(sa) : session.keys().abilityKey(sa));
+            shown.add(session.targets(sa));
+            shown.add(sa.getXManaCostPaid());
+            shown.add(sa.isMayChooseNewTargets());
+            List<String> modes = new ArrayList<>();
+            for (SpellAbility sub = sa.getSubAbility(); sub != null; sub = sub.getSubAbility()) {
+                modes.add(sub.getDescription());
+            }
+            shown.add(modes);
+            if (first == null) {
+                first = shown;
+            } else if (!first.equals(shown)) {
+                return false;
+            }
+        }
+        return first != null;
     }
 
     /** Puts the seat's simultaneous triggers on the stack as a human player would: ordered, then each one set up. */
