@@ -17,6 +17,7 @@ import forge.game.Match;
 import forge.game.player.Player;
 import forge.game.player.RegisteredPlayer;
 import magicdosa.adapter.forge.GameCreation;
+import magicdosa.protocol.v1.GameAborted;
 import magicdosa.protocol.v1.GameOver;
 import magicdosa.protocol.v1.Mode;
 
@@ -35,6 +36,40 @@ import java.util.Set;
 public final class ForgeMatchRunner {
     /** What a match produced. */
     public record Result(int[] gamesWon, int games, DecisionStats stats, List<String> logDigests, List<GameOver> overs) {}
+
+    /**
+     * A match that stopped before its end (agent-core gone, an exception in a game). Each game's log still ends with
+     * its last record: {@code ended} holds the games Forge ended (their game-over records are written, even when
+     * agent-core could not be told), {@code aborted} the game that stopped mid-play (a {@code GameAborted} record), if
+     * any. The match has no result, so callers leave all of its games out of the win totals and count them here.
+     */
+    public static final class MatchFailed extends Exception {
+        private final String matchId;
+        private final List<GameOver> ended;
+        private final GameAborted aborted;
+
+        MatchFailed(String matchId, List<GameOver> ended, GameAborted aborted, Throwable cause) {
+            super("match " + matchId + " failed after " + ended.size() + " ended game(s)"
+                + (aborted == null ? "" : ", game aborted in turn " + aborted.getTurns()) + ": "
+                + ForgeGameSession.causeText(cause), cause);
+            this.matchId = matchId;
+            this.ended = List.copyOf(ended);
+            this.aborted = aborted;
+        }
+
+        public String matchId() {
+            return matchId;
+        }
+
+        public List<GameOver> ended() {
+            return ended;
+        }
+
+        /** The game that stopped before it ended, or null. */
+        public GameAborted aborted() {
+            return aborted;
+        }
+    }
 
     private final DecisionClient client;
     private final CardKeys keys;
@@ -63,7 +98,11 @@ public final class ForgeMatchRunner {
         return this;
     }
 
-    /** Plays the match; one gzipped log per game in {@code logDir} (null: no logs). */
+    /**
+     * Plays the match; one gzipped log per game in {@code logDir} (null: no logs).
+     *
+     * @throws MatchFailed when a game throws; the game's log ends with its game-over or {@code GameAborted} record
+     */
     public Result playMatch(String matchId, Deck deck0, Deck deck1, Set<Integer> agentSeats, long seed, Path logDir) throws Exception {
         ForgeRandom.seed(seed);
         GameRules rules = new GameRules(GameType.Constructed);
@@ -113,10 +152,19 @@ public final class ForgeMatchRunner {
                         kinds.add("forge-ai");
                     }
                 }
-                session.start(engineVersion, kinds, seed);
-                onGame.accept(game, session);
-                match.startGame(game);
-                var over = session.finish();
+                GameOver over;
+                try {
+                    session.start(engineVersion, kinds, seed);
+                    onGame.accept(game, session);
+                    match.startGame(game);
+                    over = session.finish();
+                } catch (Exception | Error e) {
+                    GameAborted aborted = session.abort(e);
+                    if (aborted == null) { // finish() logged the game end, then could not tell agent-core
+                        overs.add(session.outcome());
+                    }
+                    throw new MatchFailed(matchId, overs, aborted, e);
+                }
                 overs.add(over);
                 if (over.hasWinnerSeat()) {
                     won[over.getWinnerSeat()]++;

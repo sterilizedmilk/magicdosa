@@ -24,7 +24,8 @@ import java.util.zip.GZIPInputStream;
 
 /**
  * Reads game logs back and checks their shape (design: 학습 데이터 경로 "프로토콜 로그가 원본"): header first with the
- * current protocol version, gapless event sequence per seat, a request in every agent decision record, game over last.
+ * current protocol version, gapless event sequence per seat, a request in every agent decision record, game over last (or, for a game that stopped mid-play, the GameAborted record
+ * of protocol 20: the failed match is counted by the harness, and bundles open at that point are not a problem).
  * Per seat it also checks the event order rules: an action comes before the zone move it causes (CastSpell before the
  * spell's move to the stack, PlayLand before the land's move), and a triggered ability is announced by AbilityTriggered
  * before it is put on the stack or removed (design: 엔티티 ID "유발된 순간"), and a reveal names the card only in the
@@ -114,10 +115,10 @@ public final class LogCheck {
                 n++;
             }
         }
-        if (last == null || !last.hasGameOver()) {
-            problems.add(f.getFileName() + ": last record is not game over");
+        if (last == null || !(last.hasGameOver() || last.hasAborted())) {
+            problems.add(f.getFileName() + ": last record is neither game over nor aborted");
         }
-        if (!openBundles.isEmpty()) {
+        if (!openBundles.isEmpty() && !(last != null && last.hasAborted())) {
             problems.add(f.getFileName() + ": bundles never ended: " + openBundles.keySet());
         }
         return problems;

@@ -61,6 +61,7 @@ import magicdosa.protocol.v1.DeclareAttackers;
 import magicdosa.protocol.v1.DeclareBlockers;
 import magicdosa.protocol.v1.Event;
 import magicdosa.protocol.v1.FallbackReason;
+import magicdosa.protocol.v1.GameAborted;
 import magicdosa.protocol.v1.GameEndReason;
 import magicdosa.protocol.v1.GameOver;
 import magicdosa.protocol.v1.BundleEnd;
@@ -878,8 +879,8 @@ public final class ForgeGameSession {
 
     private void publish(Event.Builder b) {
         Event e = b.setSeq(seq.merge(b.getViewerSeat(), 1L, Long::sum)).build();
+        log.write(LogRecord.newBuilder().setEvent(e).build()); // the log first: it keeps what the engine did if agent-core is gone
         send(AdapterMessage.newBuilder().setEvent(e).build());
-        log.write(LogRecord.newBuilder().setEvent(e).build());
     }
 
     /** An action event: published before the state changes held back since the action began, which follow it. */
@@ -1033,6 +1034,9 @@ public final class ForgeGameSession {
     void emitAll(boolean engineHandled, Consumer<Event.Builder> body) {
         emit(engineHandled, (viewer, b) -> body.accept(b));
     }
+
+    /** The log's last record (game over or aborted) is written. */
+    private boolean ended;
 
     private void send(AdapterMessage m) {
         try {
@@ -1507,8 +1511,8 @@ public final class ForgeGameSession {
         for (int viewer : agentSeats) {
             TurnStartSnapshot s = TurnStartSnapshot.newBuilder().setGameId(gameId).setSeat(viewer)
                 .setSeq(seq.get(viewer)).setObservation(observation(viewer)).build();
-            send(AdapterMessage.newBuilder().setSnapshot(s).build());
             log.write(LogRecord.newBuilder().setSnapshot(s).build());
+            send(AdapterMessage.newBuilder().setSnapshot(s).build());
             // hidden state at the turn start too: the shadow game is rebuilt from the snapshot (phase 2)
             recordPrivileged(0, viewer);
         }
@@ -2203,13 +2207,61 @@ public final class ForgeGameSession {
         return GameEndReason.GAME_END_REASON_LIFE;
     }
 
-    /** Sends the game end (with privileged data in training mode) and logs it. Call after the game is over. */
+    /**
+     * Logs the game end and sends it (with privileged data in training mode). Call after the game is over. The log is
+     * written first, so a game Forge ended keeps its game-over record when agent-core is gone (the send then throws).
+     */
     public GameOver finish() {
-        syncZones();
+        RuntimeException failed = null;
+        try {
+            syncZones();
+        } catch (RuntimeException e) {
+            failed = e; // agent-core gone: the moves are logged, the result still is
+        }
         GameOver over = outcome().toBuilder().addAllPrivileged(privileged).build();
-        send(AdapterMessage.newBuilder().setGameOver(over).build());
         log.write(LogRecord.newBuilder().setGameOver(over).build());
+        ended = true;
+        if (failed != null) {
+            throw failed;
+        }
+        send(AdapterMessage.newBuilder().setGameOver(over).build());
         return over;
+    }
+
+    /** Whether the log already ends with the game's last record ({@link #finish()} or {@link #abort(Throwable)}). */
+    public boolean ended() {
+        return ended;
+    }
+
+    /**
+     * Logs that the game stopped before it ended (protocol 20 {@code GameAborted}), unless its last record is already
+     * written. Nothing is sent: agent-core is usually what failed. Returns the record, or null when none was written.
+     */
+    public GameAborted abort(Throwable cause) {
+        if (ended) {
+            return null;
+        }
+        ended = true;
+        GameAborted a = GameAborted.newBuilder().setGameId(gameId).setTurns(game.getPhaseHandler().getTurn())
+            .setCause(causeText(cause)).build();
+        log.write(LogRecord.newBuilder().setAborted(a).build());
+        return a;
+    }
+
+    /** "<class>: <message>" of an exception and its causes, joined by " <- ". */
+    public static String causeText(Throwable t) {
+        StringBuilder b = new StringBuilder();
+        java.util.Set<Throwable> seen = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
+        for (Throwable c = t; c != null && seen.add(c); c = c.getCause()) {
+            if (b.length() > 0) {
+                b.append(" <- ");
+            }
+            b.append(c.getClass().getSimpleName());
+            if (c.getMessage() != null) {
+                b.append(": ").append(c.getMessage());
+            }
+        }
+        return b.toString();
     }
 
     /** The game end as {@link #finish()} reports it (winner, reason, turns), without the privileged records; not sent. */

@@ -143,6 +143,9 @@ public final class RandomGames {
         int[] gameWins = new int[2];
         int games = 0;
         int errors = 0;
+        List<String> failed = new ArrayList<>();
+        int failedEnded = 0;
+        int failedAborted = 0;
         long turns = 0;
         Map<String, Integer> reasons = new TreeMap<>();
         Set<String> unmappedBefore = new TreeSet<>(keys.unmapped());
@@ -175,6 +178,11 @@ public final class RandomGames {
                     continue;
                 }
                 errors++;
+                if (e instanceof ForgeMatchRunner.MatchFailed f) {
+                    failedEnded += f.ended().size();
+                    failedAborted += f.aborted() == null ? 0 : 1;
+                }
+                failed.add(matchPrefix + m + ": " + magicdosa.adapter.forge.ForgeGameSession.causeText(e));
                 System.out.println("MATCH " + m + " FAILED: " + e);
                 e.printStackTrace(System.out);
             }
@@ -187,6 +195,9 @@ public final class RandomGames {
         }
         out.add(String.format("%s (agent, random) vs %s (Forge AI): matches=%d games=%d errors=%d", deck0Name, deck1Name,
             matches, games, errors));
+        // a failed match has no result: its games are in no total above (logs keep a game-over or aborted record each)
+        out.add(String.format("failed matches: %d, their games left out of the totals: %d ended, %d aborted %s", failed.size(),
+            failedEnded, failedAborted, failed));
         out.add(String.format("match wins agent/forge-ai: %d/%d; game wins: %d/%d; end reasons %s; avg turns %.1f",
             matchWins[0], matchWins[1], gameWins[0], gameWins[1], reasons, games == 0 ? 0.0 : (double) turns / games));
         int decided = total.decided().values().stream().mapToInt(Integer::intValue).sum();

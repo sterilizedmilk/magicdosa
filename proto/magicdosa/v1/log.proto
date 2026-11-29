@@ -28,6 +28,9 @@ message LogRecord {
     PrivilegedRecord privileged = 6;
     GameOver game_over = 7;
     BundleEnd bundle_end = 8;
+    // Last record of a game that stopped before it ended (agent-core gone, an exception in the engine or the adapter).
+    // A log ends with exactly one of game_over and aborted.
+    GameAborted aborted = 9;
   }
 }
 
@@ -55,4 +58,12 @@ message BundleEnd {
   uint64 id = 1;
   uint32 steps = 2;
   bool completed = 3;
+}
+
+// A game that stopped before Forge ended it (protocol 20): no result, so it counts in no win total; `turns` is the turn
+// it stopped in and `cause` the exception that stopped it ("<class>: <message>", its causes after " <- ").
+message GameAborted {
+  string game_id = 1;
+  uint32 turns = 2;
+  string cause = 3;
 }

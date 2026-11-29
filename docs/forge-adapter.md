@@ -30,7 +30,7 @@ same seeds give byte-identical game logs.
 | `PriorityCheck` | adapter | Hook run on every agent-seat priority candidate list (the runner's checks; none by default) |
 | `GameCreation` | adapter | Every Forge game in a JVM is created under one lock (Game ID counter) |
 | `ForgeRandom` | adapter | Per-thread seeded `MyRandom` (inheritable: Forge AI spawns a thread per decision) |
-| `ForgeMatchRunner` | runner | Bo3 match: creates each game through `GameCreation`, installs the controllers, runs the game, sends `GameOver` |
+| `ForgeMatchRunner` | runner | Bo3 match: creates each game through `GameCreation`, installs the controllers, runs the game, logs then sends `GameOver`; a game that throws ends its log with `GameAborted` (protocol 20) and the match with `MatchFailed`, whose games the harnesses leave out of the totals and count as failed |
 | `GrpcDecisionClient` | runner | The `DecisionClient` to agent-core: Hello + one bidirectional stream per game; a failed stream fails every later call of that game, recorded as an unintended fallback |
 | `GameLogWriter` | runner | The `LogSink` that writes a gzipped log file and its digest |
 | `CandidateCheck` | runner | `PriorityCheck`: sampled check of the priority candidates against Forge's own pool payment on a game copy (`-Dmagicdosa.candidateCheck=N`), and the copy check (`-Dmagicdosa.copyCheck=N`) |

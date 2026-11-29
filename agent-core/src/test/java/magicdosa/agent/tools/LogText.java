@@ -196,6 +196,7 @@ public final class LogText {
                             + r.getBundleEnd().getSteps() + " steps)");
                     }
                 }
+                case ABORTED -> line(turn, step, "  (game aborted: " + r.getAborted().getCause() + ")");
                 default -> { }
             }
         }

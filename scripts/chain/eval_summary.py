@@ -1,5 +1,8 @@
 """Totals of an evaluation run (HeadToHead units n0..n4, or SPRT chunks c<first match>, under one folder): game win rate of side B (the trained model)
-with its 95% Wilson interval, wins by seat, and the A3 record counts. Usage: python eval_summary.py <eval folder>"""
+with its 95% Wilson interval, wins by seat, and the A3 record counts. A failed match (agent-core gone, an exception in a
+game) has no result and its games are in no total; they are counted under "failed matches" and the games in them under
+"failed-match games ended" / "aborted" (protocol 20 logs end such a game with a GameAborted record). Usage: python
+eval_summary.py <eval folder>"""
 import glob
 import math
 import os
@@ -37,6 +40,9 @@ for f in units:
                            ("unmapped", r"^unmapped: (\d+)"), ("log problems", r"log problems: (\d+)"),
                            ("protocol errors", r"protocol errors seen by agent-core \S+: (\d+)"),
                            ("shard errors", r"training shards \S+: \d+ written, (\d+) errors"),
+                           ("failed matches", r"matches=\d+ games=\d+ errors=(\d+)"),
+                           ("failed-match games ended", r"their games left out of the totals: (\d+) ended"),
+                           ("failed-match games aborted", r"their games left out of the totals: \d+ ended, (\d+) aborted"),
                            ("RESULT FAIL", r"RESULT (FAIL)")]:
         for v in re.findall(pattern, t, re.M):
             problems[label] = problems.get(label, 0) + (1 if v == "FAIL" else int(v))
