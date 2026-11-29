@@ -34,10 +34,13 @@ import java.util.concurrent.atomic.AtomicInteger;
  * <p>Synchronous windows: the shadow thread runs only while the stream thread waits for the answer to the newest
  * request; after it hands the answer over it waits until the next request (or the game end) is in the record. Both
  * threads never touch the record at the same time. One Forge game per JVM (decision 11): agent-core with this policy
- * serves one game at a time (a worker plays its games one after another).
+ * serves one game at a time (a worker plays its games one after another). With Forge's per-game ability IDs
+ * (forge-patches/) it can serve several at once; the hang safeguard then ends only this shadow's own threads.
  */
 public final class LiveShadow implements ShadowGame.Live {
     private static final AtomicInteger THREADS = new AtomicInteger();
+    /** Live shadows whose thread is running now (several when one agent-core serves several games at once). */
+    private static final AtomicInteger RUNNING = new AtomicInteger();
     /** Safeguard against a hung shadow (never a decision budget): the stream thread stops waiting after this. */
     private final long HANG_MS = Long.getLong("magicdosa.shadowHangMs", 600_000);
 
@@ -113,6 +116,8 @@ public final class LiveShadow implements ShadowGame.Live {
     private boolean shadowDone;
     private ShadowGame shadow;
     private Thread thread;
+    /** The shadow thread's group: the threads it starts (Forge AI helpers) belong to it too. */
+    private ThreadGroup group;
     private ShadowGame.Result result;
 
     /**
@@ -297,12 +302,22 @@ public final class LiveShadow implements ShadowGame.Live {
         }
     }
 
-    /** Threads other than this one whose stack runs Forge code (one game per JVM: they are this game's shadow). */
+    /**
+     * Threads other than this one whose stack runs Forge code: with one game in this JVM, all of them are this game's
+     * shadow. When other shadows run at the same time (one agent-core serving several games, Forge with per-game
+     * IDs), only the threads of this shadow's group, so that ending them leaves the other games alone; Forge threads
+     * outside the group (a shared pool) are then left running.
+     */
     private List<Thread> forgeThreads() {
         List<Thread> out = new ArrayList<>();
+        boolean others = RUNNING.get() > 1;
         for (Map.Entry<Thread, StackTraceElement[]> e : Thread.getAllStackTraces().entrySet()) {
             Thread t = e.getKey();
             if (t == Thread.currentThread() || !t.isAlive()) {
+                continue;
+            }
+            ThreadGroup g = t.getThreadGroup();
+            if (others && t != thread && (g == null || group == null || !(g == group || group.parentOf(g)))) {
                 continue;
             }
             boolean runsForge = t == thread;
@@ -574,27 +589,40 @@ public final class LiveShadow implements ShadowGame.Live {
 
     private void start() {
         shadow = new ShadowGame(rec, keys, this);
-        thread = new Thread(() -> {
-            ShadowGame.Result r;
-            long t0 = magicdosa.agent.Timing.start(); // measurement only: the shadow thread from start to end
+        String name = "Game-shadow-live-" + THREADS.incrementAndGet();
+        group = new ThreadGroup(name);
+        group.setDaemon(true); // gone with its last thread
+        RUNNING.incrementAndGet();
+        thread = new Thread(group, () -> {
             try {
-                r = shadow.runLive();
-            } catch (Throwable t) {
-                r = null;
-                System.err.println("agent-core: shadow of " + hello.getGameId() + " failed: " + t);
+                runShadow();
+            } finally {
+                RUNNING.decrementAndGet();
             }
-            magicdosa.agent.Timing.add("shadow.thread", t0);
-            synchronized (lock) {
-                result = r;
-                shadowDone = true;
-                if (r == null || r.error != null) {
-                    stats.shadowErrors++;
-                }
-                lock.notifyAll();
-            }
-        }, "Game-shadow-live-" + THREADS.incrementAndGet());
+        }, name);
         thread.setDaemon(true);
         thread.start();
+    }
+
+    /** The shadow thread: plays the shadow game and hands its result over. */
+    private void runShadow() {
+        ShadowGame.Result r;
+        long t0 = magicdosa.agent.Timing.start(); // measurement only: the shadow thread from start to end
+        try {
+            r = shadow.runLive();
+        } catch (Throwable t) {
+            r = null;
+            System.err.println("agent-core: shadow of " + hello.getGameId() + " failed: " + t);
+        }
+        magicdosa.agent.Timing.add("shadow.thread", t0);
+        synchronized (lock) {
+            result = r;
+            shadowDone = true;
+            if (r == null || r.error != null) {
+                stats.shadowErrors++;
+            }
+            lock.notifyAll();
+        }
     }
 
     private void stopShadow(String why) {
