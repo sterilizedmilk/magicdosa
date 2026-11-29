@@ -68,7 +68,7 @@ class InProcessFailureTest {
         }
 
         @Override
-        public void delegated(DecisionRequest request, List<Integer> chosen, String engineDecision) {
+        public void delegated(DecisionRequest request, List<Integer> chosen, String engineDecision, boolean substituted) {
         }
 
         @Override
