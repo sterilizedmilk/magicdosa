@@ -285,6 +285,7 @@ public final class ForgeGameSession {
 
     /** Handshake and log header; call before the game starts. Throws when agent-core refuses the game. */
     public void start(String engineVersion, List<String> playerKinds, long gameSeed) throws Exception {
+        engineVersion = engineVersion + " " + ForgeAiProfile.describe(); // e.g. "forge@87cb532 ai:mulligan=classic"
         Hello hello = Hello.newBuilder()
             .setProtocolVersion(Versions.PROTOCOL).setAdapter("forge-adapter").setEngineVersion(engineVersion)
             .setGameId(gameId).setMode(mode).addAllAgentSeats(agentSeats).setMatchId(matchId).setGameNumber(gameNumber)

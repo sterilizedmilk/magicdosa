@@ -13,7 +13,7 @@ import java.util.List;
  * Forge numbers games with an unsynchronized static counter ({@code ++maxId} in {@link Game}), and that id keys
  * {@code AITimeoutTracker}. Two games created at once on different threads can get the same id, so creation is
  * serialized by one JVM-wide lock. Shadow games (via {@link GameCopier}), harnesses, benchmarks and the
- * forge-adapter all go through it.
+ * forge-adapter all go through it. It also puts every AI player on our Forge AI profile ({@link ForgeAiProfile}).
  */
 public final class GameCreation {
     private static final Object LOCK = new Object();
@@ -22,6 +22,7 @@ public final class GameCreation {
 
     /** The next game of {@code match} ({@link Match#createGame()} under the lock). */
     public static Game createGame(Match match) {
+        ForgeAiProfile.applyTo(match.getPlayers());
         synchronized (LOCK) {
             return match.createGame();
         }
@@ -29,6 +30,7 @@ public final class GameCreation {
 
     /** {@code new Game(players, rules, match)} under the lock. */
     public static Game newGame(List<RegisteredPlayer> players, GameRules rules, Match match) {
+        ForgeAiProfile.applyTo(players);
         synchronized (LOCK) {
             return new Game(players, rules, match);
         }
