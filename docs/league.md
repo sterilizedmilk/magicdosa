@@ -16,8 +16,8 @@ gate kinds `promote` (SPRT) and `bench` (fixed length) in `python/magicdosa/sprt
 | `generations/<name>/` | `model.pt`, `model.onnx`, `meta.json` (sha256, source paths, build, training data and seeds, parent, holdout overlap), `split.json`, `benchmark.json`, `alarms.json`, `promotion.json` |
 
 Nothing is ever deleted. Status: `candidate`, `champion`, `retired` (beaten), `rejected`, `held` (alarm),
-`rolled back`. Rejected generations stay registered; their self-play data stays in the training buffer (the league
-never touches the buffer).
+`rolled back`. Rejected generations stay registered; their self-play data stays in the training buffer
+(`add-selfplay` records which generation played which runs, `buffer` lists the window; see "Generation loop").
 
 ## Loop for one generation
 
@@ -81,33 +81,46 @@ its Wilson interval, the game totals, and the `all` row of BehaviorMetrics for t
 
 ## Alarms
 
-`alarms` writes `alarms.json`. Any triggered entry holds the promotion. All thresholds are in `league.json`
-under `alarms`.
+User directive 2026-11-29, item 3. `alarms` writes `alarms.json`, and any triggered entry holds the promotion. All
+thresholds are in `league.json` under `alarms`.
 
-| alarm | default |
+| alarm | condition (default) |
 | --- | --- |
-| Policy entropy per decision type on the holdout falls below `entropy_min_ratio` × the reference's entropy | 0.5 |
-| Mean KL(reference ‖ new) per decision type on the holdout exceeds `kl_max` | 0.5 nats |
-| Types with fewer holdout rows than `min_rows` are reported but never raise an alarm | 50 |
-| A benchmark cell's match score is more than `matchup_drop_points` below the champion's same cell (both cells need ≥ `matchup_min_matches`) | 10 points, 30 matches |
-| A BehaviorMetrics column (①–⑤) differs from the champion's same cell by more than its limit | 10 points; 3 turns for mean turns |
+| Flattened policy | Mean policy entropy of a decision type on the holdout is above `entropy_flat_ratio` (0.95) × its uniform entropy. |
+| Entropy change | Mean entropy of a decision type differs from the reference generation's by more than `entropy_change_ratio` (±50%), in either direction. |
+| KL | KL(reference ‖ new) on the holdout, as the unweighted mean over decision types, exceeds `kl_max` (0.5 nats). |
+| Behaviour, worse direction only | `① kill not closed`, `② free damage missed` or `③ land not played` rises by `behaviour_worse` (10 points) or more against the champion's same benchmark cell. |
+| Behaviour, either direction | `④ pass share` moves by `behaviour_either` (10 points) or more. |
+| Benchmark win rate | A cell's match score is `matchup_drop_points` (10) or more below the champion's same cell AND significant: the 95% interval of the drop (Wald, two independent proportions) lies wholly above zero. Both cells need at least `matchup_min_matches` (30) matches. |
+
+Decision types with fewer than `min_rows` (50) holdout rows are reported but neither alarmed nor averaged into the KL.
+Mean turns is reported only and never raises an alarm.
 
 How entropy and KL are computed: the PyTorch checkpoints of the new generation and of the reference (its parent,
 the champion when it was registered) run over the same fixed holdout. This is cheaper than reading logged outputs,
 needs no game runs, and lets both models answer the same decisions. Logged search outputs would hold the search's
 choices, not the network's, and only for the states each generation reached.
 
-The holdout defaults to the first 40 shards of gen3-d's test split, frozen in `holdout.txt` at `init`.
-`register --split` counts how many holdout shards a generation trained on (`holdout_overlap` in `meta.json`).
-Training must leave the holdout out.
-
 Behaviour metrics and alarms are observation only. They never feed the training signal.
+
+## Holdout
+
+The holdout is defined by the `holdout` entry of `league.json`. `init` freezes it in `holdout.txt` and records the
+definition, including its source and seed range, in `state.json`.
+
+- **Now:** `kind: split-test`, the first 40 shards of gen3-d's test split. This holds until the new gen0 exists.
+- **Later:** `kind: runs` with `seed_range`. These are self-play runs carved from the new gen0's first self-play on
+  a seed range that training never uses, fixed for the whole run.
+- **Additions:** `holdout-add <root> <runs...> --seed-range ... --reason ...` appends shards only when decks or
+  matchups are added. Shards already in the holdout never change.
+- **Training:** finetune `--exclude <root>/holdout.txt` leaves the holdout out of every split.
+- **Overlap check:** `register --split` counts how many holdout shards a generation trained on (`holdout_overlap` in
+  `meta.json`).
 
 ## Not decided here (defaults chosen, configurable)
 
-- Thresholds: entropy ratio 0.5, KL 0.5, behaviour 10 points / 3 turns, win-rate drop 10 points.
-- Holdout: 40 shards of gen3-d's test split.
 - Promotion cap: 800 games. Benchmark cell length: 100 games.
 - Seed block: 9,000,000+.
+- Win-rate significance test: a Wald interval of the difference. Mean turns carries no alarm.
 - Champion-cell behaviour mixes both sides when they share a mode, because BehaviorMetrics rows are per mode, not
   per side.

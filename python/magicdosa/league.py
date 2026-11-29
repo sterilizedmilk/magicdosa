@@ -50,20 +50,39 @@ DEFAULT_CONFIG: Dict = {
                   "modes": ["search", "net-argmax", "net-sample", "value-greedy"]},
     # Seed allocator: each run gets the next block of fresh seeds (match j of a run: block start + j).
     "seeds": {"base": 9_000_000, "block": 1000},
+    # Alarms (user directive 2026-11-29 item 3). Any triggered alarm holds the promotion.
     "alarms": {
-        # policy entropy per decision type on the holdout: alarm if the new mean is below ratio x the reference's
-        "entropy_min_ratio": 0.5,
-        # mean KL(reference || new) per decision type on the holdout (nats)
+        # policy entropy per decision type on the holdout: alarm if the mean is above flat_ratio x the uniform entropy
+        # (a flattened policy), or differs from the reference generation's by more than change_ratio (either way)
+        "entropy_flat_ratio": 0.95,
+        "entropy_change_ratio": 0.5,
+        # KL(reference || new) on the holdout, the unweighted mean over decision types (nats)
         "kl_max": 0.5,
-        "min_rows": 50,  # decision types with fewer holdout rows are reported, not alarmed
-        # BehaviorMetrics columns (percentage points, or turns for mean turns): alarm if |new - champion| exceeds
-        "behaviour": {"① kill not closed": 10.0, "② free damage missed": 10.0, "③ land not played": 10.0,
-                      "④ pass share": 10.0, "⑤ mean turns": 3.0},
-        # benchmark cell match score: alarm if it falls more than this many points below the champion's same cell
+        "min_rows": 50,  # decision types with fewer holdout rows are reported, not alarmed nor averaged
+        # BehaviorMetrics columns, percentage points against the champion's same cell: these only when worse (up)...
+        "behaviour_worse": {"① kill not closed": 10.0, "② free damage missed": 10.0, "③ land not played": 10.0},
+        # ...and these either way
+        "behaviour_either": {"④ pass share": 10.0},
+        # benchmark cell match score: alarm if at least this many points below the champion's same cell AND the 95%
+        # interval of the difference (Wald, two independent proportions) lies wholly below zero
         "matchup_drop_points": 10.0,
         "matchup_min_matches": 30,
         "require_alarms": True,  # promote refuses without a fresh alarms.json
     },
+    # Fixed holdout decision set for policy entropy/KL, frozen in <root>/holdout.txt at init. kind "split-test": the
+    # first `shards` games of a training split's test part; kind "runs": every shard under `runs`, which were played on
+    # `seed_range` (seeds kept out of training for the whole run). Until the new gen0 exists: gen3-d's test split.
+    # Later: a seed range carved from the new gen0's first self-play, added to (holdout-add) only when decks or
+    # matchups are added. Training leaves these shards out (finetune --exclude <root>/holdout.txt).
+    "holdout": {"kind": "split-test", "split": "E:/magicdosa-runs/gen3/d/split.json", "shards": 40,
+                "runs": [], "seed_range": None,
+                "source": "gen3-d test split, first 40 shards (until the new gen0's first self-play)"},
+    # Generation loop starting values (user directive 2026-11-29 item 4, planning issue 2). finetune reads lr,
+    # weight_decay, value_weight, balance_matchups and epochs = passes_per_sample / buffer_generations through
+    # --league-config; `league buffer` lists the self-play runs of the last buffer_generations generations.
+    "generation": {"games": 500, "buffer_generations": 4, "balance_matchups": True, "passes_per_sample": 4,
+                   "optimizer": "adamw", "lr": 1e-3, "weight_decay": 1e-4, "policy_weight": 1.0, "value_weight": 1.0,
+                   "promote_every_generation": True},
     "holdout_protocols": [14, 15, 16, 17, 18, 19],
     "chain_dir": None,  # folder with sprt_status.py (default: <repo>/scripts/chain)
 }
@@ -145,18 +164,73 @@ class League:
 
 # ---------------------------------------------------------------- init / register
 
-def init(root: str | Path, holdout_from: Optional[str] = None, holdout_shards: int = 40) -> League:
+def holdout_paths(h: Dict) -> List[str]:
+    """Shard paths of a holdout definition (league.json "holdout")."""
+    if h["kind"] == "split-test":
+        split = json.loads(Path(h["split"]).read_text(encoding="utf-8"))
+        return sorted(split.get("test", []))[:h["shards"]]
+    if h["kind"] == "runs":
+        return sorted(str(p) for r in h["runs"] for p in Path(r).rglob("*.arrow"))
+    raise ValueError(f"unknown holdout kind {h['kind']}")
+
+
+def _write_holdout(lg: League, paths: List[str], mode: str = "w") -> None:
+    with open(lg.root / "holdout.txt", mode, encoding="utf-8") as f:
+        f.write("".join(p + "\n" for p in paths))
+
+
+def init(root: str | Path, holdout_from: Optional[str] = None, holdout_shards: Optional[int] = None) -> League:
     lg = League(root)
     lg.root.mkdir(parents=True, exist_ok=True)
+    if holdout_from:  # another split for a split-test holdout
+        lg.config["holdout"] = {**lg.config["holdout"], "kind": "split-test", "split": str(holdout_from),
+                                "source": f"test split of {holdout_from}"}
+    if holdout_shards:
+        lg.config["holdout"]["shards"] = holdout_shards
     if not (lg.root / "league.json").exists():
-        (lg.root / "league.json").write_text(json.dumps(DEFAULT_CONFIG, indent=1, ensure_ascii=False), encoding="utf-8")
-    if holdout_from and not (lg.root / "holdout.txt").exists():
-        split = json.loads(Path(holdout_from).read_text(encoding="utf-8"))
-        paths = sorted(split.get("test", []))[:holdout_shards]
-        (lg.root / "holdout.txt").write_text("".join(p + "\n" for p in paths), encoding="utf-8")
-        lg.event("holdout", None, source=str(holdout_from), shards=len(paths))
+        (lg.root / "league.json").write_text(json.dumps(lg.config, indent=1, ensure_ascii=False), encoding="utf-8")
+    h = lg.config["holdout"]
+    if not (lg.root / "holdout.txt").exists() and (h["kind"] != "split-test" or Path(h["split"]).exists()):
+        paths = holdout_paths(h)
+        _write_holdout(lg, paths)
+        lg.state["holdout"] = [{"time": _now(), "definition": h, "shards": len(paths)}]
+        lg.event("holdout", None, source=h.get("source"), seed_range=h.get("seed_range"), shards=len(paths))
     lg.save()
     return lg
+
+
+def holdout_add(lg: League, runs: List[str], seed_range: str, reason: str) -> int:
+    """Adds the shards of new holdout runs (new decks or matchups only); the existing holdout never changes."""
+    f = lg.root / "holdout.txt"
+    old = set(f.read_text(encoding="utf-8").split()) if f.exists() else set()
+    new = [p for p in holdout_paths({"kind": "runs", "runs": runs}) if p not in old]
+    _write_holdout(lg, new, "a")
+    lg.state.setdefault("holdout", []).append({"time": _now(), "definition": {"kind": "runs", "runs": list(runs),
+                                               "seed_range": seed_range}, "shards": len(new), "reason": reason})
+    lg.event("holdout-add", None, seed_range=seed_range, shards=len(new), reason=reason)
+    lg.save()
+    return len(new)
+
+
+def add_selfplay(lg: League, by: str, runs: List[str]) -> None:
+    """Records self-play runs and the generation that played them (the training buffer's unit)."""
+    lg.gen(by)
+    lg.state.setdefault("selfplay", []).append({"time": _now(), "generation": by, "runs": list(runs)})
+    lg.event("selfplay", by, runs=len(runs))
+    lg.save()
+
+
+def buffer_runs(lg: League) -> List[str]:
+    """Self-play runs of the last generation.buffer_generations generations that played (sliding replay buffer).
+    Rejected generations' data stays in: the window counts generations whose self-play was recorded."""
+    sp = lg.state.get("selfplay", [])
+    order: List[str] = []
+    for e in sp:
+        if e["generation"] in order:
+            order.remove(e["generation"])
+        order.append(e["generation"])
+    keep = set(order[-lg.config["generation"]["buffer_generations"]:])
+    return [r for e in sp if e["generation"] in keep for r in e["runs"]]
 
 
 def register(lg: League, name: str, checkpoint: str, onnx: str, build: str, data: str = "", seeds: str = "",
@@ -375,30 +449,46 @@ def policy_outputs(checkpoint: str | Path, tables) -> tuple:
     return np.concatenate(probs), np.concatenate(masks), np.concatenate(dtypes)
 
 
+def score_drop_significant(new: Dict, old: Dict, z: float = 1.96) -> bool:
+    """True if the 95% interval of old - new match score (Wald, independent proportions) lies wholly above zero."""
+    se = math.sqrt(new["score"] * (1 - new["score"]) / max(1, new["matches"])
+                   + old["score"] * (1 - old["score"]) / max(1, old["matches"]))
+    return old["score"] - new["score"] - z * se > 0
+
+
 def check_alarms(cfg: Dict, policy: Optional[Dict], bench: Optional[Dict], champ_bench: Optional[Dict]) -> List[str]:
     a = cfg["alarms"]
     out = []
+    kls = []
     for d, r in (policy or {}).items():
-        if r["rows"] < a["min_rows"] or "entropy_ref" not in r:
+        if r["rows"] < a["min_rows"]:
             continue
-        if r["entropy"] < a["entropy_min_ratio"] * r["entropy_ref"]:
-            out.append(f"policy entropy, decision type {d}: {r['entropy']:.3f} < {a['entropy_min_ratio']} x "
-                       f"reference {r['entropy_ref']:.3f} ({r['rows']} rows)")
-        if r["kl_ref_new"] > a["kl_max"]:
-            out.append(f"policy KL vs reference, decision type {d}: {r['kl_ref_new']:.3f} > {a['kl_max']} ({r['rows']} rows)")
+        if r["entropy"] > a["entropy_flat_ratio"] * r["uniform"]:
+            out.append(f"policy entropy, decision type {d}: {r['entropy']:.3f} > {a['entropy_flat_ratio']} x uniform "
+                       f"{r['uniform']:.3f} (flattened, {r['rows']} rows)")
+        if r.get("entropy_ref", 0) > 0 and abs(r["entropy"] / r["entropy_ref"] - 1) > a["entropy_change_ratio"]:
+            out.append(f"policy entropy, decision type {d}: {r['entropy']:.3f} vs reference {r['entropy_ref']:.3f} "
+                       f"(change over {100 * a['entropy_change_ratio']:.0f}%, {r['rows']} rows)")
+        if "kl_ref_new" in r:
+            kls.append(r["kl_ref_new"])
+    if kls and sum(kls) / len(kls) > a["kl_max"]:
+        out.append(f"policy KL vs reference: mean over {len(kls)} decision types {sum(kls) / len(kls):.3f} > {a['kl_max']}")
     if bench and champ_bench:
         for cell, c in bench["cells"].items():
             o = champ_bench["cells"].get(cell)
             if not o:
                 continue
             if (min(c["matches"], o["matches"]) >= a["matchup_min_matches"]
-                    and 100 * (o["score"] - c["score"]) > a["matchup_drop_points"]):
+                    and 100 * (o["score"] - c["score"]) >= a["matchup_drop_points"] and score_drop_significant(c, o)):
                 out.append(f"benchmark {cell}: match score {100 * c['score']:.1f}% vs champion {100 * o['score']:.1f}% "
-                           f"(drop over {a['matchup_drop_points']} points)")
+                           f"(down {a['matchup_drop_points']:g}+ points, 95% interval of the drop above zero)")
             nb, ob = c.get("behaviour") or {}, o.get("behaviour") or {}
-            for col, lim in a["behaviour"].items():
-                if col in nb and col in ob and abs(nb[col] - ob[col]) > lim:
-                    out.append(f"behaviour {cell} {col}: {nb[col]:g} vs champion {ob[col]:g} (change over {lim:g})")
+            for col, lim in a["behaviour_worse"].items():
+                if col in nb and col in ob and nb[col] - ob[col] >= lim:
+                    out.append(f"behaviour {cell} {col}: {nb[col]:g} vs champion {ob[col]:g} (worse by {lim:g}+ points)")
+            for col, lim in a["behaviour_either"].items():
+                if col in nb and col in ob and abs(nb[col] - ob[col]) >= lim:
+                    out.append(f"behaviour {cell} {col}: {nb[col]:g} vs champion {ob[col]:g} (changed by {lim:g}+ points)")
     return out
 
 
@@ -520,7 +610,12 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
     ap = argparse.ArgumentParser(prog="magicdosa.league")
     sub = ap.add_subparsers(dest="cmd", required=True)
     s = sub.add_parser("init"); s.add_argument("root"); s.add_argument("--holdout-from")
-    s.add_argument("--holdout-shards", type=int, default=40)
+    s.add_argument("--holdout-shards", type=int)
+    s = sub.add_parser("holdout-add"); s.add_argument("root"); s.add_argument("runs", nargs="+")
+    s.add_argument("--seed-range", required=True); s.add_argument("--reason", required=True)
+    s = sub.add_parser("add-selfplay"); s.add_argument("root"); s.add_argument("generation")
+    s.add_argument("runs", nargs="+")
+    s = sub.add_parser("buffer"); s.add_argument("root")
     s = sub.add_parser("register"); s.add_argument("root"); s.add_argument("name")
     for k in ("--checkpoint", "--onnx", "--build"):
         s.add_argument(k, required=True)
@@ -543,7 +638,13 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
         print(f"league at {a.root}")
         return
     lg = League(a.root)
-    if a.cmd == "register":
+    if a.cmd == "holdout-add":
+        print(f"{holdout_add(lg, a.runs, a.seed_range, a.reason)} shards added to the holdout")
+    elif a.cmd == "add-selfplay":
+        add_selfplay(lg, a.generation, a.runs)
+    elif a.cmd == "buffer":
+        print(" ".join(buffer_runs(lg)))
+    elif a.cmd == "register":
         meta = register(lg, a.name, a.checkpoint, a.onnx, a.build, a.data, a.seeds, a.split, a.bootstrap)
         print(json.dumps(meta, ensure_ascii=False))
     elif a.cmd == "plan":

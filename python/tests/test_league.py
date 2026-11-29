@@ -18,6 +18,9 @@ def _files(tmp_path, tag):
 @pytest.fixture
 def lg(tmp_path):
     root = tmp_path / "league"
+    root.mkdir()
+    (root / "league.json").write_text(json.dumps({"holdout": {"kind": "runs", "runs": [], "seed_range": "none",
+                                                              "source": "test"}}))
     lg = league.init(root)
     pt, onnx = _files(tmp_path, "gen3")
     league.register(lg, "gen3", pt, onnx, "abc123", data="selfplay b0021-b0040", seeds="2,021,000+", bootstrap=True)
@@ -34,7 +37,7 @@ def test_register_keeps_files_and_metadata(lg):
     assert lg.state["champion"] == "gen3" and lg.state["generations"]["gen4"]["status"] == "candidate"
     again = league.League(lg.root)  # state survives a reload
     assert again.state["champion"] == "gen3" and [e["event"] for e in again.state["events"]] == \
-        ["registered", "bootstrap", "registered"]
+        ["holdout", "registered", "bootstrap", "registered"]
     with pytest.raises(SystemExit):
         league.register(again, "gen4", str(d / "model.pt"), str(d / "model.onnx"), "x")
 
@@ -115,7 +118,19 @@ def test_rollback_to_previous_champion(lg):
         league.rollback(lg, "gen3", "again")
 
 
-def test_policy_stats_and_alarm_thresholds():
+CFG = league.DEFAULT_CONFIG
+
+
+def _policy(rows=80, entropy=0.5, uniform=0.9, ref=None, kl=None):
+    r = {"rows": rows, "entropy": entropy, "uniform": uniform}
+    if ref is not None:
+        r["entropy_ref"] = ref
+    if kl is not None:
+        r["kl_ref_new"] = kl
+    return r
+
+
+def test_policy_stats():
     mask = np.array([[1, 1, 0], [1, 1, 1], [1, 0, 0]] * 40, bool)
     dtype = np.array([1, 1, 2] * 40)
     ref = np.where(mask, 1.0, 0) / mask.sum(-1, keepdims=True)
@@ -124,18 +139,75 @@ def test_policy_stats_and_alarm_thresholds():
     st = league.policy_stats(new, ref, mask, dtype)
     assert list(st) == ["1"]  # type 2 rows have one candidate
     assert st["1"]["rows"] == 80 and st["1"]["entropy_ref"] == pytest.approx(np.mean([np.log(2), np.log(3)]))
-    al = league.check_alarms(league.DEFAULT_CONFIG, st, None, None)
-    assert any("entropy" in a for a in al) and any("KL" in a for a in al)
-    assert league.check_alarms(league.DEFAULT_CONFIG, league.policy_stats(ref, ref, mask, dtype), None, None) == []
+    assert st["1"]["uniform"] == pytest.approx(st["1"]["entropy_ref"]) and st["1"]["kl_ref_new"] > 1
 
 
-def test_benchmark_alarms_matchup_drop_and_behaviour():
-    def bench(score, pass_share):
-        return {"cells": {"random/search": {"matches": 40, "score": score,
-                                            "behaviour": {"④ pass share": pass_share, "⑤ mean turns": 17.0}}}}
-    al = league.check_alarms(league.DEFAULT_CONFIG, None, bench(0.60, 60.0), bench(0.75, 46.0))
-    assert len(al) == 2 and "match score 60.0%" in al[0] and "④ pass share" in al[1]
-    assert league.check_alarms(league.DEFAULT_CONFIG, None, bench(0.70, 50.0), bench(0.75, 46.0)) == []
+def test_entropy_alarms_flat_and_change_either_way():
+    assert league.check_alarms(CFG, {"1": _policy(entropy=0.5, ref=0.6)}, None, None) == []
+    al = league.check_alarms(CFG, {"1": _policy(entropy=0.86, uniform=0.9, ref=0.8)}, None, None)
+    assert len(al) == 1 and "flattened" in al[0]  # 0.86 > 0.95 x 0.9
+    assert "change over 50%" in league.check_alarms(CFG, {"1": _policy(entropy=0.2, ref=0.6)}, None, None)[0]
+    assert "change over 50%" in league.check_alarms(CFG, {"1": _policy(entropy=0.8, ref=0.5)}, None, None)[0]
+    assert league.check_alarms(CFG, {"1": _policy(rows=10, entropy=0.89, ref=0.1)}, None, None) == []  # few rows
+
+
+def test_kl_alarm_is_the_mean_over_decision_types():
+    two = {"1": _policy(ref=0.5, kl=0.9), "2": _policy(ref=0.5, kl=0.05)}
+    assert league.check_alarms(CFG, two, None, None) == []  # mean 0.475
+    two["2"] = _policy(ref=0.5, kl=0.2)
+    assert "mean over 2 decision types 0.550" in league.check_alarms(CFG, two, None, None)[0]
+
+
+def _bench(score, matches=200, **behaviour):
+    return {"cells": {"random/search": {"matches": matches, "score": score, "behaviour": behaviour}}}
+
+
+def test_win_rate_alarm_needs_drop_and_significance():
+    assert league.check_alarms(CFG, None, _bench(0.60), _bench(0.75)) != []  # 15 points, 200 matches each
+    assert league.check_alarms(CFG, None, _bench(0.60, 40), _bench(0.75, 40)) == []  # 15 points, not significant
+    assert league.check_alarms(CFG, None, _bench(0.68, 2000), _bench(0.75, 2000)) == []  # significant, under 10
+    assert league.score_drop_significant({"score": 0.5, "matches": 400}, {"score": 0.6, "matches": 400})
+    assert not league.score_drop_significant({"score": 0.6, "matches": 400}, {"score": 0.5, "matches": 400})
+
+
+def test_behaviour_alarms_worse_direction_and_pass_share_either_way():
+    worse = {"③ land not played": 45.0, "① kill not closed": 20.0, "② free damage missed": 33.0, "④ pass share": 46.0}
+    old = {"③ land not played": 33.0, "① kill not closed": 28.0, "② free damage missed": 23.0, "④ pass share": 46.0,
+           "⑤ mean turns": 10.0}
+    al = league.check_alarms(CFG, None, _bench(0.7, **worse), _bench(0.7, **old))
+    assert len(al) == 2 and "② free damage missed" in al[0] and "③ land not played" in al[1]  # ① fell: no alarm
+    assert len(league.check_alarms(CFG, None, _bench(0.7, **{**old, "④ pass share": 35.0}), _bench(0.7, **old))) == 1
+    assert league.check_alarms(CFG, None, _bench(0.7, **{**old, "⑤ mean turns": 20.0}), _bench(0.7, **old)) == []
+
+
+def test_holdout_from_split_and_added_runs(tmp_path):
+    split = tmp_path / "split.json"
+    split.write_text(json.dumps({"test": [f"s{i}.arrow" for i in range(50, 0, -1)]}))
+    lg = league.init(tmp_path / "l", holdout_from=str(split))
+    paths = (lg.root / "holdout.txt").read_text().split()
+    assert len(paths) == 40 and paths[0] == "s1.arrow"
+    assert lg.state["holdout"][0]["definition"]["split"] == str(split)
+    run = tmp_path / "gen0-holdout"
+    (run / "w0").mkdir(parents=True)
+    for k in range(3):
+        (run / "w0" / f"m{k}.arrow").write_bytes(b"")
+    assert league.holdout_add(lg, [str(run)], "3,000,000-3,000,099", "new deck Esper") == 3
+    assert league.holdout_add(lg, [str(run)], "3,000,000-3,000,099", "again") == 0
+    assert len((lg.root / "holdout.txt").read_text().split()) == 43
+    assert lg.state["holdout"][1]["definition"]["seed_range"] == "3,000,000-3,000,099"
+
+
+def test_buffer_slides_over_the_last_four_generations(lg, tmp_path):
+    for k in range(5, 10):
+        pt, onnx = _files(tmp_path, f"gen{k}")
+        league.register(lg, f"gen{k}", pt, onnx, "b")
+    for k in (3, 4, 5, 6, 7):
+        league.add_selfplay(lg, f"gen{k}", [f"b{k}a", f"b{k}b"])
+    assert league.buffer_runs(lg) == ["b4a", "b4b", "b5a", "b5b", "b6a", "b6b", "b7a", "b7b"]
+    league.add_selfplay(lg, "gen4", ["b4c"])  # gen4 plays again: it moves to the newest end
+    assert league.buffer_runs(lg)[:2] == ["b4a", "b4b"] and "b5a" in league.buffer_runs(lg)
+    league.add_selfplay(lg, "gen8", ["b8"])
+    assert "b5a" not in league.buffer_runs(lg) and "b8" in league.buffer_runs(lg)
 
 
 def test_behaviour_rows_parse_metrics_table():
@@ -178,7 +250,7 @@ def test_alarms_with_policy_fn_on_holdout(lg, tmp_path, table):
         calls.append(Path(ck).parent.name)
         n = sum(t.num_rows for t in tables)
         mask = np.ones((n, 3), bool)
-        p = np.full((n, 3), 1 / 3) if "gen3" in str(ck) else np.tile([0.9, 0.05, 0.05], (n, 1))
+        p = np.tile([0.6, 0.3, 0.1], (n, 1)) if "gen3" in str(ck) else np.tile([0.98, 0.01, 0.01], (n, 1))
         return p, mask, np.ones(n, int)
 
     lg.config["alarms"]["min_rows"] = 1  # the sample shard has few rows
