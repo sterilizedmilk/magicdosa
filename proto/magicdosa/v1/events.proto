@@ -324,10 +324,14 @@ message TapChanged {
   bool tapped = 2;
 }
 
-// The library was shuffled. Entity IDs stay (no zone change) but the order is unknown again: the shadow game
-// reshuffles that library from belief. The real order goes into the adapter's log only (PrivilegedRecord).
+// The library was shuffled: its order is unknown again (the shadow game reshuffles that library from belief; the real
+// order goes into the adapter's log only, PrivilegedRecord). Protocol 26 (pre-gen0 audit B2): every card of the
+// library gets a new entity ID, issued in an order that carries no information, and no stream is told which new ID
+// a card had before (no ZoneMove is sent for the re-issue), so no seat can follow a card through the shuffle. Which
+// cards the library holds stays known from the moves into it. `ids`: the library's new IDs, ascending.
 message LibraryShuffled {
   uint32 seat = 1;
+  repeated uint64 ids = 2;
 }
 
 // Mana entered a pool: from a mana ability or from a resolving spell / ability (Desperate Ritual) (Q6).

@@ -41,8 +41,54 @@ final class EntityIds {
     private final Map<Integer, Long> triggers = new HashMap<>();
     private final Map<Long, Long> prevOf = new HashMap<>();
 
+    /**
+     * Protocol 26 (pre-gen0 audit B2): the secret that orders IDs issued where no order may carry information (the
+     * cards a game starts with, a library's cards at a shuffle). Derived from the game seed by the session and never
+     * sent: before, the first IDs followed the decklist (Forge's card IDs), so every hidden card's identity followed
+     * from its ID.
+     */
+    private long salt;
+
+    void salt(long salt) {
+        this.salt = salt;
+    }
+
+    /** A key that orders cards by nothing a seat can see (only the salt and Forge's card ID decide it). */
+    long orderKey(int forgeId, long round) {
+        return mix64(salt ^ mix64(forgeId * 0x9E3779B97F4A7C15L + round * 0xC2B2AE3D27D4EB4FL));
+    }
+
+    /** SplittableRandom's finaliser (MurmurHash3 fmix64 variant 13). */
+    static long mix64(long z) {
+        z = (z ^ (z >>> 30)) * 0xBF58476D1CE4E5B9L;
+        z = (z ^ (z >>> 27)) * 0x94D049BB133111EBL;
+        return z ^ (z >>> 31);
+    }
+
     long issue() {
         return next++;
+    }
+
+    /**
+     * New IDs for cards that stay in their zone (a library at a shuffle, protocol 26): {@code assignment} gives each
+     * card its new ID, issued by the caller ({@link #issue}) or taken from the real game (shadow). Returns the moves,
+     * from and to the same zone.
+     */
+    List<Move> reissue(Map<Card, Long> assignment) {
+        List<Move> out = new ArrayList<>();
+        for (Map.Entry<Card, Long> e : assignment.entrySet()) {
+            Card c = e.getKey();
+            Tracked t = cards.get(c.getId());
+            if (t == null) {
+                continue;
+            }
+            long id = e.getValue();
+            cards.put(c.getId(), new Tracked(id, t.zone(), c));
+            prevOf.put(id, t.id());
+            next = Math.max(next, id + 1);
+            out.add(new Move(c, t.id(), id, t.zone(), t.zone()));
+        }
+        return out;
     }
 
     /**
@@ -126,6 +172,11 @@ final class EntityIds {
         return out;
     }
 
+    /** A card of a player's deck (not a token, not a copy of a spell): its first ID must not tell which card it is. */
+    private static boolean initialCard(Card c) {
+        return !c.isToken() && !c.isCopiedSpell() && !c.isImmutable();
+    }
+
     /** Finds every zone change since the last call and issues new IDs for them. */
     List<Move> sync(Game game) {
         record Pending(Card card, long prevId, ZoneType from, ZoneType to, int forgeId) {}
@@ -150,8 +201,12 @@ final class EntityIds {
                 pending.add(new Pending(t.card(), t.id(), t.zone(), null, e.getKey()));
             }
         }
-        // Q4: moves found together are issued by ascending previous ID; new objects by Forge creation order
+        // Q4: moves found together are issued by ascending previous ID. New objects: the cards a game starts with
+        // (protocol 26) in an order that carries no information (orderKey), other new objects (tokens, spell copies)
+        // in Forge's creation order
         pending.sort(Comparator.comparingLong((Pending p) -> p.prevId() == 0 ? Long.MAX_VALUE : p.prevId())
+            .thenComparingInt((Pending p) -> p.prevId() == 0 && initialCard(p.card()) ? 0 : 1)
+            .thenComparingLong((Pending p) -> p.prevId() == 0 && initialCard(p.card()) ? orderKey(p.forgeId(), 0) : 0)
             .thenComparingInt(Pending::forgeId));
         List<Move> moves = new ArrayList<>();
         for (Pending p : pending) {
