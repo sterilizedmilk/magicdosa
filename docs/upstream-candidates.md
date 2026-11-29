@@ -313,3 +313,44 @@ Root-cause analysis of every entry (Forge file:line, minimal repro, scope, fix o
   the `com.google.common.eventbus.EventBus` logger); every other EventBus record is logged.
 - **Fix upstream:** fire the event only when there is a phase (or make `GameLogFormatter` and `toString` accept a null
   phase).
+
+## 21. The AI's smart mulligan keeps almost no 7-card hand of a low-curve fetchland deck (2026-11-29)
+
+- **What:** with `FLAT_MC_MULLIGAN` on (its default), `PlayerControllerAi.mulliganKeepHand` asks
+  `forge.ai.simulation.OpeningHand.keep`. In headless AI-vs-AI games on 87cb532, Izzet Prowess (Modern) went
+  mulligan, mulligan, keep in 1,540 of 1,554 seat-games, and 70% of seat-games across four Modern decks did the same.
+  Plain Forge AI shows the same pattern, so the cause is Forge AI, not our controller. Three causes:
+  - **(a) Tucked cards counted twice.** London tucks right after each mulligan (`LondonMulligan.mulliganDraw`), but
+    `MulliganService.runPlayerMulligans` then passes `tuckCardsDuringMulligan()` again as `cardsToReturn`. `keep`
+    judges `hand.size() - cardsToReturn` and bottoms that many more, so the 6-card hand after one mulligan is judged
+    as 5. After two mulligans the size is below `MULLIGAN_THRESHOLD`, so the hand is kept unjudged.
+    *Fixed on master:* `MulliganService` passes `cardsToBottomIfKept()`, which is 0 for London.
+  - **(b) Fetchlands are not lands.** `playable`, `score` and `Library` count `CardPredicates.LANDS_PRODUCING_MANA`,
+    and fetchlands have no mana ability. *Fixed on master:* `OpeningHand.isManaLand` counts `fetchesLand`.
+  - **(c) Still on master: a prowess/tempo deck is judged as control.** `DeckPlan.classify` returns CONTROL when 30%
+    of the spells are instants (Izzet Prowess: Lightning Bolt, Lava Dart, Mutagenic Growth, Spell Snare, Unholy
+    Heat = 14 of 42), before it checks for AGGRO. CONTROL wants 4 lands by turn 5 with keep bar 55, and the score
+    counts the land chance twice (`0.55*hit` and `sqrt(hit)`).
+    - On 87cb532, only 9 of the deck's 18 lands count, so only 4+ of them keep: 0.7% of 7-card hands. The logs show
+      exactly that (11 keeps in 1,554).
+    - With (a) and (b) fixed, a 2-land 7-card hand still scores at most about 38, so the expected 7-card keep rate is
+      about 35%.
+- **Our workaround:** the smart mulligan is off for all our Forge AI players. They use our AI profile `magicdosa`,
+  which sets only `FLAT_MC_MULLIGAN=false` (`adapter/forge/ForgeAiProfile`, loaded with the public
+  `AiProfileUtil.loadAllProfiles`). The classic `ComputerUtil.wantMulligan` decides instead: it counts fetchlands as
+  lands and mulligans 7-card hands with fewer than 2 or more than 5 "lands".
+- **Measured** (plain Forge AI in both seats, reproducible, fresh seeds 9,100,000+):
+
+  | Forge | rule | Izzet mirror, 30 matches: K / M-K / M-M-K | Azorius vs Esper | Broodscale vs Izzet |
+  | --- | --- | --- | --- | --- |
+  | 87cb532 | classic | 86.0% / 8.7% / 5.3% (150 seat-games) | 82.6% K (46) | 75.0% K (52) |
+  | bb13cb2 (new master + our patch) | classic | 67.7% / 24.1% / 5.1%, 4+ asks 3.2% (158) | 87.0% K (46) | 76.9% K (52) |
+  | bb13cb2 | smart | 36.2% K, M-M-K 25.0%, 4+ asks 19.1% (152) | | |
+
+  - On 87cb532 the classic rule also counts 0-cost artifacts (Mishra's Bauble) as lands.
+  - Master counts only free mana sources (`OpeningHand.isFreeManaSource`), so the Izzet 7-card keep rate falls to
+    P(2-5 of 18 lands) = 68%. Master's smart rule still keeps only about a third (cause c).
+- **Fix upstream:**
+  - Classify by curve before counting instants, and count only counters, removal and draw toward CONTROL.
+  - Count `hit` once.
+  - Add a regression test: an 18-land deck with an average CMC of 1.5 keeps most 2-4-land 7-card hands.

@@ -28,7 +28,8 @@ same seeds give byte-identical game logs.
 | `DecisionClient` | adapter | Who answers the requests (interface) |
 | `LogSink` | adapter | Where log records go (interface; `DISCARD` drops them) |
 | `PriorityCheck` | adapter | Hook run on every agent-seat priority candidate list (the runner's checks; none by default) |
-| `GameCreation` | adapter | Every Forge game in a JVM is created under one lock (Game ID counter) |
+| `GameCreation` | adapter | Every Forge game in a JVM is created under one lock (Game ID counter), and its AI players are put on our Forge AI profile |
+| `ForgeAiProfile` | adapter | Our Forge AI profile `magicdosa`, the one place our runs set Forge AI properties: only `FLAT_MC_MULLIGAN=false` (smart mulligan off, user decision 2026-11-29; `upstream-candidates.md` 21), every other property its default. Loaded once per JVM with Forge's public `AiProfileUtil.loadAllProfiles` from a temporary copy of Forge's profiles, and again if `FModel` reloaded them. Recorded in the log header's engine version (`forge@... ai:mulligan=classic`) and the run summaries. `-Dmagicdosa.forgeAi.smartMulligan=true` turns the smart mulligan back on (comparisons only; forwarded to spawned agent-cores) |
 | `ForgeRandom` | adapter | Per-thread seeded `MyRandom` (inheritable: Forge AI spawns a thread per decision) |
 | `ForgeMatchRunner` | runner | Bo3 match: creates each game through `GameCreation`, installs the controllers, runs the game, logs then sends `GameOver`; a game that throws ends its log with `GameAborted` (protocol 20) and the match with `MatchFailed`, whose games the harnesses leave out of the totals and count as failed |
 | `GrpcDecisionClient` | runner | The `DecisionClient` to agent-core: Hello + one bidirectional stream per game; a failed stream fails every later call of that game, recorded as an unintended fallback |

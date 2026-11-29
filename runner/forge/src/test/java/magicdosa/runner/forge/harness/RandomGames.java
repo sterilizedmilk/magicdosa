@@ -235,6 +235,9 @@ public final class RandomGames {
         out.add(String.format("%s (agent, random) vs %s (Forge AI): matches=%d games=%d errors=%d", deck0Name, deck1Name,
             matches, games, errors));
         // a failed match has no result: its games are in no total above (logs keep a game-over or aborted record each)
+        out.add("Forge AI profile: " + magicdosa.adapter.forge.ForgeAiProfile.NAME + ", "
+            + magicdosa.adapter.forge.ForgeAiProfile.describe() + " (every Forge AI of this runner JVM; agent-core gets "
+            + "-Dmagicdosa.forgeAi.* too)");
         out.add("seeds: base " + SEED_BASE + (PAIRED_SEEDS ? ", paired (match m: base + m / 2)" : " (match m: base + m)"));
         if (runner.flatMonteCarloSettings() != null) {
             out.add("Flat Monte Carlo Forge AI settings: " + runner.flatMonteCarloSettings());
