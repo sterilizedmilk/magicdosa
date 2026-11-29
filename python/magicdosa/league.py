@@ -610,8 +610,8 @@ def alarms(lg: League, name: str, use_policy: bool = True, policy_fn=policy_outp
     holdout = lg.root / "holdout.txt"
     if not use_policy:
         notes.append("policy entropy/KL skipped (--no-policy)")
-    elif not holdout.exists():
-        notes.append("policy entropy/KL skipped: no holdout.txt")
+    elif not holdout.exists() or not holdout.read_text(encoding="utf-8").split():
+        notes.append("policy entropy/KL skipped: no holdout shards (holdout.txt missing or empty)")
     else:
         from . import shards
         tables = [shards.read_shard(p, lg.config["holdout_protocols"]) for p in holdout.read_text(encoding="utf-8").split()]
@@ -773,7 +773,8 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
     elif a.cmd == "bench-summary":
         print(json.dumps(bench_summary(lg, a.name, a.runs, a.metrics), indent=1, ensure_ascii=False))
     elif a.cmd == "alarms":
-        if not a.no_policy:
+        holdout = lg.root / "holdout.txt"
+        if not a.no_policy and holdout.exists() and holdout.read_text(encoding="utf-8").split():
             from .pretrain import _setup_threads
             _setup_threads(a.threads)
         out = alarms(lg, a.name, not a.no_policy)
