@@ -991,8 +991,35 @@ public final class ShadowGame {
     private void departuresOnTop(int seat, long fromSeq) {
         List<Long> leaving = departures(seat, fromSeq);
         placeOnTop(seat, leaving);
+        shownOnTop(seat, fromSeq, leaving);
         if (seat != viewer) {
             noQualifyingDigs(seat, fromSeq);
+        }
+    }
+
+    /**
+     * Verification ②: the cards just put on top that the real stream names to the viewer further on (its own look at
+     * them: a surveil, a dig) take those identities now, before the shadow's own look takes the top cards. Protocol 26:
+     * a shuffle gives a library's cards new IDs, so the shadow no longer knows from before the shuffle which of them is
+     * a card it saw go in; without this the look would show a sampled card under the real ID, and the identity swap
+     * the reveal brings comes too late for the cards the effect already holds.
+     */
+    private void shownOnTop(int seat, long fromSeq, List<Long> top) {
+        if (!beliefSamples || seat != viewer || top.isEmpty()) {
+            return;
+        }
+        Set<Long> wanted = new java.util.HashSet<>(top);
+        for (Event e : rec.events.tailMap(fromSeq, false).values()) {
+            if (e.getBodyCase() == Event.BodyCase.LIBRARY_SHUFFLED && e.getLibraryShuffled().getSeat() == seat) {
+                break;
+            }
+            if (e.getBodyCase() == Event.BodyCase.CARD_REVEALED && wanted.remove(e.getCardRevealed().getId())
+                    && !e.getCardRevealed().getOracleId().isEmpty() && inLibraryOf(seat, e.getCardRevealed().getId())) {
+                identity(e.getCardRevealed().getId(), e.getCardRevealed().getOracleId(), false);
+            }
+            if (wanted.isEmpty()) {
+                break;
+            }
         }
     }
 

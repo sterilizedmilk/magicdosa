@@ -330,6 +330,9 @@ From the adapter audit (`E:/magicdosa-runs/metrics/audit-pre-gen0/adapter.md`):
     a hand, an order to put cards in) keep the engine's order.
   - The shadow's re-issue pairs its library cards (by Forge card ID) with the real new IDs in the real creation order
     where the privileged record gives it (verification 1), so the same card gets the same ID.
+  - Verification 2 (live): cards the shadow puts on top for a later look (a surveil, a dig) take the identities the
+    real stream names for them right away (`ShadowGame.shownOnTop`): after a re-issue the shadow no longer knows which
+    new ID is a card it saw go in, and the reveal's identity swap would come after the effect already holds its cards.
   - `EntityIdOrderTest`.
 
 ## Results (2026-11-02, IzzetProwess random vs EsperBlink Forge AI)
