@@ -107,6 +107,28 @@ in-process, no gRPC; `LocalDecisionClient`).
   the seat passes and the decision log records `safety_cap:chooseSpellAbilityToPlay`. A "you may" trigger accepted
   more than 200 times there is declined. A test guard only; loop shortcuts (CR 732) are not modelled.
 
+## Seeds (leak audit L3, 2026-11-30)
+
+User decision: seeds may be guessable, but no two games ever share one, across matches, pairings and runs. Before,
+AllPairings gave all 16 pairings the same range (base + m), so games of different pairings shared their session seed and
+the entity order salt (B2), and the leak audit matched entity IDs to cards at 18% instead of chance.
+
+- **Scheme** (`harness/Seeds`, `ForgeMatchRunner.playMatch(..., seed, sessionKey, ...)`): match m of a run on base B has
+  the session key B + m; game g (1-3) has the session seed key * 31 + g (entity order salt, request seeds), distinct for
+  distinct keys. The deal (Forge's random, log header `game_seed`) is B + m, or B + m / 2 with paired seeds (the two
+  matches of a pair keep their own session keys). Unpaired runs play exactly the games they played before.
+- **AllPairings:** pairing k (decks sorted by file name, deck 0 outer, k 0-15) has base B + 1000 k and at most 1000
+  matches; the worker JVM gets its own `-Dmagicdosa.seedBase`. The gate summary lists each pairing's key range.
+  `ReplayCheck` and `CopyCheck` use the same blocks.
+- **HeadToHead lanes, SPRT chunks, self-play units:** one base and disjoint `firstMatch` ranges, as before.
+- **Checks:** in one JVM a session key belongs to one match ID (a collision fails the run before the match; a match
+  played again after an agent-core restart keeps its key). Across runs, `-Dmagicdosa.seedLedger=<file>` records the
+  run's key range with its identity `<match prefix>@<base>` and fails a run that overlaps another identity's range;
+  the same identity is the same matches again (a resumed chunk, a retry, a reproduced run) and is allowed.
+  `-Dmagicdosa.seedReuse=true` reuses seeds on purpose (recorded as REUSE). The chain scripts, `imitation-regen.sh` and
+  `magicdosa.loop` pass `E:/magicdosa-runs/seed-ledger.tsv` (override with `SEED_LEDGER`), which starts with the
+  ranges used before the ledger. Run summaries have a `seeds:` line with the base, key range and deal rule.
+
 ## Event order and trigger IDs
 
 - Triggered abilities get their ID when they trigger (`AbilityTriggered`), in Q4 order (APNAP, source ID, ability

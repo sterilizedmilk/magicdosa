@@ -272,7 +272,12 @@ Runner support (2026-11-29, closing the three gaps found earlier):
 - **Paired seeds:** `-Dmagicdosa.pairedSeeds=true` gives match m the seed base + m / 2. With HeadToHead's seat
   alternation, matches 2k and 2k+1 are the same deal from both seats. The default is unchanged (base + m). The
   summary has a `seeds:` line. Under paired seeds, `seeds.txt` from `sprt_gate_run` still says "seed base + j";
-  the run notes say "paired seeds".
+  the run notes say "paired seeds". Since 2026-11-30 (leak audit L3) only the deal is shared: each match keeps its own
+  session key base + m, so the two games of a pair have different entity order salts and request seeds
+  (docs/forge-adapter.md, "Seeds").
+- **Seed blocks:** match m of a run has the session key `seeds.base`-block start + m, so a run must stay below
+  `seeds.block` (1000) matches; `loop` refuses a self-play or holdout plan that would not. Every unit passes
+  `-Dmagicdosa.seedLedger` (league.json `loop.seed_ledger`), so a run that reaches another run's seeds fails.
 
 ## Progress table
 
