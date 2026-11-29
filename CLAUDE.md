@@ -135,7 +135,11 @@ vocab 3). 최종 게이트 fin4: 16조합×60 네 가지(순수 Forge AI, 결정
 https://claude.ai/artifact/NRbTKugmT5UTSKjephvyod
 
 3단계(탐색, IS-MCTS) 완료(2026-11-29 승인, main 79c26b4, protocol 20 / encoder 5 / vocab 3 / shard schema 3).
-4단계 준비 중 현재 main: protocol 21 / encoder 6(전투 계산 특징값 `CombatSummary`, 11-29 지시 2번; `docs/encoder.md`). encoder 5 모델(gen3-d 등)은 거부되며 0세대를 새로 만든다.
+4단계 준비 중 현재 main(11-30): protocol 26 / encoder 7 / vocab 4 / model 3 / shard schema 4. encoder 6은 전투 계산 특징값
+`CombatSummary`(11-29 지시 2번), encoder 7은 입력 보강(결정 맥락 토큰, 쓸 수 있는 마나, 현재 특성, 속성 목록; `docs/encoder.md`),
+protocol 26은 엔티티 ID 발급 변경(시작 ID 비밀 순서, 셔플 때 라이브러리 전체 재발급). Forge AI의 smart mulligan은 끈다
+(`ForgeAiProfile`, 비교용 `-Dmagicdosa.forgeAi.smartMulligan=true`). 그림자·탐색 복사본 안 실패는 Forge AI로 대체하지 않고
+오류로 센다. 이전 encoder 모델(gen3-d 등)은 거부되며 0세대를 새로 만든다.
 최종 게이트 ①(11-27 변경: 탐색이 망을 이기는가): Gumbel 1× 대 한 수 앞 가치 탐욕, 같은 리프 모델 gen3-d, 이젯 미러,
 좌석 교대, 478판 73.4%(Wilson 95% 69.3–77.2%), SPRT 소급 PASS. 참고 지표 4× 대 1× 58.2%(249판). 보고서:
 https://claude.ai/artifact/X9GiZ2yndHnp2bYKHTea1i
