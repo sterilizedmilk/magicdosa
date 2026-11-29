@@ -189,7 +189,8 @@ public final class SearchResult {
             .setCVisit(config.gumbel() == null ? 0f : (float) config.gumbel().cVisit())
             .setCScale(config.gumbel() == null ? 0f : (float) config.gumbel().cScale())
             .setQNormalize(config.gumbel() != null && config.gumbel().normalize())
-            .setCombatLeaf(recordedCombatLeaf())).build();
+            .setCombatLeaf(recordedCombatLeaf())
+            .setRootArms(ForgeSearchGame.ROOT_ARMS).setCopyKnowledge(ForgeSearchGame.INHERIT_KNOWLEDGE)).build();
     }
 
     /** Protocol 22: the combat leaf in effect (off without a leaf network or with the leaf-playout experiment). */
