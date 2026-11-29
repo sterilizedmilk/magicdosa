@@ -229,7 +229,9 @@ final class AgentConnection implements AutoCloseable, RandomGames.Agents {
 
     @Override
     public DecisionClient client() {
-        return forwarding;
+        // an in-process delegating client (spec forge-ai) is never restarted, and the session must see its type to
+        // delegate: behind the forwarding wrapper every request came back empty and was an unintended fallback
+        return client instanceof magicdosa.adapter.forge.DelegatingClient ? client : forwarding;
     }
 
     /**
