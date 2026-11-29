@@ -196,17 +196,23 @@ def test_behaviour_alarms_worse_direction_and_pass_share_either_way():
     assert league.check_alarms(CFG, None, _bench(0.7, **{**old, "⑤ mean turns": 20.0}), _bench(0.7, **old)) == []
 
 
+SAMPLE_SHARD = Path(__file__).parent / "data" / "sample-shard.arrow"
+
+
 def test_holdout_from_split_and_added_runs(tmp_path):
+    import shutil
     split = tmp_path / "split.json"
-    split.write_text(json.dumps({"test": [f"s{i}.arrow" for i in range(50, 0, -1)]}))
+    names = [str(tmp_path / f"s{i}.arrow") for i in range(50, 0, -1)]
+    shutil.copy(SAMPLE_SHARD, tmp_path / "s1.arrow")  # the first shard is read (check_holdout)
+    split.write_text(json.dumps({"test": names}))
     lg = league.init(tmp_path / "l", holdout_from=str(split))
     paths = (lg.root / "holdout.txt").read_text().split()
-    assert len(paths) == 40 and paths[0] == "s1.arrow"
+    assert len(paths) == 40 and paths[0] == str(tmp_path / "s1.arrow")
     assert lg.state["holdout"][0]["definition"]["split"] == str(split)
     run = tmp_path / "gen0-holdout"
     (run / "w0").mkdir(parents=True)
     for k in range(3):
-        (run / "w0" / f"m{k}.arrow").write_bytes(b"")
+        shutil.copy(SAMPLE_SHARD, run / "w0" / f"m{k}.arrow")
     assert league.holdout_add(lg, [str(run)], "3,000,000-3,000,099", "new deck Esper") == 3
     assert league.holdout_add(lg, [str(run)], "3,000,000-3,000,099", "again") == 0
     assert len((lg.root / "holdout.txt").read_text().split()) == 43
@@ -325,3 +331,13 @@ def test_phase4_gates_need_a_policy_health_check(lg, tmp_path):
     assert p[0]["requires"] == [] and "FlatMC" in p[3]["notes"]
     assert "-Dmagicdosa.agentPolicyA=forge-ai" in p[0]["props"] and "-Dmagicdosa.pairedSeeds=true" in p[0]["props"]
     assert "-Dmagicdosa.flatMonteCarloA=true" in p[3]["props"]
+
+
+def test_init_refuses_a_holdout_of_other_versions(tmp_path):
+    bad = tmp_path / "old.arrow"
+    bad.write_bytes(b"x")
+    split = tmp_path / "split.json"
+    split.write_text(json.dumps({"test": [str(bad)]}))
+    with pytest.raises(SystemExit, match="holdout refused"):
+        league.init(tmp_path / "l", holdout_from=str(split))
+    assert league.DEFAULT_CONFIG["holdout"]["kind"] == "runs"  # the encoder-5 gen3-d split is no longer the default

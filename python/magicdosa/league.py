@@ -69,14 +69,15 @@ DEFAULT_CONFIG: Dict = {
         "matchup_min_matches": 30,
         "require_alarms": True,  # promote refuses without a fresh alarms.json
     },
-    # Fixed holdout decision set for policy entropy/KL, frozen in <root>/holdout.txt at init. kind "split-test": the
-    # first `shards` games of a training split's test part; kind "runs": every shard under `runs`, which were played on
-    # `seed_range` (seeds kept out of training for the whole run). Until the new gen0 exists: gen3-d's test split.
-    # Later: a seed range carved from the new gen0's first self-play, added to (holdout-add) only when decks or
-    # matchups are added. Training leaves these shards out (finetune --exclude <root>/holdout.txt).
-    "holdout": {"kind": "split-test", "split": "E:/magicdosa-runs/gen3/d/split.json", "shards": 40,
-                "runs": [], "seed_range": None,
-                "source": "gen3-d test split, first 40 shards (until the new gen0's first self-play)"},
+    # Fixed holdout decision set for policy entropy/KL, frozen in <root>/holdout.txt. kind "runs": every shard under
+    # `runs`, played on `seed_range` (a league seed block of its own, never trained on); kind "split-test": the first
+    # `shards` games of a training split's test part. The phase-4 holdout is a dedicated run of the bootstrap champion
+    # on its own seed block, `python -m magicdosa.loop holdout <root>` (`games` games), played before the first
+    # generation; the loop refuses to train without one. holdout-add only when decks or matchups are added. Training
+    # leaves these shards out (finetune --exclude <root>/holdout.txt). The old default (gen3-d's test split) is
+    # encoder 5 and is refused (pre-gen0 audit B4).
+    "holdout": {"kind": "runs", "runs": [], "seed_range": None, "games": 100, "split": None, "shards": 40,
+                "source": "dedicated holdout run of the bootstrap champion (loop holdout)"},
     # Generation loop starting values (user directive 2026-11-29 item 4, planning issue 2). finetune reads lr,
     # weight_decay, value_weight, value_positions_per_game, balance_matchups and epochs = passes_per_sample /
     # buffer_generations (fractional) through --league-config; `league buffer` lists the self-play runs of the last
@@ -110,7 +111,9 @@ DEFAULT_CONFIG: Dict = {
         # -Dmagicdosa.flatMonteCarloA=true, paired seeds -Dmagicdosa.pairedSeeds=true (HeadToHead / RandomGames)
         "runner_support": {},
     },
-    "holdout_protocols": [14, 15, 16, 17, 18, 19],
+    # Further older protocols accepted for holdout shards. The current protocol and versions.COMPATIBLE_PROTOCOLS are
+    # always accepted (shards.read_shard), so this follows versions.py by itself.
+    "holdout_protocols": [],
     "chain_dir": None,  # folder with sprt_status.py (default: <repo>/scripts/chain)
 }
 
@@ -192,13 +195,28 @@ class League:
 # ---------------------------------------------------------------- init / register
 
 def holdout_paths(h: Dict) -> List[str]:
-    """Shard paths of a holdout definition (league.json "holdout")."""
+    """Shard paths of a holdout definition (league.json "holdout"). Crashed, unfinished and repro folders never
+    count (finetune.not_training_data)."""
+    from .finetune import not_training_data
     if h["kind"] == "split-test":
         split = json.loads(Path(h["split"]).read_text(encoding="utf-8"))
         return sorted(split.get("test", []))[:h["shards"]]
     if h["kind"] == "runs":
-        return sorted(str(p) for r in h["runs"] for p in Path(r).rglob("*.arrow"))
+        return sorted(str(p) for r in h["runs"] for p in Path(r).rglob("*.arrow")
+                      if not not_training_data(p.relative_to(r).parts[:-1]))
     raise ValueError(f"unknown holdout kind {h['kind']}")
+
+
+def check_holdout(lg: League, paths: Sequence[str]) -> None:
+    """Refuses a holdout whose first shard cannot be read with this package's versions (encoder, vocabulary,
+    protocol): every alarm and gate attempt would fail on it later (pre-gen0 audit B4)."""
+    if not paths:
+        return
+    from . import shards
+    try:
+        shards.read_shard(paths[0], lg.config.get("holdout_protocols") or ())
+    except Exception as e:  # missing file, not Arrow, other versions
+        raise SystemExit(f"holdout refused: first shard {paths[0]}: {e}")
 
 
 def _write_holdout(lg: League, paths: List[str], mode: str = "w") -> None:
@@ -219,6 +237,7 @@ def init(root: str | Path, holdout_from: Optional[str] = None, holdout_shards: O
     h = lg.config["holdout"]
     if not (lg.root / "holdout.txt").exists() and (h["kind"] != "split-test" or Path(h["split"]).exists()):
         paths = holdout_paths(h)
+        check_holdout(lg, paths)
         _write_holdout(lg, paths)
         lg.state["holdout"] = [{"time": _now(), "definition": h, "shards": len(paths)}]
         lg.event("holdout", None, source=h.get("source"), seed_range=h.get("seed_range"), shards=len(paths))
@@ -231,12 +250,35 @@ def holdout_add(lg: League, runs: List[str], seed_range: str, reason: str) -> in
     f = lg.root / "holdout.txt"
     old = set(f.read_text(encoding="utf-8").split()) if f.exists() else set()
     new = [p for p in holdout_paths({"kind": "runs", "runs": runs}) if p not in old]
+    check_holdout(lg, new)
     _write_holdout(lg, new, "a")
     lg.state.setdefault("holdout", []).append({"time": _now(), "definition": {"kind": "runs", "runs": list(runs),
                                                "seed_range": seed_range}, "shards": len(new), "reason": reason})
     lg.event("holdout-add", None, seed_range=seed_range, shards=len(new), reason=reason)
     lg.save()
     return len(new)
+
+
+def holdout_shards(lg: League) -> List[str]:
+    f = lg.root / "holdout.txt"
+    return f.read_text(encoding="utf-8").split() if f.exists() else []
+
+
+def set_holdout(lg: League, runs: List[str], seed_range: str, source: str) -> int:
+    """Freezes the phase-4 holdout from dedicated runs (loop holdout). Refuses when holdout.txt already has shards:
+    the holdout never changes (holdout-add appends for new decks or matchups only)."""
+    if holdout_shards(lg):
+        raise SystemExit("holdout.txt already has shards; it never changes (holdout-add for new decks or matchups)")
+    h = {**lg.config["holdout"], "kind": "runs", "runs": list(runs), "seed_range": seed_range, "source": source}
+    paths = holdout_paths(h)
+    if not paths:
+        raise SystemExit(f"holdout runs {runs} have no shards")
+    check_holdout(lg, paths)
+    _write_holdout(lg, paths)
+    lg.state.setdefault("holdout", []).append({"time": _now(), "definition": h, "shards": len(paths)})
+    lg.event("holdout", None, source=source, seed_range=seed_range, shards=len(paths))
+    lg.save()
+    return len(paths)
 
 
 def add_selfplay(lg: League, by: str, runs: List[str]) -> None:
