@@ -33,7 +33,10 @@ def _setup_threads(n: int) -> None:
         os.environ.setdefault(var, str(n))
     import torch
     torch.set_num_threads(n)
-    torch.set_num_interop_threads(1)
+    try:
+        torch.set_num_interop_threads(1)
+    except RuntimeError:  # already set, or parallel work started (a second run in the same process, e.g. tests)
+        pass
 
 
 def losses(net, b) -> Dict[str, "object"]:

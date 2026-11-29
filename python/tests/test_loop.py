@@ -11,7 +11,8 @@ from magicdosa import league, league_report, loop
 class Fake(loop.Executor):
     """Plays every command by writing what the real one would leave behind. League commands run in process."""
 
-    def __init__(self, fail=(), crash_units=0, games_per_unit=100):
+    def __init__(self, fail=(), crash_units=0, games_per_unit=100, shard=b""):
+        self.shard = shard
         self.calls = []
         self.fail = set(fail)
         self.crash_units = crash_units
@@ -43,7 +44,7 @@ class Fake(loop.Executor):
             return 1
         out = Path(j["out"])
         (out / "shards-x1-A").mkdir(parents=True, exist_ok=True)
-        (out / "shards-x1-A" / "s-0-g1.arrow").write_bytes(b"")
+        (out / "shards-x1-A" / "s-0-g1.arrow").write_bytes(self.shard)
         (out / "summary.txt").write_text(f"x vs y: matches=40 games={self.games_per_unit} errors=0\n"
                                          "throughput: 100.0 s, 1 s/game\n")
         return 0
@@ -100,7 +101,8 @@ def root(tmp_path):
            "generation": {"games": 500},
            "loop": {"build": "abc123", "chain_dir": str(tmp_path / "chain"), "selfplay_dir": str(tmp_path / "sp"),
                     "train_dir": str(tmp_path / "train"), "runs": str(tmp_path / "runs"),
-                    "metrics": str(tmp_path / "metrics"), "parallel": {"mode": "processes", "workers": 5, "threads": 8}}}
+                    "metrics": str(tmp_path / "metrics"), "parallel": {"mode": "processes", "workers": 5, "threads": 8},
+                    "require_holdout": False}}
     (r / "league.json").write_text(json.dumps(cfg))
     lg = league.init(r)
     pt, onnx = tmp_path / "g.pt", tmp_path / "g.onnx"
@@ -223,3 +225,32 @@ def test_dry_run_prints_every_command_and_writes_nothing(root):
         assert piece in text.replace("magicdosa.league register", "league register"), piece
     assert not (root / "loop").exists()
     assert league.League(root).state["generations"].keys() == {"gen0"}
+
+
+def test_holdout_run_on_its_own_seed_block_before_the_first_generation(root):
+    cfg = json.loads((root / "league.json").read_text())
+    cfg["loop"]["require_holdout"] = True
+    (root / "league.json").write_text(json.dumps(cfg))
+    with pytest.raises(loop.StepFailed, match="no holdout"):
+        loop.Loop(root, executor=Fake()).run()
+    sample = (Path(__file__).parent / "data" / "sample-shard.arrow").read_bytes()
+    lp = loop.Loop(root, executor=Fake(shard=sample))
+    assert lp.make_holdout() == 5  # one shard per unit
+    lg = league.League(root)
+    assert lg.state["holdout"][-1]["definition"]["runs"] == [str(lp.holdout_dir())]
+    assert "holdout-gen0" in lg.state["seed_blocks"]
+    with pytest.raises(loop.StepFailed, match="never changes"):
+        loop.Loop(root, executor=Fake(shard=sample)).make_holdout()
+    f = Fake()
+    assert loop.Loop(root, executor=f).run(until="train") == "export"  # the fake checkpoints cannot run the alarms
+    train = [j for k, j in f.calls if k == "magicdosa.finetune"][0]["argv"]
+    assert "--exclude" in train and str(lp.holdout_dir()) not in train  # never in the buffer
+    seeds = league.League(root).state["seed_blocks"]
+    assert seeds["holdout-gen0"] != seeds["selfplay-gen1"]
+
+
+def test_holdout_refuses_unreadable_shards(root):
+    cfg = json.loads((root / "league.json").read_text())
+    (root / "league.json").write_text(json.dumps(cfg))
+    with pytest.raises(SystemExit, match="holdout refused"):
+        loop.Loop(root, executor=Fake(shard=b"not arrow")).make_holdout()

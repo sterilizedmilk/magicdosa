@@ -111,9 +111,17 @@ Behaviour metrics and alarms are observation only. They never feed the training 
 The holdout is defined by the `holdout` entry of `league.json`. `init` freezes it in `holdout.txt` and records the
 definition, including its source and seed range, in `state.json`.
 
-- **Now:** `kind: split-test`, the first 40 shards of gen3-d's test split. This holds until the new gen0 exists.
-- **Later:** `kind: runs` with `seed_range`. These are self-play runs carved from the new gen0's first self-play on
-  a seed range that training never uses, fixed for the whole run.
+- **Phase 4 (pre-gen0 audit B4):** `kind: runs`. After `register --bootstrap` of the new gen0, run
+  `python -m magicdosa.loop holdout <root>` once. It plays a dedicated self-play run of the champion (`holdout.games`,
+  100 games) on its own league seed block (`holdout-<champion>`, in `state.json` `seed_blocks`), into
+  `<selfplay_dir>/holdout-<champion>`. That run never enters the training buffer. Its shards freeze `holdout.txt`
+  and its seed range is recorded. `loop run` refuses to start a generation while `holdout.txt` has no shards
+  (`loop.require_holdout`).
+- **Refusal:** `init`, `holdout-add` and `loop holdout` refuse a holdout whose first shard `read_shard` cannot read
+  (other encoder, vocabulary or protocol). The old default, gen3-d's test split, is encoder 5 and is no longer the
+  default.
+- **Protocols:** the current protocol and `versions.COMPATIBLE_PROTOCOLS` are always accepted. `holdout_protocols`
+  only lists further older ones (default none).
 - **Additions:** `holdout-add <root> <runs...> --seed-range ... --reason ...` appends shards only when decks or
   matchups are added. Shards already in the holdout never change.
 - **Training:** finetune `--exclude <root>/holdout.txt` leaves the holdout out of every split.
@@ -292,7 +300,7 @@ Still manual:
 - Freeze a build and set `loop.build`.
 - Bootstrap the first champion (the new gen0, from imitation data, `pretrain` at the default 128x3: d_model 128,
   3 layers, FF 256; user decision 2026-11-29), with `register --bootstrap`.
-- Switch the holdout to the new gen0's seed range.
+- Play the holdout once after the bootstrap: `python -m magicdosa.loop holdout <root>`.
 - Review held generations (`promote --accept-alarms`) and roll back (`rollback`).
 - Run the phase-4 gates (`gate-plan`, played by hand or by a script).
 - Repeat the loop for each generation: one `run` call is one generation, so a scheduler or the chain calls it again.
