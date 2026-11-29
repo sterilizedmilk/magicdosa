@@ -128,7 +128,7 @@ public record SearchConfig(long budget, double exploration, boolean opponentInTr
     public static final LeafEvaluation DEFAULT_LEAF_EVALUATION = LeafEvaluation.LEAF_EVALUATION_FORGE_STATIC;
 
     private static final List<SearchHorizon> HORIZONS = List.of(SearchHorizon.SEARCH_HORIZON_OWN_TURN,
-        SearchHorizon.SEARCH_HORIZON_NEXT_TURN);
+        SearchHorizon.SEARCH_HORIZON_NEXT_TURN, SearchHorizon.SEARCH_HORIZON_NONE);
     private static final List<LeafEvaluation> LEAF_EVALUATIONS = List.of(LeafEvaluation.LEAF_EVALUATION_FORGE_COMBAT,
         LeafEvaluation.LEAF_EVALUATION_FORGE_STATIC);
 
@@ -143,19 +143,19 @@ public record SearchConfig(long budget, double exploration, boolean opponentInTr
                 + " cVisit " + gumbel.cVisit() + " cScale " + gumbel.cScale() + (gumbel.normalize() ? " normalized" : ""));
     }
 
-    /** "own-turn" or "next-turn". */
+    /** "own-turn", "next-turn" or "none". */
     public static String horizonName(SearchHorizon h) {
         return h.name().substring("SEARCH_HORIZON_".length()).toLowerCase(java.util.Locale.ROOT).replace('_', '-');
     }
 
-    /** The horizon named "own-turn" or "next-turn". */
+    /** The horizon named "own-turn", "next-turn" or "none" (protocol 23: no turn cut, 2026-11-29 directive item 3). */
     public static SearchHorizon horizonNamed(String name) {
         for (SearchHorizon h : HORIZONS) {
             if (horizonName(h).equals(name)) {
                 return h;
             }
         }
-        throw new IllegalArgumentException("unknown horizon " + name + " (own-turn, next-turn)");
+        throw new IllegalArgumentException("unknown horizon " + name + " (own-turn, next-turn, none)");
     }
 
     /** "forge-combat" or "forge-static". */

@@ -155,10 +155,12 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names {
      * game that ends meanwhile is valued exactly: 1 / 0). Types the search always delegates (damage assignment, trigger
      * order, mana payment) stay Forge AI's, and the rest of a multi-step selection the walk left part-way (an attack
      * declaration) is finished at random, as in a rollout. {@code off} (default) values the tree exit wherever it is.
+     * With the horizon lifted ({@code SEARCH_HORIZON_NONE}, 2026-11-29 directive item 3) the default is {@code forge-ai}.
      * Read when a search starts.
      */
-    public static String combatLeafSetting() {
-        return combatLeaf(System.getProperty("magicdosa.search.combatLeaf", "off"));
+    public static String combatLeafSetting(magicdosa.protocol.v1.SearchHorizon h) {
+        String set = System.getProperty("magicdosa.search.combatLeaf");
+        return combatLeaf(set != null ? set : h == magicdosa.protocol.v1.SearchHorizon.SEARCH_HORIZON_NONE ? "forge-ai" : "off");
     }
 
     static String combatLeaf(String v) {
@@ -170,8 +172,8 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names {
         };
     }
 
-    /** This search's combat leaf ({@link #combatLeafSetting}). */
-    private final String combatLeaf = combatLeafSetting();
+    /** This search's combat leaf ({@link #combatLeafSetting}; set again with the search's horizon). */
+    private String combatLeaf = combatLeafSetting(SearchConfig.DEFAULT_HORIZON);
 
     private boolean combatLeafOn() {
         return leafNetwork != null && !playout() && !combatLeaf.equals("off");
@@ -202,6 +204,7 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names {
         this.reuse = c.gumbel() != null ? TreeReuse.Mode.OFF : TreeReuse.MODE; // Gumbel search starts fresh
         this.rollout = c.rollout();
         this.horizon = c.horizon();
+        this.combatLeaf = combatLeafSetting(c.horizon());
         this.leafEvaluation = c.leafEvaluation();
         return this;
     }
@@ -694,8 +697,8 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names {
                         client.valueNext = true; // the boundary: the network values the next request
                         count("playout boundary");
                     }
-                } else if (ph.getTurn() > rootTurn && (horizon == magicdosa.protocol.v1.SearchHorizon.SEARCH_HORIZON_NEXT_TURN
-                        || ph.getPlayerTurn() == me)) {
+                } else if (horizon != magicdosa.protocol.v1.SearchHorizon.SEARCH_HORIZON_NONE && ph.getTurn() > rootTurn
+                        && (horizon == magicdosa.protocol.v1.SearchHorizon.SEARCH_HORIZON_NEXT_TURN || ph.getPlayerTurn() == me)) {
                     if (leafNetwork == null) {
                         count("horizon");
                         break; // the start of the root seat's next turn (3단계 기획 쟁점 4)
@@ -719,6 +722,9 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names {
                 if (++steps > MAX_LOOP_STEPS) {
                     throw new IllegalStateException("no horizon after " + MAX_LOOP_STEPS + " loop steps");
                 }
+            }
+            if (client.askedRoot) {
+                SearchDepth.add(client.treeSteps, ph.getTurn() - client.rootTurnAt); // measurement only
             }
             if (DEPTH_STATS && client.askedRoot) {
                 String end = client.leafValue != null ? (client.valueNext ? (playout() ? "playout" : "horizon network") : "network")
@@ -1045,7 +1051,7 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names {
             }
             boolean isRoot = !askedRoot;
             askedRoot = true;
-            if (isRoot && DEPTH_STATS) {
+            if (isRoot) {
                 PhaseHandler at = copyGame.getPhaseHandler();
                 rootTurnAt = at.getTurn();
                 rootPhaseAt = at.getPhase() == null ? 0 : at.getPhase().ordinal();

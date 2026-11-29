@@ -189,15 +189,15 @@ public final class SearchResult {
             .setCVisit(config.gumbel() == null ? 0f : (float) config.gumbel().cVisit())
             .setCScale(config.gumbel() == null ? 0f : (float) config.gumbel().cScale())
             .setQNormalize(config.gumbel() != null && config.gumbel().normalize())
-            .setCombatLeaf(recordedCombatLeaf())).build();
+            .setCombatLeaf(recordedCombatLeaf(config))).build();
     }
 
     /** Protocol 22: the combat leaf in effect (off without a leaf network or with the leaf-playout experiment). */
-    public static magicdosa.protocol.v1.CombatLeaf recordedCombatLeaf() {
+    public static magicdosa.protocol.v1.CombatLeaf recordedCombatLeaf(SearchConfig config) {
         if (magicdosa.agent.model.LeafNetwork.fileName().isEmpty() || !ForgeSearchGame.LEAF_PLAYOUT.isEmpty()) {
             return magicdosa.protocol.v1.CombatLeaf.COMBAT_LEAF_OFF;
         }
-        return switch (ForgeSearchGame.combatLeafSetting()) {
+        return switch (ForgeSearchGame.combatLeafSetting(config.horizon())) {
             case "forge-ai" -> magicdosa.protocol.v1.CombatLeaf.COMBAT_LEAF_FORGE_AI;
             case "random" -> magicdosa.protocol.v1.CombatLeaf.COMBAT_LEAF_RANDOM;
             default -> magicdosa.protocol.v1.CombatLeaf.COMBAT_LEAF_OFF;
