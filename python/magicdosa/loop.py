@@ -252,6 +252,26 @@ class Loop:
         m = re.search(r"matches=\d+ games=(\d+)", f.read_text(encoding="utf-8", errors="replace"))
         return int(m.group(1)) if m else 0
 
+    def crashed_dir(self) -> Path:
+        """Where units without a summary go: next to the run, never inside it, so their shards (complete games of a
+        unit that is replayed on the same seeds) are not trained on twice (pre-gen0 audit B2)."""
+        return self.selfplay_dir().with_name(self.gen + ".crashed")
+
+    def move_crashed(self, d: Path) -> Path:
+        """Moves a unit without a summary to <gen>.crashed/<unit>.<n>, n the first free number (a restarted loop
+        process counts its attempts from 1 again)."""
+        base = self.crashed_dir()
+        base.mkdir(parents=True, exist_ok=True)
+        n = 1
+        while (base / f"{d.name}.{n}").exists():
+            n += 1
+        dest = base / f"{d.name}.{n}"
+        d.rename(dest)
+        log = d.with_name(d.name + ".log")
+        if log.exists():
+            log.rename(dest.with_name(dest.name + ".log"))
+        return dest
+
     def step_selfplay(self) -> None:
         plan = self.selfplay_plan()
         units = list(plan["units"])
@@ -267,7 +287,7 @@ class Loop:
                 for name, _f, _m in todo:
                     d = self.selfplay_dir() / name
                     if d.exists() and not self.dry:
-                        d.rename(d.with_name(f"{name}.crashed.{attempt}"))
+                        self.move_crashed(d)
                 self.ex.run([self.unit_job(n, f, m, plan) for n, f, m in todo])
             games = sum(self.unit_games(self.selfplay_dir() / u[0]) or 0 for u in units)
             if self.dry:

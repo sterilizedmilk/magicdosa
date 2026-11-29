@@ -172,8 +172,25 @@ def test_crashed_unit_is_moved_aside_and_retried(root, tmp_path):
     lp = loop.Loop(root, executor=f)
     lp.run(until="selfplay")
     assert [k for k, _ in f.calls].count("selfplay") == 7
-    assert sorted(p.name for p in (tmp_path / "sp" / "gen1").iterdir() if ".crashed." in p.name) == \
-        ["u0.crashed.2", "u1.crashed.2"]  # named by the attempt that moved them
+    assert not any(".crashed" in p.name for p in (tmp_path / "sp" / "gen1").iterdir())  # moved out of the run
+    assert sorted(p.name for p in (tmp_path / "sp" / "gen1.crashed").iterdir()) == ["u0.1", "u1.1"]
+
+
+def test_crashed_units_never_reach_training(root, tmp_path):
+    from magicdosa import finetune
+    run = tmp_path / "sp" / "gen1"
+    for rel in ("u0/shards-x1-A/s-0-g1.arrow", "u0.crashed.1/shards-x1-A/s-0-g1.arrow",
+                "c4.unfinished/shards-x1-B/s-4-g1.arrow", "repro/s-0-g1.arrow"):
+        (run / rel).parent.mkdir(parents=True, exist_ok=True)
+        (run / rel).write_bytes(b"")
+    split = finetune.split_runs([run], 0.1, 0.1)
+    assert [p.relative_to(run).as_posix() for v in split.values() for p in v] == ["u0/shards-x1-A/s-0-g1.arrow"]
+    # a restarted loop process numbers its attempts from 1 again: the move picks the next free name
+    lp = loop.Loop(root, executor=Fake())
+    for _ in range(2):
+        (run / "u3").mkdir(parents=True, exist_ok=True)
+        lp.move_crashed(run / "u3")
+    assert sorted(p.name for p in lp.crashed_dir().iterdir()) == ["u3.1", "u3.2"]
 
 
 def test_short_selfplay_adds_a_unit(root):

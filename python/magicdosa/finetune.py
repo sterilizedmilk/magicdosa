@@ -15,7 +15,7 @@ Optionally imitation games (`--imitation`) add value rows only (their policy is 
 
 Games are split by match (crc32 of `<run>/<match>`: both seats' shards and every game of a match stay together) into
 train, validation (picks the epoch) and test (reported). `repro` folders are skipped (exact re-runs of games that
-are already there). All shards must carry the current encoder and vocabulary versions; `--protocols` lists the
+are already there), and so are `*.crashed*` / `*.unfinished*` folders (units replayed after a crash). All shards must carry the current encoder and vocabulary versions; `--protocols` lists the
 older protocol versions accepted (their tensors are the same when the encoder version is).
 
 Value overfitting (directive 2026-11-29 "망 크기·과적합"): `--epochs` may be fractional (a generation passes over part
@@ -49,6 +49,13 @@ def match_key(path: Path, run: Path) -> str:
     return f"{run.name}/{path.stem.rsplit('-g', 1)[0]}"
 
 
+def not_training_data(parts: Sequence[str]) -> bool:
+    """Path parts (below a run) of shards that never train: `repro` re-runs of games already there, and units moved
+    aside after a crash or left unfinished (`*.crashed*`, `*.unfinished*`), whose complete games are replayed on the
+    same seeds (pre-gen0 audit B2)."""
+    return any(p == "repro" or ".crashed" in p or ".unfinished" in p for p in parts)
+
+
 def split_runs(runs: Sequence[Path | str], val: float, test: float,
                exclude: Sequence[Path | str] = ()) -> Dict[str, List[Path]]:
     """Games of the runs by match hash into train / val / test; `exclude` (e.g. the league holdout) is left out."""
@@ -56,7 +63,8 @@ def split_runs(runs: Sequence[Path | str], val: float, test: float,
     split = {"train": [], "val": [], "test": []}
     for run in map(Path, runs):
         for path in sorted(run.rglob("*.arrow")):
-            if "repro" in path.relative_to(run).parts or (skip and path.resolve() in skip):
+            parts = path.relative_to(run).parts
+            if not_training_data(parts) or (skip and path.resolve() in skip):
                 continue
             h = zlib.crc32(match_key(path, run).encode()) % 10000
             part = "test" if h < test * 10000 else "val" if h < (test + val) * 10000 else "train"
