@@ -280,6 +280,25 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names {
         return seat == rootSeat ? v : 1 - v;
     }
 
+    /**
+     * Check (2026-11-29 audit B1, {@code -Dmagicdosa.search.checkRootObservation=true}, never read by a decision): each
+     * simulation compares the copy's root request with the real one, observation by observation
+     * ({@link CanonicalKey#observation}), counted as "root observation: ..." in the search counts and in the totals below.
+     */
+    public static volatile boolean CHECK_ROOT_OBSERVATION = Boolean.getBoolean("magicdosa.search.checkRootObservation");
+    /** With {@link #CHECK_ROOT_OBSERVATION}: the samples carry both observations in full (diagnosis). */
+    public static volatile boolean DUMP_ROOT_OBSERVATION = Boolean.getBoolean("magicdosa.search.checkRootObservationDump");
+    public static final java.util.concurrent.atomic.LongAdder ROOT_OBSERVATION_CHECKED = new java.util.concurrent.atomic.LongAdder();
+    public static final java.util.concurrent.atomic.LongAdder ROOT_OBSERVATION_DIFFERENT = new java.util.concurrent.atomic.LongAdder();
+    /** The first differences found ({@link #CHECK_ROOT_OBSERVATION}). */
+    public static final List<String> ROOT_OBSERVATION_SAMPLES = new ArrayList<>();
+
+    /**
+     * The copies know what the shadow session knows (2026-11-29 audit B1, default); {@code
+     * -Dmagicdosa.search.inheritKnowledge=false} gives the earlier copies that start knowing nothing (to compare).
+     */
+    public static volatile boolean INHERIT_KNOWLEDGE = Boolean.parseBoolean(System.getProperty("magicdosa.search.inheritKnowledge", "true"));
+
     /** Safeguard against a copy that never reaches the horizon (loop steps, never time). */
     static final int MAX_LOOP_STEPS = Integer.getInteger("magicdosa.search.maxLoopSteps", 20_000);
 
@@ -399,7 +418,10 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names {
         for (Player p : shadow.getRegisteredPlayers()) {
             for (ZoneType z : List.of(ZoneType.Hand, ZoneType.Library)) {
                 for (Card c : p.getCardsIn(z)) {
-                    if (c.getView().canBeShownTo(viewerNow.getView())) {
+                    // what Forge shows the seat, and what its session knows beyond that (2026-11-29 audit B1: an
+                    // opponent's hand card seen before, a library card put back where the seat knows it)
+                    if (c.getView().canBeShownTo(viewerNow.getView())
+                            || INHERIT_KNOWLEDGE && shadowSession.identityKnown(root.getSeat(), c)) {
                         seenNow.add(c.getId());
                     }
                 }
@@ -658,6 +680,11 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names {
         client.session = s;
         client.copyGame = copy;
         s.attachToCopy();
+        // the copy's seats know what they know in the shadow (2026-11-29 audit B1): the network values copy requests
+        // with the observation the real game would give
+        if (INHERIT_KNOWLEDGE) {
+            s.inheritKnowledge(shadowSession);
+        }
         for (Player p : copy.getRegisteredPlayers()) {
             p.dangerouslySetController(new AgentPlayerController(copy, p, p.getLobbyPlayer(), s));
         }
@@ -986,6 +1013,29 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names {
         /** When the last delegated request went to Forge AI (measurement only: rollout decision times). */
         private long delegatedAt;
 
+        /** {@link #CHECK_ROOT_OBSERVATION}: the copy's root request observes what the real one does. */
+        private void checkRootObservation(DecisionRequest r) {
+            com.google.protobuf.Message real = CanonicalKey.observation(root);
+            com.google.protobuf.Message mine = CanonicalKey.observation(r);
+            ROOT_OBSERVATION_CHECKED.increment();
+            if (real.equals(mine)) {
+                count("root observation: same as the real one");
+                return;
+            }
+            ROOT_OBSERVATION_DIFFERENT.increment();
+            List<magicdosa.agent.shadow.Fingerprint.Diff> d = magicdosa.agent.shadow.Fingerprint.diff(real, mine);
+            String first = d.isEmpty() ? "?" : d.get(0).toString();
+            count("root observation differs: " + (first.length() > 100 ? first.substring(0, 100) : first));
+            synchronized (ROOT_OBSERVATION_SAMPLES) {
+                if (ROOT_OBSERVATION_SAMPLES.size() < 20) {
+                    ROOT_OBSERVATION_SAMPLES.add(root.getType() + " turn " + root.getObservation().getGame().getTurn()
+                        + ": " + d.stream().limit(4).toList()
+                        + (DUMP_ROOT_OBSERVATION ? "\nREAL " + com.google.protobuf.TextFormat.shortDebugString(real)
+                            + "\nCOPY " + com.google.protobuf.TextFormat.shortDebugString(mine) : ""));
+                }
+            }
+        }
+
         @Override
         public void delegated(DecisionRequest request, List<Integer> chosen, String engineDecision) {
             count("rollout " + request.getType().name().replace("DECISION_TYPE_", ""));
@@ -1045,6 +1095,9 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names {
             }
             boolean isRoot = !askedRoot;
             askedRoot = true;
+            if (isRoot && CHECK_ROOT_OBSERVATION) {
+                checkRootObservation(r);
+            }
             if (isRoot && DEPTH_STATS) {
                 PhaseHandler at = copyGame.getPhaseHandler();
                 rootTurnAt = at.getTurn();
