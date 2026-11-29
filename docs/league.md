@@ -186,6 +186,56 @@ User directive 2026-11-29, item 6.
 - **Trend table:** `league cycle-summary <root> <gen>` (`league-at.sh` runs it) writes `generations/<gen>/cycle.json`
   and rebuilds `<root>/cycle-trend.md`, flagging scores at or below 50%. It is recorded only and raises no alarm.
 
+## Gen0 acceptance
+
+User decision 2026-11-29, direction A3. Gen0 becomes the first champion only after it passes.
+
+**Order**
+
+1. `pretrain`, then export `best.pt`.
+2. `league register <root> gen0 --checkpoint .../best.pt --onnx ... --bootstrap`.
+3. `python -m magicdosa.loop holdout <root>`.
+4. `python -m magicdosa.league gen0-acceptance <root> gen0` lists the runs, one per line in the `plan` format: dir,
+   seed base, kind, prefix, label, notes, props. Play each with `sprt_gate_run`, the same way as gate-plan runs.
+   - Every run is Bo3 (the counting unit is the match), with seats alternating as HeadToHead does.
+   - Every run uses paired seeds (`-Dmagicdosa.pairedSeeds=true`).
+   - Every run gets a fresh league seed block (`accept-<key>` in `state.json`), never used for training.
+5. `python -m magicdosa.league gen0-acceptance <root> gen0 --summary` decides and writes
+   `generations/gen0/gen0-acceptance.json`.
+
+**Runs**
+
+| run | B (gen0) | A | kind | pass |
+| --- | --- | --- | --- | --- |
+| `sample-vs-random` | network, T = 1 | random | `gen0-sample80`: fixed 200 games | match score >= 0.80. **Proposed** reading of "about 80% or more". |
+| `search-vs-random` | search 1×, gen0 leaf | random | `gen0-above50`: fixed 100 games | Wilson 95% lower end of the match score > 0.50 ("significantly above 50%") |
+| `argmax-vs-random` | network argmax | random | `bench` | reported only |
+| `search-vs-forge-ai` | search 1× | plain Forge AI | `bench` | reported only (the required gen0-vs-plain-Forge-AI measurement) |
+| `argmax-vs-forge-ai` | network argmax | plain Forge AI | `bench` | reported only |
+
+A run counts only when it is accepted (see "Run acceptance"). An unhealthy run leaves the decision open.
+
+**Holdout value floors (proposed)**
+
+Gen0's value head on the holdout (`holdout_value`: BCE, Brier, ECE, AUC over `value_target_rows`) must have:
+
+- AUC >= 0.74;
+- ECE <= 0.10.
+
+These floors mean "not worse than the old gen0". The summary shows the references beside the new value:
+
+| model | AUC | ECE | BCE |
+| --- | ---: | ---: | ---: |
+| old gen0 (gen0-run2) | 0.741 | 0.106 | 0.615 |
+| gen3-d | 0.842 | 0.042 | 0.482 |
+
+- Sources: AUC from the gen-3 test split, ECE and BCE from `measure/gen3-holdout.json` (30,099 rows).
+- Those models are encoder 5 and cannot be re-run on the new holdout, so the rows differ.
+- The floors are in `league.json` `gen0_acceptance.value`.
+
+**Decision:** `passed` is true only when both decided runs pass and the value is within the floors. It is false
+when any of them fails. It stays open while a run is unfinished or unhealthy, or there is no holdout.
+
 ## Phase-4 gates
 
 User directive 2026-11-29, item 7. `league gate-plan <root> <gen>` lists these runs. It refuses until the policy

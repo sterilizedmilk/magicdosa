@@ -114,6 +114,34 @@ DEFAULT_CONFIG: Dict = {
     # Further older protocols accepted for holdout shards. The current protocol and versions.COMPATIBLE_PROTOCOLS are
     # always accepted (shards.read_shard), so this follows versions.py by itself.
     "holdout_protocols": [],
+    # Gen0 acceptance (user decision 2026-11-29, direction A3): `league gen0-acceptance <root> <gen0>` lists the runs
+    # (fresh league seed blocks, Bo3 match unit, seats alternating as HeadToHead does, paired seeds) and, with
+    # --summary, decides. Gen0 passes only if every run that is not report-only passes on an accepted run (run_health)
+    # and the holdout value AUC and ECE are within the floors. The floors are PROPOSED: not below the old gen0
+    # (gen0-run2) on the gen3 holdout, the only self-play holdout both old models were measured on.
+    "gen0_acceptance": {
+        "runs": [
+            {"key": "sample-vs-random", "mode": "net-sample", "opponent": "random", "kind": "gen0-sample80"},
+            {"key": "search-vs-random", "mode": "search", "opponent": "random", "kind": "gen0-above50"},
+            {"key": "argmax-vs-random", "mode": "net-argmax", "opponent": "random", "kind": "bench",
+             "report_only": True},
+            {"key": "search-vs-forge-ai", "mode": "search", "opponent": "forge-ai-plain", "kind": "bench",
+             "report_only": True},
+            {"key": "argmax-vs-forge-ai", "mode": "net-argmax", "opponent": "forge-ai-plain", "kind": "bench",
+             "report_only": True},
+        ],
+        "paired_seeds": True,
+        "value": {"auc_min": 0.74, "ece_max": 0.10, "status": "proposed",
+                  "basis": "old gen0 (gen0-run2): AUC 0.741 on the gen3 test split, ECE 0.106 on the gen3 holdout "
+                           "(30,099 rows); gen3-d: AUC 0.842, ECE 0.042. The new gen0 must not be worse than the old "
+                           "one. Measured on the new holdout (the gen0 holdout run), so not the same rows."},
+        "reference": {
+            "gen0-run2 (old gen0)": {"auc": 0.741, "ece": 0.106, "bce": 0.615, "brier": 0.211},
+            "gen3-d": {"auc": 0.842, "ece": 0.042, "bce": 0.482, "brier": 0.157},
+            "source": "AUC: docs/python-training.md gen-3 test split; BCE/Brier/ECE: "
+                      "E:/magicdosa-runs/measure/gen3-holdout.json (all rows). Encoder 5: they cannot be re-run on "
+                      "the new shards."},
+    },
     "chain_dir": None,  # folder with sprt_status.py (default: <repo>/scripts/chain)
 }
 
@@ -488,6 +516,119 @@ def gate_summary(lg: League, name: str, runs: str | Path) -> List[Dict]:
     lg.event("gates", name, outcomes={r["run"]: r.get("outcome") for r in out if not r["report_only"]})
     lg.save()
     return out
+
+
+def gen0_runs(lg: League, name: str, runs: str | Path) -> List[Dict]:
+    """The gen0 acceptance runs (direction A3), in the `plan` line format: B is the generation in the run's mode, A
+    the opponent; Bo3 match unit, seats alternating (HeadToHead), paired seeds, a fresh league seed block per run."""
+    lg.gen(name)
+    cfg = lg.config["gen0_acceptance"]
+    new = str(lg.model(name))
+    out = []
+    for r in cfg["runs"]:
+        run = run_name(name, f"accept-{r['key']}")
+        out.append({"run": run, "dir": str(Path(runs) / run), "seed": lg.seeds_for(run), "kind": r["kind"],
+                    "prefix": f"la{name}-", "label": name, "accept": r["key"],
+                    "report_only": bool(r.get("report_only")),
+                    "notes": f"gen0 acceptance {r['key']}: A {r['opponent']}, B {name} ({r['mode']}); Bo3, seats "
+                             f"alternating" + ("; paired seeds" if cfg["paired_seeds"] else ""),
+                    "props": COMMON + (["-Dmagicdosa.pairedSeeds=true"] if cfg["paired_seeds"] else [])
+                    + side_props("A", r["opponent"], None) + side_props("B", r["mode"], new)})
+    lg.save()
+    return out
+
+
+def holdout_value(checkpoint: str | Path, tables) -> Dict:
+    """Value BCE, Brier, ECE and AUC of a checkpoint on the holdout's value rows (shards.value_target_rows)."""
+    import torch
+    from . import finetune, shards
+    from .diag import _batches
+    from .measure import value_errors
+    from .model import to_tensors
+    net, _ = finetune.load_net(checkpoint)
+    net.eval()
+    v_all, y_all = [], []
+    with torch.no_grad():
+        for t, rows, x in _batches(tables):
+            _, v, _ = net(to_tensors(x))
+            keep = shards.value_target_rows(t)[rows]
+            v_all.append(v.numpy()[keep])
+            y_all.append(shards.value_targets(t)[rows][keep])
+    v, y = np.concatenate(v_all), np.concatenate(y_all)
+    return {**value_errors(v, y), "auc": finetune.auc(v, y)}
+
+
+def gen0_acceptance(lg: League, name: str, runs: str | Path, value_fn=holdout_value) -> Dict:
+    """Decides gen0 acceptance into generations/<name>/gen0-acceptance.json: each run's match score, Wilson interval,
+    run health and (not report-only) verdict by its kind; the holdout value metrics against the floors, with the old
+    gen0 and gen3-d shown beside them. passed = every decided run PASS on an accepted run, and the value within the
+    floors; anything running or unhealthy leaves it undecided (passed None)."""
+    cfg = lg.config["gen0_acceptance"]
+    rows, decided, failed = [], True, []
+    for p in gen0_runs(lg, name, runs):
+        d = Path(p["dir"])
+        results, excluded = run_results(lg, d) if d.exists() else ([], {})
+        h = run_health(d)
+        row = {"accept": p["accept"], "run": p["run"], "kind": p["kind"], "report_only": p["report_only"],
+               **cell_score(results), "excluded_matches": {str(k): r for k, r in sorted(excluded.items())},
+               "health": h}
+        if not p["report_only"]:
+            v = sprt.run(results, sprt.Settings.of(p["kind"]))
+            row["verdict"] = v.line()
+            row["outcome"] = ("held: " + health_line(h)) if not h["ok"] else \
+                ("running" if v.result == "running" else v.result)
+            if row["outcome"] == "FAIL":
+                failed.append(p["accept"])
+            elif row["outcome"] != "PASS":
+                decided = False
+        rows.append(row)
+    value = None
+    holdout = holdout_shards(lg)
+    if holdout:
+        from . import shards
+        tables = [shards.read_shard(q, lg.config.get("holdout_protocols") or ()) for q in holdout]
+        value = value_fn(lg.model(name, "pt"), tables)
+        floors = cfg["value"]
+        value["auc_ok"] = value["auc"] >= floors["auc_min"]
+        value["ece_ok"] = value["ece"] <= floors["ece_max"]
+        if not value["auc_ok"]:
+            failed.append(f"holdout AUC {value['auc']:.3f} < {floors['auc_min']}")
+        if not value["ece_ok"]:
+            failed.append(f"holdout ECE {value['ece']:.3f} > {floors['ece_max']}")
+    else:
+        decided = False
+    passed = False if failed else (True if decided else None)
+    out = {"generation": name, "time": _now(), "passed": passed, "failed": failed, "runs": rows, "value": value,
+           "value_floors": cfg["value"], "reference": cfg["reference"],
+           "notes": [] if holdout else ["no holdout shards: play `python -m magicdosa.loop holdout <root>` first"]}
+    (lg.gen_dir(name) / "gen0-acceptance.json").write_text(json.dumps(out, indent=1, ensure_ascii=False),
+                                                         encoding="utf-8")
+    lg.event("gen0-acceptance", name, passed=passed, failed=failed)
+    lg.save()
+    return out
+
+
+def gen0_acceptance_table(a: Dict) -> str:
+    """The acceptance result as a short markdown table: runs, then the holdout value next to the references."""
+    lines = [f"gen0 acceptance of {a['generation']}: "
+             + {True: "PASSED", False: "FAILED", None: "not decided"}[a["passed"]]
+             + (f" ({'; '.join(a['failed'])})" if a["failed"] else ""), "",
+             "| run | kind | matches | match score (95% Wilson) | outcome |", "| --- | --- | ---: | --- | --- |"]
+    for r in a["runs"]:
+        lines.append(f"| {r['accept']} | {r['kind']} | {r['matches']} | {100 * r['score']:.1f}% "
+                     f"({100 * r['lo']:.1f}-{100 * r['hi']:.1f}%) | "
+                     f"{r.get('outcome', 'report only' + ('' if r['health']['ok'] else ', ' + health_line(r['health'])))} |")
+    f = a["value_floors"]
+    lines += ["", f"Holdout value (floors {f['status']}: AUC >= {f['auc_min']}, ECE <= {f['ece_max']})", "",
+              "| model | AUC | ECE | BCE | Brier |", "| --- | ---: | ---: | ---: | ---: |"]
+    v = a.get("value")
+    if v:
+        lines.append(f"| {a['generation']} (new holdout) | {v['auc']:.3f} | {v['ece']:.3f} | {v['bce']:.3f} | "
+                     f"{v['brier']:.3f} |")
+    for k, r in a["reference"].items():
+        if isinstance(r, dict):
+            lines.append(f"| {k} (gen3 holdout) | {r['auc']:.3f} | {r['ece']:.3f} | {r['bce']:.3f} | {r['brier']:.3f} |")
+    return "\n".join(lines)
 
 
 def cycle_summary(lg: League, name: str, runs: str | Path) -> List[Dict]:
@@ -911,6 +1052,10 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
         if c == "promote":
             s.add_argument("--accept-alarms")
             s.add_argument("--accept-health", help="reason to use a promotion run whose summaries report problems")
+    s = sub.add_parser("gen0-acceptance"); s.add_argument("root"); s.add_argument("name")
+    s.add_argument("--runs", default="E:/magicdosa-runs/league-runs")
+    s.add_argument("--summary", action="store_true", help="decide from the finished runs and the holdout")
+    s.add_argument("--threads", type=int, default=4)
     s = sub.add_parser("alarms"); s.add_argument("root"); s.add_argument("name")
     s.add_argument("--no-policy", action="store_true"); s.add_argument("--threads", type=int, default=4)
     s = sub.add_parser("rollback"); s.add_argument("root"); s.add_argument("--to"); s.add_argument("--reason", required=True)
@@ -935,6 +1080,15 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
             need = f"\tREQUIRES {','.join(p['requires'])}" if p["requires"] else ""
             print("\t".join([p["dir"], str(p["seed"]), p["kind"], p["prefix"], p["label"], p["notes"],
                              " ".join(p["props"])]) + need)
+    elif a.cmd == "gen0-acceptance":
+        if a.summary:
+            from .pretrain import _setup_threads
+            _setup_threads(a.threads)
+            print(gen0_acceptance_table(gen0_acceptance(lg, a.name, a.runs)))
+        else:  # one run per line, tab-separated as `plan`: dir, seed base, kind, prefix, label, notes, props
+            for p in gen0_runs(lg, a.name, a.runs):
+                print("\t".join([p["dir"], str(p["seed"]), p["kind"], p["prefix"], p["label"], p["notes"],
+                                 " ".join(p["props"])]))
     elif a.cmd == "gate-summary":
         print(json.dumps(gate_summary(lg, a.name, a.runs), indent=1, ensure_ascii=False))
     elif a.cmd == "cycle-summary":

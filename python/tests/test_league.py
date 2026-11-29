@@ -427,3 +427,53 @@ def test_rollback_twice_goes_further_back(lg, tmp_path):
     assert lg.state["generations"]["gen5"]["status"] == lg.state["generations"]["gen4"]["status"] == "rolled back"
     with pytest.raises(SystemExit, match="no earlier champion"):
         league.rollback(lg, None, "again")
+
+
+def test_gen0_acceptance_runs_and_decision(lg, tmp_path):
+    runs = tmp_path / "runs"
+    plan = league.gen0_runs(lg, "gen3", runs)
+    assert [p["accept"] for p in plan] == ["sample-vs-random", "search-vs-random", "argmax-vs-random",
+                                           "search-vs-forge-ai", "argmax-vs-forge-ai"]
+    seeds = [p["seed"] for p in plan]
+    assert len(set(seeds)) == 5 and min(seeds) >= 9_000_000
+    assert [p["seed"] for p in league.gen0_runs(league.League(lg.root), "gen3", runs)] == seeds  # remembered
+    assert all("-Dmagicdosa.pairedSeeds=true" in p["props"] for p in plan)
+    assert "-Dmagicdosa.agentPolicyA=random" in plan[0]["props"]
+    assert "-Dmagicdosa.sideB.magicdosa.network.temperature=1" in plan[0]["props"]
+    assert "-Dmagicdosa.agentPolicyA=forge-ai" in plan[3]["props"] and plan[3]["report_only"]
+    # no holdout yet: not decided
+    assert league.gen0_acceptance(lg, "gen3", runs)["passed"] is None
+    (lg.root / "holdout.txt").write_text(str(SAMPLE_SHARD) + "\n")
+    good = {"sample-vs-random": [(0, 2)] * 85 + [(2, 0)] * 15, "search-vs-random": [(0, 2)] * 50}
+    for p in plan:
+        _chunk(Path(p["dir"]), 0, good.get(p["accept"], [(1, 2), (2, 1)] * 40))
+    fake = lambda ck, tables: {"auc": 0.80, "ece": 0.05, "bce": 0.5, "brier": 0.17}  # noqa: E731
+    a = league.gen0_acceptance(lg, "gen3", runs, value_fn=fake)
+    assert a["passed"] is True and a["failed"] == []
+    table = league.gen0_acceptance_table(a)
+    assert "PASSED" in table and "gen0-run2 (old gen0)" in table and "proposed" in table
+    bad = lambda ck, tables: {"auc": 0.70, "ece": 0.05, "bce": 0.5, "brier": 0.17}  # noqa: E731
+    a = league.gen0_acceptance(lg, "gen3", runs, value_fn=bad)
+    assert a["passed"] is False and a["failed"] == ["holdout AUC 0.700 < 0.74"]
+
+
+def test_gen0_sample_run_needs_80_percent_and_search_run_significance():
+    from magicdosa import sprt
+    s80, s50 = sprt.Settings.of("gen0-sample80"), sprt.Settings.of("gen0-above50")
+    assert sprt.run([(0, 2)] * 64 + [(2, 0)] * 16, s80).result == "running"  # 160 games, cap 200
+    assert sprt.run([(0, 2)] * 80 + [(2, 0)] * 20, s80).result == "PASS"     # 80% at the cap
+    assert sprt.run([(0, 2)] * 79 + [(2, 0)] * 21, s80).result == "FAIL"
+    assert sprt.run([(0, 2)] * 40 + [(2, 0)] * 10, s50).result == "PASS"     # Wilson lower end above 50%
+    assert sprt.run([(0, 2)] * 27 + [(2, 0)] * 23, s50).result == "FAIL"
+
+
+def test_holdout_value_runs_a_checkpoint(tmp_path, table, config):
+    torch = pytest.importorskip("torch")
+    from dataclasses import asdict
+    from magicdosa import versions
+    from magicdosa.model import PlayNet
+    ck = tmp_path / "m.pt"
+    torch.save({"config": asdict(config), "state": PlayNet(config).state_dict(),
+                "encoder_version": versions.ENCODER_VERSION, "model_version": versions.MODEL_VERSION}, ck)
+    v = league.holdout_value(ck, [table])
+    assert v["rows"] > 0 and {"auc", "ece", "bce", "brier"} <= set(v)
