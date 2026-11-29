@@ -1,0 +1,566 @@
+"""League for the phase-4 ExIt loop: generations, champion, promotion, fixed benchmark, alarms, rollback
+(coordinator directive 2026-11-28 item 4, anti-degeneration skeleton; docs/league.md).
+
+    python -m magicdosa.league init <root> [--holdout-from <split.json> --holdout-shards 40]
+    python -m magicdosa.league register <root> <name> --checkpoint <.pt> --onnx <.onnx> --build <commit>
+        [--data <runs.txt or text>] [--seeds <text>] [--split <split.json>] [--bootstrap]
+    python -m magicdosa.league plan <root> <name> [--runs <runs dir>]   # promotion + benchmark runs, one per line
+    python -m magicdosa.league bench-summary <root> <name> [--runs <dir>] [--metrics <dir>]
+    python -m magicdosa.league alarms <root> <name> [--no-policy] [--threads 4]
+    python -m magicdosa.league promote <root> <name> [--runs <dir>] [--accept-alarms <reason>]
+    python -m magicdosa.league rollback <root> [--to <name>] --reason <text>
+    python -m magicdosa.league status <root>
+
+<root> holds league.json (settings, defaults in DEFAULT_CONFIG), state.json (champion, generations, event log, seed
+allocator), holdout.txt (fixed decision set for policy entropy/KL) and generations/<name>/ (model.pt, model.onnx,
+meta.json, benchmark.json, alarms.json, promotion.json). Every generation's files are kept; nothing is deleted.
+Game runs are not started here: `plan` prints them and scripts/chain/league-at.sh plays them with sprt_gate_run.
+Behaviour metrics are only read for alarms; they never feed the training signal.
+"""
+from __future__ import annotations
+
+import argparse
+import copy
+import datetime as _dt
+import hashlib
+import importlib.util
+import json
+import math
+import re
+import shutil
+import sys
+from pathlib import Path
+from typing import Dict, List, Optional, Sequence
+
+import numpy as np
+
+from . import sprt
+
+REPO = Path(__file__).resolve().parents[2]
+
+DEFAULT_CONFIG: Dict = {
+    # Promotion: new generation (side B) vs champion (side A), both in search mode, fixed length; promote if the Wilson
+    # 95% lower end of the Bo3 match score is >= lower_bound. kind names the sprt.GATE_KINDS entry the run is played with.
+    "promotion": {"kind": "promote45", "lower_bound": 0.45, "mode": "search"},
+    # Fixed benchmark: every generation against the same opponents in every measured mode. Never old generations.
+    "benchmark": {"kind": "bench", "opponents": ["random", "forge-ai", "champion"],
+                  "modes": ["search", "net-argmax", "net-sample", "value-greedy"]},
+    # Seed allocator: each run gets the next block of fresh seeds (match j of a run: block start + j).
+    "seeds": {"base": 9_000_000, "block": 1000},
+    "alarms": {
+        # policy entropy per decision type on the holdout: alarm if the new mean is below ratio x the reference's
+        "entropy_min_ratio": 0.5,
+        # mean KL(reference || new) per decision type on the holdout (nats)
+        "kl_max": 0.5,
+        "min_rows": 50,  # decision types with fewer holdout rows are reported, not alarmed
+        # BehaviorMetrics columns (percentage points, or turns for mean turns): alarm if |new - champion| exceeds
+        "behaviour": {"① kill not closed": 10.0, "② free damage missed": 10.0, "③ land not played": 10.0,
+                      "④ pass share": 10.0, "⑤ mean turns": 3.0},
+        # benchmark cell match score: alarm if it falls more than this many points below the champion's same cell
+        "matchup_drop_points": 10.0,
+        "matchup_min_matches": 30,
+        "require_alarms": True,  # promote refuses without a fresh alarms.json
+    },
+    "holdout_protocols": [14, 15, 16, 17, 18, 19],
+    "chain_dir": None,  # folder with sprt_status.py (default: <repo>/scripts/chain)
+}
+
+MODE_ROW = {"search": "search", "value-greedy": "search", "net-argmax": "network", "net-sample": "network"}
+
+
+# ---------------------------------------------------------------- files
+
+def _now() -> str:
+    return _dt.datetime.now().isoformat(timespec="seconds")
+
+
+def _sha(p: Path) -> str:
+    h = hashlib.sha256()
+    with open(p, "rb") as f:
+        for b in iter(lambda: f.read(1 << 20), b""):
+            h.update(b)
+    return h.hexdigest()
+
+
+def _merge(base: Dict, over: Dict) -> Dict:
+    out = copy.deepcopy(base)
+    for k, v in over.items():
+        out[k] = _merge(out[k], v) if isinstance(v, dict) and isinstance(out.get(k), dict) else v
+    return out
+
+
+class League:
+    def __init__(self, root: str | Path):
+        self.root = Path(root)
+        cfg = self.root / "league.json"
+        self.config = _merge(DEFAULT_CONFIG, json.loads(cfg.read_text(encoding="utf-8")) if cfg.exists() else {})
+        st = self.root / "state.json"
+        self.state = json.loads(st.read_text(encoding="utf-8")) if st.exists() else {
+            "champion": None, "generations": {}, "events": [], "next_seed": self.config["seeds"]["base"]}
+
+    # state
+    def save(self) -> None:
+        self.root.mkdir(parents=True, exist_ok=True)
+        tmp = self.root / "state.json.tmp"
+        tmp.write_text(json.dumps(self.state, indent=1, ensure_ascii=False), encoding="utf-8")
+        tmp.replace(self.root / "state.json")
+
+    def event(self, kind: str, name: Optional[str], **detail) -> None:
+        self.state["events"].append({"time": _now(), "event": kind, "name": name, **detail})
+
+    def gen_dir(self, name: str) -> Path:
+        return self.root / "generations" / name
+
+    def gen(self, name: str) -> Dict:
+        if name not in self.state["generations"]:
+            raise SystemExit(f"unknown generation {name}")
+        return self.state["generations"][name]
+
+    def model(self, name: str, kind: str = "onnx") -> Path:
+        return self.gen_dir(name) / ("model.onnx" if kind == "onnx" else "model.pt")
+
+    def seeds_for(self, run: str) -> int:
+        """Seed base of a run: allocated once from the league block allocator and remembered."""
+        runs = self.state.setdefault("seed_blocks", {})
+        if run not in runs:
+            runs[run] = self.state["next_seed"]
+            self.state["next_seed"] += self.config["seeds"]["block"]
+        return runs[run]
+
+    def champion_chain(self) -> List[str]:
+        """Champions in the order they took the title (promotions, bootstrap and rollbacks)."""
+        return [e["name"] for e in self.state["events"] if e["event"] in ("bootstrap", "promoted", "rollback")]
+
+
+# ---------------------------------------------------------------- init / register
+
+def init(root: str | Path, holdout_from: Optional[str] = None, holdout_shards: int = 40) -> League:
+    lg = League(root)
+    lg.root.mkdir(parents=True, exist_ok=True)
+    if not (lg.root / "league.json").exists():
+        (lg.root / "league.json").write_text(json.dumps(DEFAULT_CONFIG, indent=1, ensure_ascii=False), encoding="utf-8")
+    if holdout_from and not (lg.root / "holdout.txt").exists():
+        split = json.loads(Path(holdout_from).read_text(encoding="utf-8"))
+        paths = sorted(split.get("test", []))[:holdout_shards]
+        (lg.root / "holdout.txt").write_text("".join(p + "\n" for p in paths), encoding="utf-8")
+        lg.event("holdout", None, source=str(holdout_from), shards=len(paths))
+    lg.save()
+    return lg
+
+
+def register(lg: League, name: str, checkpoint: str, onnx: str, build: str, data: str = "", seeds: str = "",
+             split: Optional[str] = None, bootstrap: bool = False) -> Dict:
+    if name in lg.state["generations"]:
+        raise SystemExit(f"generation {name} is already registered")
+    d = lg.gen_dir(name)
+    d.mkdir(parents=True)
+    shutil.copy2(checkpoint, d / "model.pt")
+    shutil.copy2(onnx, d / "model.onnx")
+    if split:
+        shutil.copy2(split, d / "split.json")
+    if data and Path(data).is_file():
+        data = Path(data).read_text(encoding="utf-8").strip()
+    holdout = lg.root / "holdout.txt"
+    overlap = []
+    if split and holdout.exists():  # holdout shards the generation trained on: its entropy/KL would be in-sample
+        train = set(json.loads(Path(split).read_text(encoding="utf-8")).get("train", []))
+        overlap = [p for p in holdout.read_text(encoding="utf-8").split() if p in train]
+    meta = {"name": name, "registered": _now(), "parent": lg.state["champion"], "build": build,
+            "checkpoint": {"source": str(checkpoint), "sha256": _sha(d / "model.pt")},
+            "onnx": {"source": str(onnx), "sha256": _sha(d / "model.onnx")},
+            "training_data": data, "training_seeds": seeds, "holdout_overlap": len(overlap)}
+    (d / "meta.json").write_text(json.dumps(meta, indent=1, ensure_ascii=False), encoding="utf-8")
+    lg.state["generations"][name] = {"status": "candidate", "parent": lg.state["champion"], "registered": meta["registered"]}
+    lg.event("registered", name, parent=lg.state["champion"], build=build, holdout_overlap=len(overlap))
+    if bootstrap:
+        if lg.state["champion"] is not None:
+            raise SystemExit("--bootstrap only for the first champion")
+        lg.state["generations"][name]["status"] = "champion"
+        lg.state["champion"] = name
+        lg.event("bootstrap", name)
+    lg.save()
+    return meta
+
+
+# ---------------------------------------------------------------- run plan
+
+COMMON = ["-Dmagicdosa.agentBudgetPerCandidate=12", "-Dmagicdosa.agentBudgetMultiplierA=1",
+          "-Dmagicdosa.agentBudgetMultiplierB=1"]
+
+
+def side_props(side: str, mode: str, model: Optional[str]) -> List[str]:
+    """HeadToHead properties that make side A or B play in a mode (docs/league.md, table of modes)."""
+    s = f"-Dmagicdosa.side{side}.magicdosa."
+    if mode == "random":
+        return [f"-Dmagicdosa.agentPolicy{side}=random"]
+    if mode == "forge-ai":  # plain Forge AI deciding through the shadow game (intended delegation), not a model
+        return [f"-Dmagicdosa.agentPolicy{side}=shadow-forge-ai"]
+    leaf = [f"{s}search.leafModel={model}"]
+    if mode == "search":
+        return [f"-Dmagicdosa.agentPolicy{side}=search", f"{s}search.algorithm=gumbel"] + leaf
+    if mode == "value-greedy":
+        return [f"-Dmagicdosa.agentPolicy{side}=search", f"{s}search.algorithm=ucb1", f"{s}agentBudgetPerCandidate=1",
+                f"{s}search.wideningMin=0", f"{s}search.treeReuse=false"] + leaf
+    if mode == "net-argmax":
+        return [f"-Dmagicdosa.agentPolicy{side}=network"] + leaf
+    if mode == "net-sample":
+        return [f"-Dmagicdosa.agentPolicy{side}=network", f"{s}network.temperature=1"] + leaf
+    raise ValueError(f"unknown mode {mode}")
+
+
+def run_name(name: str, what: str) -> str:
+    return f"league-{name}-{what}"
+
+
+def plan(lg: League, name: str, runs: str | Path) -> List[Dict]:
+    """The promotion run and the benchmark cells of a generation, with fixed seeds. Saves the seed allocation."""
+    lg.gen(name)
+    champ = lg.state["champion"]
+    out = []
+    new = str(lg.model(name))
+    cfg_p, cfg_b = lg.config["promotion"], lg.config["benchmark"]
+    if champ is not None and champ != name:
+        r = run_name(name, "promote")
+        mode = cfg_p["mode"]
+        out.append({"run": r, "dir": str(Path(runs) / r), "seed": lg.seeds_for(r), "kind": cfg_p["kind"],
+                    "prefix": f"lp{name}-", "label": name,
+                    "notes": f"league promotion: A champion {champ} ({mode}), B {name} ({mode})",
+                    "props": COMMON + side_props("A", mode, str(lg.model(champ))) + side_props("B", mode, new)})
+    for opp in cfg_b["opponents"]:
+        if opp == "champion" and (champ is None or champ == name):
+            continue
+        for mode in cfg_b["modes"]:
+            r = run_name(name, f"bench-{opp}-{mode}")
+            a = side_props("A", mode, str(lg.model(champ))) if opp == "champion" else side_props("A", opp, None)
+            out.append({"run": r, "dir": str(Path(runs) / r), "seed": lg.seeds_for(r), "kind": cfg_b["kind"],
+                        "prefix": f"lb{name}-", "label": name, "cell": f"{opp}/{mode}",
+                        "notes": f"league benchmark: A {opp}{' ' + champ + ' (' + mode + ')' if opp == 'champion' else ''}, "
+                                 f"B {name} ({mode})",
+                        "props": COMMON + a + side_props("B", mode, new)})
+    lg.save()
+    return out
+
+
+# ---------------------------------------------------------------- reading runs
+
+def _status_module(lg: League):
+    path = Path(lg.config.get("chain_dir") or REPO / "scripts" / "chain") / "sprt_status.py"
+    spec = importlib.util.spec_from_file_location("sprt_status", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def run_results(lg: League, run_dir: str | Path) -> tuple[list, dict]:
+    """Match results (A games, B games) of a chunked run in match order, skipping excluded matches, and the excluded."""
+    mod = _status_module(lg)
+    results, _finished, _missing, excluded = mod.chunk_state(str(run_dir))
+    return results, excluded
+
+
+def cell_score(results: list) -> Dict:
+    w = sum(1 for a, b in results if b > a)
+    d = sum(1 for a, b in results if a == b)
+    n = len(results)
+    lo, hi = sprt.wilson(w + 0.5 * d, n)
+    return {"matches": n, "score": (w + 0.5 * d) / max(1, n), "lo": lo, "hi": hi,
+            "games": sum(a + b for a, b in results), "games_b": sum(b for _, b in results)}
+
+
+def _num(cell: str) -> Optional[float]:
+    m = re.match(r"\s*(-?\d+(?:\.\d+)?)", cell)
+    return float(m.group(1)) if m else None
+
+
+def behaviour_rows(md: str) -> Dict[str, Dict[str, float]]:
+    """BehaviorMetrics table rows keyed "<matchup>|<mode>": column -> leading number of the cell."""
+    lines = [l for l in md.splitlines() if l.startswith("|")]
+    if len(lines) < 3:
+        return {}
+    head = [c.strip() for c in lines[0].strip("|").split("|")]
+    out = {}
+    for l in lines[2:]:
+        cells = [c.strip() for c in l.strip("|").split("|")]
+        if len(cells) != len(head):
+            continue
+        row = dict(zip(head, cells))
+        out[f"{row.get('matchup')}|{row.get('mode')}"] = {k: v for k, v in ((k, _num(c)) for k, c in row.items()
+                                                          if k not in ("matchup", "mode")) if v is not None}
+    return out
+
+
+def bench_summary(lg: League, name: str, runs: str | Path, metrics: str | Path) -> Dict:
+    out = {"generation": name, "champion_at_summary": lg.state["champion"], "cells": {}}
+    for p in plan(lg, name, runs):
+        if "cell" not in p:
+            continue
+        results, excluded = run_results(lg, p["dir"]) if Path(p["dir"]).exists() else ([], {})
+        c = cell_score(results)
+        c["excluded"] = len(excluded)
+        md = Path(metrics) / f"{p['run']}.md"
+        rows = behaviour_rows(md.read_text(encoding="utf-8")) if md.exists() else {}
+        mode = p["cell"].split("/")[1]
+        c["behaviour"] = rows.get(f"all|{MODE_ROW[mode]}")
+        out["cells"][p["cell"]] = c
+    (lg.gen_dir(name) / "benchmark.json").write_text(json.dumps(out, indent=1, ensure_ascii=False), encoding="utf-8")
+    lg.event("benchmark", name, cells=len(out["cells"]))
+    lg.save()
+    return out
+
+
+# ---------------------------------------------------------------- alarms
+
+def entropy(p: np.ndarray, mask: np.ndarray) -> np.ndarray:
+    q = np.where(mask & (p > 0), p, 1.0)
+    return -(np.where(mask & (p > 0), p * np.log(q), 0.0)).sum(-1)
+
+
+def kl(p: np.ndarray, q: np.ndarray, mask: np.ndarray, eps: float = 1e-9) -> np.ndarray:
+    """KL(p || q) per row over the masked candidates."""
+    pp = np.where(mask, p, 0.0)
+    qq = np.where(mask, np.maximum(q, eps), 1.0)
+    return np.where(mask & (pp > 0), pp * np.log(np.where(pp > 0, pp, 1.0) / qq), 0.0).sum(-1)
+
+
+def policy_stats(new: np.ndarray, ref: Optional[np.ndarray], mask: np.ndarray, dtype: np.ndarray) -> Dict:
+    """Per decision type over rows with 2+ candidates: mean policy entropy of new and reference, mean KL(ref || new)."""
+    multi = mask.sum(-1) >= 2
+    out = {}
+    for d in np.unique(dtype[multi]):
+        s = multi & (dtype == d)
+        r = {"rows": int(s.sum()), "entropy": float(entropy(new[s], mask[s]).mean()),
+             "uniform": float(np.log(mask[s].sum(-1)).mean())}
+        if ref is not None:
+            r["entropy_ref"] = float(entropy(ref[s], mask[s]).mean())
+            r["kl_ref_new"] = float(kl(ref[s], new[s], mask[s]).mean())
+        out[str(int(d))] = r
+    return out
+
+
+def policy_outputs(checkpoint: str | Path, tables) -> tuple:
+    """Softmax policy of a checkpoint over the holdout rows (the PyTorch twin of the ONNX model): prob, mask, dtype."""
+    import torch
+    from . import finetune
+    from .diag import _batches
+    from .model import to_tensors
+    net, _ = finetune.load_net(checkpoint)
+    net.eval()
+    probs, masks, dtypes = [], [], []
+    width = max((int(t.column("cand_kind").combine_chunks().value_lengths().to_numpy().max()) for t in tables
+                 if t.num_rows), default=1)
+    with torch.no_grad():
+        for _t, _rows, x in _batches(tables):
+            logits, _, _ = net(to_tensors(x))
+            p = torch.softmax(logits, -1).numpy()
+            pad = width - p.shape[1]
+            m = x["cand_mask"]
+            if pad > 0:
+                p = np.pad(p, ((0, 0), (0, pad)))
+                m = np.pad(m, ((0, 0), (0, pad)))
+            probs.append(p[:, :width])
+            masks.append(m[:, :width].astype(bool))
+            dtypes.append(np.asarray(x["decision_type"]))
+    return np.concatenate(probs), np.concatenate(masks), np.concatenate(dtypes)
+
+
+def check_alarms(cfg: Dict, policy: Optional[Dict], bench: Optional[Dict], champ_bench: Optional[Dict]) -> List[str]:
+    a = cfg["alarms"]
+    out = []
+    for d, r in (policy or {}).items():
+        if r["rows"] < a["min_rows"] or "entropy_ref" not in r:
+            continue
+        if r["entropy"] < a["entropy_min_ratio"] * r["entropy_ref"]:
+            out.append(f"policy entropy, decision type {d}: {r['entropy']:.3f} < {a['entropy_min_ratio']} x "
+                       f"reference {r['entropy_ref']:.3f} ({r['rows']} rows)")
+        if r["kl_ref_new"] > a["kl_max"]:
+            out.append(f"policy KL vs reference, decision type {d}: {r['kl_ref_new']:.3f} > {a['kl_max']} ({r['rows']} rows)")
+    if bench and champ_bench:
+        for cell, c in bench["cells"].items():
+            o = champ_bench["cells"].get(cell)
+            if not o:
+                continue
+            if (min(c["matches"], o["matches"]) >= a["matchup_min_matches"]
+                    and 100 * (o["score"] - c["score"]) > a["matchup_drop_points"]):
+                out.append(f"benchmark {cell}: match score {100 * c['score']:.1f}% vs champion {100 * o['score']:.1f}% "
+                           f"(drop over {a['matchup_drop_points']} points)")
+            nb, ob = c.get("behaviour") or {}, o.get("behaviour") or {}
+            for col, lim in a["behaviour"].items():
+                if col in nb and col in ob and abs(nb[col] - ob[col]) > lim:
+                    out.append(f"behaviour {cell} {col}: {nb[col]:g} vs champion {ob[col]:g} (change over {lim:g})")
+    return out
+
+
+def alarms(lg: League, name: str, use_policy: bool = True, policy_fn=policy_outputs) -> Dict:
+    ref = lg.gen(name).get("parent") or lg.state["champion"]
+    notes = []
+    policy = None
+    holdout = lg.root / "holdout.txt"
+    if not use_policy:
+        notes.append("policy entropy/KL skipped (--no-policy)")
+    elif not holdout.exists():
+        notes.append("policy entropy/KL skipped: no holdout.txt")
+    else:
+        from . import shards
+        tables = [shards.read_shard(p, lg.config["holdout_protocols"]) for p in holdout.read_text(encoding="utf-8").split()]
+        p_new, mask, dtype = policy_fn(lg.model(name, "pt"), tables)
+        p_ref = None
+        if ref and ref != name:
+            p_ref, mask_ref, _ = policy_fn(lg.model(ref, "pt"), tables)
+            w = min(p_new.shape[1], p_ref.shape[1])
+            p_new, p_ref, mask = p_new[:, :w], p_ref[:, :w], mask[:, :w]
+        else:
+            notes.append("no reference generation: entropy reported, KL and entropy ratio not checked")
+        policy = policy_stats(p_new, p_ref, mask, dtype)
+    bf = lg.gen_dir(name) / "benchmark.json"
+    bench = json.loads(bf.read_text(encoding="utf-8")) if bf.exists() else None
+    champ = lg.state["champion"]
+    cf = lg.gen_dir(champ) / "benchmark.json" if champ and champ != name else None
+    champ_bench = json.loads(cf.read_text(encoding="utf-8")) if cf and cf.exists() else None
+    if bench is None:
+        notes.append("no benchmark.json: win-rate and behaviour alarms not checked")
+    elif champ_bench is None:
+        notes.append("champion has no benchmark.json: win-rate and behaviour alarms not checked")
+    out = {"generation": name, "time": _now(), "reference": ref, "champion": champ,
+           "triggered": check_alarms(lg.config, policy, bench, champ_bench), "notes": notes, "policy": policy}
+    (lg.gen_dir(name) / "alarms.json").write_text(json.dumps(out, indent=1, ensure_ascii=False), encoding="utf-8")
+    lg.event("alarms", name, triggered=len(out["triggered"]))
+    lg.save()
+    return out
+
+
+# ---------------------------------------------------------------- promote / rollback
+
+def promote(lg: League, name: str, results: list, accept_alarms: Optional[str] = None) -> Dict:
+    g = lg.gen(name)
+    if g["status"] not in ("candidate", "held"):
+        raise SystemExit(f"{name} is {g['status']}, not a candidate")
+    champ = lg.state["champion"]
+    cp = lg.config["promotion"]
+    s = sprt.Settings(**{**sprt.GATE_KINDS[cp["kind"]], "cap_lower": cp["lower_bound"]})
+    v = sprt.run(results, s)
+    decision = {"generation": name, "champion": champ, "time": _now(), "verdict": v.line(), "matches": v.matches,
+                "score": v.score(), "lower_bound": cp["lower_bound"]}
+    if v.result == "running":
+        decision["outcome"] = "not decided"
+        decision["reason"] = f"{v.matches} matches, run not finished (cap {s.cap_games} games)"
+        return _record(lg, name, decision)
+    lo = sprt.wilson(v.wins + 0.5 * v.draws, v.matches)[0]
+    decision["wilson_lo"] = lo
+    if v.result == "FAIL":
+        g["status"] = "rejected"
+        decision["outcome"] = "rejected"
+        decision["reason"] = f"Wilson lower end {100 * lo:.1f}% < {100 * cp['lower_bound']:.0f}%; its data stays in the buffer"
+        return _record(lg, name, decision, event="rejected")
+    af = lg.gen_dir(name) / "alarms.json"
+    al = json.loads(af.read_text(encoding="utf-8")) if af.exists() else None
+    if al is None and lg.config["alarms"]["require_alarms"] and not accept_alarms:
+        g["status"] = "held"
+        decision.update(outcome="held", reason="no alarms.json: run `league alarms` first")
+        return _record(lg, name, decision, event="held")
+    if al and al["triggered"] and not accept_alarms:
+        g["status"] = "held"
+        decision.update(outcome="held", reason="alarms triggered: " + "; ".join(al["triggered"]))
+        return _record(lg, name, decision, event="held")
+    if accept_alarms:
+        decision["alarms_accepted"] = accept_alarms
+    if champ:
+        lg.gen(champ)["status"] = "retired"
+    g["status"] = "champion"
+    lg.state["champion"] = name
+    decision["outcome"] = "promoted"
+    decision["reason"] = f"Wilson lower end {100 * lo:.1f}% >= {100 * cp['lower_bound']:.0f}%"
+    return _record(lg, name, decision, event="promoted", previous=champ)
+
+
+def _record(lg: League, name: str, decision: Dict, event: Optional[str] = None, **detail) -> Dict:
+    (lg.gen_dir(name) / "promotion.json").write_text(json.dumps(decision, indent=1, ensure_ascii=False), encoding="utf-8")
+    if event:
+        lg.event(event, name, reason=decision["reason"], **detail)
+    lg.save()
+    return decision
+
+
+def rollback(lg: League, to: Optional[str], reason: str) -> str:
+    cur = lg.state["champion"]
+    if to is None:
+        chain = lg.champion_chain()
+        earlier = [n for n in chain[:-1] if n != cur]
+        if not earlier:
+            raise SystemExit("no earlier champion to roll back to")
+        to = earlier[-1]
+    lg.gen(to)
+    if to == cur:
+        raise SystemExit(f"{to} is already the champion")
+    if cur:
+        lg.gen(cur)["status"] = "rolled back"
+    lg.gen(to)["status"] = "champion"
+    lg.state["champion"] = to
+    lg.event("rollback", to, previous=cur, reason=reason)
+    lg.save()
+    return to
+
+
+# ---------------------------------------------------------------- CLI
+
+def main(argv: Optional[Sequence[str]] = None) -> None:
+    ap = argparse.ArgumentParser(prog="magicdosa.league")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    s = sub.add_parser("init"); s.add_argument("root"); s.add_argument("--holdout-from")
+    s.add_argument("--holdout-shards", type=int, default=40)
+    s = sub.add_parser("register"); s.add_argument("root"); s.add_argument("name")
+    for k in ("--checkpoint", "--onnx", "--build"):
+        s.add_argument(k, required=True)
+    s.add_argument("--data", default=""); s.add_argument("--seeds", default=""); s.add_argument("--split")
+    s.add_argument("--bootstrap", action="store_true")
+    for c in ("plan", "bench-summary", "promote"):
+        s = sub.add_parser(c); s.add_argument("root"); s.add_argument("name")
+        s.add_argument("--runs", default="E:/magicdosa-runs/league-runs")
+        if c == "bench-summary":
+            s.add_argument("--metrics", default="E:/magicdosa-runs/metrics")
+        if c == "promote":
+            s.add_argument("--accept-alarms")
+    s = sub.add_parser("alarms"); s.add_argument("root"); s.add_argument("name")
+    s.add_argument("--no-policy", action="store_true"); s.add_argument("--threads", type=int, default=4)
+    s = sub.add_parser("rollback"); s.add_argument("root"); s.add_argument("--to"); s.add_argument("--reason", required=True)
+    s = sub.add_parser("status"); s.add_argument("root")
+    a = ap.parse_args(argv)
+    if a.cmd == "init":
+        init(a.root, a.holdout_from, a.holdout_shards)
+        print(f"league at {a.root}")
+        return
+    lg = League(a.root)
+    if a.cmd == "register":
+        meta = register(lg, a.name, a.checkpoint, a.onnx, a.build, a.data, a.seeds, a.split, a.bootstrap)
+        print(json.dumps(meta, ensure_ascii=False))
+    elif a.cmd == "plan":
+        # one run per line, tab-separated: dir, seed base, kind, prefix, label, notes, props (space-separated)
+        for p in plan(lg, a.name, a.runs):
+            print("\t".join([p["dir"], str(p["seed"]), p["kind"], p["prefix"], p["label"], p["notes"], " ".join(p["props"])]))
+    elif a.cmd == "bench-summary":
+        print(json.dumps(bench_summary(lg, a.name, a.runs, a.metrics), indent=1, ensure_ascii=False))
+    elif a.cmd == "alarms":
+        if not a.no_policy:
+            from .pretrain import _setup_threads
+            _setup_threads(a.threads)
+        out = alarms(lg, a.name, not a.no_policy)
+        print(json.dumps({k: out[k] for k in ("triggered", "notes")}, indent=1, ensure_ascii=False))
+    elif a.cmd == "promote":
+        p = [x for x in plan(lg, a.name, a.runs) if "cell" not in x]
+        if not p:
+            raise SystemExit("no champion to play against (register with --bootstrap)")
+        results, _ = run_results(lg, p[0]["dir"])
+        d = promote(lg, a.name, results, a.accept_alarms)
+        print(f"{d['outcome']}: {d['reason']}\n{d['verdict']}")
+    elif a.cmd == "rollback":
+        print(f"champion is now {rollback(lg, a.to, a.reason)}")
+    else:
+        st = lg.state
+        print(f"champion {st['champion']}")
+        for n, g in st["generations"].items():
+            print(f"  {n}: {g['status']} (parent {g.get('parent')})")
+        for e in st["events"][-10:]:
+            print(f"  {e['time']} {e['event']} {e['name'] or ''} {e.get('reason', '')}")
+
+
+if __name__ == "__main__":
+    main()
