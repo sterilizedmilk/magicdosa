@@ -145,7 +145,7 @@ final class GameFacts {
         if (o instanceof Trigger t) {
             Card host = t.getHostCard();
             b.setKind(EffectKind.EFFECT_KIND_DELAYED_TRIGGER).setDuration(EffectDuration.EFFECT_DURATION_UNTIL_USED)
-                .setSourceId(session.ids().idOf(host)).setDescription(t.toString());
+                .setSourceId(session.ids().idOf(host)).setDescription(ForgeGameSession.withoutCardNumbers(t.toString()));
             if (host != null && host.getController() != null) {
                 b.setControllerSeat(session.seat(host.getController()));
             }
@@ -166,7 +166,7 @@ final class GameFacts {
             .setDuration(duration(creator == null ? null : creator.getParam("Duration")))
             .setSourceId(session.ids().idOf(eff.getEffectSource()))
             .setControllerSeat(session.seat(eff.getController()))
-            .setDescription(eff.getName());
+            .setDescription(ForgeGameSession.withoutCardNumbers(eff.getName()));
         if (creator != null) {
             AbilityKey key = session.keys().abilityKeyIfNamed(creator.getRootAbility());
             if (key == null) {

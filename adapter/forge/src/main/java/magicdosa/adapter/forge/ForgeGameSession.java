@@ -1163,6 +1163,29 @@ public final class ForgeGameSession {
         return keyedHash("magicdosa/request-seed/v1", seed, decisionId);
     }
 
+    private static final java.util.regex.Pattern CARD_NUMBER = java.util.regex.Pattern.compile("\\s*\\(\\d+\\)");
+
+    /**
+     * Engine text without Forge's own card numbers ("No More Lies (118)", "Teferi, Time Raveler (37)'s Effect"; leak
+     * re-audit L2). Forge numbers its cards in decklist order and keeps the number through every zone change, so a
+     * number names one physical card across moves that give it new entity IDs (a shuffle among them, protocol 26).
+     * The text is for debugging only, but it reaches agent-core.
+     */
+    public static String withoutCardNumbers(String text) {
+        return text == null || text.indexOf('(') < 0 ? text : CARD_NUMBER.matcher(text).replaceAll("");
+    }
+
+    private static List<Candidate> withoutCardNumbers(List<Candidate> candidates) {
+        List<Candidate> out = new ArrayList<>(candidates.size());
+        for (Candidate c : candidates) {
+            if (c.hasOption() && c.getOption().getLabel().indexOf('(') >= 0) {
+                c = c.toBuilder().setOption(c.getOption().toBuilder().setLabel(withoutCardNumbers(c.getOption().getLabel()))).build();
+            }
+            out.add(c);
+        }
+        return out;
+    }
+
     private static long keyedHash(String label, long seed, long counter) {
         try {
             java.security.MessageDigest d = java.security.MessageDigest.getInstance("SHA-256");
@@ -2266,8 +2289,9 @@ public final class ForgeGameSession {
         DecisionRequest.Builder requestBuilder = DecisionRequest.newBuilder()
             .setProtocolVersion(Versions.PROTOCOL).setGameId(gameId).setDecisionId(decisionId).setSeat(seat)
             .setAppliedSeq(seq.get(seat)).setSeed(requestSeed(sessionSeed, decisionId)).setType(type)
-            .addAllCandidates(candidates).setConstraints(constraints)
-            .setContext(context == null ? DecisionContext.getDefaultInstance() : context)
+            .addAllCandidates(withoutCardNumbers(candidates)).setConstraints(constraints)
+            .setContext(context == null ? DecisionContext.getDefaultInstance()
+                : context.toBuilder().setEnginePrompt(withoutCardNumbers(context.getEnginePrompt())).build())
             .addAllRejections(rejections);
         if (!quiet) {
             requestBuilder.setObservation(observation(seat));
