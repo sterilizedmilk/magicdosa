@@ -64,7 +64,7 @@ Opponents and modes are fixed for every generation. Old generations (gen0 etc.) 
 | opponent (side A) | properties |
 | --- | --- |
 | `random` | `agentPolicyA=random` |
-| `forge-ai` | `agentPolicyA=shadow-forge-ai`: plain Forge AI deciding through the shadow game (intended delegation) |
+| `forge-ai` | `agentPolicyA=forge-ai`: plain Forge AI, no agent-core (before 2026-11-29: the shadow game's Forge AI) |
 | `champion` | the champion's model, same mode as side B |
 
 | mode (side B) | properties |
@@ -172,29 +172,32 @@ defaults of 5 candidates, 4 rollouts per candidate, 6 / 14 playout plays, a 450 
 turn budget. These are wall-clock budgets, so FlatMC games are not reproducible even in reproducible mode, and the
 notes should also record the worker count and machine load.
 
-The runner lacks three things, so `gate-plan` marks each run `REQUIRES ...` and `league-at.sh` does not play them.
-Each item is also listed in `league.json` under `phase4_gates.runner_support`:
+Runner support (2026-11-29, closing the three gaps found earlier):
 
-- **Plain Forge AI as a HeadToHead side.** HeadToHead spawns an agent-core for both sides. The real game's Forge AI
-  exists only as the `forge-ai` agent spec (`ForgeAiClient`), which RandomGames can use but only in seat 0. A
-  per-side spec is needed, proposed as `-Dmagicdosa.sideA.agentSpec=forge-ai`. Until then, the benchmark's
-  `forge-ai` opponent is the shadow game's Forge AI (`shadow-forge-ai`), which decides on belief samples of the
-  hidden cards. It is not plain Forge AI.
-- **A FlatMC switch.** Our runner creates games through `GameCreation`, which never sets
-  `Game.AI_FLAT_MONTE_CARLO`. Forge's `HostedMatch` would set it from the `MATCH_AI_FLAT_MONTE_CARLO` preference
-  (default true). So every Forge AI in our runs, including the "plain Forge AI" opponents so far, has played
-  without FlatMC. A per-seat switch is needed, proposed as `-Dmagicdosa.forgeAi.flatMonteCarlo.sideA=true` calling
-  `AiController.setFlatMonteCarloOverride(true)` on that seat.
-- **Paired seeds.** Match j uses seed base + j. Pairing needs seed base + j // 2, so that matches 2k and 2k+1 are the
-  same deal with the seats swapped.
+- **Plain Forge AI side:** `-Dmagicdosa.agentPolicyA=forge-ai` (or B) makes that HeadToHead side plain Forge AI
+  with no agent-core. Its seat is not an agent seat, and Forge's own AI (`ObservedAiController`) plays it, as in
+  RandomGames' Forge AI seat. The benchmark's `forge-ai` opponent and gate (a) use it. The shadow game's Forge AI
+  stays available as mode `shadow-forge-ai`.
+- **FlatMC:** `-Dmagicdosa.flatMonteCarloA=true` (or B, for a plain side) calls
+  `AiController.setFlatMonteCarloOverride(true)` on that seat's Forge AI. Our games come from `GameCreation`, which
+  leaves `Game.AI_FLAT_MONTE_CARLO` false (Forge's `HostedMatch` would set it from the `MATCH_AI_FLAT_MONTE_CARLO`
+  preference, default true). So until now every Forge AI in our runs played without FlatMC.
+  - The settings are Forge's `FLAT_MC_*` AiProps defaults, because our lobby players carry no AI profile.
+  - The runner summary records every setting (`Flat Monte Carlo Forge AI settings: ...`) and the JVM's
+    `FlatMonteCarloStats`.
+  - RandomGames has `-Dmagicdosa.flatMonteCarlo=true` for its seat 1.
+  - The change is in `ForgeMatchRunner`. `GameCreation` is untouched.
+- **Paired seeds:** `-Dmagicdosa.pairedSeeds=true` gives match m the seed base + m / 2. With HeadToHead's seat
+  alternation, matches 2k and 2k+1 are the same deal from both seats. The default is unchanged (base + m). The
+  summary has a `seeds:` line. Under paired seeds, `seeds.txt` from `sprt_gate_run` still says "seed base + j";
+  the run notes say "paired seeds".
 
 ## Progress table
 
 User directive 2026-11-29, item 8. `python -m magicdosa.league_report <root> [--runs ...]` writes
 `<root>/progress.md` and `<root>/progress.html`. Each row is one generation:
 
-- match score against plain Forge AI (the benchmark cell `forge-ai/search`, so the shadow Forge AI until the runner
-  support above exists);
+- match score against plain Forge AI (the benchmark cell `forge-ai/search`);
 - net alone against plain Forge AI (gate a);
 - search against FlatMC (gate b);
 - Elo against each opponent, 400 log10(p / (1 − p));

@@ -305,5 +305,6 @@ def test_phase4_gates_need_a_policy_health_check(lg, tmp_path):
     p = league.gate_plan(lg, "gen4", tmp_path)  # other alarms do not block the gate attempt
     assert [(x["gate"], x["kind"], x["report_only"]) for x in p] == [
         ("net", "net45", False), ("net", "bench", True), ("net", "bench", True), ("search", "win55", False)]
-    assert p[0]["requires"] == ["forge-ai-plain", "paired_seeds"] and "FlatMC" in p[3]["notes"]
-    assert "-Dmagicdosa.forgeAi.flatMonteCarlo.sideA=true" in p[3]["props"]
+    assert p[0]["requires"] == [] and "FlatMC" in p[3]["notes"]
+    assert "-Dmagicdosa.agentPolicyA=forge-ai" in p[0]["props"] and "-Dmagicdosa.pairedSeeds=true" in p[0]["props"]
+    assert "-Dmagicdosa.flatMonteCarloA=true" in p[3]["props"]

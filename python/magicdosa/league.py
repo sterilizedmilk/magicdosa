@@ -93,7 +93,7 @@ DEFAULT_CONFIG: Dict = {
     # Phase-4 gates (item 7). Attempted only after the generation's policy health check passed (alarms.json with no
     # policy alarm). (a) net alone (policy argmax) vs plain Forge AI, Wilson 95% lower end of the match score > 45%,
     # with sampling and value greedy reported only; (b) search 1x vs Forge AI with FlatMC at Forge defaults, SPRT
-    # H0 .50 / H1 .60. Bo3, seats alternating, paired seeds. `runner_support` lists what HeadToHead lacks today.
+    # H0 .50 / H1 .60. Bo3, seats alternating, paired seeds. `runner_support` lists what HeadToHead lacks (nothing now).
     "phase4_gates": {
         "net": {"kind": "net45", "mode": "net-argmax", "opponent": "forge-ai-plain",
                 "report_only": ["net-sample", "value-greedy"]},
@@ -103,16 +103,9 @@ DEFAULT_CONFIG: Dict = {
                                "attack refinement per profile FLAT_MC_ATTACK)",
                    "time_dependent": True},
         "paired_seeds": True,
-        "runner_support": {
-            "forge-ai-plain": "HeadToHead spawns an agent-core for both sides; a side played by the real game's Forge "
-                              "AI (AgentConnection spec forge-ai, ForgeAiClient) needs a per-side spec, e.g. "
-                              "-Dmagicdosa.sideA.agentSpec=forge-ai",
-            "forge-ai-flatmc": "the runner creates games through GameCreation, which never sets Game.AI_FLAT_MONTE_CARLO "
-                               "(HostedMatch reads the MATCH_AI_FLAT_MONTE_CARLO preference; ours stays false), so "
-                               "FlatMC is off everywhere; needs a per-seat switch, e.g. -Dmagicdosa.forgeAi.flatMonteCarlo="
-                               "<seat> calling AiController.setFlatMonteCarloOverride(true) on that seat",
-            "paired_seeds": "match j uses seed base + j; pairing needs seed base + j // 2 (both seatings of one deal)",
-        },
+        # runner support (2026-11-29): plain Forge AI side -Dmagicdosa.agentPolicyA=forge-ai, FlatMC
+        # -Dmagicdosa.flatMonteCarloA=true, paired seeds -Dmagicdosa.pairedSeeds=true (HeadToHead / RandomGames)
+        "runner_support": {},
     },
     "holdout_protocols": [14, 15, 16, 17, 18, 19],
     "chain_dir": None,  # folder with sprt_status.py (default: <repo>/scripts/chain)
@@ -310,12 +303,12 @@ def side_props(side: str, mode: str, model: Optional[str]) -> List[str]:
     s = f"-Dmagicdosa.side{side}.magicdosa."
     if mode == "random":
         return [f"-Dmagicdosa.agentPolicy{side}=random"]
-    if mode == "forge-ai":  # Forge AI deciding through the shadow game (intended delegation), not a model
+    if mode in ("forge-ai", "forge-ai-plain"):  # plain Forge AI, no agent-core (HeadToHead, 2026-11-29)
+        return [f"-Dmagicdosa.agentPolicy{side}=forge-ai"]
+    if mode == "forge-ai-flatmc":  # plain Forge AI with Forge's Flat Monte Carlo at its defaults
+        return [f"-Dmagicdosa.agentPolicy{side}=forge-ai", f"-Dmagicdosa.flatMonteCarlo{side}=true"]
+    if mode == "shadow-forge-ai":  # Forge AI deciding through the shadow game (belief samples of hidden cards)
         return [f"-Dmagicdosa.agentPolicy{side}=shadow-forge-ai"]
-    if mode == "forge-ai-plain":  # the real game's Forge AI (proposed property: runner support missing)
-        return [f"-Dmagicdosa.side{side}.agentSpec=forge-ai"]
-    if mode == "forge-ai-flatmc":  # the real game's Forge AI with FlatMC (proposed properties: runner support missing)
-        return [f"-Dmagicdosa.side{side}.agentSpec=forge-ai", f"-Dmagicdosa.forgeAi.flatMonteCarlo.side{side}=true"]
     leaf = [f"{s}search.leafModel={model}"]
     if mode == "search":
         return [f"-Dmagicdosa.agentPolicy{side}=search", f"{s}search.algorithm=gumbel"] + leaf
@@ -415,7 +408,8 @@ def gate_plan(lg: League, name: str, runs: str | Path) -> List[Dict]:
                                  + ("; paired seeds" if g["paired_seeds"] else ""),
                         "requires": [k for k in (cfg["opponent"], "paired_seeds" if g["paired_seeds"] else None)
                                      if k in g["runner_support"]],
-                        "props": COMMON + side_props("A", cfg["opponent"], None) + side_props("B", mode, new)})
+                        "props": COMMON + (["-Dmagicdosa.pairedSeeds=true"] if g["paired_seeds"] else [])
+                        + side_props("A", cfg["opponent"], None) + side_props("B", mode, new)})
     lg.save()
     return out
 
