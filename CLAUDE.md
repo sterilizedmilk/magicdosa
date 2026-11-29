@@ -135,7 +135,7 @@ vocab 3). 최종 게이트 fin4: 16조합×60 네 가지(순수 Forge AI, 결정
 https://claude.ai/artifact/NRbTKugmT5UTSKjephvyod
 
 3단계(탐색, IS-MCTS) 완료(2026-11-29 승인, main 79c26b4, protocol 20 / encoder 5 / vocab 3 / shard schema 3).
-4단계 준비 중 현재 main(11-30): protocol 27 / encoder 7 / vocab 4 / model 3 / shard schema 5. encoder 6은 전투 계산 특징값
+4단계 준비 중 현재 main(11-30): protocol 27 / encoder 7 / vocab 5 / model 3 / shard schema 5. encoder 6은 전투 계산 특징값
 `CombatSummary`(11-29 지시 2번), encoder 7은 입력 보강(결정 맥락 토큰, 쓸 수 있는 마나, 현재 특성, 속성 목록; `docs/encoder.md`),
 protocol 26은 엔티티 ID 발급 변경(시작 ID 비밀 순서, 셔플 때 라이브러리 전체 재발급), protocol 27은 탐색 수정(복사본이 실제 세션의 앎을 물려받음, 샤드에 탐색 설정 열). Forge AI의 smart mulligan은 끈다
 (`ForgeAiProfile`, 비교용 `-Dmagicdosa.forgeAi.smartMulligan=true`). 그림자·탐색 복사본 안 실패는 Forge AI로 대체하지 않고

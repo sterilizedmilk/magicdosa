@@ -1,4 +1,4 @@
-#version 4
+#version 5
 # agent-core vocabulary (encoder E1): kind<TAB>value, indices in file order per kind from 3
 # (0 padding, 1 hidden card, 2 not in the vocabulary). Append only. Built by tools.VocabBuilder.
 ability	k:basic_land_mana:{B}
@@ -1321,3 +1321,85 @@ string	optional_cost:reduce_u
 string	optional_cost:reduce_w
 string	optional_cost:retrace
 string	optional_cost:teamwork
+string	keyword:"left" pile
+string	keyword:"right" pile
+string	keyword:a deck can have any number of cards named cardname.
+string	keyword:after you roll a die, you may pay 1 life. if you do, increase or decrease the result by 1. do this only once each turn.
+string	keyword:after you roll a die, you may remove a +1/+1 counter from xenosquirrels. if you do, increase or decrease the result by 1.
+string	keyword:all creatures able to block cardname do so.
+string	keyword:alternateadditionalcost
+string	keyword:as an additional cost to cast creature spells, you may pay any amount of mana. if you do, that creature enters with that many additional +1/+1 counters on it.
+string	keyword:at the beginning of your upkeep, destroy this creature unless you pay {1} for each music counter on it
+string	keyword:before drawing your opening hand, choose 1, 2, or 3.
+string	keyword:cantsearchlibrary
+string	keyword:cardname can be your commander.
+string	keyword:cardname can only attack alone.
+string	keyword:cardname can't attack alone.
+string	keyword:cardname can't attack or block alone.
+string	keyword:cardname can't attack or block.
+string	keyword:cardname can't attack unless a black or green creature also attacks.
+string	keyword:cardname can't attack unless a creature with greater power also attacks.
+string	keyword:cardname can't attack unless at least two other creatures attack.
+string	keyword:cardname can't attack.
+string	keyword:cardname can't be destroyed by lethal damage unless lethal damage dealt by a single source is marked on it.
+string	keyword:cardname can't block alone.
+string	keyword:cardname can't block unless a creature with greater power also blocks.
+string	keyword:cardname can't block unless at least two other creatures block.
+string	keyword:cardname can't block.
+string	keyword:cardname count as flame burst.
+string	keyword:cardname count as muscle burst.
+string	keyword:cardname must be blocked by exactly one creature if able.
+string	keyword:cardname must be blocked by two or more creatures if able.
+string	keyword:cardname must be blocked if able.
+string	keyword:chapter
+string	keyword:class
+string	keyword:decklimit
+string	keyword:etbcounter
+string	keyword:etbreplacement
+string	keyword:hidden all creatures able to block cardname do so.
+string	keyword:hidden cardname can't attack or block.
+string	keyword:hidden cardname can't attack.
+string	keyword:hidden cardname can't block.
+string	keyword:hidden cardname must be blocked if able.
+string	keyword:hidden cardname's power and toughness are switched
+string	keyword:hidden damage that would be dealt to cardname can't be redirected.
+string	keyword:hidden during your next untap step, as you untap your permanents, return cardname to its owner's hand.
+string	keyword:hidden this card doesn't untap during your next untap step.
+string	keyword:if cardname is unblocked, you may have it assign its combat damage to a creature defending player controls.
+string	keyword:ifnew vanishing
+string	keyword:limitsearchlibrary
+string	keyword:mayeffectfromopeningdeck
+string	keyword:mayeffectfromopeninghand
+string	keyword:mustbeblockedby creature
+string	keyword:mustbeblockedby creature.dalek
+string	keyword:mustbeblockedby creature.eldrazi
+string	keyword:mustbeblockedbyall
+string	keyword:once each turn, you may pay {1} to reroll one or more dice you rolled.
+string	keyword:onlyuntapchosen
+string	keyword:paylifeinsteadof
+string	keyword:piracy
+string	keyword:prevent all combat damage that would be dealt by cardname.
+string	keyword:prevent all combat damage that would be dealt to and dealt by cardname.
+string	keyword:prevent all combat damage that would be dealt to cardname.
+string	keyword:prevent all damage that would be dealt by cardname.
+string	keyword:prevent all damage that would be dealt to and dealt by cardname.
+string	keyword:prevent all damage that would be dealt to cardname.
+string	keyword:prize
+string	keyword:protectioncolor
+string	keyword:remove cardname from your deck before playing if you're not playing for ante.
+string	keyword:shaman's trance
+string	keyword:spells and abilities you control can't cause you to search your library.
+string	keyword:spend only colored mana on x. no more than one mana of each color may be spent this way.
+string	keyword:stickersheet
+string	keyword:the number of loyalty counters on cardname is equal to the number of beebles you control.
+string	keyword:this card doesn't untap during your next untap step.
+string	keyword:untapadjust
+string	keyword:visit
+string	keyword:while you're searching your library, you may cast cardname from your library.
+string	keyword:you assign combat damage of each creature attacking you.
+string	keyword:you may assign cardname's combat damage divided as you choose among defending player and/or any number of creatures they control.
+string	keyword:you may choose not to untap cardname during your untap step.
+string	keyword:you may pay 0 rather than pay the echo cost for permanents you control.
+string	keyword:your deck can't have basic land cards.
+string	keyword:your minimum deck size is reduced by five.
+string	keyword:your starting hand size is five.

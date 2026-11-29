@@ -401,9 +401,7 @@ public final class CardKeys {
     public static AbilityKey keywordKey(KeywordInterface kw) {
         String original = kw.getOriginal();
         String[] parts = original.split(":");
-        Keyword k = kw.getKeyword();
-        String name = k != null && k != Keyword.UNDEFINED ? k.toString() : parts[0];
-        KeywordAbility.Builder b = KeywordAbility.newBuilder().setName(name.toLowerCase(Locale.ROOT));
+        KeywordAbility.Builder b = KeywordAbility.newBuilder().setName(KeywordNames.name(kw)); // vocabulary: KeywordNames.all
         for (int i = 1; i < parts.length; i++) {
             b.addParams(printedCost(parts[i]));
         }
