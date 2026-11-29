@@ -1,0 +1,448 @@
+"""Phase-4 generation loop: one generation end to end, resumable at every step (coordinator task 2026-11-29).
+
+    python -m magicdosa.loop run <league root> [--gen <name>] [--dry-run] [--until <step>]
+    python -m magicdosa.loop status <league root>
+
+Steps, in order (STEPS). Each writes its completion to <root>/loop/<gen>/state.json, so a rerun after a crash or a
+stop skips the finished ones and redoes the interrupted one (game runs resume chunk by chunk / unit by unit, since
+finished units keep their summary.txt). A file <root>/STOP halts the loop at the next step boundary (league-at.sh also
+stops starting chunks). --dry-run prints every command the remaining steps would run and changes nothing.
+
+  selfplay        the champion against itself, search 1x, Gumbel noise on (league.json selfplay.props, where the
+                  combat-leaf / horizon switches also go), `generation.games` games on a fresh seed block
+  collect         records the self-play run under the champion (league add-selfplay): the sliding buffer
+  train           finetune --league-config (generation.*) over `league buffer`, holdout excluded, from the champion
+  export          ONNX of best.pt
+  register        league register (model, ONNX, split, training log, buffer runs, seeds, build)
+  alarms-policy   league alarms on the holdout (entropy, KL) before any game of the new generation
+  promotion-run   league-at.sh promote: SPRT match against the champion (NO_DECIDE: runs only)
+  benchmark-runs  league-at.sh bench: the fixed benchmark cells
+  bench-summary   league bench-summary (match scores, BehaviorMetrics rows)
+  alarms          league alarms again, now with the benchmark (behaviour, win rate) against the champion's
+  promote         league promote: SPRT verdict + alarms -> promoted / rejected / held
+  cycle           every cycle.every generations: league-at.sh cycle + league cycle-summary (skipped otherwise)
+  report          league_report: progress.md / progress.html
+
+Settings: league.json "loop" (defaults in DEFAULT_LOOP). Parallelism: loop.parallel.mode "processes" (one game per
+JVM: `workers` runner JVMs for self-play, SPRT_WORKERS chunk JVMs for league runs) or "threads" (one runner JVM
+playing `threads` matches at once, -Dmagicdosa.h2hThreads=N, for the Forge 2.0.17 branch).
+"""
+from __future__ import annotations
+
+import argparse
+import datetime as _dt
+import json
+import math
+import os
+import re
+import shlex
+import subprocess
+import sys
+from pathlib import Path
+from typing import Callable, Dict, List, Optional, Sequence
+
+from . import league
+
+STEPS = ["selfplay", "collect", "train", "export", "register", "alarms-policy", "promotion-run", "benchmark-runs",
+         "bench-summary", "alarms", "promote", "cycle", "report"]
+
+DEFAULT_LOOP: Dict = {
+    "build": None,  # frozen build hash under <chain_dir>/builds (freeze-build.sh); required for game steps
+    "chain_dir": "E:/magicdosa-runs/chain",
+    "forge_gui": "E:/workspace/magicdosa/forge/forge-gui",
+    "java": "E:/jdk/jdk17/bin/java",
+    "bash": "bash",
+    "python": sys.executable,
+    "decks": "E:/workspace/magicdosa/decks",
+    "deck": "IzzetProwess.dck",
+    "selfplay_dir": "E:/magicdosa-runs/league-selfplay",
+    "train_dir": "E:/magicdosa-runs/league-train",
+    "runs": "E:/magicdosa-runs/league-runs",
+    "metrics": "E:/magicdosa-runs/metrics",
+    "name_format": "gen{n}",
+    "games_per_match": 2.4,   # Bo3 average, sizes the self-play match count
+    "parallel": {"mode": "processes", "workers": 5, "threads": 8},
+    "runner_xmx": "1g",
+    "agent_xmx": "2g",
+    "train_threads": 4,
+    "max_unit_tries": 3,
+}
+
+
+def _now() -> str:
+    return _dt.datetime.now().isoformat(timespec="seconds")
+
+
+class StepFailed(RuntimeError):
+    pass
+
+
+class Stopped(RuntimeError):
+    pass
+
+
+# ---------------------------------------------------------------- command execution
+
+class Executor:
+    """Runs commands (argv lists). Jobs started together run in parallel; each writes to its own log file."""
+
+    def run(self, jobs: List[Dict]) -> List[int]:
+        procs = []
+        for j in jobs:
+            Path(j["log"]).parent.mkdir(parents=True, exist_ok=True)
+            f = open(j["log"], "a", encoding="utf-8")
+            f.write(f"# {_now()} {' '.join(map(shlex.quote, j['argv']))}\n")
+            f.flush()
+            env = {**os.environ, **j.get("env", {})}
+            procs.append((subprocess.Popen(j["argv"], cwd=j.get("cwd"), stdout=f, stderr=subprocess.STDOUT, env=env), f))
+        codes = []
+        for p, f in procs:
+            codes.append(p.wait())
+            f.close()
+        return codes
+
+
+class DryRun(Executor):
+    def __init__(self, out=None):
+        self.out = out or sys.stdout
+        self.jobs: List[Dict] = []
+
+    def run(self, jobs: List[Dict]) -> List[int]:
+        for j in jobs:
+            env = " ".join(f"{k}={v}" for k, v in j.get("env", {}).items())
+            cwd = f"(cd {j['cwd']}) " if j.get("cwd") else ""
+            print(f"  {cwd}{env + ' ' if env else ''}{' '.join(map(shlex.quote, j['argv']))}", file=self.out)
+            self.jobs.append(j)
+        return [0] * len(jobs)
+
+
+# ---------------------------------------------------------------- the loop
+
+class Loop:
+    def __init__(self, root: str | Path, gen: Optional[str] = None, executor: Optional[Executor] = None,
+                 dry_run: bool = False):
+        self.lg = league.League(root)
+        self.root = self.lg.root
+        self.cfg = league._merge(DEFAULT_LOOP, self.lg.config.get("loop", {}))
+        self.ex = executor or (DryRun() if dry_run else Executor())
+        self.dry = dry_run
+        self.gen = gen or self._current_or_next()
+        self.dir = self.root / "loop" / self.gen
+        sf = self.dir / "state.json"
+        self.state = json.loads(sf.read_text(encoding="utf-8")) if sf.exists() else {
+            "generation": self.gen, "champion": self.lg.state["champion"], "steps": {}, "started": _now()}
+
+    # state
+    def _current_or_next(self) -> str:
+        base = self.root / "loop"
+        if base.exists():
+            for d in sorted(base.iterdir()):
+                f = d / "state.json"
+                if f.exists() and not json.loads(f.read_text(encoding="utf-8")).get("finished"):
+                    return d.name
+        n = len(self.lg.state["generations"])
+        while True:
+            name = self.cfg["name_format"].format(n=n)
+            if name not in self.lg.state["generations"]:
+                return name
+            n += 1
+
+    def save(self) -> None:
+        if self.dry:
+            return
+        self.dir.mkdir(parents=True, exist_ok=True)
+        tmp = self.dir / "state.json.tmp"
+        tmp.write_text(json.dumps(self.state, indent=1, ensure_ascii=False), encoding="utf-8")
+        tmp.replace(self.dir / "state.json")
+
+    def done(self, step: str) -> bool:
+        return step in self.state["steps"]
+
+    def mark(self, step: str, **detail) -> None:
+        self.state["steps"][step] = {"done": _now(), **detail}
+        self.save()
+
+    def stopped(self) -> bool:
+        return (self.root / "STOP").exists()
+
+    @property
+    def champion(self) -> str:
+        return self.state["champion"]
+
+    # paths
+    def selfplay_dir(self) -> Path:
+        return Path(self.cfg["selfplay_dir"]) / self.gen
+
+    def train_dir(self) -> Path:
+        return Path(self.cfg["train_dir"]) / self.gen
+
+    def log(self, name: str) -> str:
+        return str(self.dir / "logs" / f"{name}.log")
+
+    def py(self, *args: str, log: str) -> Dict:
+        return {"argv": [self.cfg["python"], *args], "log": self.log(log)}
+
+    def classpath(self) -> str:
+        b = self.cfg["build"]
+        if not b:
+            raise StepFailed("league.json loop.build (a frozen build hash) is not set")
+        tpl = (Path(self.cfg["chain_dir"]) / "cp-template.txt")
+        text = tpl.read_text(encoding="utf-8").strip() if tpl.exists() else "__CLASSES__"
+        return text.replace("__CLASSES__", str(Path(self.cfg["chain_dir"]) / "builds" / b).replace("/", "\\"))
+
+    # run
+    def run(self, until: Optional[str] = None) -> str:
+        """Runs the remaining steps; returns "finished", "stopped" or the step it stopped before (--until)."""
+        if self.lg.state["champion"] is None:
+            raise StepFailed("the league has no champion: register the first generation with --bootstrap")
+        self.save()
+        for step in STEPS:
+            if self.done(step):
+                continue
+            if until and STEPS.index(step) > STEPS.index(until):
+                return step
+            if self.stopped():
+                print(f"{self.gen}: STOP file, halted before {step}")
+                return "stopped"
+            print(f"{self.gen}: {step}")
+            getattr(self, "step_" + step.replace("-", "_"))()
+        if not self.dry:
+            self.state["finished"] = _now()
+            self.save()
+        return "finished"
+
+    def _run(self, jobs: List[Dict], what: str) -> None:
+        codes = self.ex.run(jobs)
+        bad = [j["log"] for j, c in zip(jobs, codes) if c != 0]
+        if bad:
+            raise StepFailed(f"{what}: exit codes {codes}; logs {bad}")
+
+    # ---------------- self-play
+    def selfplay_plan(self) -> Dict:
+        sp = self.lg.config["selfplay"]
+        par = self.cfg["parallel"]
+        games = self.lg.config["generation"]["games"]
+        matches = math.ceil(games / self.cfg["games_per_match"])
+        units = 1 if par["mode"] == "threads" else max(1, par["workers"])
+        per = math.ceil(matches / units)
+        seed = self.lg.seeds_for(f"selfplay-{self.gen}")
+        model = str(self.lg.model(self.champion))
+        props = league.COMMON + league.side_props("A", "search", model) + league.side_props("B", "search", model) \
+            + list(sp.get("props", []))
+        if par["mode"] == "threads":
+            props.append(f"-Dmagicdosa.h2hThreads={par['threads']}")
+        return {"games": games, "seed": seed, "units": [(f"u{i}", i * per, per) for i in range(units)],
+                "props": props}
+
+    def unit_job(self, name: str, first: int, matches: int, plan: Dict) -> Dict:
+        out = self.selfplay_dir() / name
+        java = [self.cfg["java"], f"-Xmx{self.cfg['runner_xmx']}", "-XX:ParallelGCThreads=2", "-Dfile.encoding=UTF-8",
+                "-Dmagicdosa.agentJvmArgs=-XX:ParallelGCThreads=2 -XX:ConcGCThreads=1",
+                f"-Dmagicdosa.agentXmx={self.cfg['agent_xmx']}", "-Dmagicdosa.timing=true",
+                f"-Dmagicdosa.seedBase={plan['seed']}", f"-Dmagicdosa.firstMatch={first}", *plan["props"],
+                "-cp", self.classpath(), "magicdosa.runner.forge.harness.HeadToHead", self.cfg["decks"],
+                self.cfg["deck"], self.cfg["deck"], str(matches), str(out), f"s{self.gen}-"]
+        return {"argv": java, "cwd": self.cfg["forge_gui"], "log": str(out) + ".log", "out": str(out)}
+
+    @staticmethod
+    def unit_games(out: str | Path) -> Optional[int]:
+        f = Path(out) / "summary.txt"
+        if not f.exists():
+            return None
+        m = re.search(r"matches=\d+ games=(\d+)", f.read_text(encoding="utf-8", errors="replace"))
+        return int(m.group(1)) if m else 0
+
+    def step_selfplay(self) -> None:
+        plan = self.selfplay_plan()
+        units = list(plan["units"])
+        if not self.dry:
+            self.lg.save()  # the seed block
+        for attempt in range(1, self.cfg["max_unit_tries"] + 1):
+            todo = [u for u in units if self.unit_games(self.selfplay_dir() / u[0]) is None]
+            if self.dry:
+                todo = units
+            if todo:
+                if self.stopped():
+                    raise Stopped("STOP during self-play")
+                for name, _f, _m in todo:
+                    d = self.selfplay_dir() / name
+                    if d.exists() and not self.dry:
+                        d.rename(d.with_name(f"{name}.crashed.{attempt}"))
+                self.ex.run([self.unit_job(n, f, m, plan) for n, f, m in todo])
+            games = sum(self.unit_games(self.selfplay_dir() / u[0]) or 0 for u in units)
+            if self.dry:
+                break
+            if all(self.unit_games(self.selfplay_dir() / u[0]) is not None for u in units):
+                if games >= plan["games"]:
+                    break
+                # short of the target (shorter matches than assumed): one more unit after the last match
+                last = units[-1]
+                more = math.ceil((plan["games"] - games) / self.cfg["games_per_match"])
+                units.append((f"u{len(units)}", last[1] + last[2], more))
+        else:
+            raise StepFailed(f"self-play: units without a summary after {self.cfg['max_unit_tries']} tries")
+        self.mark("selfplay", run=str(self.selfplay_dir()), seed=plan["seed"],
+                  matches=sum(u[2] for u in units), games=None if self.dry else games)
+
+    # ---------------- training
+    def step_collect(self) -> None:
+        if not self.dry:
+            league.add_selfplay(self.lg, self.champion, [str(self.selfplay_dir())])
+        else:
+            print(f"  league add-selfplay {self.root} {self.champion} {self.selfplay_dir()}",
+                  file=getattr(self.ex, "out", sys.stdout))
+        self.mark("collect")
+
+    def buffer(self) -> List[str]:
+        runs = league.buffer_runs(self.lg)
+        if self.dry and str(self.selfplay_dir()) not in runs:
+            runs = runs + [str(self.selfplay_dir())]
+        return runs
+
+    def step_train(self) -> None:
+        out = self.train_dir()
+        if not (out / "best.pt").exists() or not (out / "metrics.json").exists():
+            argv = ["-m", "magicdosa.finetune", "--league-config", str(self.root / "league.json"),
+                    "--runs", *self.buffer(), "--init", str(self.lg.model(self.champion, "pt")), "--out", str(out),
+                    "--threads", str(self.cfg["train_threads"])]
+            if (self.root / "holdout.txt").exists() or self.dry:
+                argv[3:3] = ["--exclude", str(self.root / "holdout.txt")]
+            self._run([self.py(*argv, log="train")], "training")
+        self.mark("train", out=str(out))
+
+    def step_export(self) -> None:
+        out = self.train_dir()
+        onnx = out / f"{self.gen}.onnx"
+        if not onnx.exists():
+            shard = next(iter(sorted(self.selfplay_dir().rglob("*.arrow"))), None)
+            if shard is None and not self.dry:
+                raise StepFailed(f"export: no self-play shard under {self.selfplay_dir()}")
+            self._run([self.py("-m", "magicdosa.export", "--checkpoint", str(out / "best.pt"), "--shard",
+                               str(shard or self.selfplay_dir() / "<first shard>"), "--out", str(onnx), "--name",
+                               self.gen, log="export")], "export")
+        self.mark("export", onnx=str(onnx))
+
+    def step_register(self) -> None:
+        if self.gen not in self.lg.state["generations"]:
+            out = self.train_dir()
+            sp = self.state["steps"].get("selfplay", {})
+            argv = ["-m", "magicdosa.league", "register", str(self.root), self.gen, "--checkpoint", str(out / "best.pt"),
+                    "--onnx", str(out / f"{self.gen}.onnx"), "--build", str(self.cfg["build"]),
+                    "--data", " ".join(self.buffer()), "--seeds",
+                    f"self-play {sp.get('seed')}+{sp.get('matches')} matches (block of {self.gen})",
+                    "--split", str(out / "split.json"), "--train-log", str(out / "log.jsonl")]
+            self._run([self.py(*argv, log="register")], "register")
+            self.lg = league.League(self.root)
+        self.mark("register")
+
+    # ---------------- league steps
+    def league_cmd(self, *args: str, log: str) -> Dict:
+        return self.py("-m", "magicdosa.league", *args, log=log)
+
+    def step_alarms_policy(self) -> None:
+        self._run([self.league_cmd("alarms", str(self.root), self.gen, log="alarms-policy")], "alarms (policy)")
+        self.mark("alarms-policy")
+
+    def league_at(self, only: str) -> Dict:
+        env = {"NO_DECIDE": "1"}
+        if self.cfg["parallel"]["mode"] == "threads":
+            env["LEAGUE_THREADS"] = str(self.cfg["parallel"]["threads"])
+        else:
+            env["SPRT_WORKERS"] = str(self.cfg["parallel"]["workers"])
+        script = str(Path(self.cfg["chain_dir"]) / "league-at.sh")
+        return {"argv": [self.cfg["bash"], script, str(self.root), self.gen, str(self.cfg["build"]), only],
+                "env": env, "log": self.log(f"league-at-{only}")}
+
+    def runs_done(self, what: Callable[[Dict], bool]) -> List[str]:
+        """Planned runs of a kind that have no GATE-DONE yet."""
+        return [p["dir"] for p in league.plan(self.lg, self.gen, self.cfg["runs"]) if what(p)
+                and not (Path(p["dir"]) / "GATE-DONE").exists()]
+
+    def _league_runs(self, only: str, what: Callable[[Dict], bool]) -> None:
+        self._run([self.league_at(only)], f"league-at {only}")
+        left = [] if self.dry else self.runs_done(what)
+        if left:
+            if self.stopped():
+                raise Stopped(f"STOP during league-at {only}")
+            raise StepFailed(f"league-at {only}: runs without GATE-DONE: {left}")
+
+    def step_promotion_run(self) -> None:
+        self._league_runs("promote", lambda p: "cell" not in p and "cycle" not in p)
+        self.mark("promotion-run")
+
+    def step_benchmark_runs(self) -> None:
+        self._league_runs("bench", lambda p: "cell" in p)
+        self.mark("benchmark-runs")
+
+    def step_bench_summary(self) -> None:
+        self._run([self.league_cmd("bench-summary", str(self.root), self.gen, "--runs", self.cfg["runs"],
+                                   "--metrics", self.cfg["metrics"], log="bench-summary")], "bench-summary")
+        self.mark("bench-summary")
+
+    def step_alarms(self) -> None:
+        self._run([self.league_cmd("alarms", str(self.root), self.gen, log="alarms")], "alarms")
+        self.mark("alarms")
+
+    def step_promote(self) -> None:
+        self._run([self.league_cmd("promote", str(self.root), self.gen, "--runs", self.cfg["runs"], log="promote")],
+                  "promote")
+        outcome = None
+        f = self.lg.gen_dir(self.gen) / "promotion.json"
+        if f.exists():
+            outcome = json.loads(f.read_text(encoding="utf-8")).get("outcome")
+        if not self.dry and outcome in (None, "not decided"):
+            raise StepFailed(f"promote: {outcome or 'no promotion.json'} (promotion run unfinished?)")
+        self.lg = league.League(self.root)
+        self.mark("promote", outcome=outcome)
+
+    def step_cycle(self) -> None:
+        due = league.cycle_opponents(self.lg, self.gen) if self.gen in self.lg.state["generations"] else []
+        if self.dry and self.gen not in self.lg.state["generations"]:
+            print("  (cycle check if due: every league.json cycle.every generations)", file=getattr(self.ex, "out", sys.stdout))
+        if due:
+            self._league_runs("cycle", lambda p: "cycle" in p)
+            self._run([self.league_cmd("cycle-summary", str(self.root), self.gen, "--runs", self.cfg["runs"],
+                                       log="cycle-summary")], "cycle-summary")
+        self.mark("cycle", due=[o for o, _ in due])
+
+    def step_report(self) -> None:
+        self._run([self.py("-m", "magicdosa.league_report", str(self.root), "--runs", self.cfg["runs"], log="report")],
+                  "report")
+        self.mark("report")
+
+
+# ---------------------------------------------------------------- CLI
+
+def main(argv: Optional[Sequence[str]] = None) -> int:
+    ap = argparse.ArgumentParser(prog="magicdosa.loop")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    r = sub.add_parser("run")
+    r.add_argument("root")
+    r.add_argument("--gen")
+    r.add_argument("--dry-run", action="store_true")
+    r.add_argument("--until", choices=STEPS)
+    s = sub.add_parser("status")
+    s.add_argument("root")
+    a = ap.parse_args(argv)
+    if a.cmd == "status":
+        base = Path(a.root) / "loop"
+        for d in sorted(base.iterdir()) if base.exists() else []:
+            st = json.loads((d / "state.json").read_text(encoding="utf-8"))
+            left = [x for x in STEPS if x not in st["steps"]]
+            print(f"{d.name}: champion {st['champion']}, {'finished ' + st['finished'] if st.get('finished') else 'next ' + (left[0] if left else '-')}")
+        return 0
+    loop = Loop(a.root, a.gen, dry_run=a.dry_run)
+    try:
+        res = loop.run(a.until)
+    except Stopped as e:
+        print(f"{loop.gen}: stopped ({e}); rerun to resume")
+        return 0
+    except StepFailed as e:
+        print(f"{loop.gen}: FAILED: {e}; fix and rerun to resume", file=sys.stderr)
+        return 1
+    print(f"{loop.gen}: {res}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

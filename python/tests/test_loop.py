@@ -1,0 +1,208 @@
+"""Generation loop state machine with a fake executor: steps, resume after a failure or STOP, retries, dry run."""
+import io
+import json
+from pathlib import Path
+
+import pytest
+
+from magicdosa import league, league_report, loop
+
+
+class Fake(loop.Executor):
+    """Plays every command by writing what the real one would leave behind. League commands run in process."""
+
+    def __init__(self, fail=(), crash_units=0, games_per_unit=100):
+        self.calls = []
+        self.fail = set(fail)
+        self.crash_units = crash_units
+        self.games_per_unit = games_per_unit
+
+    def kind(self, j):
+        a = j["argv"]
+        if "magicdosa.runner.forge.harness.HeadToHead" in a:
+            return "selfplay"
+        if any(str(x).endswith("league-at.sh") for x in a):
+            return "league-at-" + a[-1]
+        return a[2] if len(a) > 2 and a[1] == "-m" else a[0]
+
+    def run(self, jobs):
+        codes = []
+        for j in jobs:
+            k = self.kind(j)
+            self.calls.append((k, j))
+            if k in self.fail:
+                codes.append(1)
+                continue
+            codes.append(getattr(self, "do_" + k.replace("magicdosa.", "").replace("-", "_"))(j))
+        return codes
+
+    def do_selfplay(self, j):
+        if self.crash_units:
+            self.crash_units -= 1
+            Path(j["out"]).mkdir(parents=True, exist_ok=True)
+            return 1
+        out = Path(j["out"])
+        (out / "shards-x1-A").mkdir(parents=True, exist_ok=True)
+        (out / "shards-x1-A" / "s-0-g1.arrow").write_bytes(b"")
+        (out / "summary.txt").write_text(f"x vs y: matches=40 games={self.games_per_unit} errors=0\n"
+                                         "throughput: 100.0 s, 1 s/game\n")
+        return 0
+
+    def do_finetune(self, j):
+        out = Path(j["argv"][j["argv"].index("--out") + 1])
+        out.mkdir(parents=True, exist_ok=True)
+        for f in ("best.pt", "metrics.json", "split.json"):
+            (out / f).write_text("{}")
+        (out / "log.jsonl").write_text(json.dumps({"event": "start", "args": {"threads": 4}}) + "\n")
+        return 0
+
+    def do_export(self, j):
+        Path(j["argv"][j["argv"].index("--out") + 1]).write_bytes(b"onnx")
+        return 0
+
+    def do_league(self, j):
+        league.main([str(x) for x in j["argv"][3:]])
+        return 0
+
+    def do_league_report(self, j):
+        league_report.main([str(x) for x in j["argv"][3:]])
+        return 0
+
+    def _league_runs(self, j, keep):
+        root, gen = j["argv"][2], j["argv"][3]
+        lg = league.League(root)
+        runs = lg.config["loop"]["runs"]
+        for p in league.plan(lg, gen, runs):
+            if keep(p):
+                d = Path(p["dir"])
+                (d / "c0").mkdir(parents=True, exist_ok=True)
+                (d / "c0.range").write_text("0 30\n")
+                lines = [f"match x-{m}: a; games won a 0, b 2" for m in range(30)]
+                (d / "c0" / "summary.txt").write_text("\n".join(lines) + "\n")
+                (d / "GATE-DONE").write_text("")
+        return 0
+
+    def do_league_at_promote(self, j):
+        return self._league_runs(j, lambda p: "cell" not in p and "cycle" not in p)
+
+    def do_league_at_bench(self, j):
+        return self._league_runs(j, lambda p: "cell" in p)
+
+    def do_league_at_cycle(self, j):
+        return self._league_runs(j, lambda p: "cycle" in p)
+
+
+@pytest.fixture
+def root(tmp_path):
+    r = tmp_path / "league"
+    r.mkdir()
+    cfg = {"holdout": {"kind": "runs", "runs": []},
+           "generation": {"games": 500},
+           "loop": {"build": "abc123", "chain_dir": str(tmp_path / "chain"), "selfplay_dir": str(tmp_path / "sp"),
+                    "train_dir": str(tmp_path / "train"), "runs": str(tmp_path / "runs"),
+                    "metrics": str(tmp_path / "metrics"), "parallel": {"mode": "processes", "workers": 5, "threads": 8}}}
+    (r / "league.json").write_text(json.dumps(cfg))
+    lg = league.init(r)
+    pt, onnx = tmp_path / "g.pt", tmp_path / "g.onnx"
+    pt.write_bytes(b"pt")
+    onnx.write_bytes(b"onnx")
+    league.register(lg, "gen0", str(pt), str(onnx), "abc123", bootstrap=True)
+    return r
+
+
+def test_full_generation_and_rerun_is_a_no_op(root):
+    f = Fake()
+    lp = loop.Loop(root, executor=f)
+    assert lp.gen == "gen1" and lp.champion == "gen0"
+    assert lp.run() == "finished"
+    kinds = [k for k, _ in f.calls]
+    assert kinds.count("selfplay") == 5
+    assert kinds[5:] == ["magicdosa.finetune", "magicdosa.export", "magicdosa.league", "magicdosa.league",
+                         "league-at-promote", "league-at-bench", "magicdosa.league", "magicdosa.league",
+                         "magicdosa.league", "magicdosa.league_report"]
+    st = json.loads((root / "loop" / "gen1" / "state.json").read_text())
+    assert list(st["steps"]) == loop.STEPS and st["finished"] and st["steps"]["selfplay"]["games"] == 500
+    assert st["steps"]["promote"]["outcome"] == "promoted"
+    lg = league.League(root)
+    assert lg.state["champion"] == "gen1" and league.buffer_runs(lg) == [st["steps"]["selfplay"]["run"]]
+    assert (root / "progress.md").exists()
+    # a new run starts the next generation; the finished one is not touched
+    f2 = Fake()
+    assert loop.Loop(root, executor=f2).gen == "gen2"
+    assert loop.Loop(root, gen="gen1", executor=f2).run() == "finished" and f2.calls == []
+
+
+def test_selfplay_props_and_seeds(root):
+    lp = loop.Loop(root, executor=Fake())
+    plan = lp.selfplay_plan()
+    assert [u[1:] for u in plan["units"]] == [(0, 42), (42, 42), (84, 42), (126, 42), (168, 42)]  # 209 matches
+    assert "-Dmagicdosa.search.gumbelNoise=true" in plan["props"]
+    assert "-Dmagicdosa.agentPolicyA=search" in plan["props"] and "-Dmagicdosa.agentPolicyB=search" in plan["props"]
+    assert sum("gen0" in p and "leafModel" in p for p in plan["props"]) == 2
+    job = lp.unit_job("u1", 42, 42, plan)
+    assert f"-Dmagicdosa.seedBase={plan['seed']}" in job["argv"] and "-Dmagicdosa.firstMatch=42" in job["argv"]
+    assert job["cwd"].endswith("forge-gui") and job["argv"][-1] == "sgen1-"
+
+
+def test_failure_then_resume_skips_finished_steps(root):
+    f = Fake(fail={"magicdosa.finetune"})
+    with pytest.raises(loop.StepFailed, match="training"):
+        loop.Loop(root, executor=f).run()
+    st = json.loads((root / "loop" / "gen1" / "state.json").read_text())
+    assert list(st["steps"]) == ["selfplay", "collect"]
+    f2 = Fake()
+    assert loop.Loop(root, executor=f2).run() == "finished"  # picks up the unfinished gen1
+    assert [k for k, _ in f2.calls][0] == "magicdosa.finetune"
+    assert len(league.League(root).state["selfplay"]) == 1  # collect not repeated
+
+
+def test_stop_file_halts_at_the_next_step_boundary(root):
+    f = Fake()
+    lp = loop.Loop(root, executor=f)
+    assert lp.run(until="train") == "export"
+    (root / "STOP").write_text("")
+    assert loop.Loop(root, executor=f).run() == "stopped"
+    assert "export" not in json.loads((root / "loop" / "gen1" / "state.json").read_text())["steps"]
+    (root / "STOP").unlink()
+    assert loop.Loop(root, executor=f).run() == "finished"
+
+
+def test_crashed_unit_is_moved_aside_and_retried(root, tmp_path):
+    f = Fake(crash_units=2)
+    lp = loop.Loop(root, executor=f)
+    lp.run(until="selfplay")
+    assert [k for k, _ in f.calls].count("selfplay") == 7
+    assert sorted(p.name for p in (tmp_path / "sp" / "gen1").iterdir() if ".crashed." in p.name) == \
+        ["u0.crashed.2", "u1.crashed.2"]  # named by the attempt that moved them
+
+
+def test_short_selfplay_adds_a_unit(root):
+    f = Fake(games_per_unit=90)  # 5 x 90 = 450 < 500
+    lp = loop.Loop(root, executor=f)
+    lp.run(until="selfplay")
+    jobs = [j for k, j in f.calls if k == "selfplay"]
+    assert len(jobs) == 6 and "-Dmagicdosa.firstMatch=210" in jobs[-1]["argv"]
+    assert json.loads((root / "loop" / "gen1" / "state.json").read_text())["steps"]["selfplay"]["games"] == 540
+
+
+def test_threads_mode(root):
+    cfg = json.loads((root / "league.json").read_text())
+    cfg["loop"]["parallel"]["mode"] = "threads"
+    (root / "league.json").write_text(json.dumps(cfg))
+    lp = loop.Loop(root, executor=Fake())
+    plan = lp.selfplay_plan()
+    assert plan["units"] == [("u0", 0, 209)] and "-Dmagicdosa.h2hThreads=8" in plan["props"]
+    assert lp.league_at("promote")["env"] == {"NO_DECIDE": "1", "LEAGUE_THREADS": "8"}
+
+
+def test_dry_run_prints_every_command_and_writes_nothing(root):
+    out = io.StringIO()
+    lp = loop.Loop(root, executor=loop.DryRun(out), dry_run=True)
+    assert lp.run() == "finished"
+    text = out.getvalue()
+    assert text.count("magicdosa.runner.forge.harness.HeadToHead") == 5
+    for piece in ("magicdosa.finetune", "--league-config", "magicdosa.export", "league register", "league-at.sh",
+                  "NO_DECIDE=1", "bench-summary", "promote", "magicdosa.league_report", "add-selfplay"):
+        assert piece in text.replace("magicdosa.league register", "league register"), piece
+    assert not (root / "loop").exists()
+    assert league.League(root).state["generations"].keys() == {"gen0"}

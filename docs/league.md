@@ -235,6 +235,61 @@ pass-weight correction. Two limits:
 - The thread-parallel mode waits for the patched Forge and a runner entry point that runs RandomGames units on
   threads.
 
+## Generation loop runner
+
+`python -m magicdosa.loop run <root> [--gen NAME] [--dry-run] [--until STEP]` runs one generation end to end.
+`python -m magicdosa.loop status <root>` lists each generation and its next step.
+
+The steps run in this order:
+
+1. `selfplay`: the champion against itself in HeadToHead, search 1× on both sides with the champion's model.
+   It uses `selfplay.props` (Gumbel noise on; put the combat-leaf and horizon switches there too). The run is
+   `generation.games` games, sized as ceil(games / `loop.games_per_match`) matches, on a fresh league seed block.
+   If the games fall short of the target, one more unit is added.
+2. `collect`: `add-selfplay` under the champion.
+3. `train`: finetune `--league-config` (it reads the `generation` keys, e.g. `passes_per_sample`) with
+   `--exclude holdout.txt`, over `league buffer` (the last 4 generations), starting from the champion's `model.pt`.
+4. `export`: ONNX of `best.pt`.
+5. `register`.
+6. `alarms-policy`: entropy and KL on the holdout.
+7. `promotion-run`: `league-at.sh promote` with `NO_DECIDE=1`.
+8. `benchmark-runs`: `league-at.sh bench`.
+9. `bench-summary`.
+10. `alarms`: now with behaviour and win rate against the champion's benchmark.
+11. `promote`: the SPRT verdict and alarms give promoted, rejected or held.
+12. `cycle`: when due, `league-at.sh cycle` and `cycle-summary`.
+13. `report`: `league_report`.
+
+The behaviour alarms need the new generation's benchmark. So the alarms run twice, once before any game and once
+after the benchmark, and the promotion decision comes after the benchmark, though its SPRT run comes first.
+
+How it resumes and stops:
+
+- **State:** each step is recorded in `<root>/loop/<gen>/state.json`. A rerun resumes the unfinished generation at
+  its first unfinished step.
+- **Inside a step:** self-play units with a `summary.txt` and league runs with `GATE-DONE` are kept. A unit without
+  a summary is moved to `<unit>.crashed.<try>` and played again, up to 3 tries.
+- **Failure:** a failed step stops the loop with exit 1 and its log under `<root>/loop/<gen>/logs/`. Fix the cause
+  and rerun.
+- **Stop:** `<root>/STOP` halts the loop at the next step boundary. `league-at.sh` also stops starting chunks.
+- **Dry run:** `--dry-run` prints every command and writes nothing.
+
+Settings live in `league.json` under `loop` (`magicdosa.loop.DEFAULT_LOOP`): the frozen `build` hash, paths, Java,
+heaps and training threads. `parallel` picks the mode:
+
+- `processes` (today): `workers` runner JVMs for self-play, and `SPRT_WORKERS` chunk JVMs for league runs.
+- `threads`: one runner JVM with `-Dmagicdosa.h2hThreads=<threads>` for self-play, and `LEAGUE_THREADS` for
+  `league-at.sh`, which plays chunks of that many matches on threads. This needs the Forge 2.0.17 branch.
+
+Still manual:
+
+- Freeze a build and set `loop.build`.
+- Bootstrap the first champion (the new gen0, from imitation data), with `register --bootstrap`.
+- Switch the holdout to the new gen0's seed range.
+- Review held generations (`promote --accept-alarms`) and roll back (`rollback`).
+- Run the phase-4 gates (`gate-plan`, played by hand or by a script).
+- Repeat the loop for each generation: one `run` call is one generation, so a scheduler or the chain calls it again.
+
 ## Not decided here (defaults chosen, configurable)
 
 - Promotion cap: 800 games. Benchmark cell length: 100 games.
