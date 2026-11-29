@@ -205,7 +205,8 @@ def test_league_defaults_from_generation_entry(tmp_path):
     f.write_text(json.dumps(league.DEFAULT_CONFIG, ensure_ascii=False), encoding="utf-8")
     d = finetune.league_defaults(f)
     assert d == {"lr": 1e-3, "weight_decay": 1e-4, "value_weight": 1.0, "policy_weight": 1.0,
-                 "balance_matchups": True, "epochs": 1}  # 4 passes per sample over a 4-generation buffer
+                 "balance_matchups": True, "value_positions_per_game": 0,
+                 "epochs": 0.5}  # 2 passes per sample over a 4-generation buffer
     f.write_text(json.dumps({"generation": {"optimizer": "sgd"}}))
     with pytest.raises(ValueError):
         finetune.league_defaults(f)
@@ -232,7 +233,34 @@ def test_main_with_league_config(table, config, tmp_path):
     finetune.main(["--league-config", str(cfg), "--exclude", str(ex), "--runs", str(d), "--init", str(init),
                    "--out", str(out), "--val", "0.3", "--test", "0.3", "--batch", "16", "--threads", "1"])
     start = json.loads((out / "log.jsonl").read_text().splitlines()[0])
-    assert start["args"]["epochs"] == 1 and start["args"]["lr"] == 1e-3 and start["args"]["balance_matchups"]
+    assert start["args"]["epochs"] == 0.5 and start["args"]["lr"] == 1e-3 and start["args"]["balance_matchups"]
     assert start["args"]["weight_decay"] == 1e-4 and start["excluded_holdout_shards"] == 1
     assert sum(start["games"].values()) == 11 and len(start["train_rows_by_matchup"]) == 2
     assert (out / "best.pt").exists()
+    # half an epoch, still evaluated at several points; learning curves next to the checkpoint
+    curves = json.loads((out / "curves.json").read_text())
+    assert len(curves) >= 2 and curves[-1]["epoch"] < 1   # half an epoch, rounded up to whole steps
+    assert (out / "curves.csv").read_text().splitlines()[0].startswith("step,epoch,")
+    metrics = json.loads((out / "metrics.json").read_text())
+    assert metrics["best_by"] == "validation value loss" and "signal" in metrics["capacity_check"]
+
+
+def test_value_subsample_caps_rows_per_game():
+    games = np.repeat([0, 1, 2], [50, 10, 40])
+    rows = np.arange(100)[np.arange(100) != 5]               # one row of game 0 not in the training rows
+    keep = finetune.value_subsample(rows, games, 32, np.random.default_rng(0))
+    assert [int(keep[games == g].sum()) for g in range(3)] == [32, 10, 32]
+    assert not keep[5]
+    again = finetune.value_subsample(rows, games, 32, np.random.default_rng(1))
+    assert not np.array_equal(keep, again)                   # drawn anew
+    assert finetune.value_subsample(rows, games, 0, np.random.default_rng(0)).sum() == len(rows)
+
+
+def test_capacity_check():
+    flat = [{"train_policy_ce": 1.000 - 0.001 * i, "val_policy_ce": 1.010 - 0.001 * i} for i in range(8)]
+    assert finetune.capacity_check(flat)["signal"] is True
+    learning = [{"train_policy_ce": 1.2 - 0.05 * i, "val_policy_ce": 1.25 - 0.04 * i} for i in range(8)]
+    assert finetune.capacity_check(learning)["signal"] is False
+    overfit = [{"train_policy_ce": 0.6, "val_policy_ce": 1.1} for _ in range(8)]
+    assert finetune.capacity_check(overfit)["signal"] is False     # flat but far apart: overfitting, not capacity
+    assert finetune.capacity_check([])["signal"] is None
