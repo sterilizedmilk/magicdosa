@@ -33,7 +33,7 @@ run_unit() {
   mkdir -p $out
   ( cd $FORGE_GUI && $JAVA -Xmx1g -XX:ParallelGCThreads=2 -XX:ConcGCThreads=1 -Dfile.encoding=UTF-8 -Dmagicdosa.reproducible=true \
       "-Dmagicdosa.agentJvmArgs=-XX:ParallelGCThreads=2 -XX:ConcGCThreads=1" -Dmagicdosa.agentXmx=2g -Dmagicdosa.timing=true \
-      -Dmagicdosa.seedBase=$seed -Dmagicdosa.firstMatch=0 "$@" \
+      -Dmagicdosa.seedLedger=${SEED_LEDGER:-E:/magicdosa-runs/seed-ledger.tsv} -Dmagicdosa.seedBase=$seed -Dmagicdosa.firstMatch=0 "$@" \
       -cp "$cp" magicdosa.runner.forge.harness.${MAIN:-HeadToHead} $DECKS IzzetProwess.dck IzzetProwess.dck $matches "$(cygpath -w $out)" \
       $([ "${MAIN:-HeadToHead}" = RandomGames ] && echo spawn) $prefix \
       > $out.log 2>&1 )

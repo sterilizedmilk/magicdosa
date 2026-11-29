@@ -37,7 +37,7 @@ sprt_chunk() {
   echo "$first $n" > $out.range
   ( cd $FORGE_GUI && exec $JAVA -Xmx1g -XX:ParallelGCThreads=2 -XX:ConcGCThreads=1 -Dfile.encoding=UTF-8 -Dmagicdosa.reproducible=true \
       "-Dmagicdosa.agentJvmArgs=-XX:ParallelGCThreads=2 -XX:ConcGCThreads=1" -Dmagicdosa.agentXmx=2g -Dmagicdosa.timing=true \
-      -Dmagicdosa.seedBase=$seed -Dmagicdosa.firstMatch=$first "$@" \
+      -Dmagicdosa.seedLedger=${SEED_LEDGER:-E:/magicdosa-runs/seed-ledger.tsv} -Dmagicdosa.seedBase=$seed -Dmagicdosa.firstMatch=$first "$@" \
       -cp "$CP" magicdosa.runner.forge.harness.HeadToHead $DECKS IzzetProwess.dck IzzetProwess.dck $n "$(cygpath -w $out)" $prefix \
       > $out.log 2>&1 )
   rc=$?

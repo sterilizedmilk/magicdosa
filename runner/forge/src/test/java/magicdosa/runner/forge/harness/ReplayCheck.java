@@ -19,7 +19,7 @@ import java.util.Set;
 import java.util.stream.Stream;
 
 /**
- * Replays logged matches of a gate run (RandomGames seeds -Dmagicdosa.seedBase, default 1000, + m) one after another on this thread and reports,
+ * Replays logged matches of an AllPairings gate run (each pairing's seed block from -Dmagicdosa.seedBase, default 1000; {@link Seeds}) one after another on this thread and reports,
  * per match, whether the sequential replay asks every request the log has. A match whose replay differs was not
  * reproducible as it ran (a parallel run's games interfered). Main program in the test sources:
  *
@@ -44,6 +44,7 @@ public final class ReplayCheck {
             Deck deck0 = DeckFiles.load(new File(args[0], decks[0] + ".dck"));
             Deck deck1 = DeckFiles.load(new File(args[0], decks[1] + ".dck"));
             Path dir = root.resolve(pairing);
+            long base = AllPairings.pairingBase(args[0], pairing, RandomGames.SEED_BASE); // the pairing's seed block
             for (int m = 0; ; m++) {
                 String id = pairing + "-m" + m;
                 List<Path> logs;
@@ -57,7 +58,8 @@ public final class ReplayCheck {
                 String line;
                 try {
                     new ForgeMatchRunner(replay, keys, Mode.MODE_TRAINING, ForgeMatchRunner.ENGINE, true)
-                        .playMatch(id, deck0, deck1, Set.of(0), Long.getLong("magicdosa.seedBase", 1000) + m, null);
+                        .playMatch(id, deck0, deck1, Set.of(0), RandomGames.seedOf(base, m, RandomGames.PAIRED_SEEDS),
+                            Seeds.sessionKey(base, m), null);
                     boolean same = replay.mismatches().isEmpty() && replay.replayed() == replay.recorded();
                     line = id + " " + (same ? "SAME" : "DIFF") + " " + replay.replayed() + "/" + replay.recorded()
                         + (same ? "" : " " + replay.mismatches().subList(0, Math.min(1, replay.mismatches().size())));

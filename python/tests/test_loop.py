@@ -153,6 +153,7 @@ def test_selfplay_props_and_seeds(root):
     assert sum("gen0" in p and "leafModel" in p for p in plan["props"]) == 2
     job = lp.unit_job("u1", 42, 42, plan)
     assert f"-Dmagicdosa.seedBase={plan['seed']}" in job["argv"] and "-Dmagicdosa.firstMatch=42" in job["argv"]
+    assert any(a.startswith("-Dmagicdosa.seedLedger=") for a in job["argv"])  # leak audit L3
     assert job["cwd"].endswith("forge-gui") and job["argv"][-1] == "sgen1-"
 
 

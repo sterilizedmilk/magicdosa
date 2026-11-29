@@ -42,7 +42,7 @@ for i in $(seq 0 $((UNITS-1))); do
   [ -d $u ] && mv $u $u.crashed.$(date +%s)
   mkdir -p $u
   ( cd $FORGE_GUI && $JAVA -Xmx2g -XX:ParallelGCThreads=2 -Dfile.encoding=UTF-8 -Dmagicdosa.reproducible=true \
-      -Dmagicdosa.agentSeats=both -Dmagicdosa.noShards=true -Dmagicdosa.seedBase=$((SEED+1000*i)) -cp "$CP" magicdosa.runner.forge.harness.RandomGames \
+      -Dmagicdosa.agentSeats=both -Dmagicdosa.noShards=true -Dmagicdosa.seedLedger=${SEED_LEDGER:-E:/magicdosa-runs/seed-ledger.tsv} -Dmagicdosa.seedBase=$((SEED+1000*i)) -cp "$CP" magicdosa.runner.forge.harness.RandomGames \
       $DECKS IzzetProwess.dck IzzetProwess.dck $MATCHES "$(cygpath -w $u)" forge-ai im$i- > $u.log 2>&1 ) &
 done
 wait

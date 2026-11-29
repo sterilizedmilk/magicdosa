@@ -45,19 +45,42 @@ public final class AllPairings {
     private static final List<String> WATCHED = List.of("chooseNewTargetsFor", "chooseNewTargetsFor(divided)", "cost:", "chooseTargetsFor(divided)",
         "orderCosts", "orderSimultaneousSa");
 
+    /** The decks of a run, in pairing order (sorted by file name). */
+    static String[] decks(String deckDir) {
+        String[] decks = new File(deckDir).list((d, n) -> n.endsWith(".dck"));
+        Arrays.sort(decks);
+        return decks;
+    }
+
+    /** Seed base of a pairing ("A-vs-B", deck file names without .dck) of an AllPairings run on base {@code base}. */
+    static long pairingBase(String deckDir, String pairing, long base) {
+        String[] decks = decks(deckDir);
+        int k = 0;
+        for (String a : decks) {
+            for (String b : decks) {
+                if ((a.replace(".dck", "") + "-vs-" + b.replace(".dck", "")).equals(pairing)) {
+                    return Seeds.pairingBase(base, k);
+                }
+                k++;
+            }
+        }
+        throw new IllegalArgumentException("no pairing " + pairing + " in " + deckDir);
+    }
+
     /** Runs one pairing in its own JVM ({@link PairingWorker}) and reads its result. */
     private static PairingWorker.Result worker(String deckDir, String a, String b, int matches, Path logs, String agentSpec,
-                                               String name, Path logRoot, String xmx) throws Exception {
+                                               String name, Path logRoot, String xmx, long seedBase) throws Exception {
         Path result = logRoot.resolve(name + ".worker.bin");
         List<String> cmd = new ArrayList<>();
         cmd.add(Path.of(System.getProperty("java.home"), "bin", "java").toString());
         cmd.add("-Xmx" + xmx);
         cmd.add("-Dfile.encoding=UTF-8");
         for (String k : System.getProperties().stringPropertyNames()) {
-            if (k.startsWith("magicdosa.")) {
+            if (k.startsWith("magicdosa.") && !k.equals("magicdosa.seedBase")) {
                 cmd.add("-D" + k + "=" + System.getProperty(k)); // reproducible, agentXmx, candidateCheck, shards, ...
             }
         }
+        cmd.add("-Dmagicdosa.seedBase=" + seedBase); // the pairing's own seed block (leak audit L3)
         cmd.add("-cp");
         cmd.add(System.getProperty("java.class.path"));
         cmd.add(PairingWorker.class.getName());
@@ -110,8 +133,11 @@ public final class AllPairings {
         RandomGames.initForge();
         CardKeys keys = CardKeys.load();
         Set<String> unmappedBefore = new TreeSet<>(keys.unmapped());
-        String[] decks = new File(deckDir).list((d, n) -> n.endsWith(".dck"));
-        Arrays.sort(decks);
+        String[] decks = decks(deckDir);
+        if (RandomGames.FIRST_MATCH + matches > Seeds.PAIRING_STRIDE) {
+            throw new IllegalArgumentException("at most " + Seeds.PAIRING_STRIDE + " matches per pairing: each pairing has a"
+                + " block of " + Seeds.PAIRING_STRIDE + " seeds (leak audit L3)");
+        }
         List<String> table = new ArrayList<>();
         List<String> details = new ArrayList<>();
         boolean pass = true;
@@ -129,6 +155,7 @@ public final class AllPairings {
         // game on its own stream. Results are read back in pairing order, so the summary does not depend on threads.
         ExecutorService pool = Executors.newFixedThreadPool(poolSize);
         List<String> names = new ArrayList<>();
+        List<String> seedPlan = new ArrayList<>();
         List<Future<PairingWorker.Result>> runs = new ArrayList<>();
         String fWorkerXmx = workerXmx;
         String fAgentSpec = agentSpec;
@@ -141,9 +168,14 @@ public final class AllPairings {
                 Path logs = logRoot.resolve(name);
                 Files.createDirectories(logs);
                 names.add(name);
+                // each pairing its own block of seeds (leak audit L3): no game of one pairing shares a seed with another's
+                long seedBase = Seeds.pairingBase(RandomGames.SEED_BASE, names.size() - 1);
+                seedPlan.add(String.format("%s: %s", name, Seeds.describe(seedBase, RandomGames.FIRST_MATCH, matches,
+                    RandomGames.PAIRED_SEEDS)));
                 if (byWorkers) {
                     runs.add(pool.submit(() -> {
-                        PairingWorker.Result r = worker(deckDir, a, b, matches, logs, fAgentSpec, name, logRoot, fWorkerXmx);
+                        PairingWorker.Result r = worker(deckDir, a, b, matches, logs, fAgentSpec, name, logRoot, fWorkerXmx,
+                            seedBase);
                         System.out.println(String.format("%-40s %s  %s  (peak heap %d of %d MB)", name,
                             r.summary().pass() ? "PASS" : "FAIL", r.summary().lines().get(1), r.peakHeapMb(), r.maxHeapMb()));
                         return r;
@@ -151,7 +183,8 @@ public final class AllPairings {
                     continue;
                 }
                 runs.add(pool.submit(() -> {
-                    RandomGames.Summary r = RandomGames.run(deckDir, a, b, matches, logs, agent, keys, name + "-m");
+                    RandomGames.Summary r = RandomGames.run(deckDir, a, b, RandomGames.FIRST_MATCH, matches, logs, agent, keys,
+                        name + "-m", RandomGames.seating(), seedBase);
                     System.out.println(String.format("%-40s %s  %s", name, r.pass() ? "PASS" : "FAIL", r.lines().get(1)));
                     return new PairingWorker.Result(r, 0, true, "", Set.of(), 0, 0);
                 }));
@@ -222,6 +255,8 @@ public final class AllPairings {
         gate.add(String.format("gate over %d pairings: matches=%d games=%d match errors=%d", table.size(), allMatches, games, errors));
         Map<String, Long> byFallback = new TreeMap<>();
         total.fallbacks().forEach(f -> byFallback.merge(f, 1L, Long::sum));
+        gate.add("seeds by pairing (each its own block, leak audit L3):");
+        seedPlan.forEach(l -> gate.add("  " + l));
         gate.add("unintended fallbacks: " + total.fallbacks().size() + " " + byFallback);
         Map<String, Integer> notes = new TreeMap<>();
         total.notes().forEach((k, v) -> {

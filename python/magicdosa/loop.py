@@ -62,6 +62,8 @@ DEFAULT_LOOP: Dict = {
     "selfplay_dir": "E:/magicdosa-runs/league-selfplay",
     "train_dir": "E:/magicdosa-runs/league-train",
     "runs": "E:/magicdosa-runs/league-runs",
+    # leak audit L3 (2026-11-30): every unit records its seed range here and fails if another run used one of them
+    "seed_ledger": "E:/magicdosa-runs/seed-ledger.tsv",
     "metrics": "E:/magicdosa-runs/metrics",
     "name_format": "gen{n}",
     "games_per_match": 2.4,   # Bo3 average, sizes the self-play match count
@@ -245,6 +247,9 @@ class Loop:
         matches = math.ceil(games / self.cfg["games_per_match"])
         units = 1 if par["mode"] == "threads" else max(1, par["workers"])
         per = math.ceil(matches / units)
+        block = self.lg.config["seeds"]["block"]
+        if matches > block:  # match m has seed key base + m: more matches than the block would reach the next run's seeds
+            raise StepFailed(f"{games} games are {matches} matches, more than a seed block ({block}); raise seeds.block")
         seed = self.lg.seeds_for(seed_run)
         model = str(self.lg.model(self.champion))
         props = league.COMMON + league.side_props("A", "search", model) + league.side_props("B", "search", model) \
@@ -259,6 +264,7 @@ class Loop:
         java = [self.cfg["java"], f"-Xmx{self.cfg['runner_xmx']}", "-XX:ParallelGCThreads=2", "-Dfile.encoding=UTF-8",
                 "-Dmagicdosa.agentJvmArgs=-XX:ParallelGCThreads=2 -XX:ConcGCThreads=1",
                 f"-Dmagicdosa.agentXmx={self.cfg['agent_xmx']}", "-Dmagicdosa.timing=true",
+                f"-Dmagicdosa.seedLedger={self.cfg['seed_ledger']}",
                 f"-Dmagicdosa.seedBase={plan['seed']}", f"-Dmagicdosa.firstMatch={first}", *plan["props"],
                 "-cp", self.classpath(), "magicdosa.runner.forge.harness.HeadToHead", self.cfg["decks"],
                 self.cfg["deck"], self.cfg["deck"], str(matches), str(out), plan.get("prefix", f"s{self.gen}-")]

@@ -139,6 +139,16 @@ public final class ForgeMatchRunner {
      * @throws MatchFailed when a game throws; the game's log ends with its game-over or {@code GameAborted} record
      */
     public Result playMatch(String matchId, Deck deck0, Deck deck1, Set<Integer> agentSeats, long seed, Path logDir) throws Exception {
+        return playMatch(matchId, deck0, deck1, agentSeats, seed, seed, logDir);
+    }
+
+    /**
+     * Plays the match with the deal from {@code seed} (Forge's random, log header game_seed) and session seeds
+     * {@code sessionKey * 31 + game number} (entity order salt, request seeds): runs give every match its own session
+     * key, also when two matches share a deal (paired seeds, leak audit L3).
+     */
+    public Result playMatch(String matchId, Deck deck0, Deck deck1, Set<Integer> agentSeats, long seed, long sessionKey,
+                            Path logDir) throws Exception {
         for (int seat : flatMonteCarloSeats) {
             if (agentSeats.contains(seat)) {
                 throw new IllegalArgumentException("Flat Monte Carlo is for Forge AI seats; seat " + seat + " is an agent seat");
@@ -175,7 +185,7 @@ public final class ForgeMatchRunner {
             try (GameLogWriter log = logDir == null ? GameLogWriter.discard()
                     : GameLogWriter.open(logDir.resolve(matchId + "-g" + gameNumber + ".pb.gz"))) {
                 ForgeGameSession session = new ForgeGameSession(game, matchId, gameNumber, decks, won.clone(), agentSeats,
-                    client, keys, log, mode, seed * 31 + gameNumber);
+                    client, keys, log, mode, sessionKey * 31 + gameNumber);
                 session.seenInEarlierGames(seenEarlier);
                 session.priorityCheck(CandidateCheck.HOOK);
                 for (AgentLobbyPlayer l : lobbies) {
