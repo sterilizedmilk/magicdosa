@@ -139,8 +139,40 @@ final class ObservationBuilder {
         Player prio = game.getPhaseHandler().getPriorityPlayer();
         if (prio != null) {
             b.setPrioritySeat(session.seat(prio));
+            b.setPassOutcome(passOutcome(game, prio));
         }
         return b.build();
+    }
+
+    private static final java.lang.reflect.Field FIRST_PRIORITY;
+
+    static {
+        try {
+            FIRST_PRIORITY = forge.game.phase.PhaseHandler.class.getDeclaredField("pFirstPriority");
+            FIRST_PRIORITY.setAccessible(true);
+        } catch (NoSuchFieldException e) {
+            throw new ExceptionInInitializerError(e);
+        }
+    }
+
+    /**
+     * What {@code prio} passing priority now leads to, as Forge's PhaseHandler decides it: when the next player is the
+     * one who first had priority since the last action, everyone else has passed (the stack resolves, or the step ends
+     * on an empty stack); otherwise the next player gets priority.
+     */
+    static magicdosa.protocol.v1.PassOutcome passOutcome(Game game, Player prio) {
+        Player next = game.getNextPlayerAfter(prio);
+        Object first;
+        try {
+            first = FIRST_PRIORITY.get(game.getPhaseHandler());
+        } catch (IllegalAccessException e) {
+            throw new IllegalStateException(e);
+        }
+        if (next == null || first != next) {
+            return magicdosa.protocol.v1.PassOutcome.PASS_OUTCOME_OPPONENT_PRIORITY;
+        }
+        return game.getStack().isEmpty() ? magicdosa.protocol.v1.PassOutcome.PASS_OUTCOME_STEP_ADVANCES
+            : magicdosa.protocol.v1.PassOutcome.PASS_OUTCOME_RESOLVES_TOP;
     }
 
     static Step step(Game game) {
@@ -173,7 +205,12 @@ final class ObservationBuilder {
             .setHandSize(p.getCardsIn(ZoneType.Hand).size())
             .setLibrarySize(p.getCardsIn(ZoneType.Library).size())
             .setMulligans(session.mulligans(session.seat(p)))
-            .setSpellsCastThisTurn(p.getSpellsCastThisTurn());
+            .setSpellsCastThisTurn(p.getSpellsCastThisTurn())
+            // protocol 25: the land-play limit and the this-turn conditions the decks' cards check (Forge's own counts)
+            .setMaxLandPlaysThisTurn(p.getMaxLandPlays())
+            .setLandPlaysUnlimited(p.getMaxLandPlaysInfinite())
+            .setCardsDrawnThisTurn(p.getNumDrawnThisTurn())
+            .setPermanentLeftBattlefieldThisTurn(p.hasRevolt());
         if (p.isControlled()) {
             b.setControlledBySeat(session.seat(p.getControllingPlayer()));
         }
@@ -303,10 +340,31 @@ final class ObservationBuilder {
             // a card in a hand the viewer has seen as this object (revealed from that hand, or seen before it went
             // there): confirmed information
             || z == ZoneType.Hand && session.seen(viewerSeat, session.ids().idOf(c));
+        if (visible) {
+            // protocol 25: when it entered this zone and since when its controller controls it, as the session saw it
+            long id = session.ids().idOf(c);
+            Integer in = session.enteredTurn(id);
+            if (in != null) {
+                b.setEnteredTurn(in);
+                Step at = session.enteredStep(id);
+                if (at != null) {
+                    b.setEnteredStep(at);
+                }
+            }
+            if (z == ZoneType.Battlefield) {
+                Integer since = session.controlledSince(id);
+                if (since != null) {
+                    b.setControlledSinceTurn(since);
+                }
+                b.addAllChosen(chosen(c));
+            }
+        }
         if (visible || known) {
             b.setOracleId(session.keys().oracleId(c)).setFace(session.keys().face(c)).setCopy(c.isCloned());
+            // protocol 25: current characteristics of every object whose identity the viewer knows (encoder 7 reads
+            // the current keywords, types and colours); before, tokens only (Q3)
+            b.setCharacteristics(characteristics(c));
             if (c.isToken()) {
-                b.setCharacteristics(characteristics(c));
                 var fallback = tokenFallback(c);
                 if (fallback != null) {
                     b.setTokenFallback(fallback);
@@ -336,9 +394,43 @@ final class ObservationBuilder {
             }
             if (c.isCreature()) {
                 b.setPower(c.getNetPower()).setToughness(c.getNetToughness());
+                // protocol 25 (audit logs 3): whether it could attack its controller's opponent now (sickness, tapped,
+                // "can't attack" effects), Forge's own legality
+                Player opp = c.getController() == null ? null : c.getController().getWeakestOpponent();
+                if (opp != null) {
+                    b.setCanAttack(forge.game.combat.CombatUtil.canAttack(c, opp));
+                }
             }
         }
         return b.build();
+    }
+
+    /** protocol 25: the values a permanent chose, as its public view shows them (a secret choice is not there yet). */
+    private List<magicdosa.protocol.v1.ChosenValue> chosen(Card c) {
+        List<magicdosa.protocol.v1.ChosenValue> out = new java.util.ArrayList<>();
+        var v = c.getView();
+        for (String t : new String[] {v.getChosenType(), v.getChosenType2()}) {
+            if (t != null && !t.isEmpty()) {
+                out.add(magicdosa.protocol.v1.ChosenValue.newBuilder().setType(t).build());
+            }
+        }
+        if (v.getNamedCard() != null) {
+            for (String n : v.getNamedCard()) {
+                String oracle = n == null || n.isEmpty() ? "" : session.keys().oracleIdByName(n);
+                if (oracle != null && !oracle.isEmpty()) {
+                    out.add(magicdosa.protocol.v1.ChosenValue.newBuilder().setOracleId(oracle).build());
+                }
+            }
+        }
+        if (v.getChosenColors() != null) {
+            for (String col : v.getChosenColors()) {
+                byte m = MagicColor.fromName(col);
+                if (m != 0) {
+                    out.add(magicdosa.protocol.v1.ChosenValue.newBuilder().setColor(colorLetter(m)).build());
+                }
+            }
+        }
+        return out;
     }
 
     Characteristics characteristicsOf(Card c) {
@@ -382,6 +474,14 @@ final class ObservationBuilder {
         if (c.isCreature()) {
             b.setPower(c.getBasePower()).setToughness(c.getBaseToughness());
         }
+        // current keywords, in a fixed order (Forge's list follows timestamps, which differ between copies of a game)
+        List<magicdosa.protocol.v1.KeywordAbility> kws = new java.util.ArrayList<>();
+        for (forge.game.keyword.KeywordInterface kw : c.getKeywords()) {
+            kws.add(CardKeys.keywordKey(kw).getKeyword());
+        }
+        kws.sort(java.util.Comparator.comparing(magicdosa.protocol.v1.KeywordAbility::getName)
+            .thenComparing(k -> String.join("|", k.getParamsList())));
+        b.addAllKeywords(kws);
         return b.build();
     }
 
@@ -401,6 +501,22 @@ final class ObservationBuilder {
             }
         }
         b.addAllTargets(session.targets(sa)).addAllModes(session.stackModes(si, sa));
+        // protocol 25 (audit S2): what a copy copies, and the effect a delayed trigger was registered as
+        if (sa.isSpell() && sa.getHostCard().getCopiedPermanent() != null && sa.isCopied()) {
+            b.setCopyOfId(session.ids().idOf(sa.getHostCard().getCopiedPermanent()));
+        } else if (sa.isCopied() && sa.getOriginalAbility() != null) {
+            for (SpellAbilityStackInstance o : session.game().getStack()) {
+                if (o.getSpellAbility() == sa.getOriginalAbility()) {
+                    b.setCopyOfId(session.ids().abilityId(o));
+                }
+            }
+        }
+        if (sa.isTrigger() && sa.getTrigger() != null) {
+            long effect = session.facts().effectIdOf(sa.getTrigger());
+            if (effect != 0) {
+                b.setEffectId(effect);
+            }
+        }
         if (sa.getXManaCostPaid() != null) {
             b.setX(sa.getXManaCostPaid());
         }

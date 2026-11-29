@@ -55,6 +55,26 @@ message Observation {
   // from its shadow game. Engines never set it (agent-core refuses a request that has it); agent-core sets it on its own
   // copy of the request before encoding and records it on the answer (DecisionResponse.combat_summary), so the log keeps it.
   CombatSummary combat_summary = 11;
+  // protocol 25 (2026-11-29, design 관측·행동 "사용 가능 마나"): the mana the deciding seat can make now, derived by
+  // agent-core from its shadow game like combat_summary (engines never set it; recorded on DecisionResponse.available_mana).
+  AvailableMana available_mana = 12;
+}
+
+// The deciding seat's mana now: its pool plus one activation of each untapped mana source it controls (each source's
+// best ability). Colour combinations as Hall's condition: for every non-empty set S of colours, the most mana whose
+// colours are in S that the sources and pool can make together. A colour demand d is makeable iff, for every S, the
+// sum of d over S is at most that amount (exact for sources making one mana each).
+message AvailableMana {
+  uint32 total = 1;                   // most mana in all (pool + sources)
+  repeated ColorSetMana color_sets = 2; // one per non-empty subset of WUBRG; a missing set is 0
+  // Left out: sources making more than one mana, sources with an activation cost other than {T}, restricted or
+  // conditional mana, sources whose abilities cannot all be told apart, mana from hand (rituals), filters.
+  bool approximate = 3;
+}
+
+message ColorSetMana {
+  string colors = 1;                  // letters in WUBRG order, e.g. "UR"
+  uint32 amount = 2;
 }
 
 // From the deciding seat's view: public information (KillCheck: Forge's block legality and lethal damage, the defender's
@@ -94,6 +114,16 @@ message GameGlobal {
   uint32 active_seat = 3;
   optional uint32 priority_seat = 4; // unset when nobody holds priority (e.g. pregame decisions)
   DayNight day_night = 5;           // game state, not a player designation (Q13)
+  // protocol 25 (2026-11-29 directive "input check"): what passing priority now leads to, by the rules (read from the
+  // engine); set while someone holds priority
+  PassOutcome pass_outcome = 6;
+}
+
+enum PassOutcome {
+  PASS_OUTCOME_UNSPECIFIED = 0;
+  PASS_OUTCOME_RESOLVES_TOP = 1;          // every other player passed since the last action: the top of the stack resolves
+  PASS_OUTCOME_OPPONENT_PRIORITY = 2;     // the next player gets priority
+  PASS_OUTCOME_STEP_ADVANCES = 3;         // every other player passed and the stack is empty: the step ends
 }
 
 enum DayNight {
@@ -119,6 +149,13 @@ message PlayerState {
   // Optional engine-provided field (design: protocol 선택 필드). agent-core computes or leaves it when absent.
   optional uint32 spells_cast_this_turn = 10;
   optional uint32 controlled_by_seat = 11; // set while another player controls this player (deck item 4)
+  // protocol 25 (2026-11-29 directive "input enrichment addendum"), optional engine-provided fields:
+  optional uint32 max_land_plays_this_turn = 12; // lands this player may play this turn in all (1 + extra plays)
+  bool land_plays_unlimited = 13;                // any number (Azusa-like effects); then max_land_plays is not a limit
+  // This-turn conditions the target decks' cards check (Narset, Parter of Veils: cards drawn; Fatal Push's Revolt: a
+  // permanent this player controlled left the battlefield). Not a general event history (deferred).
+  optional uint32 cards_drawn_this_turn = 14;
+  optional bool permanent_left_battlefield_this_turn = 15;
 }
 
 // Mana in a pool (Q6).
@@ -159,7 +196,8 @@ message GameObject {
   // Set when a token's oracle_id could not be found (Q3): the creating ability's key + token ordinal (from 1).
   // Such tokens are logged for review.
   TokenFallbackKey token_fallback = 11;
-  // Characteristics as they are now. Always set for tokens (Q3); optional for other objects.
+  // Characteristics as they are now. Always set for tokens (Q3); optional for other objects. The Forge adapter sets
+  // them on every object whose identity the viewer knows, keywords included (protocol 25).
   Characteristics characteristics = 12;
 
   // Battlefield state.
@@ -177,6 +215,23 @@ message GameObject {
   // A library card whose place the viewer knows (E3: scry, surveil, a card put on top or bottom); its oracle_id is set
   // when the viewer knows which card it is.
   LibraryPosition library_position = 22;
+  // protocol 25 (2026-11-29 directive "input check"; design 관측 스키마 "존 진입 턴(과 단계)·현 조종자의 조종 시작 턴"),
+  // set on public objects: the game turn and step it entered its current zone, and the turn its current controller
+  // took control (the entry turn unless control changed since). The step is unset when not seen (an object a rebuild made).
+  optional uint32 entered_turn = 23;
+  optional Step entered_step = 24;
+  optional uint32 controlled_since_turn = 25;
+  // protocol 25 (2026-11-29 user decision): values the object chose as it entered or resolved, as public (Cavern of
+  // Souls' creature type, Disruptor Flute's card name, a chosen colour); a secretly chosen value is left out until revealed
+  repeated ChosenValue chosen = 26;
+}
+
+message ChosenValue {
+  oneof value {
+    string oracle_id = 1;           // a chosen card name, as the card's oracle_id
+    string type = 2;                // a chosen type, e.g. "Elf"
+    string color = 3;               // W U B R G
+  }
 }
 
 // Where a library card is, as far as a seat knows (E3). Counted from the end it was put at; a group is cards put on
@@ -205,7 +260,7 @@ message Characteristics {
   repeated string colors = 3;       // W U B R G
   optional int32 power = 4;         // printed / defined P/T (current values are on GameObject)
   optional int32 toughness = 5;
-  repeated KeywordAbility keywords = 6;
+  repeated KeywordAbility keywords = 6; // current keywords (after effects), sorted by name then parameters
 }
 
 message GrantedAbility {

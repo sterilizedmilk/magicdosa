@@ -1,10 +1,10 @@
 """Versions checked against agent-core. Keep in step with magicdosa.protocol.Versions and AgentCore.ENCODER_VERSION."""
 
-PROTOCOL_VERSION = 24
+PROTOCOL_VERSION = 25
 # Older protocols whose shards have the same tensors, read without being asked for: 15 (protocol 16 only added
 # LEAF_EVALUATION_NETWORK, a new value of the search_leaf_evaluation column, 2026-11-28) and 16 (protocol 17 added the
 # per-candidate search statistics; read_shard fills their columns for older shards).
-COMPATIBLE_PROTOCOLS = (15, 16, 17, 18, 19, 20, 21, 22, 23)
+COMPATIBLE_PROTOCOLS = (15, 16, 17, 18, 19, 20, 21, 22, 23, 24)
 # Shard layout (schema metadata shard_schema_version; agent-core ShardWriter.SHARD_SCHEMA_VERSION). A shard without it
 # is 1. 2 (protocol 17): search_status, search_root_value, cand_visits, cand_q, cand_prior, search_tree_reuse,
 # search_inherited_visits, kill_check (0 not checked, 1 none, 2 confirmed kill, 3 confirmed death), kill_check_approximate.
@@ -18,11 +18,17 @@ COMPATIBLE_PROTOCOLS = (15, 16, 17, 18, 19, 20, 21, 22, 23)
 # Protocol 23 (SearchHorizon NONE, the horizon lifted: a new value of search_horizon) changes no column; 22 is read as is.
 # Protocol 24 (SearchSkipReason VALUE_NETWORK: pregame decisions by the value net, a new value of search_skip_reason,
 # never a policy target) changes no column; 23 is read as is.
-SHARD_SCHEMA_VERSION = 3
+# 4 (protocol 25, encoder 7): attr_token, attr_string, attr_value (token attributes). Older shards have another encoder
+# version and are refused anyway.
+SHARD_SCHEMA_VERSION = 4
 # Encoder 6 (2026-11-29, protocol 21): the combat summary columns at the end of 'global' (combat_known first).
-ENCODER_VERSION = 6
-VOCAB_VERSION = 3
+# Encoder 7 (2026-11-29, protocol 25): decision-context token (kind 5), available-mana 'global' columns, current
+# characteristics, mode multi-hot, potential casts, token fallback key, attribute lists (attr_*). docs/encoder.md.
+ENCODER_VERSION = 7
+# 4 (2026-11-29): keyword:, counter: and type: strings for every Forge keyword, counter kind and type word.
+VOCAB_VERSION = 4
 # Play-network structure (inputs, layers, heads, outputs). Raise it whenever a checkpoint of the old structure can no
 # longer be loaded or the ONNX contract changes. 1: generation-0 placeholder network (2026-11-26).
 # 2 (2026-11-29, planning issue 4): one shared candidate-scoring head given the decision type, instead of 15 heads.
-MODEL_VERSION = 2
+# 3 (2026-11-29, encoder 7): attribute inputs attr_token/attr_string/attr_value/attr_mask summed into the tokens.
+MODEL_VERSION = 3

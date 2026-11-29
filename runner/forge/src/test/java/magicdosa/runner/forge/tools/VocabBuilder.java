@@ -33,8 +33,9 @@ import java.util.zip.GZIPInputStream;
 
 /**
  * Builds or extends agent-core's vocabulary file (encoder E1): every card and token of the oracle table, every printed
- * ability paragraph of the decks' cards, and every ability key, keyword name, counter kind, designation and type that
- * appears in the given game logs. Existing entries keep their place (append-only); new ones are appended, sorted.
+ * ability paragraph of the decks' cards, every ability key, keyword name, counter kind, designation and type that
+ * appears in the given game logs, and (encoder 7 attributes) every Forge keyword, counter kind and card type word as
+ * {@code keyword:}, {@code counter:} and {@code type:} strings. Existing entries keep their place (append-only); new ones are appended, sorted.
  *
  * <pre>VocabBuilder &lt;decks dir&gt; &lt;existing vocab.tsv or -&gt; &lt;out vocab.tsv&gt; &lt;version&gt; &lt;log dir&gt;...</pre>
  * (working directory forge/forge-gui)
@@ -88,6 +89,39 @@ public final class VocabBuilder {
             String[] f = line.split("\t");
             if (f.length >= 3 && (f[0].equals("card") || f[0].equals("token"))) {
                 found.get("card").add(f[2]);
+            }
+        }
+        // encoder 7 attributes: Forge's whole keyword, counter and type lists, named as the adapter names them
+        for (forge.game.keyword.Keyword k : forge.game.keyword.Keyword.values()) {
+            if (k != forge.game.keyword.Keyword.UNDEFINED) {
+                found.get("string").add("keyword:" + k.toString().toLowerCase(java.util.Locale.ROOT));
+            }
+        }
+        for (forge.game.card.CounterEnumType c : forge.game.card.CounterEnumType.values()) {
+            found.get("string").add("counter:" + c.getName().toLowerCase(java.util.Locale.ROOT));
+        }
+        for (forge.game.spellability.OptionalCost c : forge.game.spellability.OptionalCost.values()) {
+            found.get("string").add("optional_cost:" + magicdosa.adapter.forge.AgentPlayerController.optionalCostName(c));
+        }
+        List<String> typeNames = new ArrayList<>();
+        for (forge.card.CardType.CoreType t : forge.card.CardType.CoreType.values()) {
+            typeNames.add(t.name());
+        }
+        for (forge.card.CardType.Supertype t : forge.card.CardType.Supertype.values()) {
+            typeNames.add(t.name());
+        }
+        for (Set<String> s : List.of(forge.card.CardType.Constant.BASIC_TYPES, forge.card.CardType.Constant.LAND_TYPES,
+                forge.card.CardType.Constant.CREATURE_TYPES, forge.card.CardType.Constant.SPELL_TYPES,
+                forge.card.CardType.Constant.ENCHANTMENT_TYPES, forge.card.CardType.Constant.ARTIFACT_TYPES,
+                forge.card.CardType.Constant.WALKER_TYPES, forge.card.CardType.Constant.BATTLE_TYPES,
+                forge.card.CardType.Constant.DUNGEON_TYPES)) {
+            typeNames.addAll(s);
+        }
+        for (String t : typeNames) {
+            for (String word : t.split("\\s+")) { // the adapter splits the type line on spaces
+                if (!word.isBlank()) {
+                    found.get("string").add("type:" + word);
+                }
             }
         }
         // logs
@@ -159,8 +193,10 @@ public final class VocabBuilder {
                         found.get("string").add("counter:" + s);
                     } else if (type.equals("Designation") && name.equals("name")) {
                         found.get("string").add("designation:" + s);
-                    } else if (name.equals("named_type")) {
+                    } else if (name.equals("named_type") || type.equals("Characteristics") && name.equals("types")) {
                         found.get("string").add("type:" + s);
+                    } else if (type.equals("KeywordAbility") && name.equals("name")) {
+                        found.get("string").add("keyword:" + s);
                     }
                 }
             }

@@ -342,6 +342,9 @@ The steps run in this order:
    `generation.games` games, sized as ceil(games / `loop.games_per_match`) matches, on a fresh league seed block.
    If the games fall short of the target, one more unit is added.
 2. `collect`: `add-selfplay` under the champion.
+2a. `input-coverage` (since 2026-11-29): agent-core's `InputCoverage` on the self-play logs, written to
+   `<train dir>/input-coverage.txt`; the state records how many request fields reach no network input without an
+   expected reason (`unread_unexpected`, a review item, not a stop; docs/encoder.md "Input coverage").
 3. `train`: finetune `--league-config` (it reads the `generation` keys, e.g. `passes_per_sample`) with
    `--exclude holdout.txt`, over `league buffer` (the last 4 generations), starting from the champion's `model.pt`.
 4. `export`: ONNX of `best.pt`.

@@ -23,6 +23,8 @@ class Fake(loop.Executor):
         a = j["argv"]
         if "magicdosa.runner.forge.harness.HeadToHead" in a:
             return "selfplay"
+        if "magicdosa.agent.encoder.InputCoverage" in a:
+            return "input-coverage"
         if any(str(x).endswith("league-at.sh") for x in a):
             return "league-at-" + a[-1]
         return a[2] if len(a) > 2 and a[1] == "-m" else a[0]
@@ -37,6 +39,12 @@ class Fake(loop.Executor):
                 continue
             codes.append(getattr(self, "do_" + k.replace("magicdosa.", "").replace("-", "_"))(j))
         return codes
+
+    def do_input_coverage(self, j):
+        Path(j["log"]).parent.mkdir(parents=True, exist_ok=True)
+        Path(j["log"]).write_text("InputCoverage: 10 requests, 254 leaf fields: 196 read, 58 unread as expected, "
+                                  "0 unread otherwise\n")
+        return 0
 
     def do_selfplay(self, j):
         if self.crash_units:
@@ -120,11 +128,12 @@ def test_full_generation_and_rerun_is_a_no_op(root):
     assert lp.run() == "finished"
     kinds = [k for k, _ in f.calls]
     assert kinds.count("selfplay") == 5
-    assert kinds[5:] == ["magicdosa.finetune", "magicdosa.export", "magicdosa.league", "magicdosa.league",
+    assert kinds[5:] == ["input-coverage", "magicdosa.finetune", "magicdosa.export", "magicdosa.league", "magicdosa.league",
                          "league-at-promote", "league-at-bench", "magicdosa.league", "magicdosa.league",
                          "magicdosa.league", "magicdosa.league_report"]
     st = json.loads((root / "loop" / "gen1" / "state.json").read_text())
     assert list(st["steps"]) == loop.STEPS and st["finished"] and st["steps"]["selfplay"]["games"] == 500
+    assert st["steps"]["input-coverage"]["unread_unexpected"] == 0
     assert st["steps"]["promote"]["outcome"] == "promoted"
     lg = league.League(root)
     assert lg.state["champion"] == "gen1" and league.buffer_runs(lg) == [st["steps"]["selfplay"]["run"]]
@@ -152,7 +161,7 @@ def test_failure_then_resume_skips_finished_steps(root):
     with pytest.raises(loop.StepFailed, match="training"):
         loop.Loop(root, executor=f).run()
     st = json.loads((root / "loop" / "gen1" / "state.json").read_text())
-    assert list(st["steps"]) == ["selfplay", "collect"]
+    assert list(st["steps"]) == ["selfplay", "collect", "input-coverage"]
     f2 = Fake()
     assert loop.Loop(root, executor=f2).run() == "finished"  # picks up the unfinished gen1
     assert [k for k, _ in f2.calls][0] == "magicdosa.finetune"

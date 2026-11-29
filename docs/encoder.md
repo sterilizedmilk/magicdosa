@@ -1,6 +1,6 @@
 # Encoder and training shards
 
-Implementation notes for agent-core's observation encoder (encoder version 6) and its Arrow shards, following
+Implementation notes for agent-core's observation encoder (encoder version 7) and its Arrow shards, following
 "관측 인코더 텐서 구성안" (https://claude.ai/artifact/WPT2PSq7RihqH7K3egDptU, E1-E7, decided 2026-11-06). The encoder is
 only in agent-core; Python reads the shards and batches them without computing features.
 
@@ -8,8 +8,9 @@ only in agent-core; Python reads the shards and batches them without computing f
 
 | Where | Role |
 | --- | --- |
-| `agent-core/.../encoder/Vocab` | Vocabulary (E1): `vocab.tsv` in agent-core's resources, `kind<TAB>value`, indices in file order per kind from 3; 0 padding, 1 hidden card, 2 not in the vocabulary (counted). `#version` header = vocabulary version, separate from the encoder version (3 since 2026-11-10: ward and the adventure rule key from the 2026-11-08 run, the Eldrazi Scion token ability from the 2026-11-10 run) |
-| `agent-core/.../encoder/Encoder` | One decision request as tensors: global vector, tokens (players, objects, stack items, effects), relations, deck tokens, candidates |
+| `agent-core/.../encoder/Vocab` | Vocabulary (E1): `vocab.tsv` in agent-core's resources, `kind<TAB>value`, indices in file order per kind from 3; 0 padding, 1 hidden card, 2 not in the vocabulary (counted). `#version` header = vocabulary version, separate from the encoder version (3 since 2026-11-10: ward and the adventure rule key from the 2026-11-08 run, the Eldrazi Scion token ability from the 2026-11-10 run; 4 since 2026-11-29: `keyword:`, `counter:` and `type:` strings for every Forge keyword, counter kind and type word, for encoder 7's attributes) |
+| `agent-core/.../encoder/Encoder` | One decision request as tensors: global vector, tokens (players, objects, stack items, effects, the decision context), token attributes, relations, deck tokens, candidates |
+| `agent-core/.../encoder/InputCoverage` (test sources) | Which request fields reach the encoder; run once per generation (section "Input coverage") |
 | `agent-core/.../encoder/ShardWriter` | One Arrow IPC file per game (`<game_id>.arrow`), one row per decision step, written when GameOver arrives |
 | `adapter/.../tools/VocabBuilder` | Builds or extends `vocab.tsv` (append-only) from the decks, the oracle table and game logs |
 | `python/magicdosa/shards.py` | `read_shard` (version check), `make_batch` (padding and masks), `policy_rows` |
@@ -23,21 +24,157 @@ vocabulary misses.
 - Every value is from the deciding seat's point of view; entity IDs are never inputs, only token positions.
 - Feature names, in order, are in the shard metadata (`global_features`, `token_features`, `candidate_features`), so
   the widths travel with the data. The names are the constants `Encoder.GLOBAL`, `Encoder.TOKEN`, `Encoder.CANDIDATE`.
-- Tokens: kind (1 player, 2 object, 3 stack item, 4 effect), card index, key index (ability key of a stack item or
-  effect; a spell's cast method), features. A spell on the stack is its stack item's token only.
+- Tokens: kind (1 player, 2 object, 3 stack item, 4 effect, 5 decision context, 6 potential cast), card index, key index (ability key
+  of a stack item or effect; a spell's cast method; the maker's ability of a token without a Scryfall card), features.
+  A spell on the stack is its stack item's token only; a spell being cast (its card on the stack, not a stack item
+  yet) is the decision-context token.
+- Attributes (encoder 7): a list of (token, vocabulary string, value) the network sums as string embeddings into the
+  token: `keyword:<name>` (current keywords, 1 each), `type:<word>` (current types, 1 each), `counter:<kind>`
+  (count/10, objects and players).
 - E3: a library card whose identity the seat does not know is not a token. Known library cards are object tokens with
   their position (from top, from bottom, or the size of a bottom group). Deck tokens (card, count, group): my current
   60, my sideboard, the opponent's registered main and sideboard, the opponent's cards seen in earlier games, my
   remaining composition (my 60 minus my cards whose identity I see), and, in game 1 only, the opponent's remaining
   composition (its main minus its cards seen).
-- Relations (E2): attached, attacks, blocks, targets, source of a stack item, affected by an effect.
+- Relations (E2): attached, attacks, blocks, targets, source of a stack item, affected by an effect; encoder 7 adds
+  the context token's source and chosen targets, an effect's source and a delayed trigger's effect (kind "source").
 - Candidates: kind (Candidate field number; 31 = done), references to tokens (-1 none), card / key / string indices,
-  features (X, option index, mana ability, keep, play, pay life, pool mana color and amount, done).
+  features (X, option index, mana ability, keep, play, pay life, pool mana colour and amount, done, card face, source
+  count). A mana source candidate's pool columns are the mana it makes and `source_count` how many identical sources
+  it stands for (encoder 7); a trigger-order candidate points at its source's token with the trigger's ability key
+  (protocol 25 `Candidate.trigger_source`: the trigger is not on the stack yet).
 - E7: optional fields have a "known" column (`power_known`, `can_attack_known`, `spells_cast_known`, `start_known`);
   hiding them for training is done in Python.
-- Derived features: only the combat summary (encoder 6, below). Not in this version: event history (E4), other
-  derived features, belief, strategy labels, refusal counts, granted ability
-  lists.
+- Derived features: the combat summary (encoder 6) and the available mana (encoder 7), below. Not in this version
+  (deferred 2026-11-29): event history (E4), granted abilities, choice constraints beyond min/max (required objects,
+  pair limits), pool mana restrictions and persistence, designation kinds, belief, strategy labels, refusal counts;
+  Forge AI evaluation values are out (design 관측·행동 "망 입력 목록").
+
+## Encoder 7 (protocol 25, 2026-11-29)
+
+Directive "input enrichment before gen0 regeneration" (design 관측·행동 "망 입력 목록"). Before it, the encoder read no
+`DecisionContext` field, and a spell being cast had no token at all (objects in the stack zone are skipped as their
+stack item's, and a spell is not a stack item until it is paid for), so target, mode, X, payment and damage
+decisions did not see what they were for.
+
+- **Decision context token** (kind 5), when the request has a context: card (a spell) and key (an ability, or a
+  spell's cast method), `face`, `x`/`x_set`, `mode_0`..`mode_7` (chosen modes; 7 also holds later ones),
+  `ctx_new_targets`, `mine` (copied from the source token when there is one); remaining mana cost `cost_known`,
+  `cost_w`..`cost_c` (coloured symbols), `cost_generic`, `cost_hybrid`, `cost_phyrexian` (counted, colours not split
+  out), `cost_x` (X symbols), `cost_total` (mana value left, X as 0), all /10; paid mana `paid_w`..`paid_c` (/10);
+  damage assignment `dmg_total`, `dmg_remaining` (/10), `dmg_trample`. Relations: source (to the source's token,
+  when it is one: a permanent activating, the resolving stack item) and targets chosen so far. On the recipients'
+  tokens: `dmg_recipient` (this request's), `dmg_lethal` and `dmg_default` (the engine's division), /10.
+- **Context modes** are filled by the adapter since protocol 25 (`AgentPlayerController.context`), empty at the mode
+  choice itself.
+- **Stack items:** `mode_0`..`mode_7` instead of the mode count; `face` of a spell.
+- **Potential casts:** `potential_cast` on the source token, and a token of their own (kind 6: card, key, `face`,
+  `mine`) related to the source token.
+- **Option candidates** (`CHOOSE_OPTION`; protocol 25, audit B3/B4): mode options are numbered by the mode's oracle
+  index (before, by Forge's list of modes still available); yes/no options are 0 no, 1 yes. Options carry typed
+  content where the index says nothing: the named spell or ability's source token, card and key (opening-hand
+  actions, which ability to play, spells for an effect, replacement effects), colours and mana combinations in the
+  pool columns, the counter kind (`counter:` string), optional costs (`optional_cost:` string of the first,
+  `optional_costs` count). An announced number's context says whether it is X (`ctx_choice_x`) or a number of the
+  card's own (`ctx_choice_other`, March of Otherworldly Light's exile count). Cost-change order stays index-only.
+  Label text is never encoded.
+- **Library places** count from 1 (`(place + 1) / 60`), so a known top card and a known bottom card differ (audit
+  logs 4).
+- **Adapter fields now filled** (protocol 25): `can_attack` (Forge's `CombatUtil.canAttack` against the controller's
+  opponent, audit logs 3), a copy's `copy_of_id` and a delayed trigger's `effect_id` on stack items, a spell copy's
+  `ObjectCreated.copy_of_id` (audit S2; `ObjectCreated.source_id` stays unset).
+- **Characteristics** (the adapter sets them on every object whose identity the viewer knows since protocol 25,
+  keywords sorted): `chars_known`, `color_w`..`color_g`, `colorless`, and the `keyword:`/`type:` attributes. They
+  are the current ones; the printed ones are in the card embedding, so a change shows as the difference.
+- **Counters** by kind as attributes; the old `counter_p1p1`, `counter_loyalty`, `counter_other` columns are gone.
+  Player counters other than poison also stay summed in `player_counters`.
+- **Token fallback key:** a token without a Scryfall token card was a hidden card (card index 1, no key). It now has
+  no card index, its maker's ability as key, `token_fallback` 1 and `token_ordinal` (/5).
+- **Available mana** (`Observation.available_mana`, agent-core's `ManaFeatures`, attached, recorded and restored like
+  the combat summary): `mana_known`, `mana_total`, `mana_approx`, and `mana_<colours>` for each of the 31 non-empty
+  sets of WUBRG (/10): the most mana whose colours are in the set (Hall's condition: a colour demand is makeable iff
+  for every set the demand in it is at most that number; exact when every source makes one mana). Each untapped source
+  counts once with its best activatable mana ability, plus the pool. Approximate when a source makes more than one
+  mana, its ability costs more than {T}, it is restricted or makes a combination, an ability has a sub-ability, or a
+  source's abilities make different amounts; pool mana with a restriction too. Not counted: rituals and other mana
+  from hand, filters' net effect, the opponent's mana.
+- **Model inputs:** `attr_token`, `attr_string`, `attr_value`, `attr_mask` (ONNX axis `attrs`), model version 3; shard
+  schema 4. Tests: `EncoderTest.contextToken`, `damageAssignment`, `attributesManaAndFlags`, `CombatFeaturesTest`
+  (available mana on a Forge board), Python `test_attributes_reach_their_token`.
+
+- **Player state** (protocol 25, directive "input enrichment addendum"; the adapter fills optional engine fields from
+  Forge): `land_plays_left` ((max plays − lands played) / 3, `land_plays_known`) and `land_plays_unlimited`
+  (`PlayerState.max_land_plays_this_turn`, `land_plays_unlimited`); the two this-turn conditions the four decks check
+  that were not inputs yet: `cards_drawn` (/5, Narset, Parter of Veils) and `left_battlefield` (Fatal Push's Revolt),
+  each with a `_known` column. Lands played (River of Tears) and spells cast (Cori-Steel Cutter, High Noon) were
+  inputs already. No general event history.
+- **Zone entry and control** (protocol 25, directive "input check"; design 관측 스키마 "존 진입 턴(과 단계)·조종 시작
+  턴"): on public objects, `entered_turns_ago` and `controlled_turns_ago` (/10, capped at 1), `entered_this_turn`,
+  `entered_step` (step value / 14, this turn only), with `entered_known` and `control_known`. The adapter takes the
+  entry turn from Forge (`Card.getTurnInZone`), the step from the zone move it saw, and the control start from its own
+  tracking of each battlefield object's controller.
+- **Pass outcome** (protocol 25, `GameGlobal.pass_outcome`, read from Forge's priority bookkeeping): `pass_resolves`
+  (everyone else passed: the top of the stack resolves), `pass_opponent` (the next player gets priority),
+  `pass_advances` (everyone else passed on an empty stack: the step ends).
+- **Chosen values** (protocol 25, `GameObject.chosen`, from the card's public view: a secret choice stays out): a
+  token each (kind 7, chosen value) related to the permanent (source): a chosen card name as the card index (its
+  oracle id), a chosen type as a `type:` attribute, a chosen colour in the colour columns (Cavern of Souls, Disruptor
+  Flute).
+- **Entry and control turns** come from the session's own record of each zone move (the shadow sees the same moves; a
+  shadow rebuilt at a turn start takes them from the snapshot), not Forge's `turnInZone`, which a replayed move leaves
+  at 0.
+- **Fingerprint:** the new player counts, entry and control turns, chosen values and the pass outcome are minor
+  fields.
+- **Temporary effects** (2026-11-29 user decision; `EffectObservationTest`): an effect that remembers nothing acts on
+  the creator's targets, else the players its static or replacement abilities name (`Caster`/`Activator`/
+  `ValidPlayer`/`Affected`: You, Opponent); Silence now affects the opponent. An effect is never anonymous: a creator
+  without a description is named by its root ability's key, an effect without a creator by its source's spell (keys
+  exist for the decks' cards). Every effect token relates to its source object. Pumps and keyword grants that Forge
+  applies to the card itself show in its current P/T and keywords. Not covered, listed: a non-keyword ability granted
+  to a card (Forge's changed card traits, e.g. a granted trigger) and a replacement Forge adds to the card itself
+  (`LeaveBattlefield` on a pumped or flickered card): neither is an Effect nor an input (granted abilities deferred).
+- **Replacement and prevention effects** in the four decks (2026-11-29 check): no card creates a shield (an Effect of
+  kind SHIELD). The replacements there are static abilities of permanents (shock and tap lands' entering tapped,
+  Monumental Henge, Shifting Woodland, Theorist's Sanctum, Murktide Regent's counters, Quantum Riddler's draw,
+  Grafdigger's Cage, Supreme Verdict's "can't be countered"): they are named by the object and its ability key, not
+  Effects (Q5). The rest apply at once inside a resolution (Force of Negation and No More Lies exiling the countered
+  spell, Ephemerate's rebound). The deck cards that create Effects make continuous ones (Orim's Chant, Silence,
+  Expressive Iteration, Teferi's +1) or a delayed trigger (Devourer of Destiny).
+
+## Input checks
+
+Three scripts, run whenever the encoder version changes and whenever the decks or cards change (the first also every
+generation, in the loop):
+
+1. **Protocol vs encoder:** `InputCoverage` (below): request fields the encoder does not read.
+2. **Design vs protocol:** `DesignCoverage` reads `docs/checks/design-observation-schema.tsv`, a checked-in copy of
+   the design doc's "관측 스키마" and "확정 정보" tables (tab revision 8, 2026-11-29) with the request fields each item
+   is carried by, checks the fields exist and lists items without one. The copy is kept current by hand: when the
+   tab's tables change, the change that follows them edits the file.
+3. **Card text vs inputs:** `CardTextCheck` splits the oracle text of every deck card (Forge's card scripts, main and
+   sideboard, reminder text removed) into sentences, keeps those with a state marker ("this turn", "entered", "dies",
+   "counter", "instead", "chosen", "kicked", ...) and pairs each with a row of `docs/checks/card-text-inputs.tsv`
+   (regex, kind input / rule / unpaired, the input). It lists sentences no row covers and the unpaired ones.
+
+```powershell
+mvn -pl agent-core exec:exec "-Djvm.args=-Xmx1g" "-Dexec.mainClass=magicdosa.agent.encoder.DesignCoverage" "-Dexec.args=<abs repo>/docs/checks/design-observation-schema.tsv"
+mvn -pl agent-core exec:exec "-Djvm.args=-Xmx1g" "-Dexec.mainClass=magicdosa.agent.encoder.CardTextCheck" "-Dexec.args=<abs decks> <abs forge-gui>/res/cardsfolder <abs repo>/docs/checks/card-text-inputs.tsv"
+```
+
+## Input coverage
+
+`InputCoverage` (agent-core test sources) changes each leaf field of `DecisionRequest` in turn on logged requests (up
+to 30 per decision type from about 60 logs) and compares the encoding (and the vocabulary misses looked up) with the
+unchanged request. Where no logged request has the field, it is filled in (new messages' ID fields point at an
+existing token, amounts are 1, colours W), and the comparison is against the same filled-in request without the
+change. Unread fields are listed apart: expected ones (bookkeeping, debugging text, inputs deferred by decision, each
+with its reason in `InputCoverage.EXPECTED`) and the rest, which a generation's check reviews. A field read only in a
+state no log has (a token without a Scryfall card) is listed as expected with the unit test that covers it.
+
+Run on 2026-11-29 (342 requests from `exp-forge-ids/fm-allpairings-t8`, encoder 7): 278 leaf fields, 232 read, 46
+unread as expected, 0 other. Its first runs found, and encoder 7 now reads: a mana source's produced mana, the card
+face of casts, land plays, stack spells and the context, trigger-order candidates' token, an effect's source, a
+delayed trigger's effect, player counters by kind. The generation loop runs it after `collect` (docs/league.md).
 
 ## Combat summary (encoder 6, protocol 21)
 
@@ -87,6 +224,8 @@ Rows of the phase-1 random policy have a uniform prior and no search: `policy_ro
 The encoder version is raised whenever what the encoder is given changes, also when the tensors' layout stays the
 same: a model trained on shards of one version is not fed observations of another.
 
+- **7 (2026-11-29, protocol 25, vocabulary 4, model 3)**: section "Encoder 7". The sample shard was converted from
+  the encoder 6 one (columns moved by name, new ones zero, attributes empty).
 - **6 (2026-11-29, protocol 21)**: the combat summary columns at the end of `global` (section above). The sample shard
   in `python/tests/data` gained the columns as zeros (`combat_known` 0) and the new version in its metadata. Version 5
   (the 3단계 branch) is not described here.
@@ -118,7 +257,9 @@ same: a model trained on shards of one version is not fed observations of anothe
 
 ```powershell
 # vocabulary: extend agent-core's vocab.tsv from the decks and some game logs (working directory forge/forge-gui)
-mvn -pl runner/forge exec:exec "-Dexec.mainClass=magicdosa.runner.forge.tools.VocabBuilder" "-Dexec.args=<abs decks> <abs vocab.tsv> <abs vocab.tsv> 1 <abs log dir>..."
+mvn -pl runner/forge exec:exec "-Dexec.mainClass=magicdosa.runner.forge.tools.VocabBuilder" "-Dexec.args=<abs decks> <abs vocab.tsv> <abs vocab.tsv> <version> <abs log dir>..."
+# input coverage, once per generation (unread request fields; logs of that generation)
+mvn -pl agent-core exec:exec "-Djvm.args=-Xmx1g" "-Dexec.mainClass=magicdosa.agent.encoder.InputCoverage" "-Dexec.args=<abs log dir>..."
 # RandomGames with shards (fails on a vocabulary miss)
 mvn -pl runner/forge exec:exec "-Djvm.args=-Xmx3g -Dmagicdosa.shards=<abs dir>" "-Dexec.args=<abs decks> IzzetProwess.dck EsperBlink.dck 20 -"
 cd python; pytest tests

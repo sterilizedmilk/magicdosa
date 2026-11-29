@@ -169,8 +169,28 @@ final class GameFacts {
             .setDescription(eff.getName());
         if (creator != null) {
             AbilityKey key = session.keys().abilityKeyIfNamed(creator.getRootAbility());
+            if (key == null) {
+                // protocol 25: an effect is never anonymous; a creator without a description is named by its root
+                // ability's key all the same
+                try {
+                    key = session.keys().abilityKey(creator.getRootAbility());
+                } catch (RuntimeException e) {
+                    key = null;
+                }
+            }
             if (key != null) {
                 b.setAbility(key);
+            }
+        }
+        if (!b.hasAbility() && eff.getEffectSource() != null && eff.getEffectSource().getFirstSpellAbility() != null) {
+            // no creator recorded (Lava Coil's replace-dying effect): the source card's spell names it
+            try {
+                AbilityKey key = session.keys().abilityKey(eff.getEffectSource().getFirstSpellAbility());
+                if (key != null) {
+                    b.setAbility(key);
+                }
+            } catch (RuntimeException e) {
+                // left without a key
             }
         }
         for (Object r : eff.getRemembered()) {
@@ -178,7 +198,44 @@ final class GameFacts {
                 b.addAffected(session.ref(g));
             }
         }
+        if (b.getAffectedCount() == 0) {
+            affectedFallback(eff, creator, b);
+        }
         return b.build();
+    }
+
+    /**
+     * protocol 25: what an effect acts on when it remembers nothing: the creator's targets, else the players its static
+     * and replacement abilities name ({@code Caster}, {@code Activator}, {@code ValidPlayer}, {@code Affected}: "You"
+     * is its controller, "Opponent" each opponent). An effect on every object (Fog) stays without affected.
+     */
+    private void affectedFallback(Card eff, SpellAbility creator, Effect.Builder b) {
+        java.util.LinkedHashSet<GameEntity> out = new java.util.LinkedHashSet<>();
+        for (SpellAbility s = creator; s != null; s = s.getSubAbility()) {
+            if (s.getTargets() != null) {
+                for (GameEntity t : s.getTargets().getTargetEntities()) {
+                    out.add(t);
+                }
+            }
+        }
+        if (out.isEmpty()) {
+            List<forge.game.CardTraitBase> traits = new ArrayList<>(eff.getStaticAbilities());
+            traits.addAll(eff.getReplacementEffects());
+            Player me = eff.getController();
+            for (forge.game.CardTraitBase t : traits) {
+                for (String param : List.of("Caster", "Activator", "ValidPlayer", "Affected")) {
+                    String v = t.getParamOrDefault(param, "");
+                    if (v.equals("You") || v.startsWith("You.") || v.equals("Player.You")) {
+                        out.add(me);
+                    } else if (v.equals("Opponent") || v.startsWith("Opponent") || v.equals("Player.Opponent")) {
+                        out.addAll(me.getOpponents());
+                    }
+                }
+            }
+        }
+        for (GameEntity g : out) {
+            b.addAffected(session.ref(g));
+        }
     }
 
     private static EffectDuration duration(String forge) {

@@ -25,7 +25,7 @@ from torch import Tensor, nn
 from .shards import MODEL_INPUTS
 
 N_DECISION_TYPES = 15        # DecisionType 0..14 (proto common.proto)
-N_TOKEN_KINDS = 5            # 0 padding, 1 player, 2 object, 3 stack item, 4 effect
+N_TOKEN_KINDS = 8            # 0 padding, 1 player, 2 object, 3 stack item, 4 effect, 5 decision context, 6 potential cast, 7 chosen value
 N_REL_KINDS = 7              # 0 padding, 1..6 attached, attacks, blocks, targets, source, affects
 N_DECK_GROUPS = 8            # 0 padding, 1..7 (Encoder MY_CURRENT .. OPP_REMAINING)
 N_CAND_KINDS = 32            # Candidate field numbers; 31 = "done"
@@ -94,6 +94,7 @@ class Encoder(nn.Module):
         self.key = nn.Embedding(c.rows("ability"), d, padding_idx=0)   # ability keys / cast methods
         self.token_kind = nn.Embedding(N_TOKEN_KINDS, d)
         self.token_feat = nn.Linear(c.token_width, d)
+        self.attr = nn.Embedding(c.rows("string"), d, padding_idx=0)    # token attributes: keywords, types, counters
         self.global_in = nn.Linear(c.global_width, d)
         self.deck_group = nn.Embedding(N_DECK_GROUPS, d)
         self.deck_count = nn.Linear(1, d)                              # PLACEHOLDER: raw count as one input
@@ -106,6 +107,9 @@ class Encoder(nn.Module):
     def forward(self, x: Mapping[str, Tensor]):
         tok = (self.card(x["token_card"]) + self.key(x["token_key"]) + self.token_kind(x["token_kind"])
                + self.token_feat(x["token_feat"]) + self.segment.weight[1])
+        # attributes (encoder 7): sum of value * embedding(string) into the attribute's token
+        av = (x["attr_value"] * x["attr_mask"].float()).unsqueeze(-1) * self.attr(x["attr_string"])
+        tok = tok + torch.einsum("bat,bad->btd", _one_hot(x["attr_token"], tok.shape[1]), av)
         deck = (self.card(x["deck_card"]) + self.deck_group(x["deck_group"])
                 + self.deck_count(x["deck_count"].float().unsqueeze(-1)))
         dm = x["deck_mask"].unsqueeze(-1).float()

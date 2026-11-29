@@ -1,0 +1,49 @@
+# Copy of the design doc's "관측 스키마" table and the "agent-core에서 계산하는 확정 정보" table (관측·행동 tab,
+# https://claude.ai/artifact/E92JE6JZxX2YA8PbQCm8gS#0a65d0a1-a203), one row per item, with the DecisionRequest field
+# paths that carry it. Copied 2026-11-29 from tab revision 8. Kept current by hand: whenever the tab's table changes
+# (the coordinator records it in the progress record), a session re-reads the tab and edits this file in the same
+# change. DesignCoverage checks every path exists and lists rows with no path.
+# group	item	paths (comma-separated, relative to DecisionRequest; "-" = none)	note
+매치 컨텍스트	게임 번호	observation.match.game_number
+매치 컨텍스트	매치 스코어	observation.match.players.games_won
+매치 컨텍스트	선/후공	observation.match.starting_seat
+매치 컨텍스트	내 현재 60장	observation.match.players.current_deck
+매치 컨텍스트	상대 75장	observation.match.players.main,observation.match.players.sideboard
+매치 컨텍스트	이전 게임에서 확인된 상대 카드	observation.match.players.seen_in_earlier_games
+매치 컨텍스트	게임 2·3의 상대 구성 제약	observation.match.players.main,observation.match.players.sideboard	the opponent's 75 bound its 60; no other constraint field
+게임 전역	턴	observation.game.turn
+게임 전역	페이즈/스텝	observation.game.step
+게임 전역	액티브 플레이어	observation.game.active_seat
+게임 전역	우선권 보유자	observation.game.priority_seat
+게임 전역	스택(순서·원천·대상·컨트롤러)	observation.stack.id,observation.stack.source_id,observation.stack.targets,observation.stack.controller_seat
+게임 전역	라이프·독·기타 카운터	observation.players.life,observation.players.counters
+게임 전역	이번 턴 대지 플레이 여부	observation.players.lands_played_this_turn,observation.players.max_land_plays_this_turn
+게임 전역	마나 풀(색별 양, 용도 제한 표시)	observation.players.mana_pool.color,observation.players.mana_pool.amount,observation.players.mana_pool.restriction
+게임 전역	턴을 넘는 지정 목록	observation.players.designations
+게임 전역	상대 턴 조종 중 표시	acting_seat,observation.players.controlled_by_seat
+게임 전역	시전·해결 중인 항목과 지금까지 내린 하위 선택	context.source_id,context.spell,context.ability,context.targets,context.modes,context.x,context.paid
+전장	퍼머넌트별 카드 ID	observation.objects.id,observation.objects.oracle_id
+전장	탭 여부	observation.objects.tapped
+전장	소환 후유증	observation.objects.summoning_sick
+전장	카운터	observation.objects.counters
+전장	부착 관계	observation.objects.attached_to_id
+전장	현재 P/T	observation.objects.power,observation.objects.toughness
+전장	받은 피해	observation.objects.damage
+전장	컨트롤러/오너	observation.objects.controller_seat,observation.objects.owner_seat
+전장	존 진입 턴(과 단계)	observation.objects.entered_turn,observation.objects.entered_step
+전장	현 조종자의 조종 시작 턴	observation.objects.controlled_since_turn
+묘지 / 추방	묘지 순서	observation.objects.position
+묘지 / 추방	추방 앞면/뒷면 구분	observation.objects.face_down
+손패	내 것은 전부, 상대 것은 장수와 확정된 카드	observation.objects.zone,observation.objects.oracle_id,observation.players.hand_size
+라이브러리	장수	observation.players.library_size
+라이브러리	알려진 카드와 위치	observation.objects.library_position
+확정 정보	합법 행동 정리(행동별 비용 지불 가능 여부)	candidates	the engine's candidates are already the payable ones (deferred: 행동 후 남는 자원)
+확정 정보	잠재 시전 목록	observation.potential_casts
+확정 정보	사용 가능 마나(최대량, 색 조합)	observation.available_mana.total,observation.available_mana.color_sets
+확정 정보	행동 후 남는 자원	-	deferred 2026-11-29 (망 입력 목록: 미룸)
+확정 정보	카드별 공개 여부와 알려진 위치	observation.objects.oracle_id,observation.objects.library_position
+확정 정보	미지 카드 풀(멀티셋)	observation.match.players.current_deck	the encoder derives the remaining composition (deck tokens) from it
+확정 정보	다음 드로우 확률, N턴 내 드로우 확률	-	not in the protocol: agent-core derivable from the remaining composition; not computed yet
+확정 정보	상대 손패의 카드별 사전확률	-	deferred: 5단계 belief
+확정 정보	현재 보드 기준 치명타 여부, 블록 조합별 결과	observation.combat_summary	the combat summary (encoder 6)
+확정 정보	Forge AI 평가값	-	out (망 입력 목록: 뺀)
