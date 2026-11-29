@@ -146,6 +146,44 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names {
         return leafNetwork != null && !LEAF_PLAYOUT.isEmpty();
     }
 
+    /**
+     * Combat leaf (2026-11-29 user directive, item 1: confirmed kills left unclosed; off by default until measured):
+     * with a network leaf, {@code -Dmagicdosa.search.combatLeaf=forge-ai|random} keeps a simulation that leaves the tree
+     * inside combat (declare attackers through combat damage, {@link #inCombat}) from being valued there: the copy plays
+     * on with a fast policy (Forge AI on the decision layer, or the uniform random policy from each request's seed; never
+     * the policy head) until combat damage is over, and the network then values the first request asked after it (a
+     * game that ends meanwhile is valued exactly: 1 / 0). Types the search always delegates (damage assignment, trigger
+     * order, mana payment) stay Forge AI's, and the rest of a multi-step selection the walk left part-way (an attack
+     * declaration) is finished at random, as in a rollout. {@code off} (default) values the tree exit wherever it is.
+     * Read when a search starts.
+     */
+    public static String combatLeafSetting() {
+        return combatLeaf(System.getProperty("magicdosa.search.combatLeaf", "off"));
+    }
+
+    static String combatLeaf(String v) {
+        return switch (v) {
+            case "off", "", "false" -> "off";
+            case "forge-ai", "true" -> "forge-ai";
+            case "random" -> "random";
+            default -> throw new IllegalArgumentException("magicdosa.search.combatLeaf: off, forge-ai or random, not " + v);
+        };
+    }
+
+    /** This search's combat leaf ({@link #combatLeafSetting}). */
+    private final String combatLeaf = combatLeafSetting();
+
+    private boolean combatLeafOn() {
+        return leafNetwork != null && !playout() && !combatLeaf.equals("off");
+    }
+
+    /** From the declare attackers step through the combat damage step (first strike included). */
+    static boolean inCombat(PhaseHandler ph) {
+        PhaseType p = ph.getPhase();
+        return p == PhaseType.COMBAT_DECLARE_ATTACKERS || p == PhaseType.COMBAT_DECLARE_BLOCKERS
+            || p == PhaseType.COMBAT_FIRST_STRIKE_DAMAGE || p == PhaseType.COMBAT_DAMAGE;
+    }
+
     /** Thrown inside a simulation that reached its network leaf; the value is kept on the client too. */
     private static final class LeafReached extends RuntimeException {
         LeafReached() {
@@ -208,6 +246,8 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names {
     static final boolean BOUNDARY_ROOT_VIEW = "root".equals(System.getProperty("magicdosa.search.boundaryView", "active"));
     private static final java.util.concurrent.atomic.DoubleAdder BOUNDARY_DIFF = new java.util.concurrent.atomic.DoubleAdder();
     private static final java.util.concurrent.atomic.LongAdder BOUNDARY_N = new java.util.concurrent.atomic.LongAdder();
+    /** {@link #combatLeafSetting} measurement: requests the combat playouts answered, over the JVM. */
+    static final java.util.concurrent.atomic.LongAdder COMBAT_PLAYOUT_STEPS = new java.util.concurrent.atomic.LongAdder();
 
     /** Measurement ({@link Boundary#MEASURE}): simulations compared and the mean absolute difference, boundary - first request. */
     public static String boundaryDiff() {
@@ -631,8 +671,8 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names {
             boolean plain = false;
             boolean opponentTurnBegan = false;
             while (!copy.isGameOver() && client.leafValue == null) {
-                if (!plain && !playout() && rollout == magicdosa.protocol.v1.RolloutPolicy.ROLLOUT_POLICY_PLAIN_FORGE_AI
-                        && chooser.outOfTree()) {
+                if (!plain && !playout() && !client.combatPlayout
+                        && rollout == magicdosa.protocol.v1.RolloutPolicy.ROLLOUT_POLICY_PLAIN_FORGE_AI && chooser.outOfTree()) {
                     // the rollout from here on is Forge's own play (between loop steps: no controller call is under way)
                     plain = true;
                     s.stopListening();
@@ -696,6 +736,11 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names {
                     + root.getObservation().getGame().getStep() + (copy.isGameOver() ? " (game over)" : " (horizon)")
                     + (root.getObservation().getStackCount() > 0 ? " stack" : ""));
                 return 0.5; // the walk reports it: the root decision was never asked
+            }
+            if (client.combatPlayout) {
+                count("combat leaf: " + (client.leafValue != null ? "valued after combat" : copy.isGameOver() ? "game over"
+                    : "horizon"));
+                COMBAT_PLAYOUT_STEPS.add(client.combatRequests);
             }
             if (client.leafValue != null) {
                 count("leaf: network");
@@ -786,6 +831,10 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names {
         boolean valueNext;
         /** {@link #BOUNDARY} measure: the boundary value of this simulation's horizon, for the root seat. */
         Double boundaryValue;
+        /** {@link #combatLeafSetting}: the walk left the tree inside combat; the fast policy plays until combat damage is over. */
+        boolean combatPlayout;
+        /** Requests the combat playout answered (measurement). */
+        int combatRequests;
         /** {@link #DEPTH_STATS}: tree steps chosen, requests after the root, and the copy's turn and phase at the root. */
         int treeSteps;
         int requests;
@@ -910,17 +959,22 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names {
          * directive); "policy" stays for comparison only.
          */
         private DecisionResponse playoutAnswer(DecisionRequest r, DecisionResponse.Builder out) {
+            return fastAnswer(r, out, LEAF_PLAYOUT);
+        }
+
+        /** A fast policy's answer: "policy" (the policy head, comparison only), "random", or else Forge AI's. */
+        private DecisionResponse fastAnswer(DecisionRequest r, DecisionResponse.Builder out, String policy) {
             if (r.getConstraints().getMax() == 0) {
                 return out.build();
             }
-            if (LEAF_PLAYOUT.equals("policy")) {
+            if (policy.equals("policy")) {
                 long tp = magicdosa.agent.Timing.start();
                 List<Integer> chosen = playoutPolicy.decide(r).getChosenList();
                 magicdosa.agent.Timing.addHistogram("search.playoutPolicy", tp);
                 count("playout policy " + r.getType().name().replace("DECISION_TYPE_", ""));
                 return out.addAllChosen(chosen).build();
             }
-            if (LEAF_PLAYOUT.equals("random")) {
+            if (policy.equals("random")) {
                 count("playout random " + r.getType().name().replace("DECISION_TYPE_", ""));
                 return out.addAllChosen(RANDOM_PLAYOUT.decide(r).getChosenList()).build();
             }
@@ -956,6 +1010,9 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names {
                 throw new LeafReached(); // asked again after Forge caught it: keep stopping
             }
             DecisionResponse.Builder out = DecisionResponse.newBuilder().setGameId(r.getGameId()).setDecisionId(r.getDecisionId());
+            if (combatPlayout && !valueNext && !inCombat(copyGame.getPhaseHandler())) {
+                valueNext = true; // combat damage is over: the network values this request
+            }
             if (valueNext && askedRoot && r.getCandidatesCount() > 0) {
                 List<Integer> all = new ArrayList<>();
                 for (int i = 0; i < r.getCandidatesCount(); i++) {
@@ -1002,6 +1059,10 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names {
                 return out.build();
             }
             SelectionConstraints c = r.getConstraints();
+            if (!isRoot && combatPlayout) {
+                combatRequests++;
+                return fastAnswer(r, out, combatLeaf);
+            }
             if (!isRoot && chooser.outOfTree() && playout()) {
                 return playoutAnswer(r, out);
             }
@@ -1101,8 +1162,16 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names {
                         path.add(actions.get(pick));
                     }
                     rootChosen |= isRoot;
-                    if (leafNetwork != null && !playout() && chooser.outOfTree()) {
+                    if (leafNetwork != null && !playout() && chooser.outOfTree() && combatLeafOn()
+                            && inCombat(copyGame.getPhaseHandler())) {
+                        // the walk left the tree inside combat: played on until combat damage is over (COMBAT_LEAF)
+                        combatPlayout = true;
+                        count("combat leaf: tree exit in combat " + r.getType().name().replace("DECISION_TYPE_", ""));
+                    } else if (leafNetwork != null && !playout() && chooser.outOfTree()) {
                         // the walk left the tree here: the network values this step instead of a rollout
+                        if (inCombat(copyGame.getPhaseHandler())) {
+                            count("tree exit in combat, valued there"); // measurement: the share it would change
+                        }
                         List<Integer> stepCandidates = new ArrayList<>(fit);
                         if (doneAllowed) {
                             stepCandidates.add(-1);
@@ -1117,12 +1186,16 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names {
                         }
                         throw new LeafReached();
                     }
-                    if (chooser.outOfTree() && !playout()) {
+                    if (chooser.outOfTree() && !playout() && !combatPlayout) {
                         session.quiet(); // the walk left the tree at this decision
                     }
                     if (pick == Chooser.ROLLOUT) {
                         if (chosen.isEmpty() && playout()) {
                             return playoutAnswer(r, out);
+                        }
+                        if (chosen.isEmpty() && combatPlayout) {
+                            combatRequests++;
+                            return fastAnswer(r, out, combatLeaf);
                         }
                         if (chosen.isEmpty()) {
                             delegate = true; // Forge AI answers the whole request

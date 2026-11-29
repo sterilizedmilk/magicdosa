@@ -113,6 +113,65 @@ class SearchScenarioTest {
         assertEquals(r.decisions, r.decisionsMatched, why);
     }
 
+    /** A leaf network that knows nothing: every request is worth 0.5 to the seat asked. */
+    private static final class FlatNetwork implements magicdosa.agent.model.Evaluator {
+        @Override
+        public Evaluation evaluate(magicdosa.protocol.v1.DecisionRequest request, java.util.List<Integer> candidates,
+                                   java.util.List<Integer> chosen) {
+            float[] p = new float[candidates.size()];
+            java.util.Arrays.fill(p, 1f / Math.max(1, p.length));
+            return new Evaluation(p, 0.5);
+        }
+
+        @Override
+        public void close() {
+        }
+    }
+
+    private static java.util.Map<String, Integer> killWithLeaf(String name, String combatLeaf) throws Exception {
+        Scenario s = new Scenario(name, 5, 0);
+        s.seat(0).deck("Mountain", 30).deck("Monastery Swiftspear", 30)
+            .library("Mountain", "Mountain", "Mountain", "Mountain")
+            .hand("Mountain")
+            .battlefield("Mountain", "Monastery Swiftspear", "Monastery Swiftspear", "Monastery Swiftspear");
+        s.seat(1).deck("Forest", 30).deck("Monastery Swiftspear", 30)
+            .library("Forest", "Forest", "Forest", "Forest")
+            .hand("Forest")
+            .battlefield("Forest", "Monastery Swiftspear");
+        s.seat(1).life = 2;
+        s.search = SearchConfig.of(12);
+        magicdosa.agent.model.LeafNetwork.use(new FlatNetwork(), "flat");
+        System.setProperty("magicdosa.search.combatLeaf", combatLeaf);
+        try {
+            ShadowGame.Result r = s.play(1);
+            LiveShadow.Stats st = s.stats;
+            System.out.println("combat leaf " + combatLeaf + " scenario: " + st.line());
+            assertTrue(st.search.getOrDefault("root DECLARE_ATTACKERS", 0) > 0, st.line());
+            assertEquals(r.decisions, r.decisionsMatched, st.line());
+            return st.search;
+        } finally {
+            System.clearProperty("magicdosa.search.combatLeaf");
+            magicdosa.agent.model.LeafNetwork.use(null, "");
+        }
+    }
+
+    /**
+     * Combat leaf (2026-11-29 directive, confirmed kills left unclosed): with a network leaf, a walk that leaves the tree
+     * inside combat plays on with Forge AI through combat damage. The other seat is at 2 life against three attackers
+     * and one blocker, so the lethal lines end the game there and are valued 1, not the flat network's 0.5; off, the
+     * network values every tree exit and no simulation reaches the game's end in this turn.
+     */
+    @Test
+    void aTreeExitInsideCombatPlaysOnThroughCombatDamage() throws Exception {
+        java.util.Map<String, Integer> on = killWithLeaf("search-combat-leaf-0", "forge-ai");
+        assertTrue(on.keySet().stream().anyMatch(k -> k.startsWith("combat leaf: tree exit in combat")), on.toString());
+        assertTrue(on.getOrDefault("combat leaf: game over", 0) > 0, on.toString());
+        java.util.Map<String, Integer> off = killWithLeaf("search-combat-leaf-1", "off");
+        assertTrue(off.keySet().stream().noneMatch(k -> k.startsWith("combat leaf")), off.toString());
+        java.util.Map<String, Integer> random = killWithLeaf("search-combat-leaf-2", "random");
+        assertTrue(random.getOrDefault("combat leaf: game over", 0) > 0, random.toString());
+    }
+
     /**
      * A scry inside Preordain is searched from the anchor: the shadow put the shown cards on top when the real game showed
      * them, after the anchor was copied, so each copy deals them where the shadow has them at the root (before: every

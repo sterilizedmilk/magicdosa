@@ -53,6 +53,21 @@ public final class SearchReplay {
         System.exit(code);
     }
 
+    /** The seat whose searches ran Gumbel (a head-to-head log of Gumbel against UCB1); the first agent seat if none. */
+    static int gumbelSeat(List<LogRecord> records) {
+        for (LogRecord r : records) {
+            if (r.getRecordCase() == LogRecord.RecordCase.DECISION && r.getDecision().hasResponse()) {
+                for (var st : r.getDecision().getResponse().getStepsList()) {
+                    if (st.getMethod().hasRan()
+                            && st.getMethod().getRan().getAlgorithm() == magicdosa.protocol.v1.SearchAlgorithm.SEARCH_ALGORITHM_GUMBEL) {
+                        return r.getDecision().getRequest().getSeat();
+                    }
+                }
+            }
+        }
+        return records.get(0).getHeader().getAgentSeats(0);
+    }
+
     static long gcMillis() {
         long ms = 0;
         for (var gc : java.lang.management.ManagementFactory.getGarbageCollectorMXBeans()) {
@@ -67,7 +82,30 @@ public final class SearchReplay {
         LogHeader h = records.get(0).getHeader();
         // one seat's agent-core, as it was told at the game start (a head-to-head log has both seats as agents, each
         // played by its own agent-core: -Dmagicdosa.replaySeat picks one, default the first agent seat)
-        int seat = Integer.getInteger("magicdosa.replaySeat", h.getAgentSeats(0));
+        String seatProp = System.getProperty("magicdosa.replaySeat", "");
+        int seat = seatProp.equals("gumbel") ? gumbelSeat(records)
+            : seatProp.isEmpty() ? h.getAgentSeats(0) : Integer.parseInt(seatProp);
+        // -Dmagicdosa.replayKillRoots=true (with -Dfollow=true): search only the seat's attack declarations the kill
+        // checker recorded KILL for; the other decisions follow the log without a search
+        java.util.Set<Long> killRoots = new java.util.HashSet<>();
+        for (LogRecord r : records) {
+            if (r.getRecordCase() == LogRecord.RecordCase.DECISION && r.getDecision().hasResponse()
+                    && r.getDecision().getRequest().getSeat() == seat
+                    && r.getDecision().getRequest().getType() == magicdosa.protocol.v1.DecisionType.DECISION_TYPE_DECLARE_ATTACKERS
+                    && r.getDecision().getResponse().getKillCheck() == magicdosa.protocol.v1.KillCheckOutcome.KILL_CHECK_OUTCOME_KILL) {
+                killRoots.add(r.getDecision().getRequest().getDecisionId());
+            }
+        }
+        if (Boolean.getBoolean("magicdosa.replayKillRoots")) {
+            if (killRoots.isEmpty()) {
+                System.out.println(file.getFileName() + ": seat " + seat + ", no KILL roots, skipped");
+                return;
+            }
+            ShadowGame.SEARCH_ONLY = killRoots;
+            System.out.println(file.getFileName() + ": seat " + seat + ", KILL roots " + new java.util.TreeSet<>(killRoots));
+        } else {
+            ShadowGame.SEARCH_ONLY = null;
+        }
         List<Integer> seats = List.of(seat);
         Hello hello = Hello.newBuilder().setGameId(h.getGameId()).setMatchId(h.getMatchId())
             .setGameNumber(h.getGameNumber()).setMode(h.getMode()).addAllAgentSeats(seats).build();
@@ -114,7 +152,18 @@ public final class SearchReplay {
                     if (Boolean.getBoolean("follow")) {
                         ShadowGame.FOLLOW = r.getDecision().getResponse();
                     }
+                    int missedBefore = shadow.stats().search.getOrDefault("kill: missed", 0);
+                    int availableBefore = shadow.stats().search.getOrDefault("kill: available", 0);
                     DecisionResponse mine = shadow.decide(r.getDecision().getRequest());
+                    long id = r.getDecision().getRequest().getDecisionId();
+                    if (killRoots.contains(id)) {
+                        // the recorded verdict's root: what the search's own answer was judged (missed / taken / not judged)
+                        boolean judged = shadow.stats().search.getOrDefault("kill: available", 0) > availableBefore;
+                        boolean missed = shadow.stats().search.getOrDefault("kill: missed", 0) > missedBefore;
+                        System.out.println("  kill root " + file.getFileName() + " D" + id + " turn "
+                            + r.getDecision().getRequest().getObservation().getGame().getTurn() + ": "
+                            + (!judged ? "not judged (search skipped or no KILL now)" : missed ? "MISSED" : "taken"));
+                    }
                     if (!mine.getChosenList().equals(r.getDecision().getResponse().getChosenList())) {
                         different++;
                     }

@@ -450,6 +450,12 @@ public final class ShadowGame {
         }
         DecisionResponse.Builder out = DecisionResponse.newBuilder().setGameId(real.getGameId())
             .setDecisionId(real.getDecisionId());
+        DecisionResponse followOnly = FOLLOW;
+        java.util.Set<Long> only = SEARCH_ONLY;
+        if (followOnly != null && only != null && followOnly.getDecisionId() == real.getDecisionId()
+                && !only.contains(real.getDecisionId())) {
+            return followOnly; // measurement only (SearchReplay): not a selected root, the recorded answer without search
+        }
         if (magicdosa.agent.search.ForgeSearchGame.forced(real)) {
             // one candidate that must be chosen (2026-11-28 user directive: any decision type, no budget spent)
             step.setChosen(0).setMethod(SINGLE_CANDIDATE);
@@ -592,6 +598,7 @@ public final class ShadowGame {
         }
         DecisionResponse follow = FOLLOW;
         if (follow != null && follow.getDecisionId() == real.getDecisionId()) {
+            FOLLOW_OWN = out.addAllChosen(chosen).build(); // the search's own answer, for the kill checker
             return follow; // measurement only (SearchReplay): the search ran, the shadow plays the recorded answer
         }
         return out.addAllChosen(chosen).build();
@@ -603,6 +610,15 @@ public final class ShadowGame {
      * same roots (the recorded game's).
      */
     static volatile DecisionResponse FOLLOW;
+
+    /** Measurement only (with {@link #FOLLOW}): the search's own answer to the followed request, judged in its place. */
+    static volatile DecisionResponse FOLLOW_OWN;
+
+    /**
+     * Measurement only (with {@link #FOLLOW}): the decision IDs to search; any other followed request gets the recorded
+     * answer without a search. Null: search all.
+     */
+    static volatile java.util.Set<Long> SEARCH_ONLY;
 
     /** Measurement only: XORed into each search's seed, to measure how much an answer depends on the seed (0: none). */
     static final long SEED_SALT = Long.getLong("magicdosa.search.seedSalt", 0);
@@ -2602,8 +2618,14 @@ public final class ShadowGame {
                     return DecisionResponse.getDefaultInstance();
                 }
                 if (stage != 3) {
+                    FOLLOW_OWN = null;
                     resp = searched(real);
-                    resp = judgeCombat(real, resp);
+                    DecisionResponse own = FOLLOW_OWN; // measurement only (SearchReplay -Dfollow): judge the search's answer
+                    if (own != null && own.getDecisionId() == real.getDecisionId()) {
+                        judgeCombat(real, own);
+                    } else {
+                        resp = judgeCombat(real, resp);
+                    }
                     live.answer(resp, "search");
                 } else {
                     resp = live.withoutShadow(real, "search skipped: " + stageCause);
