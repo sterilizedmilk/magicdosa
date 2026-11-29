@@ -2604,6 +2604,12 @@ public final class ForgeGameSession {
         } catch (RuntimeException e) {
             failed = e; // agent-core gone: the moves are logged, the result still is
         }
+        if (log != LogSink.DISCARD && failed == null) {
+            // the hidden state at the end: verification 1 takes a library order a scry or surveil left from the next
+            // hidden-state record, and after the last decision of ours there was none (the other seat's Preordain in
+            // the turn it won: the shadow drew another card and played on past the end)
+            recordPrivileged(0);
+        }
         GameOver over = outcome().toBuilder().addAllPrivileged(privileged).build();
         log.write(LogRecord.newBuilder().setGameOver(over).build());
         ended = true;
