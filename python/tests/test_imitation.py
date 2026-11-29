@@ -48,6 +48,18 @@ def test_targets_are_chosen_candidates(table):
     assert not shards.policy_target_rows(table).any()
 
 
+def test_substituted_steps_are_no_policy_target(table):
+    # shard schema 4 (protocol 24): a delegation answered in Forge AI's place (its action was not offered) is no label
+    assert (table.column("substituted").to_numpy() == 0).all()   # the sample predates schema 4: filled with 0
+    sub = np.zeros(table.num_rows, dtype=np.int32)
+    sub[0] = 1
+    marked = table.set_column(table.schema.get_field_index("substituted"), "substituted", pa.array(sub))
+    y = imitation.imitation_targets(marked, np.arange(marked.num_rows))
+    assert not y["policy_mask"][0]
+    before = imitation.imitation_targets(table, np.arange(table.num_rows))["policy_mask"]
+    assert (y["policy_mask"][1:] == before[1:]).all()
+
+
 def test_split_keeps_matches_together(run):
     s = imitation.split_games([run], fraction=0.5)
     for part in (s.train, s.held_out):

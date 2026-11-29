@@ -2224,7 +2224,7 @@ public final class ShadowGame {
         }
 
         @Override
-        public void delegated(DecisionRequest request, List<Integer> chosen, String engineDecision) {
+        public void delegated(DecisionRequest request, List<Integer> chosen, String engineDecision, boolean substituted) {
             DecisionRequest real = pendingReal;
             pendingReal = null;
             // the shadow's answer, by candidate, in the real request (equal candidates by their rank among the equal ones)
@@ -2251,7 +2251,7 @@ public final class ShadowGame {
                 out.addChosen(j);
             }
             out.addSteps(magicdosa.protocol.v1.DecisionStep.newBuilder()
-                .setDecider(magicdosa.protocol.v1.Decider.DECIDER_INTENDED_DELEGATION));
+                .setDecider(magicdosa.protocol.v1.Decider.DECIDER_INTENDED_DELEGATION).setSubstituted(substituted));
             DecisionResponse delegatedAnswer = judgeCombat(real, out.build());
             live.answer(delegatedAnswer, "shadow Forge AI: " + engineDecision);
             decisionIdx++;

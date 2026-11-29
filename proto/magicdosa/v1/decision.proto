@@ -232,6 +232,10 @@ message DecisionStep {
   // protocol 17 (2026-11-28 user directive): what the search found for each of this step's candidates, parallel to
   // `candidates`; empty when no search ran or the tree did not reach this step
   repeated CandidateStats candidate_stats = 7;
+  // protocol 24 (pre-gen0 audit S4): an intended delegation whose engine AI answer was not among the candidates (the
+  // shadow game's Forge AI chose an action the pool-only candidates do not offer), answered with pass in its place.
+  // Not the engine AI's choice: imitation data leaves such steps out.
+  bool substituted = 8;
 }
 
 // One root candidate of a search step (protocol 17).

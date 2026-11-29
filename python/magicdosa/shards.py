@@ -97,6 +97,9 @@ def with_schema2_columns(table: pa.Table) -> pa.Table:
     if "search_gumbel_noise" not in table.column_names:
         table = table.append_column(pa.field("search_gumbel_noise", pa.int32(), nullable=False),
                                     pa.array(np.zeros(n, dtype=np.int32)))
+    if "substituted" not in table.column_names:   # shard schema 4 (protocol 24): no substituted delegations before
+        table = table.append_column(pa.field("substituted", pa.int32(), nullable=False),
+                                    pa.array(np.zeros(n, dtype=np.int32)))
     for name, kind in (("cand_visits", pa.int32()), ("cand_q", pa.float32()), ("cand_prior", pa.float32())):
         if name not in table.column_names:
             table = table.append_column(name, pa.array([[] for _ in range(n)], type=pa.list_(kind)))

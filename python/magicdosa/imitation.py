@@ -91,9 +91,11 @@ def imitation_targets(table: pa.Table, rows: np.ndarray) -> Dict[str, np.ndarray
     (not mulligan, bottom cards, play/draw, sideboard: those come from the value net or the match module). Value
     target = game result of the deciding seat (shards.value_target_rows)."""
     dtype = table.column("decision_type").to_numpy()[rows]
+    # a step the shadow Forge AI did not choose itself (its action was not offered; pass stood in) is no imitation label
+    substituted = table.column("substituted").to_numpy()[rows] != 0
     return {
         "chosen": table.column("chosen").to_numpy()[rows].astype(np.int64),
-        "policy_mask": ~np.isin(dtype, shards.NOT_PLAY_POLICY),
+        "policy_mask": ~np.isin(dtype, shards.NOT_PLAY_POLICY) & ~substituted,
         "result": shards.value_targets(table)[rows],
         "value_mask": shards.value_target_rows(table)[rows],
         "n_candidates": shards.list_lengths(table, "cand_kind")[rows],

@@ -17,7 +17,9 @@ COMPATIBLE_PROTOCOLS = (15, 16, 17, 18, 19, 20, 21, 22)
 # Protocol 22 (SearchRun.combat_leaf, 2026-11-29) changes no shard column; 21 is read as is.
 # Protocol 24 (2026-11-29 adapter audit: libraries listed in entity ID order, not their hidden real order) changes no
 # shard column; 22 is read as is. (23 is the encoder-inputs protocol of another branch.)
-SHARD_SCHEMA_VERSION = 3
+# 4 (protocol 24, pre-gen0 audit S4): substituted (1 = an intended delegation answered in the engine AI's place, e.g.
+# the shadow Forge AI's action was not offered and it passed instead); older shards read as 0.
+SHARD_SCHEMA_VERSION = 4
 # Encoder 6 (2026-11-29, protocol 21): the combat summary columns at the end of 'global' (combat_known first).
 ENCODER_VERSION = 6
 VOCAB_VERSION = 3
