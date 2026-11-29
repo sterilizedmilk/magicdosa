@@ -1071,7 +1071,9 @@ public final class ForgeGameSession {
                 emit(false, (viewer, b) -> b.setObjectCreated(ObjectCreated.newBuilder().setId(m.newId())
                     .setKind(ObjectCreatedKind.OBJECT_CREATED_KIND_SPELL_COPY).setZone(magicdosa.protocol.v1.Zone.ZONE_STACK)
                     .setOwnerSeat(seat(c.getOwner())).setControllerSeat(seat(c.getController()))
-                    .setOracleId(keys.oracleId(c)).setFace(keys.face(c))));
+                    .setOracleId(keys.oracleId(c)).setFace(keys.face(c))
+                    // protocol 23 (audit S2): the spell it copies (the copying effect's source is not known here)
+                    .setCopyOfId(c.getCopiedPermanent() == null ? 0 : ids.idOf(c.getCopiedPermanent()))));
                 continue;
             }
             if (m.prevId() == 0 && m.to() != ZoneType.Library && game.getAge() != forge.game.GameStage.BeforeMulligan

@@ -338,6 +338,12 @@ final class ObservationBuilder {
             }
             if (c.isCreature()) {
                 b.setPower(c.getNetPower()).setToughness(c.getNetToughness());
+                // protocol 23 (audit logs 3): whether it could attack its controller's opponent now (sickness, tapped,
+                // "can't attack" effects), Forge's own legality
+                Player opp = c.getController() == null ? null : c.getController().getWeakestOpponent();
+                if (opp != null) {
+                    b.setCanAttack(forge.game.combat.CombatUtil.canAttack(c, opp));
+                }
             }
         }
         return b.build();
@@ -411,6 +417,22 @@ final class ObservationBuilder {
             }
         }
         b.addAllTargets(session.targets(sa)).addAllModes(session.stackModes(si, sa));
+        // protocol 23 (audit S2): what a copy copies, and the effect a delayed trigger was registered as
+        if (sa.isSpell() && sa.getHostCard().getCopiedPermanent() != null && sa.isCopied()) {
+            b.setCopyOfId(session.ids().idOf(sa.getHostCard().getCopiedPermanent()));
+        } else if (sa.isCopied() && sa.getOriginalAbility() != null) {
+            for (SpellAbilityStackInstance o : session.game().getStack()) {
+                if (o.getSpellAbility() == sa.getOriginalAbility()) {
+                    b.setCopyOfId(session.ids().abilityId(o));
+                }
+            }
+        }
+        if (sa.isTrigger() && sa.getTrigger() != null) {
+            long effect = session.facts().effectIdOf(sa.getTrigger());
+            if (effect != 0) {
+                b.setEffectId(effect);
+            }
+        }
         if (sa.getXManaCostPaid() != null) {
             b.setX(sa.getXManaCostPaid());
         }
