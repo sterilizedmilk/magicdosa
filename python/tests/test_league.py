@@ -239,12 +239,13 @@ def test_behaviour_rows_parse_metrics_table():
                                                        "⑤ mean turns": 17.5}
 
 
-def _chunk(root, first, matches):
+def _chunk(root, first, matches, tail="unintended fallbacks: 0 {}\nengine refusals asked again (not fallbacks): {}\n"
+           "refusals of answers that broke a stated constraint (agent-core bug): 0\nRESULT PASS\n"):
     d = root / f"c{first}"
     d.mkdir(parents=True)
     (root / f"c{first}.range").write_text(f"{first} {len(matches)}\n")
     lines = [f"match lb-{first + i}: a in seat 0; games won a {x}, b {y}" for i, (x, y) in enumerate(matches)]
-    (d / "summary.txt").write_text("\n".join(lines) + "\n")
+    (d / "summary.txt").write_text("\n".join(lines) + "\n" + tail)
 
 
 def test_bench_summary_and_alarms_end_to_end(lg, tmp_path):
@@ -341,3 +342,60 @@ def test_init_refuses_a_holdout_of_other_versions(tmp_path):
     with pytest.raises(SystemExit, match="holdout refused"):
         league.init(tmp_path / "l", holdout_from=str(split))
     assert league.DEFAULT_CONFIG["holdout"]["kind"] == "runs"  # the encoder-5 gen3-d split is no longer the default
+
+
+def test_summary_problems_and_run_health(tmp_path):
+    run = tmp_path / "run"
+    _chunk(run, 0, [(0, 2)])
+    _chunk(run, 1, [(2, 0)], tail="unintended fallbacks: 1 {a=1}\nengine refusals asked again (not fallbacks): "
+                                  "{chooseTargets=2, x=1}\nRESULT FAIL\n")
+    _chunk(run, 2, [(2, 1)], tail="")
+    h = league.run_health(run)
+    assert h["summaries"] == 3 and not h["ok"]
+    assert h["problems"] == {"c1": ["unintended fallbacks 1", "engine refusals 3", "RESULT FAIL"],
+                             "c2": ["no RESULT line"]}
+    assert not league.run_health(tmp_path / "missing")["ok"]
+
+
+def test_promotion_held_on_unhealthy_run_and_records_excluded(lg, tmp_path):
+    _alarms(lg)
+    run = tmp_path / "promo"
+    _chunk(run, 0, [(0, 2)], tail="unintended fallbacks: 1 {a=1}\nRESULT PASS\n")
+    h = league.run_health(run)
+    d = league.promote(lg, "gen4", [(0, 2), (0, 2), (2, 1)] * 100, excluded={7: "agent-core crash"}, health=h)
+    assert d["outcome"] == "held" and "unintended fallbacks 1" in d["reason"] and lg.state["champion"] == "gen3"
+    assert d["excluded_matches"] == {"7": "agent-core crash"}
+    rec = json.loads((lg.gen_dir("gen4") / "promotion.json").read_text(encoding="utf-8"))
+    assert rec["health"]["problems"] == {"c0": ["unintended fallbacks 1"]}
+    d = league.promote(lg, "gen4", [(0, 2), (2, 0), (2, 1)] * 170, health=h)  # a reject is held too
+    assert d["outcome"] == "held"
+    d = league.promote(lg, "gen4", [(0, 2), (0, 2), (2, 1)] * 100, health=h, accept_health="fallback reviewed")
+    assert d["outcome"] == "promoted" and d["health_accepted"] == "fallback reviewed"
+
+
+def test_benchmark_cell_health_is_an_alarm(lg, tmp_path):
+    runs, metrics = tmp_path / "runs", tmp_path / "metrics"
+    metrics.mkdir()
+    for p in league.plan(lg, "gen4", runs):
+        _chunk(Path(p["dir"]), 0, [(0, 2)], tail="RESULT FAIL\n" if p.get("cell") == "random/search" else
+               "unintended fallbacks: 0 {}\nRESULT PASS\n")
+    b = league.bench_summary(lg, "gen4", runs, metrics)
+    assert not b["cells"]["random/search"]["health"]["ok"] and b["cells"]["forge-ai/search"]["health"]["ok"]
+    out = league.alarms(lg, "gen4", use_policy=False)
+    assert out["triggered"] == ["run health, benchmark random/search: c0: RESULT FAIL"]
+
+
+def test_gate_summary_passes_only_healthy_runs(lg, tmp_path):
+    (lg.gen_dir("gen4") / "alarms.json").write_text(json.dumps({"triggered": [], "policy": {"1": {}}}))
+    runs = tmp_path / "runs"
+    plan = league.gate_plan(lg, "gen4", runs)
+    for p in plan:
+        bad = p["gate"] == "search"
+        _chunk(Path(p["dir"]), 0, [(0, 2)] * 300, tail="unintended fallbacks: 3 {}\nRESULT PASS\n" if bad else
+               "unintended fallbacks: 0 {}\nRESULT PASS\n")
+    rows = {r["run"]: r for r in league.gate_summary(lg, "gen4", runs)}
+    net = rows["league-gen4-gate-net-net-argmax"]
+    assert net["outcome"] == "PASS" and net["health"]["ok"]
+    assert rows["league-gen4-gate-search-search"]["outcome"].startswith("held: c0: unintended fallbacks 3")
+    assert "outcome" not in rows["league-gen4-gate-net-net-sample"]  # report only
+    assert json.loads((lg.gen_dir("gen4") / "gates.json").read_text(encoding="utf-8"))
