@@ -65,6 +65,7 @@ public final class InputCoverage {
         EXPECTED.put("observation.players.mana_pool.persists", "deferred 2026-11-29 (마나 풀 지속)");
         EXPECTED.put("observation.players.mana_pool.source_id", "deferred 2026-11-29 (마나 풀)");
         EXPECTED.put("observation.objects.library_position.bottom_group.group", "a group number is a label; its size is read");
+        EXPECTED.put("observation.objects.entered_step", "read with entered_turn on the current turn only (EncoderTest.unknownLibraryCardsAreNotTokens covers it)");
         EXPECTED.put("observation.objects.token_fallback", "read for a token without a Scryfall oracle_id only (not in these logs; EncoderTest.attributesManaAndFlags)");
         EXPECTED.put("observation.players.designations.name", "deferred 2026-11-29 (지정 종류); the count is read");
         EXPECTED.put("observation.players.designations.value", "deferred 2026-11-29 (지정 종류)");
