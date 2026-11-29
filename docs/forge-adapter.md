@@ -289,6 +289,27 @@ Forge's decision methods and their handling is `docs/player-controller-methods.m
   ability's token list) and is listed by RandomGames instead of counting as unmapped.
 - Hello carries match_id and game number (checked).
 
+## Pre-gen0 audit fixes (protocol 24, 2026-11-29)
+
+From the adapter audit (`E:/magicdosa-runs/metrics/audit-pre-gen0/adapter.md`):
+
+- B1: `Observation.objects` lists each library in entity ID order, never in its real order (before: top first, so the
+  repeated-field order exposed both libraries, also after shuffles). A known place is only in `position` /
+  `library_position`; the real order is `Privileged.libraries`, which is also where `SnapshotBuilder` takes it from.
+  `LogCheck` fails an observation whose libraries are not in ID order; `ObservationLibraryOrderTest` (agent-core tests).
+- S1: a card cast from exile under a may-play permission (Quantum Riddler after warp, Brazen Borrower on an adventure,
+  a card Expressive Iteration exiled) was offered twice with the same candidate and cost; the repeat is left out
+  (`AgentPlayerController.withoutRepeats`; two actions with one candidate but different costs are kept and noted).
+  Pool mana groups are merged by what the seat sees (two gone sources both showed as source 0). `LogCheck` fails a
+  request with two identical candidates.
+- S3: simultaneous entries that are copies nothing tells apart (replicate: Consign to Memory's copies get new targets
+  only after they are stacked) go on in Forge's order without a choice. Other lists with an entry that has no trigger
+  ID stay an intended delegation (`orderSimultaneousSa`), now on AllPairings' watched list (target 0).
+- S4: when the shadow Forge AI's priority action is not among the candidates and pass stands in for it, the answer's
+  step has `DecisionStep.substituted` (shard column `substituted`, shard schema 4); the session counts it as the
+  delegation `chooseSpellAbilityToPlay(shadow Forge AI, substituted)`, and imitation data leaves such steps out of the
+  policy target.
+
 ## Results (2026-11-02, IzzetProwess random vs EsperBlink Forge AI)
 
 In-process stand-in for agent-core (before the gRPC server):
