@@ -206,7 +206,7 @@ final class ObservationBuilder {
             .setLibrarySize(p.getCardsIn(ZoneType.Library).size())
             .setMulligans(session.mulligans(session.seat(p)))
             .setSpellsCastThisTurn(p.getSpellsCastThisTurn())
-            // protocol 24: the land-play limit and the this-turn conditions the decks' cards check (Forge's own counts)
+            // protocol 25: the land-play limit and the this-turn conditions the decks' cards check (Forge's own counts)
             .setMaxLandPlaysThisTurn(p.getMaxLandPlays())
             .setLandPlaysUnlimited(p.getMaxLandPlaysInfinite())
             .setCardsDrawnThisTurn(p.getNumDrawnThisTurn())
@@ -341,7 +341,7 @@ final class ObservationBuilder {
             // there): confirmed information
             || z == ZoneType.Hand && session.seen(viewerSeat, session.ids().idOf(c));
         if (visible) {
-            // protocol 24: when it entered this zone and since when its controller controls it, as the session saw it
+            // protocol 25: when it entered this zone and since when its controller controls it, as the session saw it
             long id = session.ids().idOf(c);
             Integer in = session.enteredTurn(id);
             if (in != null) {
@@ -361,7 +361,7 @@ final class ObservationBuilder {
         }
         if (visible || known) {
             b.setOracleId(session.keys().oracleId(c)).setFace(session.keys().face(c)).setCopy(c.isCloned());
-            // protocol 24: current characteristics of every object whose identity the viewer knows (encoder 7 reads
+            // protocol 25: current characteristics of every object whose identity the viewer knows (encoder 7 reads
             // the current keywords, types and colours); before, tokens only (Q3)
             b.setCharacteristics(characteristics(c));
             if (c.isToken()) {
@@ -394,7 +394,7 @@ final class ObservationBuilder {
             }
             if (c.isCreature()) {
                 b.setPower(c.getNetPower()).setToughness(c.getNetToughness());
-                // protocol 24 (audit logs 3): whether it could attack its controller's opponent now (sickness, tapped,
+                // protocol 25 (audit logs 3): whether it could attack its controller's opponent now (sickness, tapped,
                 // "can't attack" effects), Forge's own legality
                 Player opp = c.getController() == null ? null : c.getController().getWeakestOpponent();
                 if (opp != null) {
@@ -405,7 +405,7 @@ final class ObservationBuilder {
         return b.build();
     }
 
-    /** protocol 24: the values a permanent chose, as its public view shows them (a secret choice is not there yet). */
+    /** protocol 25: the values a permanent chose, as its public view shows them (a secret choice is not there yet). */
     private List<magicdosa.protocol.v1.ChosenValue> chosen(Card c) {
         List<magicdosa.protocol.v1.ChosenValue> out = new java.util.ArrayList<>();
         var v = c.getView();
@@ -501,7 +501,7 @@ final class ObservationBuilder {
             }
         }
         b.addAllTargets(session.targets(sa)).addAllModes(session.stackModes(si, sa));
-        // protocol 24 (audit S2): what a copy copies, and the effect a delayed trigger was registered as
+        // protocol 25 (audit S2): what a copy copies, and the effect a delayed trigger was registered as
         if (sa.isSpell() && sa.getHostCard().getCopiedPermanent() != null && sa.isCopied()) {
             b.setCopyOfId(session.ids().idOf(sa.getHostCard().getCopiedPermanent()));
         } else if (sa.isCopied() && sa.getOriginalAbility() != null) {

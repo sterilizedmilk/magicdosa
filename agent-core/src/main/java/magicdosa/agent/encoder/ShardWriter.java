@@ -69,7 +69,7 @@ public final class ShardWriter {
      * Shard layout version (schema metadata {@code shard_schema_version}; Python's versions.SHARD_SCHEMA_VERSION). 2
      * (protocol 17): search_status, search_root_value, cand_visits, cand_q, cand_prior, search_tree_reuse,
      * search_inherited_visits, kill_check, kill_check_approximate. 3 (protocol 18): search_algorithm (0 no search, 1
-     * UCB1, 2 Gumbel), search_gumbel_noise. 4 (protocol 24, encoder 7): attr_token, attr_string, attr_value (token
+     * UCB1, 2 Gumbel), search_gumbel_noise. 4 (protocol 25, encoder 7): attr_token, attr_string, attr_value (token
      * attributes: keywords, types, counters). A shard without it is 1.
      */
     public static final int SHARD_SCHEMA_VERSION = 4;

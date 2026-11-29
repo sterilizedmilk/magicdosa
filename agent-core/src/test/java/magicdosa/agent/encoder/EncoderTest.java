@@ -241,7 +241,7 @@ class EncoderTest {
     }
 
     /**
-     * Encoder 7 candidates: a trigger to order points at its source's token with its ability key (protocol 24); a mana
+     * Encoder 7 candidates: a trigger to order points at its source's token with its ability key (protocol 25); a mana
      * source carries the mana it makes and how many identical sources it stands for.
      */
     @Test
@@ -266,7 +266,7 @@ class EncoderTest {
     }
 
     /**
-     * Protocol 24 options (audit B4): an option naming an ability points at its source with the key; colours and counter
+     * Protocol 25 options (audit B4): an option naming an ability points at its source with the key; colours and counter
      * kinds are typed; an announced number says whether it is X (context choice_kind). Library places count from 1, so
      * the top and bottom cards differ (audit logs 4).
      */
@@ -315,21 +315,21 @@ class EncoderTest {
         assertEquals(v.card("bolt"), e.tokenCard()[known]);
         // the candidate points at the hand card's token
         assertEquals(e.tokenOfEntity().get(10L), e.candRef0()[0]);
-        // protocol 24 player state: one land play left, three cards drawn, revolt on; the other seat has none of it
+        // protocol 25 player state: one land play left, three cards drawn, revolt on; the other seat has none of it
         int me = e.tokenOfPlayer().get(0), opp = e.tokenOfPlayer().get(1);
         assertEquals(1 / 3f, e.tokenFeat()[me * width + Encoder.tokenColumn("land_plays_left")], 1e-6f);
         assertEquals(1f, e.tokenFeat()[me * width + Encoder.tokenColumn("land_plays_known")]);
         assertEquals(3 / 5f, e.tokenFeat()[me * width + Encoder.tokenColumn("cards_drawn")], 1e-6f);
         assertEquals(1f, e.tokenFeat()[me * width + Encoder.tokenColumn("left_battlefield")]);
         assertEquals(0f, e.tokenFeat()[opp * width + Encoder.tokenColumn("land_plays_known")]);
-        // protocol 24: entered on turn 1 (now turn 3), under its controller since turn 3; the step only counts this turn
+        // protocol 25: entered on turn 1 (now turn 3), under its controller since turn 3; the step only counts this turn
         int push = e.tokenOfEntity().get(20L);
         assertEquals(0.2f, e.tokenFeat()[push * width + Encoder.tokenColumn("entered_turns_ago")], 1e-6f);
         assertEquals(0f, e.tokenFeat()[push * width + Encoder.tokenColumn("entered_this_turn")]);
         assertEquals(0f, e.tokenFeat()[push * width + Encoder.tokenColumn("entered_step")]);
         assertEquals(1f, e.tokenFeat()[push * width + Encoder.tokenColumn("control_known")]);
         assertEquals(0f, e.tokenFeat()[push * width + Encoder.tokenColumn("controlled_turns_ago")]);
-        // protocol 24: the chosen name is a token of its own (the card index), related to the permanent
+        // protocol 25: the chosen name is a token of its own (the card index), related to the permanent
         int chosen = -1;
         for (int i = 0; i < e.tokenKind().length; i++) {
             if (e.tokenKind()[i] == Encoder.CHOSEN) {

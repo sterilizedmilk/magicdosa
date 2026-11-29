@@ -7,8 +7,8 @@
 #   card embedding carries it), unpaired (state the inputs do not have).
 # regex (case-insensitive)	kind	input or reason
 played a land this turn	input	PlayerState.lands_played_this_turn (land_plays_left)
-left the battlefield this turn	input	PlayerState.permanent_left_battlefield_this_turn (left_battlefield), protocol 24
-draw more than one card each turn	input	PlayerState.cards_drawn_this_turn (cards_drawn), protocol 24
+left the battlefield this turn	input	PlayerState.permanent_left_battlefield_this_turn (left_battlefield), protocol 25
+draw more than one card each turn	input	PlayerState.cards_drawn_this_turn (cards_drawn), protocol 25
 second spell each turn|more than one spell each turn	input	PlayerState.spells_cast_this_turn (spells_cast)
 can't cast spells this turn|can't attack this turn|play the exiled card this turn	input	Effect (continuous, duration, affected), encoder effect token
 if this spell was kicked	unpaired	a spell on the stack does not say which optional costs were paid (StackItem has no field; the context shows them only while casting)
@@ -21,8 +21,8 @@ if a card is exiled with|imprint	unpaired	which card a permanent exiled ("exiled
 if no mana was spent to cast it	rule	checked by the engine as the spell is cast (Vexing Bauble's trigger); no decision sees the state in between
 if you would draw one or more cards	input	PlayerState.hand_size (the static's condition: one or fewer cards in hand)
 exiled with it|exile three cards from your graveyard	rule	counted by the engine as it happens
-opening hand|starting player	input	MatchContext.starting_seat; opening-hand actions are CHOOSE_OPTION candidates with their card (protocol 24)
-chosen type|chosen name	input	GameObject.chosen (protocol 24): a chosen-value token (card index for a name, type: attribute) related to the permanent
+opening hand|starting player	input	MatchContext.starting_seat; opening-hand actions are CHOOSE_OPTION candidates with their card (protocol 25)
+chosen type|chosen name	input	GameObject.chosen (protocol 25): a chosen-value token (card index for a name, type: attribute) related to the permanent
 first strike|double strike	input	Characteristics.keywords (keyword: attributes)
 instead add one mana of any color|add \{C\}\{C\} instead|add \{B\} instead	input	the mana source's candidates (produced mana) and AvailableMana
 two of those cards into your hand instead|put two \+1/\+1 counters on it instead|deals 6 damage instead|destroy that creature if it has mana value 4 or less instead	rule	the alternative result is the card's own rule; its condition is listed in its own row

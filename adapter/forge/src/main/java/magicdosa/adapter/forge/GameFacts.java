@@ -170,7 +170,7 @@ final class GameFacts {
         if (creator != null) {
             AbilityKey key = session.keys().abilityKeyIfNamed(creator.getRootAbility());
             if (key == null) {
-                // protocol 24: an effect is never anonymous; a creator without a description is named by its root
+                // protocol 25: an effect is never anonymous; a creator without a description is named by its root
                 // ability's key all the same
                 try {
                     key = session.keys().abilityKey(creator.getRootAbility());
@@ -205,7 +205,7 @@ final class GameFacts {
     }
 
     /**
-     * protocol 24: what an effect acts on when it remembers nothing: the creator's targets, else the players its static
+     * protocol 25: what an effect acts on when it remembers nothing: the creator's targets, else the players its static
      * and replacement abilities name ({@code Caster}, {@code Activator}, {@code ValidPlayer}, {@code Affected}: "You"
      * is its controller, "Opponent" each opponent). An effect on every object (Fog) stays without affected.
      */

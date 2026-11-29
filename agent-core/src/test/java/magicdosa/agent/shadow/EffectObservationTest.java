@@ -42,7 +42,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * Temporary effects in the observation (2026-11-29 user decision, protocol 24): spells resolved on a Forge board, then
+ * Temporary effects in the observation (2026-11-29 user decision, protocol 25): spells resolved on a Forge board, then
  * the adapter's observation read. Shields (Lava Coil's exile-instead, Fog's prevention) are SHIELD effects with what they
  * act on and how long; Silence and Orim's Chant are CONTINUOUS effects on the player who can't cast; pumps and granted
  * keywords (Mutagenic Growth, Violent Urge, Psychic Frog's flying) show in the creature's current P/T and keywords.

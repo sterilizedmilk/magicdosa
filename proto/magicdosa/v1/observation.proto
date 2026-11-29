@@ -55,7 +55,7 @@ message Observation {
   // from its shadow game. Engines never set it (agent-core refuses a request that has it); agent-core sets it on its own
   // copy of the request before encoding and records it on the answer (DecisionResponse.combat_summary), so the log keeps it.
   CombatSummary combat_summary = 11;
-  // protocol 24 (2026-11-29, design 관측·행동 "사용 가능 마나"): the mana the deciding seat can make now, derived by
+  // protocol 25 (2026-11-29, design 관측·행동 "사용 가능 마나"): the mana the deciding seat can make now, derived by
   // agent-core from its shadow game like combat_summary (engines never set it; recorded on DecisionResponse.available_mana).
   AvailableMana available_mana = 12;
 }
@@ -114,7 +114,7 @@ message GameGlobal {
   uint32 active_seat = 3;
   optional uint32 priority_seat = 4; // unset when nobody holds priority (e.g. pregame decisions)
   DayNight day_night = 5;           // game state, not a player designation (Q13)
-  // protocol 24 (2026-11-29 directive "input check"): what passing priority now leads to, by the rules (read from the
+  // protocol 25 (2026-11-29 directive "input check"): what passing priority now leads to, by the rules (read from the
   // engine); set while someone holds priority
   PassOutcome pass_outcome = 6;
 }
@@ -149,7 +149,7 @@ message PlayerState {
   // Optional engine-provided field (design: protocol 선택 필드). agent-core computes or leaves it when absent.
   optional uint32 spells_cast_this_turn = 10;
   optional uint32 controlled_by_seat = 11; // set while another player controls this player (deck item 4)
-  // protocol 24 (2026-11-29 directive "input enrichment addendum"), optional engine-provided fields:
+  // protocol 25 (2026-11-29 directive "input enrichment addendum"), optional engine-provided fields:
   optional uint32 max_land_plays_this_turn = 12; // lands this player may play this turn in all (1 + extra plays)
   bool land_plays_unlimited = 13;                // any number (Azusa-like effects); then max_land_plays is not a limit
   // This-turn conditions the target decks' cards check (Narset, Parter of Veils: cards drawn; Fatal Push's Revolt: a
@@ -197,7 +197,7 @@ message GameObject {
   // Such tokens are logged for review.
   TokenFallbackKey token_fallback = 11;
   // Characteristics as they are now. Always set for tokens (Q3); optional for other objects. The Forge adapter sets
-  // them on every object whose identity the viewer knows, keywords included (protocol 24).
+  // them on every object whose identity the viewer knows, keywords included (protocol 25).
   Characteristics characteristics = 12;
 
   // Battlefield state.
@@ -215,13 +215,13 @@ message GameObject {
   // A library card whose place the viewer knows (E3: scry, surveil, a card put on top or bottom); its oracle_id is set
   // when the viewer knows which card it is.
   LibraryPosition library_position = 22;
-  // protocol 24 (2026-11-29 directive "input check"; design 관측 스키마 "존 진입 턴(과 단계)·현 조종자의 조종 시작 턴"),
+  // protocol 25 (2026-11-29 directive "input check"; design 관측 스키마 "존 진입 턴(과 단계)·현 조종자의 조종 시작 턴"),
   // set on public objects: the game turn and step it entered its current zone, and the turn its current controller
   // took control (the entry turn unless control changed since). The step is unset when not seen (an object a rebuild made).
   optional uint32 entered_turn = 23;
   optional Step entered_step = 24;
   optional uint32 controlled_since_turn = 25;
-  // protocol 24 (2026-11-29 user decision): values the object chose as it entered or resolved, as public (Cavern of
+  // protocol 25 (2026-11-29 user decision): values the object chose as it entered or resolved, as public (Cavern of
   // Souls' creature type, Disruptor Flute's card name, a chosen colour); a secretly chosen value is left out until revealed
   repeated ChosenValue chosen = 26;
 }

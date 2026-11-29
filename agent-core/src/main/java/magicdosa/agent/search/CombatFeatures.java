@@ -42,7 +42,7 @@ public final class CombatFeatures {
 
     /**
      * The request with what agent-core derives from {@code game} for the observation: {@code combat_summary}
-     * (protocol 21) and {@code available_mana} ({@link ManaFeatures}, protocol 24); each left out when it cannot be read.
+     * (protocol 21) and {@code available_mana} ({@link ManaFeatures}, protocol 25); each left out when it cannot be read.
      */
     public static DecisionRequest attach(DecisionRequest r, Game game) {
         CombatSummary s = summary(game, r.getSeat(), r.getType());

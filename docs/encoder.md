@@ -42,7 +42,7 @@ vocabulary misses.
   features (X, option index, mana ability, keep, play, pay life, pool mana colour and amount, done, card face, source
   count). A mana source candidate's pool columns are the mana it makes and `source_count` how many identical sources
   it stands for (encoder 7); a trigger-order candidate points at its source's token with the trigger's ability key
-  (protocol 24 `Candidate.trigger_source`: the trigger is not on the stack yet).
+  (protocol 25 `Candidate.trigger_source`: the trigger is not on the stack yet).
 - E7: optional fields have a "known" column (`power_known`, `can_attack_known`, `spells_cast_known`, `start_known`);
   hiding them for training is done in Python.
 - Derived features: the combat summary (encoder 6) and the available mana (encoder 7), below. Not in this version
@@ -50,7 +50,7 @@ vocabulary misses.
   pair limits), pool mana restrictions and persistence, designation kinds, belief, strategy labels, refusal counts;
   Forge AI evaluation values are out (design 관측·행동 "망 입력 목록").
 
-## Encoder 7 (protocol 24, 2026-11-29)
+## Encoder 7 (protocol 25, 2026-11-29)
 
 Directive "input enrichment before gen0 regeneration" (design 관측·행동 "망 입력 목록"). Before it, the encoder read no
 `DecisionContext` field, and a spell being cast had no token at all (objects in the stack zone are skipped as their
@@ -65,12 +65,12 @@ decisions did not see what they were for.
   damage assignment `dmg_total`, `dmg_remaining` (/10), `dmg_trample`. Relations: source (to the source's token,
   when it is one: a permanent activating, the resolving stack item) and targets chosen so far. On the recipients'
   tokens: `dmg_recipient` (this request's), `dmg_lethal` and `dmg_default` (the engine's division), /10.
-- **Context modes** are filled by the adapter since protocol 24 (`AgentPlayerController.context`), empty at the mode
+- **Context modes** are filled by the adapter since protocol 25 (`AgentPlayerController.context`), empty at the mode
   choice itself.
 - **Stack items:** `mode_0`..`mode_7` instead of the mode count; `face` of a spell.
 - **Potential casts:** `potential_cast` on the source token, and a token of their own (kind 6: card, key, `face`,
   `mine`) related to the source token.
-- **Option candidates** (`CHOOSE_OPTION`; protocol 24, audit B3/B4): mode options are numbered by the mode's oracle
+- **Option candidates** (`CHOOSE_OPTION`; protocol 25, audit B3/B4): mode options are numbered by the mode's oracle
   index (before, by Forge's list of modes still available); yes/no options are 0 no, 1 yes. Options carry typed
   content where the index says nothing: the named spell or ability's source token, card and key (opening-hand
   actions, which ability to play, spells for an effect, replacement effects), colours and mana combinations in the
@@ -80,10 +80,10 @@ decisions did not see what they were for.
   Label text is never encoded.
 - **Library places** count from 1 (`(place + 1) / 60`), so a known top card and a known bottom card differ (audit
   logs 4).
-- **Adapter fields now filled** (protocol 24): `can_attack` (Forge's `CombatUtil.canAttack` against the controller's
+- **Adapter fields now filled** (protocol 25): `can_attack` (Forge's `CombatUtil.canAttack` against the controller's
   opponent, audit logs 3), a copy's `copy_of_id` and a delayed trigger's `effect_id` on stack items, a spell copy's
   `ObjectCreated.copy_of_id` (audit S2; `ObjectCreated.source_id` stays unset).
-- **Characteristics** (the adapter sets them on every object whose identity the viewer knows since protocol 24,
+- **Characteristics** (the adapter sets them on every object whose identity the viewer knows since protocol 25,
   keywords sorted): `chars_known`, `color_w`..`color_g`, `colorless`, and the `keyword:`/`type:` attributes. They
   are the current ones; the printed ones are in the card embedding, so a change shows as the difference.
 - **Counters** by kind as attributes; the old `counter_p1p1`, `counter_loyalty`, `counter_other` columns are gone.
@@ -102,21 +102,21 @@ decisions did not see what they were for.
   schema 4. Tests: `EncoderTest.contextToken`, `damageAssignment`, `attributesManaAndFlags`, `CombatFeaturesTest`
   (available mana on a Forge board), Python `test_attributes_reach_their_token`.
 
-- **Player state** (protocol 24, directive "input enrichment addendum"; the adapter fills optional engine fields from
+- **Player state** (protocol 25, directive "input enrichment addendum"; the adapter fills optional engine fields from
   Forge): `land_plays_left` ((max plays − lands played) / 3, `land_plays_known`) and `land_plays_unlimited`
   (`PlayerState.max_land_plays_this_turn`, `land_plays_unlimited`); the two this-turn conditions the four decks check
   that were not inputs yet: `cards_drawn` (/5, Narset, Parter of Veils) and `left_battlefield` (Fatal Push's Revolt),
   each with a `_known` column. Lands played (River of Tears) and spells cast (Cori-Steel Cutter, High Noon) were
   inputs already. No general event history.
-- **Zone entry and control** (protocol 24, directive "input check"; design 관측 스키마 "존 진입 턴(과 단계)·조종 시작
+- **Zone entry and control** (protocol 25, directive "input check"; design 관측 스키마 "존 진입 턴(과 단계)·조종 시작
   턴"): on public objects, `entered_turns_ago` and `controlled_turns_ago` (/10, capped at 1), `entered_this_turn`,
   `entered_step` (step value / 14, this turn only), with `entered_known` and `control_known`. The adapter takes the
   entry turn from Forge (`Card.getTurnInZone`), the step from the zone move it saw, and the control start from its own
   tracking of each battlefield object's controller.
-- **Pass outcome** (protocol 24, `GameGlobal.pass_outcome`, read from Forge's priority bookkeeping): `pass_resolves`
+- **Pass outcome** (protocol 25, `GameGlobal.pass_outcome`, read from Forge's priority bookkeeping): `pass_resolves`
   (everyone else passed: the top of the stack resolves), `pass_opponent` (the next player gets priority),
   `pass_advances` (everyone else passed on an empty stack: the step ends).
-- **Chosen values** (protocol 24, `GameObject.chosen`, from the card's public view: a secret choice stays out): a
+- **Chosen values** (protocol 25, `GameObject.chosen`, from the card's public view: a secret choice stays out): a
   token each (kind 7, chosen value) related to the permanent (source): a chosen card name as the card index (its
   oracle id), a chosen type as a `type:` attribute, a chosen colour in the colour columns (Cavern of Souls, Disruptor
   Flute).
@@ -224,7 +224,7 @@ Rows of the phase-1 random policy have a uniform prior and no search: `policy_ro
 The encoder version is raised whenever what the encoder is given changes, also when the tensors' layout stays the
 same: a model trained on shards of one version is not fed observations of another.
 
-- **7 (2026-11-29, protocol 24, vocabulary 4, model 3)**: section "Encoder 7". The sample shard was converted from
+- **7 (2026-11-29, protocol 25, vocabulary 4, model 3)**: section "Encoder 7". The sample shard was converted from
   the encoder 6 one (columns moved by name, new ones zero, attributes empty).
 - **6 (2026-11-29, protocol 21)**: the combat summary columns at the end of `global` (section above). The sample shard
   in `python/tests/data` gained the columns as zeros (`combat_known` 0) and the new version in its metadata. Version 5

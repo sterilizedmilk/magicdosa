@@ -862,7 +862,7 @@ public class AgentPlayerController extends ObservedAiController {
         return SelectionConstraints.newBuilder().setMin(min).setMax(max).build();
     }
 
-    /** An option naming a spell or ability: its source and key (protocol 24, audit B4). */
+    /** An option naming a spell or ability: its source and key (protocol 25, audit B4). */
     private Candidate option(int index, String label, SpellAbility sa) {
         OptionCandidate.Builder o = option(index, label).getOption().toBuilder();
         if (sa != null && sa.getHostCard() != null) {
@@ -879,7 +879,7 @@ public class AgentPlayerController extends ObservedAiController {
         return Candidate.newBuilder().setOption(o).build();
     }
 
-    /** An option with typed content (protocol 24, audit B4). */
+    /** An option with typed content (protocol 25, audit B4). */
     private static Candidate option(int index, String label, java.util.function.Consumer<OptionCandidate.Builder> typed) {
         OptionCandidate.Builder o = option(index, label).getOption().toBuilder();
         typed.accept(o);
@@ -925,7 +925,7 @@ public class AgentPlayerController extends ObservedAiController {
             }
         }
         b.addAllTargets(session.targets(sa));
-        b.addAllModes(session.modes(sa)); // protocol 24
+        b.addAllModes(session.modes(sa)); // protocol 25
         if (sa.getXManaCostPaid() != null) {
             b.setX(sa.getXManaCostPaid());
         }
@@ -1881,7 +1881,7 @@ public class AgentPlayerController extends ObservedAiController {
                 return super.orderSimultaneousSa(activePlayerSAs);
             }
             magicdosa.protocol.v1.TriggerSource.Builder src = magicdosa.protocol.v1.TriggerSource.newBuilder()
-                .setSourceId(session.ids().idOf(sa.getHostCard())); // protocol 24
+                .setSourceId(session.ids().idOf(sa.getHostCard())); // protocol 25
             AbilityKey key = session.keys().abilityKey(sa);
             if (key != null) {
                 src.setAbility(key);

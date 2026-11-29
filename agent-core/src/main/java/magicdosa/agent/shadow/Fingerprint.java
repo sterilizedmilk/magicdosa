@@ -31,10 +31,10 @@ public final class Fingerprint {
     /** Fields an engine may show differently (design: "경미"); everything else is critical. */
     private static final Set<String> MINOR = Set.of("summoning_sick", "power", "toughness", "can_attack",
         "potential_casts", "characteristics", "description", "engine_prompt", "label",
-        // protocol 24 this-turn counts: Forge's own bookkeeping, which a turn-start rebuild may not restore: a difference
+        // protocol 25 this-turn counts: Forge's own bookkeeping, which a turn-start rebuild may not restore: a difference
         // is minor
         "max_land_plays_this_turn", "land_plays_unlimited", "cards_drawn_this_turn", "permanent_left_battlefield_this_turn",
-        // protocol 24: zone-entry and control-start turns (the step and control as the session saw them; a rebuilt
+        // protocol 25: zone-entry and control-start turns (the step and control as the session saw them; a rebuilt
         // object starts without history) and the pass outcome (Forge's priority bookkeeping)
         "entered_turn", "entered_step", "controlled_since_turn", "pass_outcome", "chosen");
 

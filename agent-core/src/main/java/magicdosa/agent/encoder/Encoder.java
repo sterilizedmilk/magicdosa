@@ -62,7 +62,7 @@ public final class Encoder {
         "opp_atk_max_ratio", "opp_atk_lethal", "opp_atk_approx");
 
     /**
-     * Encoder 7 (protocol 24): the deciding seat's available mana agent-core derives ({@code Observation.available_mana},
+     * Encoder 7 (protocol 25): the deciding seat's available mana agent-core derives ({@code Observation.available_mana},
      * {@code magicdosa.agent.search.ManaFeatures}). {@code mana_known} 0: none (all zero). {@code mana_total} (/10), the
      * approximate flag, then for each non-empty set of colours (letters in WUBRG order) the most mana of those colours
      * together (/10; Hall's condition).
@@ -91,7 +91,7 @@ public final class Encoder {
     public static final List<String> GLOBAL = concat(concat(names(List.of("turn", "my_turn", "my_priority",
         "nobody_priority", "day", "night", "sel_min", "sel_max", "ordered", "game_number", "my_games_won", "opp_games_won",
         "on_the_play", "start_known", "acting_for_other", "effects_provided",
-        // encoder 7 (protocol 24): what passing priority now leads to (GameGlobal.pass_outcome)
+        // encoder 7 (protocol 25): what passing priority now leads to (GameGlobal.pass_outcome)
         "pass_resolves", "pass_opponent", "pass_advances"), "step_", 15, "type_", 15), COMBAT), MANA);
 
     /** Mode multi-hot columns: {@code mode_0} .. {@code mode_7}; mode_7 also holds every later mode. */
@@ -100,7 +100,7 @@ public final class Encoder {
     public static final List<String> TOKEN = concat(names(List.of(
         "mine", "life", "poison", "hand", "library", "lands_played", "mulligans", "pool_w", "pool_u", "pool_b", "pool_r",
         "pool_g", "pool_c", "designations", "player_counters", "spells_cast", "spells_cast_known", "controlled_by_other",
-        // encoder 7 (protocol 24): land plays left this turn, the this-turn conditions the decks check
+        // encoder 7 (protocol 25): land plays left this turn, the this-turn conditions the decks check
         "land_plays_left", "land_plays_unlimited", "land_plays_known", "cards_drawn", "cards_drawn_known",
         "left_battlefield", "left_battlefield_known",
         "face", "token", "copy", "face_down", "owner_mine", "position", "tapped", "sick", "power", "toughness",
@@ -114,7 +114,7 @@ public final class Encoder {
         "cost_c", "cost_generic", "cost_hybrid", "cost_phyrexian", "cost_x", "cost_total", "paid_w", "paid_u", "paid_b",
         "paid_r", "paid_g", "paid_c", "dmg_total", "dmg_remaining", "dmg_trample", "dmg_recipient", "dmg_lethal",
         "dmg_default",
-        // encoder 7 (protocol 24): zone-entry and control-start turns, as turns ago (/10, capped at 1)
+        // encoder 7 (protocol 25): zone-entry and control-start turns, as turns ago (/10, capped at 1)
         "entered_known", "entered_turns_ago", "entered_this_turn", "entered_step", "control_known",
         "controlled_turns_ago"), "zone_", 10, "duration_", 7), names(List.of(), "mode_", MODE_COLUMNS, "", 0));
 
@@ -122,7 +122,7 @@ public final class Encoder {
      * Candidate columns. pool_* and pool_amount: the mana a POOL_MANA candidate spends or (encoder 7) a MANA_SOURCE
      * candidate makes; face (encoder 7): the card face a land play or a cast uses (/2); source_count (encoder 7): how
      * many identical sources a MANA_SOURCE candidate stands for (/10); optional_costs (encoder 7): how many optional
-     * costs an option pays (/4). An option's colours or mana combination go in pool_*; what it names (protocol 24) in
+     * costs an option pays (/4). An option's colours or mana combination go in pool_*; what it names (protocol 25) in
      * the reference, card, key and string indices.
      */
     public static final List<String> CANDIDATE = List.of("x", "x_set", "option_index", "mana_ability", "keep", "play",
@@ -332,7 +332,7 @@ public final class Encoder {
             ofEntity.put(g.getId(), kind.size());
             add(kind, card, key, feat, OBJECT, f[T.get("token_fallback")] > 0 ? Vocab.PAD : objectCard(g), objKey, f);
         }
-        // chosen values (encoder 7, protocol 24): a token each, related to the permanent that chose it
+        // chosen values (encoder 7, protocol 25): a token each, related to the permanent that chose it
         List<int[]> chosenOf = new ArrayList<>();
         for (GameObject g : o.getObjectsList()) {
             Integer owner = ofEntity.get(g.getId());
@@ -409,7 +409,7 @@ public final class Encoder {
             }
             modes(f, x.getModesList());
             f[T.get("ctx_new_targets")] = x.getNewTargets() ? 1 : 0;
-            // what an announced number is (protocol 24): X, or a number of the card's own (March's exile count)
+            // what an announced number is (protocol 25): X, or a number of the card's own (March's exile count)
             if (!x.getChoiceKind().isEmpty()) {
                 f[T.get(x.getChoiceKind().equals("x") ? "ctx_choice_x" : "ctx_choice_other")] = 1;
             }
@@ -776,7 +776,7 @@ public final class Encoder {
                     cf[base + C.get("x")] = op.getX() / 10f;
                     cf[base + C.get("x_set")] = 1;
                 }
-                // protocol 24 (audit B4): what the option names
+                // protocol 25 (audit B4): what the option names
                 if (op.getSourceId() != 0) {
                     r0[i] = idx(ofEntity.get(op.getSourceId()));
                 }
@@ -817,7 +817,7 @@ public final class Encoder {
                 }
             }
             case TRIGGERED_ABILITY_ID -> {
-                // protocol 24: the trigger's source token and ability key (the trigger itself is not on the stack yet)
+                // protocol 25: the trigger's source token and ability key (the trigger itself is not on the stack yet)
                 Integer t = ofEntity.get(c.getTriggeredAbilityId());
                 r0[i] = idx(t != null ? t : ofEntity.get(c.getTriggerSource().getSourceId()));
                 ckey[i] = vocab.ability(c.getTriggerSource().getAbility());

@@ -347,7 +347,7 @@ public final class ForgeGameSession {
             if (g.hasLibraryPosition()) {
                 known.put(c, g.getLibraryPosition());
             }
-            if (g.hasEnteredTurn()) { // protocol 24: the real game's entry and control turns
+            if (g.hasEnteredTurn()) { // protocol 25: the real game's entry and control turns
                 entered.put(g.getId(), new int[] {g.getEnteredTurn(), g.hasEnteredStep() ? g.getEnteredStepValue() : 0});
             }
             if (g.hasControlledSinceTurn()) {
@@ -1061,11 +1061,11 @@ public final class ForgeGameSession {
 
     /** Issues IDs for zone changes since the last call and streams them, with reveals (design: 사건 ② ③). */
     /**
-     * protocol 24: the turn and step each object entered its zone in, by entity ID, as this session saw the move (the
+     * protocol 25: the turn and step each object entered its zone in, by entity ID, as this session saw the move (the
      * shadow sees the same moves; a shadow rebuilt at a turn start takes them from the snapshot's observation).
      */
     private final Map<Long, int[]> entered = new HashMap<>(); // id -> {turn, step}
-    /** protocol 24: each battlefield object's controller as last seen, and the turn that control began. */
+    /** protocol 25: each battlefield object's controller as last seen, and the turn that control began. */
     private final Map<Long, long[]> controlSince = new HashMap<>(); // id -> {controller seat, turn}
 
     Integer enteredTurn(long id) {
@@ -1131,7 +1131,7 @@ public final class ForgeGameSession {
                     .setKind(ObjectCreatedKind.OBJECT_CREATED_KIND_SPELL_COPY).setZone(magicdosa.protocol.v1.Zone.ZONE_STACK)
                     .setOwnerSeat(seat(c.getOwner())).setControllerSeat(seat(c.getController()))
                     .setOracleId(keys.oracleId(c)).setFace(keys.face(c))
-                    // protocol 24 (audit S2): the spell it copies (the copying effect's source is not known here)
+                    // protocol 25 (audit S2): the spell it copies (the copying effect's source is not known here)
                     .setCopyOfId(c.getCopiedPermanent() == null ? 0 : ids.idOf(c.getCopiedPermanent()))));
                 continue;
             }

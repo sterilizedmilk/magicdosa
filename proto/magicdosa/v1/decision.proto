@@ -98,7 +98,7 @@ message DecisionContext {
   // The spell or ability being cast or activated, as chosen so far (casting order 601.2: modes, X and costs, targets,
   // then payment). Its card is already on the stack but it is not a stack item yet.
   repeated ObjectRef targets = 6;
-  repeated uint32 modes = 7;        // chosen mode indices (0-based, oracle order); filled since protocol 24
+  repeated uint32 modes = 7;        // chosen mode indices (0-based, oracle order); filled since protocol 25
   optional int64 x = 8;
   repeated ManaUnit paid = 9;       // MANA_PAYMENT: mana spent on it so far (colors count for e.g. Prismatic Ending)
   DamageAssignment damage = 10;     // DAMAGE_ASSIGNMENT
@@ -106,7 +106,7 @@ message DecisionContext {
   // or a redirect. `targets` holds its current targets; the number of targets stays, and choosing the current ones
   // keeps them (protocol 11).
   bool new_targets = 11;
-  // protocol 24: what an announced number is (CHOOSE_OPTION "announceRequirements"): "x" for X, else the card's own
+  // protocol 25: what an announced number is (CHOOSE_OPTION "announceRequirements"): "x" for X, else the card's own
   // name for the number in lower case (March of Otherworldly Light's "exiled"); empty otherwise
   string choice_kind = 12;
 }
@@ -148,7 +148,7 @@ message Candidate {
     string named_oracle_id = 17;    // NAME: a card name, by the card's oracle_id
     string named_type = 18;         // NAME: a type, e.g. a creature type
   }
-  // protocol 24: with triggered_ability_id (TRIGGER_ORDER), what the trigger is: its source object and ability key
+  // protocol 25: with triggered_ability_id (TRIGGER_ORDER), what the trigger is: its source object and ability key
   // (the trigger is not on the stack yet, so its ID names no object of the observation)
   TriggerSource trigger_source = 19;
 }
@@ -182,7 +182,7 @@ message OptionCandidate {
   uint32 index = 1;                 // mode index (0-based, oracle order) or engine option index
   optional int64 x = 2;             // set for X-value choices
   string label = 3;                 // engine text, for debugging only
-  // protocol 24: what the option is where its index does not say it (adapter audit B4). An option naming a spell or
+  // protocol 25: what the option is where its index does not say it (adapter audit B4). An option naming a spell or
   // ability: its source object and key (opening-hand actions, which ability to play, spells for an effect, a
   // replacement effect: its source and key)
   uint64 source_id = 4;
@@ -231,7 +231,7 @@ message DecisionResponse {
   // protocol 21: the Observation.combat_summary agent-core encoded for this decision (unset when it had none), kept
   // here because the logged request is the engine's
   CombatSummary combat_summary = 7;
-  // protocol 24: the Observation.available_mana agent-core encoded for this decision, kept for the same reason
+  // protocol 25: the Observation.available_mana agent-core encoded for this decision, kept for the same reason
   AvailableMana available_mana = 8;
 }
 
