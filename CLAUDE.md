@@ -108,7 +108,9 @@ agent-core 연결을 고른다: `spawn`(기본, 별도 JVM + gRPC), `host:port`,
 - **탐색:** agent-core 자체 IS-MCTS. 후보는 합법 행동 전체, 예산은 시간이 아니라 노드 수, 결과는 후보별
   방문 비율(ExIt 정책 정답). Forge `FlatMonteCarloPicker`는 학습 상대·평가 기준선으로만 쓴다.
 - **재현:** 학습은 병렬·비재현으로 돌리고 전체 로그를 남긴다. 디버깅은 로그 재생으로 한다. 회귀 테스트는
-  단일 스레드 순차 + 시드로 한다(같은 JVM에서 같은 시드를 두 번 돌려 `different=0`).
+  단일 스레드 순차 + 시드로 한다(같은 JVM에서 같은 시드를 두 번 돌려 `different=0`). Forge AI의 강제 공격자 순서 경합은
+  알려진 원인(`docs/upstream-candidates.md` 23번, `knownCause=N`)으로 따로 세고, 통과 조건은 원인 모르는 차이 0이다(11-30 결정;
+  의도와 다른 공격이 실제로 확인되면 그때 고친다).
   결정 경로에 시간 의존 로직(시간 예산, 벽시계)을 넣지 않는다. 탐색 예산은 노드 수다.
   스레드별 난수는 `InheritableThreadLocal`(Forge AI가 결정마다 스레드를 만든다).
   Forge 게임 생성은 `magicdosa.adapter.forge.GameCreation`을 거친다(Game ID 전역 카운터가 동기화되지 않음).
@@ -135,7 +137,9 @@ vocab 3). 최종 게이트 fin4: 16조합×60 네 가지(순수 Forge AI, 결정
 https://claude.ai/artifact/NRbTKugmT5UTSKjephvyod
 
 3단계(탐색, IS-MCTS) 완료(2026-11-29 승인, main 79c26b4, protocol 20 / encoder 5 / vocab 3 / shard schema 3).
-4단계 준비 중 현재 main(11-30): protocol 27 / encoder 7 / vocab 5 / model 3 / shard schema 5. encoder 6은 전투 계산 특징값
+4단계 준비 중 현재 main(11-30): protocol 27 / encoder 7 / vocab 6 / model 3 / shard schema 5, Forge는 최신 master에
+로컬 패치 커밋 bb13cb2(2.0.17-SNAPSHOT, 게임별 ID 카운터·`AiCache`; `forge-patches/`로 재생성, 로컬 전용이라 `git submodule update`만으로는
+못 받는다). Forge 2.0.16 시절의 기준선·시드 결과는 이어지지 않는다. encoder 6은 전투 계산 특징값
 `CombatSummary`(11-29 지시 2번), encoder 7은 입력 보강(결정 맥락 토큰, 쓸 수 있는 마나, 현재 특성, 속성 목록; `docs/encoder.md`),
 protocol 26은 엔티티 ID 발급 변경(시작 ID 비밀 순서, 셔플 때 라이브러리 전체 재발급), protocol 27은 탐색 수정(복사본이 실제 세션의 앎을 물려받음, 샤드에 탐색 설정 열). Forge AI의 smart mulligan은 끈다
 (`ForgeAiProfile`, 비교용 `-Dmagicdosa.forgeAi.smartMulligan=true`). 그림자·탐색 복사본 안 실패는 Forge AI로 대체하지 않고
@@ -165,9 +169,9 @@ https://claude.ai/artifact/X9GiZ2yndHnp2bYKHTea1i
 - 게이트(AllPairings)는 병렬로 돌린다. 재현 하네스와 로그 재연만 순차로 돌린다.
 - **병렬은 JVM 하나에 여러 게임 (2026-11-29 결정, 11-11 "프로세스 단위" 대체):** Forge 전역 능력·트리거 ID 카운터와
   전역 `AiCache` 때문에 스레드 병렬 게임이 서로 간섭했다(`docs/upstream-candidates.md` 1번). 게임별 카운터·`AiCache`
-  패치를 Forge 최신 master에 로컬 커밋으로 미리 적용한다(사용자 예외 허용, 업스트림 PR 제출 예정). 이 빌드가 `main`에
-  들어온 뒤로는 한 JVM에서 여러 게임을 스레드로 돌린다(8스레드 재현 차이 0, 메모리 절반 이하로 확인). 그 전의 빌드
-  (Forge 2.0.16, 패치 없음)에서는 예전처럼 JVM 하나에 게임 하나, 병렬은 `--workers N`으로만 한다.
+  패치를 Forge 최신 master에 로컬 커밋으로 미리 적용한다(사용자 예외 허용, 업스트림 PR 제출 예정). 이 빌드(bb13cb2)는
+  11-30에 `main`에 들어왔고, 이제 한 JVM에서 여러 게임을 스레드로 돌린다(8스레드 재현 차이 0, 메모리 절반 이하로 확인).
+  옛 빌드(Forge 2.0.16, 패치 없음)를 쓰는 브랜치에서는 예전처럼 JVM 하나에 게임 하나, 병렬은 `--workers N`으로만 한다.
 - **힙:** 그림자를 쓰는 실행은 메모리가 조합마다 크게 다르다(agent-core 힙 최고치 중앙값 약 0.9 GB, 최대 1.35 GB,
   2 GB에서 OOM 1건). fin4 그림자 게이트는 워커 5개 × 2 GB + agent-core 2 GB로 돌렸다. 이 PC의 한계는 RAM이 아니라
   커밋 한도(페이지 파일 2 GB)다. 탐색을 얹은 뒤 기본값을 다시 잰다.
