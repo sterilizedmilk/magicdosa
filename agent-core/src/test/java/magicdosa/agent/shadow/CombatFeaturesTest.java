@@ -10,6 +10,8 @@ import forge.player.GamePlayerUtil;
 import magicdosa.adapter.forge.GameCreation;
 import magicdosa.agent.DeckFiles;
 import magicdosa.agent.search.CombatFeatures;
+import magicdosa.agent.search.ManaFeatures;
+import magicdosa.protocol.v1.AvailableMana;
 import magicdosa.protocol.v1.CombatOutlook;
 import magicdosa.protocol.v1.CombatSummary;
 import magicdosa.protocol.v1.DecisionRequest;
@@ -20,7 +22,9 @@ import org.junit.jupiter.api.Test;
 import java.io.File;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -87,6 +91,23 @@ class CombatFeaturesTest {
         assertEquals(s, resp.getCombatSummary());
         assertEquals(withSummary, CombatFeatures.asEncoded(r, resp));
         assertEquals(r, CombatFeatures.asEncoded(r, DecisionResponse.getDefaultInstance()));
+        assertTrue(withSummary.getObservation().hasAvailableMana(), "protocol 23: attached with the combat summary");
+        assertEquals(withSummary.getObservation().getAvailableMana(), resp.getAvailableMana());
+
+        // available mana (protocol 23): Mountain, Island and a Llanowar Elves able to tap; the tapped Forest does not count
+        Game mana = newGame("MAIN1", "Mountain;Island;Llanowar Elves;Forest|Tapped", "", "", 20);
+        AvailableMana m = ManaFeatures.summary(mana, 0);
+        assertEquals(3, m.getTotal());
+        assertFalse(m.getApproximate());
+        Map<String, Integer> sets = new HashMap<>();
+        m.getColorSetsList().forEach(cs -> sets.put(cs.getColors(), cs.getAmount()));
+        assertEquals(1, sets.get("U"));
+        assertEquals(1, sets.get("R"));
+        assertEquals(1, sets.get("G"));
+        assertEquals(2, sets.get("UR"));
+        assertEquals(3, sets.get("UBRG"));
+        assertFalse(sets.containsKey("W"), "no white source");
+        assertEquals(0, ManaFeatures.summary(mana, 1).getTotal(), "the other seat has no sources");
     }
 
     private static Game newGame(String phase, String mine, String theirs, String myHand, int theirLife) throws Exception {
@@ -103,7 +124,10 @@ class CombatFeaturesTest {
         forge.game.GameState st = new forge.game.GameState() { };
         List<String> lines = new ArrayList<>(Arrays.asList("turn=3", "activeplayer=human", "activephase=" + phase,
             "humanlife=20", "ailife=" + theirLife, "humanlibrary=Island;Island;Island", "ailibrary=Island;Island;Island",
-            "humanbattlefield=" + mine, "aibattlefield=" + theirs));
+            "humanbattlefield=" + mine));
+        if (!theirs.isEmpty()) {
+            lines.add("aibattlefield=" + theirs);
+        }
         if (!myHand.isEmpty()) {
             lines.add("humanhand=" + myHand);
         }

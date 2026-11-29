@@ -55,6 +55,26 @@ message Observation {
   // from its shadow game. Engines never set it (agent-core refuses a request that has it); agent-core sets it on its own
   // copy of the request before encoding and records it on the answer (DecisionResponse.combat_summary), so the log keeps it.
   CombatSummary combat_summary = 11;
+  // protocol 23 (2026-11-29, design 관측·행동 "사용 가능 마나"): the mana the deciding seat can make now, derived by
+  // agent-core from its shadow game like combat_summary (engines never set it; recorded on DecisionResponse.available_mana).
+  AvailableMana available_mana = 12;
+}
+
+// The deciding seat's mana now: its pool plus one activation of each untapped mana source it controls (each source's
+// best ability). Colour combinations as Hall's condition: for every non-empty set S of colours, the most mana whose
+// colours are in S that the sources and pool can make together. A colour demand d is makeable iff, for every S, the
+// sum of d over S is at most that amount (exact for sources making one mana each).
+message AvailableMana {
+  uint32 total = 1;                   // most mana in all (pool + sources)
+  repeated ColorSetMana color_sets = 2; // one per non-empty subset of WUBRG; a missing set is 0
+  // Left out: sources making more than one mana, sources with an activation cost other than {T}, restricted or
+  // conditional mana, sources whose abilities cannot all be told apart, mana from hand (rituals), filters.
+  bool approximate = 3;
+}
+
+message ColorSetMana {
+  string colors = 1;                  // letters in WUBRG order, e.g. "UR"
+  uint32 amount = 2;
 }
 
 // From the deciding seat's view: public information (KillCheck: Forge's block legality and lethal damage, the defender's
@@ -159,7 +179,8 @@ message GameObject {
   // Set when a token's oracle_id could not be found (Q3): the creating ability's key + token ordinal (from 1).
   // Such tokens are logged for review.
   TokenFallbackKey token_fallback = 11;
-  // Characteristics as they are now. Always set for tokens (Q3); optional for other objects.
+  // Characteristics as they are now. Always set for tokens (Q3); optional for other objects. The Forge adapter sets
+  // them on every object whose identity the viewer knows, keywords included (protocol 23).
   Characteristics characteristics = 12;
 
   // Battlefield state.
@@ -205,7 +226,7 @@ message Characteristics {
   repeated string colors = 3;       // W U B R G
   optional int32 power = 4;         // printed / defined P/T (current values are on GameObject)
   optional int32 toughness = 5;
-  repeated KeywordAbility keywords = 6;
+  repeated KeywordAbility keywords = 6; // current keywords (after effects), sorted by name then parameters
 }
 
 message GrantedAbility {

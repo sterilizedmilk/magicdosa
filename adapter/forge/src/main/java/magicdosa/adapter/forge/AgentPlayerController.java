@@ -889,6 +889,7 @@ public class AgentPlayerController extends ObservedAiController {
             }
         }
         b.addAllTargets(session.targets(sa));
+        b.addAllModes(session.modes(sa)); // protocol 23
         if (sa.getXManaCostPaid() != null) {
             b.setX(sa.getXManaCostPaid());
         }
@@ -1512,7 +1513,7 @@ public class AgentPlayerController extends ObservedAiController {
             candidates.add(option(i, possible.get(i).getDescription()));
         }
         List<Integer> chosen = decide(DecisionType.DECISION_TYPE_CHOOSE_OPTION, "chooseModeForAbility", candidates,
-            between(min, Math.min(num, possible.size())), context(sa).clearTargets().setEnginePrompt("modes").build(), // modes come before targets (601.2b, c)
+            between(min, Math.min(num, possible.size())), context(sa).clearTargets().clearModes().setEnginePrompt("modes").build(), // modes come before targets (601.2b, c); a list left from Forge AI weighing the card is not a choice
             () -> indicesOf(possible, asOffered(possible, forgeAiModes(sa, possible, min, num, allowRepeat))));
         if (chosen == null) {
             return forgeAi(() -> super.answerChooseModeForAbility(sa, possible, min, num, allowRepeat));

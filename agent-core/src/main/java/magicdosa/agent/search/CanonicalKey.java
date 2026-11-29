@@ -67,7 +67,8 @@ public final class CanonicalKey {
      */
     private static DecisionRequest sessionFree(DecisionRequest r) {
         magicdosa.protocol.v1.Observation.Builder o = r.getObservation().toBuilder().clearObjects()
-            .clearCombatSummary(); // protocol 21: derived by agent-core, on the root only
+            .clearCombatSummary() // protocol 21: derived by agent-core, on the root only
+            .clearAvailableMana(); // protocol 23: the same
         for (magicdosa.protocol.v1.GameObject g : r.getObservation().getObjectsList()) {
             if (g.getZone() != magicdosa.protocol.v1.Zone.ZONE_LIBRARY) {
                 o.addObjects(g);

@@ -40,32 +40,55 @@ public final class CombatFeatures {
     private CombatFeatures() {
     }
 
-    /** The request with {@code Observation.combat_summary} read from {@code game}; unchanged when it cannot be read. */
+    /**
+     * The request with what agent-core derives from {@code game} for the observation: {@code combat_summary}
+     * (protocol 21) and {@code available_mana} ({@link ManaFeatures}, protocol 23); each left out when it cannot be read.
+     */
     public static DecisionRequest attach(DecisionRequest r, Game game) {
         CombatSummary s = summary(game, r.getSeat(), r.getType());
-        if (s == null) {
+        magicdosa.protocol.v1.AvailableMana m = ManaFeatures.summary(game, r.getSeat());
+        if (s == null && m == null) {
             return r;
         }
         DecisionRequest.Builder b = r.toBuilder();
-        b.getObservationBuilder().setCombatSummary(s);
+        if (s != null) {
+            b.getObservationBuilder().setCombatSummary(s);
+        }
+        if (m != null) {
+            b.getObservationBuilder().setAvailableMana(m);
+        }
         return b.build();
     }
 
-    /** The answer records the summary the request carried (the logged request is the engine's, without it). */
+    /** The answer records the derived fields the request carried (the logged request is the engine's, without them). */
     public static DecisionResponse record(DecisionRequest r, DecisionResponse resp) {
-        if (!r.getObservation().hasCombatSummary()) {
+        if (!r.getObservation().hasCombatSummary() && !r.getObservation().hasAvailableMana()) {
             return resp;
         }
-        return resp.toBuilder().setCombatSummary(r.getObservation().getCombatSummary()).build();
+        DecisionResponse.Builder b = resp.toBuilder();
+        if (r.getObservation().hasCombatSummary()) {
+            b.setCombatSummary(r.getObservation().getCombatSummary());
+        }
+        if (r.getObservation().hasAvailableMana()) {
+            b.setAvailableMana(r.getObservation().getAvailableMana());
+        }
+        return b.build();
     }
 
-    /** A logged request with the summary its answer recorded, as agent-core encoded it. */
+    /** A logged request with the derived fields its answer recorded, as agent-core encoded it. */
     public static DecisionRequest asEncoded(DecisionRequest r, DecisionResponse resp) {
-        if (!resp.hasCombatSummary() || r.getObservation().hasCombatSummary()) {
+        boolean combat = resp.hasCombatSummary() && !r.getObservation().hasCombatSummary();
+        boolean mana = resp.hasAvailableMana() && !r.getObservation().hasAvailableMana();
+        if (!combat && !mana) {
             return r;
         }
         DecisionRequest.Builder b = r.toBuilder();
-        b.getObservationBuilder().setCombatSummary(resp.getCombatSummary());
+        if (combat) {
+            b.getObservationBuilder().setCombatSummary(resp.getCombatSummary());
+        }
+        if (mana) {
+            b.getObservationBuilder().setAvailableMana(resp.getAvailableMana());
+        }
         return b.build();
     }
 

@@ -98,7 +98,7 @@ message DecisionContext {
   // The spell or ability being cast or activated, as chosen so far (casting order 601.2: modes, X and costs, targets,
   // then payment). Its card is already on the stack but it is not a stack item yet.
   repeated ObjectRef targets = 6;
-  repeated uint32 modes = 7;
+  repeated uint32 modes = 7;        // chosen mode indices (0-based, oracle order); filled since protocol 23
   optional int64 x = 8;
   repeated ManaUnit paid = 9;       // MANA_PAYMENT: mana spent on it so far (colors count for e.g. Prismatic Ending)
   DamageAssignment damage = 10;     // DAMAGE_ASSIGNMENT
@@ -207,6 +207,8 @@ message DecisionResponse {
   // protocol 21: the Observation.combat_summary agent-core encoded for this decision (unset when it had none), kept
   // here because the logged request is the engine's
   CombatSummary combat_summary = 7;
+  // protocol 23: the Observation.available_mana agent-core encoded for this decision, kept for the same reason
+  AvailableMana available_mana = 8;
 }
 
 enum KillCheckOutcome {

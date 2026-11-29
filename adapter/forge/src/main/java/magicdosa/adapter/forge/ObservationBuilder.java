@@ -305,8 +305,10 @@ final class ObservationBuilder {
             || z == ZoneType.Hand && session.seen(viewerSeat, session.ids().idOf(c));
         if (visible || known) {
             b.setOracleId(session.keys().oracleId(c)).setFace(session.keys().face(c)).setCopy(c.isCloned());
+            // protocol 23: current characteristics of every object whose identity the viewer knows (encoder 7 reads
+            // the current keywords, types and colours); before, tokens only (Q3)
+            b.setCharacteristics(characteristics(c));
             if (c.isToken()) {
-                b.setCharacteristics(characteristics(c));
                 var fallback = tokenFallback(c);
                 if (fallback != null) {
                     b.setTokenFallback(fallback);
@@ -382,6 +384,14 @@ final class ObservationBuilder {
         if (c.isCreature()) {
             b.setPower(c.getBasePower()).setToughness(c.getBaseToughness());
         }
+        // current keywords, in a fixed order (Forge's list follows timestamps, which differ between copies of a game)
+        List<magicdosa.protocol.v1.KeywordAbility> kws = new java.util.ArrayList<>();
+        for (forge.game.keyword.KeywordInterface kw : c.getKeywords()) {
+            kws.add(CardKeys.keywordKey(kw).getKeyword());
+        }
+        kws.sort(java.util.Comparator.comparing(magicdosa.protocol.v1.KeywordAbility::getName)
+            .thenComparing(k -> String.join("|", k.getParamsList())));
+        b.addAllKeywords(kws);
         return b.build();
     }
 
