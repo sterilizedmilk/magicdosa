@@ -20,4 +20,5 @@ ENCODER_VERSION = 6
 VOCAB_VERSION = 3
 # Play-network structure (inputs, layers, heads, outputs). Raise it whenever a checkpoint of the old structure can no
 # longer be loaded or the ONNX contract changes. 1: generation-0 placeholder network (2026-11-26).
-MODEL_VERSION = 1
+# 2 (2026-11-29, planning issue 4): one shared candidate-scoring head given the decision type, instead of 15 heads.
+MODEL_VERSION = 2

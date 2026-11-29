@@ -13,7 +13,7 @@ Design sources: 학습·평가 tab ("결정 모듈 구조", "학습 전략과 �
 | File | Role |
 | --- | --- |
 | `magicdosa/shards.py` | Existing `read_shard`, `make_batch`, `policy_rows`. New: `read_shards` (several games, same feature names), `training_batch` (inputs / targets / privileged kept apart), `policy_target_rows`, `value_target_rows`, `vocab_sizes` (embedding sizes from agent-core's `vocab.tsv`, version-checked), `MODEL_INPUTS`, `PRIVILEGED` |
-| `magicdosa/model.py` | `ModelConfig`, `PlayNet` (shared encoder + one pointer head per decision type + observation-only value head), `Critic` (training only), `ExportWrapper` |
+| `magicdosa/model.py` | `ModelConfig`, `PlayNet` (shared encoder + one shared pointer head given the decision type + observation-only value head), `Critic` (training only), `ExportWrapper` |
 | `magicdosa/export.py` | `export_onnx`: the ONNX contract below |
 | `magicdosa/train.py` | `losses`, `train_step`: ExIt policy loss, value loss, critic loss |
 | `tests/` | `test_training_batch.py`, `test_model.py`, `test_export.py` (ONNX Runtime round trip), `test_train.py`; fixtures in `conftest.py` |
@@ -53,7 +53,7 @@ Written by `agent-core/.../encoder/ShardWriter` (encoder 4, vocabulary 3, protoc
 | `rel_src`, `rel_dst`, `rel_kind` | list<i32> | `[B, R]`, positions in the row's token list, mask `rel_mask` |
 | `deck_card`, `deck_count`, `deck_group` | list<i32> | `[B, D]`, mask `deck_mask` |
 | `cand_kind`, `cand_ref0`, `cand_ref1`, `cand_card`, `cand_key`, `cand_string` / `cand_feat` | list<i32> / list<f32> | `[B, C]` / `[B, C, F_cand]`, mask `cand_mask`; refs are token positions, -1 none |
-| `decision_type` | i32 | selects the pointer head; filters policy and value rows |
+| `decision_type` | i32 | conditions the shared pointer head (type embedding, per-type hidden bias); filters policy and value rows |
 | `chosen` | i32 | index into the step's candidates (kept as a target, not used by a loss yet) |
 | `visit_ratio` | list<f32> | ExIt policy target, parallel to the step's candidates; empty when no search ran |
 | `decider` | i32 | only `DECIDER_MODEL` (1) rows are policy samples |
@@ -364,7 +364,7 @@ Everything here exists only to make the pipeline run. None of it is a design dec
 | Deck count as one raw scalar into a linear layer | `Encoder.deck_count` |
 | Candidate = sum of embeddings + linear projections of the referenced tokens | `PlayNet.candidates` |
 | One `cand_string` table spanning both STRING and CARD index spaces (a sideboard swap's card taken out is a card index in that column) | `PlayNet.cand_string` |
-| Per-type head = 2-layer MLP on [candidate, pooled + type embedding]; all 15 types get one | `PlayNet.heads` |
+| Shared policy head (model version 2, 2026-11-29) = 2-layer MLP on [candidate, pooled + type embedding] with a per-type bias on its hidden layer; replaced 15 per-type heads | `PlayNet.head` (`PolicyHead`) |
 | Value head = 2-layer MLP + sigmoid | `PlayNet.value` |
 | Critic inputs: detached pooled observation + mean of hidden card embeddings (no library order, no history) | `Critic` |
 | Binary cross-entropy for value and critic; loss weights 1/1/1 | `train.py` |
