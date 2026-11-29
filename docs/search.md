@@ -300,3 +300,35 @@ at 4x. The root top-visit share does not move: the halving schedule sets the vis
 which half stays and the order below the root. The v2 runs cost 27% (1x) and 23% (4x) more search-thread CPU; part
 of that may be the busier machine, and part the extra network evaluation of the root (v for v_mix, once per search)
 and the per-comparison recomputation of the root's sigma in the halving sort. Not separated yet.
+
+## Identical root candidates are one arm (2026-11-29 log review, finding 5)
+
+Two root candidates are one arm when they are the same action on objects of identical content
+(`CanonicalKey.contentName`: the candidate with its entity IDs cleared, then every field but IDs of each object it
+refers to; an ID that names no object of the observation never merges). Typical: two copies of a land or spell in
+hand, two identical untapped lands' mana abilities, identical library cards shown by a search, two identical tokens
+as targets. `ForgeSearchGame.rootArms()` maps each later member to the first candidate of its class (its
+representative); `-Dmagicdosa.search.rootArms=false` turns it off.
+
+- **Budget and search:** the budget counts arms (arms x 12 x multiplier); Gumbel's halving and UCB1's root selection
+  use representatives only; the answer is a representative (the first of its class), so it never splits visits between
+  identical moves.
+- **Records:** every member reports its arm's N and Q (`visits`, the first step's visits and mean, so
+  `candidate_stats` and the visit ratios), so identical candidates get identical targets. The visit ratios are
+  normalised over the reported visits, members included, so an arm of m members holds m times its share there; a
+  target that wants one share per arm can divide by the class size (members have identical encodings).
+- Only the root's first step is merged; later steps of a multi-step root and nodes below the root are unchanged.
+
+Measured on the 117-root set (1x, Gumbel v2, gen2-c leaf, follow, reproducible, one run each, merge on and off on the
+same build). The current build (after the library-identity fix 90734c4) no longer follows these older logs exactly
+(10 recoveries, 18 searches skipped), so 100 roots are searched in both runs:
+
+| | merge off | merge on |
+| --- | --- | --- |
+| Roots with identical candidates | | 24 of 100 (30 members merged) |
+| Simulations | 3,456 | 3,096 (-10.4%) |
+| ms per searched decision | 1,115 | 1,039 |
+| Answers that differ | | 14 of 100, all in merged roots: 7 another member of the same arm, 7 another move |
+
+The merged roots were nearly all priority decisions with two or three copies of a land or spell in hand. The Arid Mesa
+library search of the log review is not among these roots (no library search root in their first 30 decisions).

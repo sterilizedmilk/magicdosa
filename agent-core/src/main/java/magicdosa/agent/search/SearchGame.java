@@ -28,6 +28,15 @@ public interface SearchGame {
         return Double.NaN;
     }
 
+    /**
+     * Root actions that are provably the same move as an earlier root action (the same action on objects of identical
+     * content), each mapped to that earlier action (its arm's representative); empty when there are none. The search
+     * spends the root's budget on representatives only and reports the arm's statistics for every member.
+     */
+    default java.util.Map<String, String> rootArms() {
+        return java.util.Map.of();
+    }
+
     /** Whether a simulation's value is the network's value of the node its walk expanded (a network leaf). */
     default boolean leafIsNetwork() {
         return false;
