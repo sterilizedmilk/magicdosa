@@ -2609,25 +2609,31 @@ public final class ShadowGame {
                     live.searched(null, java.util.Map.of("delegated: no anchor in this step: " + real.getType().name()
                         .replace("DECISION_TYPE_", ""), 1));
                 }
-                if (stage != 3 && PregameValue.applies(real)) {
-                    // 2026-11-29 directive item 4: the value network decides the mulligan and the bottom cards
+                DecisionResponse followDelegated = FOLLOW;
+                if (stage != 3 && followDelegated != null && followDelegated.getDecisionId() == real.getDecisionId()
+                        && (real.getType() == magicdosa.protocol.v1.DecisionType.DECISION_TYPE_MULLIGAN
+                            || real.getType() == magicdosa.protocol.v1.DecisionType.DECISION_TYPE_BOTTOM_CARDS)) {
+                    // measurement only (SearchReplay -Dfollow): the recorded mulligan and bottom cards, as the real
+                    // game applied them (a log of the value-network pregame), in place of the shadow's Forge AI
+                    resp = followDelegated;
+                    live.answer(resp, "follow");
+                } else if (stage != 3 && PregameValue.applies(real)) {
+                    // 2026-11-29 directive item 4: the value network decides the mulligan and the bottom cards (never
+                    // a search root: the answer goes to the real game and, below, to the shadow)
                     PregameValue pv = new PregameValue(magicdosa.agent.model.LeafNetwork.get());
                     resp = pv.decide(real);
                     live.searched(null, pv.counts);
                     live.answer(resp, "pregame value");
-                    decisionIdx++;
-                    afterAnswer(real);
-                } else
-                if (stage != 3 && (live.search() == null || !GameCopier.stackCopyable(game)
-                        || !(magicdosa.agent.search.ForgeSearchGame.ROOTS.contains(real.getType())
-                            || magicdosa.agent.search.ForgeSearchGame.INNER_ROOTS.contains(real.getType()) && anchorValid()))) {
-                    // live, tracking: the shadow game's Forge AI answers (the decision layer maps its answer back);
-                    // with search, the roots search does not take yet (inside an action) are delegated the same way
-                    pendingReal = real;
-                    delegateNext = true;
-                    return DecisionResponse.getDefaultInstance();
-                }
-                if (stage != 3) {
+                } else if (stage != 3) {
+                    if (live.search() == null || !GameCopier.stackCopyable(game)
+                            || !(magicdosa.agent.search.ForgeSearchGame.ROOTS.contains(real.getType())
+                                || magicdosa.agent.search.ForgeSearchGame.INNER_ROOTS.contains(real.getType()) && anchorValid())) {
+                        // live, tracking: the shadow game's Forge AI answers (the decision layer maps its answer back);
+                        // with search, the roots search does not take yet (inside an action) are delegated the same way
+                        pendingReal = real;
+                        delegateNext = true;
+                        return DecisionResponse.getDefaultInstance();
+                    }
                     FOLLOW_OWN = null;
                     resp = searched(real);
                     DecisionResponse own = FOLLOW_OWN; // measurement only (SearchReplay -Dfollow): judge the search's answer

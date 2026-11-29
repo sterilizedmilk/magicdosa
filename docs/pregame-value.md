@@ -32,7 +32,27 @@ RESULT PASS, unintended fallbacks 0, refusals 0, unmapped 0, shards 12 / 0 error
   draw was chosen 5 of 6 times. Two likely causes: the mulligan side takes the best of 7 or 21 noisy bottom-card values
   against keep's single value (an upward bias), and gen3-d never saw synthetic start positions or Forge AI mulligans
   in training. This needs a calibration check (design: 보정 검증) before the switch goes on.
-- **Shadow limitation exposed:** at a third mulligan (sm0-g1 D10, and x4's decision 10 in two games) the real
-  bottom-card answer named cards the shadow did not have (the shadow's new hand differs), the shadow could not recover
-  before turn 1 and that seat played the rest of the game without search (x1: 70 decisions "no snapshot for turn 1").
-  Forge AI rarely mulligans twice, so the gates never hit it. Separate fix, not in this change.
+- **The shadow fell out of step after a pregame answer (fixed 2026-11-29, `claude/pregame-shadow-fix`):** at sm0-g1 D10
+  (the third mulligan) and decision 10 of two x4 games the real bottom-card answer named cards the shadow did not have,
+  the shadow could not recover before turn 1 and that seat played the rest of the game without search (x1: 70
+  decisions "no snapshot for turn 1"). The cause was this change, not the shadow's tracking: after the value network
+  answered a MULLIGAN or BOTTOM_CARDS request, `ShadowGame` went on into the search code, which refuses such a root
+  (`not a search root: DECISION_TYPE_MULLIGAN`); the adapter took the exception as a communication error and let the
+  shadow's own Forge AI answer, so the shadow bottomed other cards than the real game (sm0-g1 D3: index 0 for the real
+  6) and was rebuilt at each mulligan, until the third. Found with `SearchReplay -Dfollow=true` on the smoke log (the
+  follow hook now also feeds recorded mulligans and bottom cards to the shadow); after the fix the replay follows the
+  first 20 decisions through four mulligans with 0 recoveries. Test: runner `PregameShadowTest` (a real match in one
+  JVM, the agent seat's value network taking three mulligans; the shadow matches every decision, recoveries 0/0/0),
+  which fails on the code before the fix.
+
+## Before the switch goes on: calibration
+
+The switch stays off until the value network's start-position values are checked (design: 보정 검증), on real start
+positions (game-start requests of a run with the module off):
+
+- compare keep values with the mulligan values the module computes for the same hands: how often mulligan wins, by
+  hand (lands, curve) and by mulligans taken, against what the hands' actual results say;
+- check the best-of-combinations bias: the mulligan side takes the best of 7 / 21 / 35 bottom-card values against keep's
+  single value, so noise alone pushes towards mulligan; compare with the mean (or a held-out sample) over combinations;
+- the value head is also biased by the many short (5-card) training games of the earlier generations (the Forge AI
+  double-mulligan bug, audit-pre-gen0 logs #1): recheck on gen0 trained with the new data before turning it on.
