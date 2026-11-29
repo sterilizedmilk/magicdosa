@@ -104,16 +104,32 @@ def test_verdict_line():
 
 
 def test_fixed_length_kind_ignores_the_bounds_and_decides_at_the_cap():
-    s = sprt.Settings.of("promote45")
+    s = sprt.Settings.of("bench")
     # 30 straight B wins would cross the upper bound of a sequential kind; this one keeps going to the cap.
     assert sprt.run([(0, 2)] * 30, s).result == "running"
-    v = sprt.run([(0, 2), (2, 0)] * 250, s)  # 50% match score, 1000 games
-    assert v.reason == "cap" and v.result == "PASS" and v.stopped_at == 500  # Wilson lower end 45.6% >= 45%
-    v = sprt.run([(0, 2), (2, 0), (2, 0)] * 200, sprt.Settings.of("promote45"))  # 33% match score
-    assert v.result == "FAIL"
+    v = sprt.run([(0, 2)] * 60, s)
+    assert v.reason == "cap" and v.stopped_at == 50
 
 
-def test_cap_lower_is_inclusive():
-    s = sprt.Settings(p0=0.5, p1=0.6, alpha=0.05, beta=0.05, cap_games=4, sequential=False,
-                      cap_lower=sprt.wilson(1, 2)[0])
-    assert sprt.run([(0, 2), (2, 0)], s).result == "PASS"
+def test_promote_kind_stops_by_sprt():
+    s = sprt.Settings.of("promote")
+    assert (s.p0, s.p1, s.cap_games, s.cap_score) == (0.45, 0.55, 800, 0.50)
+    v = sprt.run([(0, 2), (0, 2), (2, 1)] * 100, s)  # 67%: H1
+    assert v.result == "PASS" and v.reason == "sprt" and v.stopped_at < 100
+    v = sprt.run([(0, 2), (2, 0), (2, 1)] * 100, s)  # 33%: H0
+    assert v.result == "FAIL" and v.reason == "sprt"
+
+
+def test_promote_cap_passes_equal_strength():
+    s = sprt.Settings.of("promote")
+    v = sprt.run([(0, 2), (2, 0)] * 400, s)  # exactly 50%: LLR stays near 0 until the 800-game cap
+    assert v.reason == "cap" and v.result == "PASS" and v.games == 800
+    v = sprt.run([(2, 0), (0, 2), (2, 0), (0, 2), (2, 1), (1, 2)] * 66 + [(2, 0), (2, 0), (0, 2)], s)
+    assert v.reason == "cap" and v.score() < 0.5 and v.result == "FAIL"
+
+
+def test_settings_from_json_file(tmp_path):
+    f = tmp_path / "promote.json"
+    f.write_text('{"base": "promote", "p1": 0.6, "cap_games": 100}')
+    s = sprt.Settings.of(str(f))
+    assert (s.p0, s.p1, s.cap_games, s.cap_score) == (0.45, 0.6, 100, 0.5)

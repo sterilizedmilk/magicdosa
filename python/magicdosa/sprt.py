@@ -12,11 +12,12 @@ Bounds (Wald): lower = ln(beta / (1 - alpha)), upper = ln((1 - beta) / alpha). L
 lower accepts H0 (FAIL). If neither bound is reached when the game cap is hit, the gate is decided by the Wilson 95%
 interval of the match score at the cap: PASS if its lower end is above p0, else FAIL (a "cap decision").
 
-A kind with ``sequential=False`` never stops on the LLR: it plays to the cap and is decided there (fixed-length runs:
-league promotion and benchmark cells). ``cap_lower`` replaces the cap rule "Wilson lower end above p0" with "Wilson
-lower end at or above cap_lower" (league promotion: non-inferiority, lower end >= 45%).
+A kind with ``sequential=False`` never stops on the LLR: it plays to the cap and is decided there (league benchmark
+cells). ``cap_score`` replaces the cap rule "Wilson lower end above p0" with "match score at or above cap_score"
+(league promotion: at the cap, equal strength, 50%, passes).
 
-All gate settings live in ``GATE_KINDS``; a gate run names its kind.
+All gate settings live in ``GATE_KINDS``; a gate run names its kind, or the path of a JSON file (ending in .json)
+holding the settings, optionally with "base": <kind> for the fields it leaves out (league promotion: league.json values).
 """
 from __future__ import annotations
 
@@ -27,10 +28,10 @@ from dataclasses import dataclass
 GATE_KINDS: dict[str, dict] = {
     # Gate 1 (2026-11-27): search wins 55%+ against the compared side.
     "win55": dict(p0=0.50, p1=0.60, alpha=0.05, beta=0.05, cap_games=800, unit="match", draw="half"),
-    # League promotion (phase 4, 2026-11-29): new generation (B) vs champion (A), fixed length (about 400 matches),
-    # promote if the match score's Wilson 95% lower end is at least 45%. Defaults; docs/league.md.
-    "promote45": dict(p0=0.45, p1=0.55, alpha=0.05, beta=0.05, cap_games=1000, unit="match", draw="half",
-                      sequential=False, cap_lower=0.45),
+    # League promotion (user decision 2026-11-29): new generation (B) vs champion (A), SPRT 45% vs 55%; at the cap,
+    # promote if the match score is at least 50%. League runs take their values from league.json (docs/league.md).
+    "promote": dict(p0=0.45, p1=0.55, alpha=0.05, beta=0.05, cap_games=800, unit="match", draw="half",
+                    cap_score=0.50),
     # League benchmark cell: fixed length (about 40 matches), a measurement; the verdict is not used.
     "bench": dict(p0=0.50, p1=0.60, alpha=0.05, beta=0.05, cap_games=100, unit="match", draw="half",
                   sequential=False),
@@ -47,10 +48,16 @@ class Settings:
     unit: str = "match"
     draw: str = "half"
     sequential: bool = True
-    cap_lower: float | None = None
+    cap_score: float | None = None
 
     @staticmethod
     def of(kind: str) -> "Settings":
+        if kind.endswith(".json"):
+            import json
+            with open(kind, encoding="utf-8") as f:
+                d = json.load(f)
+            base = GATE_KINDS[d.pop("base")] if "base" in d else {}
+            return Settings(**{**base, **d})
         return Settings(**GATE_KINDS[kind])
 
     def bounds(self) -> tuple[float, float]:
@@ -167,7 +174,7 @@ def run(results: list[tuple[int, int]], s: Settings) -> Verdict:
                            games, games_b, i)
         if games >= s.cap_games:
             lo, _ = wilson(w + 0.5 * d, w + d + l)
-            ok = lo > s.p0 if s.cap_lower is None else lo >= s.cap_lower - 1e-12
+            ok = lo > s.p0 if s.cap_score is None else (w + 0.5 * d) / max(1, w + d + l) >= s.cap_score - 1e-12
             return Verdict("PASS" if ok else "FAIL", "cap", value, lower, upper, w + d + l, w, d, l,
                            games, games_b, i)
     return Verdict("running", "", value, lower, upper, w + d + l, w, d, l, games, games_b, len(results))
