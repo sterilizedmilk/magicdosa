@@ -20,7 +20,7 @@ from . import versions
 DECIDER_MODEL = 1
 PRIOR_UNIFORM = 2
 
-INT_LISTS = ("token_kind", "token_card", "token_key", "rel_src", "rel_dst", "rel_kind", "deck_card", "deck_count",
+INT_LISTS = ("token_kind", "token_card", "token_key", "attr_token", "attr_string", "rel_src", "rel_dst", "rel_kind", "deck_card", "deck_count",
              "deck_group", "cand_kind", "cand_ref0", "cand_ref1", "cand_card", "cand_key", "cand_string",
              "priv_opp_hand", "priv_my_library", "priv_opp_library")
 
@@ -157,6 +157,10 @@ def make_batch(table: pa.Table, rows: Optional[Sequence[int]] = None) -> Dict[st
     batch["token_feat"], batch["token_mask"] = _padded(table, "token_feat", rows, t_width, 0.0, np.float32)
     for name in ("token_kind", "token_card", "token_key"):
         batch[name], _ = _padded(table, name, rows, 1, 0, np.int64)
+    # encoder 7: token attributes (keywords, types, counters), summed as string embeddings into their tokens
+    batch["attr_token"], batch["attr_mask"] = _padded(table, "attr_token", rows, 1, -1, np.int64)
+    batch["attr_string"], _ = _padded(table, "attr_string", rows, 1, 0, np.int64)
+    batch["attr_value"], _ = _padded(table, "attr_value", rows, 1, 0.0, np.float32)
     batch["rel_src"], batch["rel_mask"] = _padded(table, "rel_src", rows, 1, -1, np.int64)
     for name in ("rel_dst", "rel_kind"):
         batch[name], _ = _padded(table, name, rows, 1, -1 if name == "rel_dst" else 0, np.int64)
@@ -195,7 +199,8 @@ NOT_PLAY_POLICY = (DECISION_MULLIGAN, DECISION_BOTTOM_CARDS, DECISION_PLAY_OR_DR
 NOT_PLAY_VALUE = (DECISION_SIDEBOARD,)
 
 # Observation tensors the play module reads, in ONNX input order. Nothing privileged is here.
-MODEL_INPUTS = ("global", "token_kind", "token_card", "token_key", "token_feat", "token_mask", "rel_src", "rel_dst",
+MODEL_INPUTS = ("global", "token_kind", "token_card", "token_key", "token_feat", "token_mask", "attr_token",
+                "attr_string", "attr_value", "attr_mask", "rel_src", "rel_dst",
                 "rel_kind", "rel_mask", "deck_card", "deck_count", "deck_group", "deck_mask", "decision_type",
                 "cand_kind", "cand_ref0", "cand_ref1", "cand_card", "cand_key", "cand_string", "cand_feat", "cand_mask")
 # Training-only columns (privileged record, Q11): critic and belief labels only.

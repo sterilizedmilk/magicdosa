@@ -32,6 +32,8 @@ for _name in MODEL_INPUTS:
     _axes = {0: "batch"}
     if _name.startswith("token_"):
         _axes[1] = "tokens"
+    elif _name.startswith("attr_"):
+        _axes[1] = "attrs"
     elif _name.startswith("rel_"):
         _axes[1] = "relations"
     elif _name.startswith("deck_"):
@@ -51,7 +53,8 @@ def export_onnx(net: PlayNet, example: Mapping[str, np.ndarray], path: Path | st
     wrapper = ExportWrapper(net).eval()
     example = _widen(example)
     args = tuple(torch.from_numpy(example[k]) for k in MODEL_INPUTS)
-    dims = {name: torch.export.Dim(name, min=1) for name in ("batch", "tokens", "relations", "deck", "candidates")}
+    dims = {name: torch.export.Dim(name, min=1) for name in ("batch", "tokens", "attrs", "relations", "deck",
+                                                              "candidates")}
     shapes = tuple({axis: dims[name] for axis, name in DYNAMIC[k].items()} for k in MODEL_INPUTS)
     with warnings.catch_warnings():
         # the exporter notes that each shared axis name is already taken by the same axis; harmless
@@ -83,7 +86,7 @@ def _widen(example: Mapping[str, np.ndarray]) -> Dict[str, np.ndarray]:
         if v.shape[0] < 2:
             v = np.concatenate([v, v[:1]], axis=0)
         if 1 in DYNAMIC[k] and v.shape[1] < 2:
-            fill = -1 if k in ("rel_src", "rel_dst", "cand_ref0", "cand_ref1") else 0
+            fill = -1 if k in ("rel_src", "rel_dst", "cand_ref0", "cand_ref1", "attr_token") else 0
             pad = np.full((v.shape[0], 2 - v.shape[1]) + v.shape[2:], fill, dtype=v.dtype)
             v = np.concatenate([v, pad], axis=1)
         out[k] = v

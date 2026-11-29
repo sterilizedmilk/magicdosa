@@ -79,3 +79,20 @@ def test_reset_policy_head_keeps_encoder_and_value(config):
     again = PlayNet(config)
     reset_policy_head(again, seed=7)
     assert all(torch.equal(again.state_dict()[k], v) for k, v in after.items() if k.split(".")[0] in POLICY_HEAD)
+
+
+def test_attributes_reach_their_token(table, config):
+    """Model version 3 (encoder 7): an attribute (keyword, type, counter) is a string embedding times its value added
+    to its token; masked attributes change nothing, and a real one changes the outputs."""
+    import numpy as np
+    net = PlayNet(config).eval()
+    b = shards.training_batch(table, [0])["inputs"]
+    with torch.no_grad():
+        base_l, base_v, _ = net(to_tensors(b))
+        masked = dict(b, attr_token=np.array([[0]]), attr_string=np.array([[5]]), attr_value=np.array([[1.0]], np.float32),
+                      attr_mask=np.array([[False]]))
+        ml, mv, _ = net(to_tensors(masked))
+        real = dict(masked, attr_mask=np.array([[True]]))
+        rl, rv, _ = net(to_tensors(real))
+    assert torch.allclose(ml, base_l) and torch.allclose(mv, base_v)
+    assert not torch.allclose(rv, base_v)
