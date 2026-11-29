@@ -41,7 +41,10 @@ message Observation {
   MatchContext match = 2;
   GameGlobal game = 3;
   repeated PlayerState players = 4;   // index == seat
-  repeated GameObject objects = 5;    // every object the viewer can name, in all zones (see GameObject.zone)
+  // Every object the viewer can name, in all zones (see GameObject.zone), by player and zone. A library is listed in
+  // entity ID order, never in its real order (hidden: Privileged.libraries); where the viewer knows a card's place it
+  // is in GameObject.position / library_position (protocol 26). Other zones keep the engine's order.
+  repeated GameObject objects = 5;
   repeated StackItem stack = 6;       // top of stack first
   CombatState combat = 7;             // set during combat steps
   // Effects living in the game state (Q5). Optional: some engines cannot list them. `effects_provided` tells an
@@ -351,6 +354,10 @@ message Privileged {
   repeated LibraryOrder libraries = 2;
   // Each seat's current 60 (the opponent's is the belief label for games 2 and 3). Index == seat.
   repeated DeckList current_decks = 3;
+  // Protocol 26 (pre-gen0 audit B2): every card's entity ID in the engine's own creation order (Forge card IDs), for
+  // the shadow game's rebuild, whose engine breaks ties between equal cards by that order. Entity IDs no longer follow
+  // it (they are issued in an order that carries no information), so it is training-only hidden state.
+  repeated uint64 creation_order = 4;
 }
 
 message HiddenIdentity {

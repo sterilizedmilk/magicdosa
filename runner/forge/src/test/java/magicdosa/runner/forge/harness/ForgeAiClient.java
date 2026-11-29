@@ -38,7 +38,7 @@ final class ForgeAiClient implements DelegatingClient {
     }
 
     @Override
-    public void delegated(DecisionRequest request, List<Integer> chosen, String engineDecision) {
+    public void delegated(DecisionRequest request, List<Integer> chosen, String engineDecision, boolean substituted) {
         // recorded by the session as an intended delegation
     }
 

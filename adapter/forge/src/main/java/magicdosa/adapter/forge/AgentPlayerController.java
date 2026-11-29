@@ -198,6 +198,7 @@ public class AgentPlayerController extends ObservedAiController {
         } finally {
             checkingCosts = false;
         }
+        out = withoutRepeats(out);
         if (potential.isEmpty()) {
             // 3단계 기획 쟁점 3 (2026-11-16): nothing more mana could pay for, so mana that does nothing else is never
             // better than passing (it empties at the end of the step and only the sources stay tapped)
@@ -212,6 +213,38 @@ public class AgentPlayerController extends ObservedAiController {
         }
         priorityAsks++;
         session.priorityCheck().check(player, priorityAsks, out, considered, session.stats());
+        return out;
+    }
+
+    /**
+     * The actions without repeats of one the seat cannot tell apart: Forge offers a card cast under a permission to play
+     * it from exile twice (Quantum Riddler after warp, Brazen Borrower on an adventure, a card Expressive Iteration
+     * exiled), with the same candidate and the same cost (audit 2026-11-29, S1; both copies paid the same in every
+     * logged case). The first is kept. Two actions with the same candidate but different costs are both kept and
+     * counted: the candidate list then cannot show the difference (an adapter defect to fix).
+     */
+    private List<SpellAbility> withoutRepeats(List<SpellAbility> actions) {
+        List<SpellAbility> out = new ArrayList<>();
+        Map<Candidate, List<SpellAbility>> byCandidate = new java.util.HashMap<>();
+        for (SpellAbility sa : actions) {
+            List<SpellAbility> same = byCandidate.computeIfAbsent(candidate(sa), k -> new ArrayList<>());
+            boolean repeat = false;
+            for (SpellAbility other : same) {
+                if (String.valueOf(other.getPayCosts()).equals(String.valueOf(sa.getPayCosts()))) {
+                    repeat = true;
+                }
+            }
+            if (repeat) {
+                session.stats().note("chooseSpellAbilityToPlay: repeated action left out: " + sa.getHostCard().getName());
+                continue;
+            }
+            if (!same.isEmpty()) {
+                session.stats().note("chooseSpellAbilityToPlay: two actions under one candidate, different costs: "
+                    + sa.getHostCard().getName() + " (" + same.get(0).getPayCosts() + " / " + sa.getPayCosts() + ")");
+            }
+            same.add(sa);
+            out.add(sa);
+        }
         return out;
     }
 
@@ -427,6 +460,7 @@ public class AgentPlayerController extends ObservedAiController {
             // attempt fails and the seat goes on; here it passes (an intended delegation, counted)
             session.stats().note("chooseSpellAbilityToPlay(shadow Forge AI): unplayable action, passes: "
                 + ai.get(0).getHostCard().getName());
+            session.substituted("unplayable action: " + ai.get(0).getHostCard().getName());
             return List.of(0);
         }
         return r;
@@ -842,6 +876,20 @@ public class AgentPlayerController extends ObservedAiController {
         return candidates > 0 ? 0 : -1;
     }
 
+    /**
+     * Pool mana groups merged where the seat sees the same mana: ManaPayments groups by Forge's source card, but two
+     * sources that are gone (two sacrificed Eldrazi Spawn) both show as source 0, which made two identical candidates
+     * (audit 2026-11-29, S1). Groups keep their first appearance's place.
+     */
+    private List<List<Mana>> sameCandidateGroups(List<List<Mana>> groups) {
+        Map<magicdosa.protocol.v1.PoolMana, List<Mana>> merged = new java.util.LinkedHashMap<>();
+        for (List<Mana> g : groups) {
+            magicdosa.protocol.v1.PoolMana shown = observations().poolMana(g.get(0));
+            merged.computeIfAbsent(shown, k -> new ArrayList<>()).addAll(g);
+        }
+        return new ArrayList<>(merged.values());
+    }
+
     /** The index of a single answer in {@code options}; null when it is not there (or no answer). */
     static List<Integer> indexOf(List<?> options, Object answer) {
         return answer == null ? null : indicesOf(options, List.of(answer));
@@ -944,7 +992,7 @@ public class AgentPlayerController extends ObservedAiController {
 
     List<Card> chooseCostCards(String costPart, CardCollectionView options, int amount, SpellAbility sa,
                                java.util.function.Supplier<? extends java.util.Collection<Card>> forgeAiCards) {
-        List<Card> cards = toList(options);
+        List<Card> cards = byEntityId(options);
         List<Candidate> candidates = new ArrayList<>();
         for (Card c : cards) {
             candidates.add(Candidate.newBuilder().setCardId(session.ids().idOf(c)).build());
@@ -1158,14 +1206,15 @@ public class AgentPlayerController extends ObservedAiController {
             while (!toPay.isPaid()) {
                 ManaPool pool = player.getManaPool();
                 int budget = ManaPayments.lifeBudget(player, ability, effect) - lifeToPay;
-                List<List<Mana>> groups = new ArrayList<>();
+                List<List<Mana>> payable = new ArrayList<>();
                 for (List<Mana> g : ManaPayments.groups(ManaPayments.usable(player, toPay, ability)).values()) {
                     ManaCostBeingPaid after = new ManaCostBeingPaid(toPay);
                     if (after.payMana(g.get(0), pool)
                             && (effect || ManaPayments.payable(player, after, ability, List.of(g.get(0)), budget))) {
-                        groups.add(g);
+                        payable.add(g);
                     }
                 }
+                List<List<Mana>> groups = sameCandidateGroups(payable);
                 boolean life = false;
                 if (toPay.containsPhyrexianMana() && budget >= 2) {
                     ManaCostBeingPaid after = new ManaCostBeingPaid(toPay);
@@ -1311,7 +1360,7 @@ public class AgentPlayerController extends ObservedAiController {
             return new CardCollection(grave.subList(0, max)); // castability checks assume the largest reduction
         }
         int min = delveMinimum(player, player.getPaidForSA(), genericAmount, max);
-        List<Card> cards = toList(grave);
+        List<Card> cards = byEntityId(grave);
         List<Candidate> candidates = new ArrayList<>();
         cards.forEach(c -> candidates.add(Candidate.newBuilder().setCardId(session.ids().idOf(c)).build()));
         List<Integer> chosen = decide(DecisionType.DECISION_TYPE_CHOOSE_CARDS, "chooseCardsToDelve", candidates,
@@ -1866,8 +1915,9 @@ public class AgentPlayerController extends ObservedAiController {
 
     /**
      * The order simultaneous triggers go on the stack (TRIGGER_ORDER, Q9 ordered selection): candidates are the IDs
-     * issued when they triggered; the first one picked resolves first. Copies and other non-trigger entries keep
-     * Forge's order.
+     * issued when they triggered; the first one picked resolves first. Copies that nothing tells apart are put on in
+     * Forge's order (no choice); other lists with an entry that has no trigger ID are left to Forge AI (an intended
+     * delegation, watched by AllPairings).
      */
     @Override
     public List<SpellAbility> orderSimultaneousSa(List<SpellAbility> activePlayerSAs) {
@@ -1878,7 +1928,12 @@ public class AgentPlayerController extends ObservedAiController {
         for (SpellAbility sa : activePlayerSAs) {
             long id = session.triggerId(sa);
             if (!sa.isTrigger() || id == 0) {
-                return super.orderSimultaneousSa(activePlayerSAs);
+                if (sameCopies(activePlayerSAs)) {
+                    // copies of one spell or ability that do not differ yet (replicate: Consign to Memory's copies get
+                    // their new targets after they are on the stack): every order is the same (audit 2026-11-29, S3)
+                    return activePlayerSAs;
+                }
+                return super.orderSimultaneousSa(activePlayerSAs); // intended delegation, watched by AllPairings
             }
             magicdosa.protocol.v1.TriggerSource.Builder src = magicdosa.protocol.v1.TriggerSource.newBuilder()
                 .setSourceId(session.ids().idOf(sa.getHostCard())); // protocol 25
@@ -1910,6 +1965,35 @@ public class AgentPlayerController extends ObservedAiController {
         }
         session.reportAction(b -> b.setTriggerOrder(t));
         return out;
+    }
+
+    /**
+     * Whether every entry is a copy of the same spell or ability with the same choices so far (targets, X, modes, the
+     * permission to choose new targets): nothing tells the copies apart, so their order is no choice.
+     */
+    private boolean sameCopies(List<SpellAbility> entries) {
+        Object first = null;
+        for (SpellAbility sa : entries) {
+            if (!sa.isCopied()) {
+                return false;
+            }
+            List<Object> shown = new ArrayList<>();
+            shown.add(sa.isSpell() ? session.keys().spellKey(sa) : session.keys().abilityKey(sa));
+            shown.add(session.targets(sa));
+            shown.add(sa.getXManaCostPaid());
+            shown.add(sa.isMayChooseNewTargets());
+            List<String> modes = new ArrayList<>();
+            for (SpellAbility sub = sa.getSubAbility(); sub != null; sub = sub.getSubAbility()) {
+                modes.add(sub.getDescription());
+            }
+            shown.add(modes);
+            if (first == null) {
+                first = shown;
+            } else if (!first.equals(shown)) {
+                return false;
+            }
+        }
+        return first != null;
     }
 
     /** Puts the seat's simultaneous triggers on the stack as a human player would: ordered, then each one set up. */
@@ -2054,7 +2138,7 @@ public class AgentPlayerController extends ObservedAiController {
     @Override
     protected CardCollectionView answerChooseCardsForEffect(CardCollectionView sourceList, SpellAbility sa, String title, int min,
                                                    int max, boolean isOptional, Map<String, Object> params) {
-        List<Card> options = toList(sourceList);
+        List<Card> options = byEntityId(sourceList);
         int lo = isOptional ? 0 : Math.min(min, options.size());
         int hi = Math.min(max, options.size());
         if (hi == 0 || (lo == hi && hi == options.size())) {
@@ -2110,7 +2194,7 @@ public class AgentPlayerController extends ObservedAiController {
                                               CardCollection fetchList, DelayedReveal delayedReveal, String selectPrompt,
                                               boolean isOptional, Player decider) {
         declinedZoneChange = false;
-        List<Card> options = toList(fetchList);
+        List<Card> options = byEntityId(fetchList);
         if (options.isEmpty()) {
             return null;
         }
@@ -2140,7 +2224,7 @@ public class AgentPlayerController extends ObservedAiController {
     protected List<Card> answerChooseCardsForZoneChange(ZoneType destination, List<ZoneType> origin, SpellAbility sa,
                                                CardCollection fetchList, int min, int max, DelayedReveal delayedReveal,
                                                String selectPrompt, Player decider) {
-        List<Card> options = toList(fetchList);
+        List<Card> options = byEntityId(fetchList);
         int lo = Math.min(min, options.size());
         int hi = Math.min(max, options.size());
         if (hi == 0 || (lo == hi && hi == options.size())) {
@@ -2169,7 +2253,7 @@ public class AgentPlayerController extends ObservedAiController {
 
     private CardCollectionView chooseGroup(String method, CardCollectionView valid, int min, int max, SpellAbility sa,
                                            String prompt, java.util.function.Supplier<CardCollectionView> forgeAi) {
-        List<Card> options = toList(valid);
+        List<Card> options = byEntityId(valid);
         int lo = Math.min(min, options.size());
         int hi = Math.min(max, options.size());
         if (hi == 0 || (lo == hi && hi == options.size())) {
@@ -2182,7 +2266,7 @@ public class AgentPlayerController extends ObservedAiController {
     @Override
     protected CardCollection answerChooseCardsToDiscardFrom(Player playerDiscard, SpellAbility sa, CardCollection validCards, int min,
                                                    int max, CardCollectionView visibleToChooser) {
-        List<Card> options = toList(validCards);
+        List<Card> options = byEntityId(validCards);
         int lo = Math.min(min, options.size());
         int hi = Math.min(max, options.size());
         if (hi == 0 || (lo == hi && hi == options.size())) {
@@ -3191,6 +3275,18 @@ public class AgentPlayerController extends ObservedAiController {
         }
         reportBottom(chosen);
         return chosen;
+    }
+
+    /**
+     * The cards of a choice among a set (search, effect, cost, sacrifice, discard), by entity ID (protocol 26): Forge
+     * lists them by its own card IDs, which follow the decklist; entity IDs carry no information, and the shadow game,
+     * which cannot know Forge's order of equal cards it has not seen created, lists them the same way. Lists whose order
+     * means something (the top of a library, a hand) keep the engine's order ({@link #toList}).
+     */
+    private List<Card> byEntityId(CardCollectionView view) {
+        List<Card> out = toList(view);
+        out.sort(java.util.Comparator.comparingLong((Card c) -> session.ids().idOf(c)).thenComparingInt(Card::getId));
+        return out;
     }
 
     private static List<Card> toList(CardCollectionView view) {

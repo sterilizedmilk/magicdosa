@@ -991,8 +991,35 @@ public final class ShadowGame {
     private void departuresOnTop(int seat, long fromSeq) {
         List<Long> leaving = departures(seat, fromSeq);
         placeOnTop(seat, leaving);
+        shownOnTop(seat, fromSeq, leaving);
         if (seat != viewer) {
             noQualifyingDigs(seat, fromSeq);
+        }
+    }
+
+    /**
+     * Verification ②: the cards just put on top that the real stream names to the viewer further on (its own look at
+     * them: a surveil, a dig) take those identities now, before the shadow's own look takes the top cards. Protocol 26:
+     * a shuffle gives a library's cards new IDs, so the shadow no longer knows from before the shuffle which of them is
+     * a card it saw go in; without this the look would show a sampled card under the real ID, and the identity swap
+     * the reveal brings comes too late for the cards the effect already holds.
+     */
+    private void shownOnTop(int seat, long fromSeq, List<Long> top) {
+        if (!beliefSamples || seat != viewer || top.isEmpty()) {
+            return;
+        }
+        Set<Long> wanted = new java.util.HashSet<>(top);
+        for (Event e : rec.events.tailMap(fromSeq, false).values()) {
+            if (e.getBodyCase() == Event.BodyCase.LIBRARY_SHUFFLED && e.getLibraryShuffled().getSeat() == seat) {
+                break;
+            }
+            if (e.getBodyCase() == Event.BodyCase.CARD_REVEALED && wanted.remove(e.getCardRevealed().getId())
+                    && !e.getCardRevealed().getOracleId().isEmpty() && inLibraryOf(seat, e.getCardRevealed().getId())) {
+                identity(e.getCardRevealed().getId(), e.getCardRevealed().getOracleId(), false);
+            }
+            if (wanted.isEmpty()) {
+                break;
+            }
         }
     }
 
@@ -1877,6 +1904,7 @@ public final class ShadowGame {
         opponentUsed.clear();
         opponentUsed.addAll(tp.opponentUsed());
         shuffles.clear();
+        plannedShuffle.clear();
         shuffles.putAll(tp.shuffles());
         lastShadowSeq = tp.lastShadowSeq();
         // ②: the identities shown up to the turn start; ones shown later in the turn are shown again as it replays (a
@@ -2032,6 +2060,7 @@ public final class ShadowGame {
         session = new ForgeGameSession(game, rec.header.getMatchId(), rec.header.getGameNumber(), decks, won, Set.of(viewer),
             new Client(), keys, LogSink.DISCARD, rec.header.getMode(), rec.header.getGameSeed());
         session.recordedTriggerTargets(this::recordedTriggerTargets);
+        session.recordedShuffle(this::recordedShuffle);
         for (Player p : game.getRegisteredPlayers()) {
             if (p.getLobbyPlayer() instanceof magicdosa.adapter.forge.AgentLobbyPlayer lobby) {
                 lobby.session(session); // the viewer controlling the other seat decides its choices, as in the real game
@@ -2075,6 +2104,7 @@ public final class ShadowGame {
             decisionIdx++;
         }
         shuffles.clear();
+        plannedShuffle.clear();
         realShuffles.clear();
         for (Event e : rec.events.tailMap(s.getSeq(), false).values()) {
             if (e.getBodyCase() == Event.BodyCase.LIBRARY_SHUFFLED) {
@@ -2225,7 +2255,7 @@ public final class ShadowGame {
         }
 
         @Override
-        public void delegated(DecisionRequest request, List<Integer> chosen, String engineDecision) {
+        public void delegated(DecisionRequest request, List<Integer> chosen, String engineDecision, boolean substituted) {
             DecisionRequest real = pendingReal;
             pendingReal = null;
             // the shadow's answer, by candidate, in the real request (equal candidates by their rank among the equal ones)
@@ -2252,7 +2282,7 @@ public final class ShadowGame {
                 out.addChosen(j);
             }
             out.addSteps(magicdosa.protocol.v1.DecisionStep.newBuilder()
-                .setDecider(magicdosa.protocol.v1.Decider.DECIDER_INTENDED_DELEGATION));
+                .setDecider(magicdosa.protocol.v1.Decider.DECIDER_INTENDED_DELEGATION).setSubstituted(substituted));
             DecisionResponse delegatedAnswer = judgeCombat(real, out.build());
             live.answer(delegatedAnswer, "shadow Forge AI: " + engineDecision);
             decisionIdx++;
@@ -2349,30 +2379,19 @@ public final class ShadowGame {
                 sample(result.eventSamples, "seq " + e.getSeq() + " real=" + text(real) + " shadow=" + text(e));
             }
             if (e.getBodyCase() == Event.BodyCase.LIBRARY_SHUFFLED) {
-                // the k-th shuffle of a library in the shadow is the k-th real one (event numbers may have drifted)
+                // the real shuffle this one is (chosen when the session re-issued the library's IDs, protocol 26)
                 int seat = e.getLibraryShuffled().getSeat();
+                Long planned = plannedShuffle.remove(seat);
                 int k = shuffles.merge(seat, 1, Integer::sum) - 1;
+                long realSeq = planned != null ? planned : chooseRealShuffle(seat, e.getSeq(), k);
                 List<Long> realSeqs = realShuffles.getOrDefault(seat, List.of());
-                if (beliefSamples && !realSeqs.isEmpty()) {
-                    // ②: the real shuffle of this library nearest to this point (the k-th one is off when the shadow
-                    // shuffled a different number of times, e.g. in mulligans)
-                    // Each real shuffle is used once: two shadow shuffles close together (two fetch lands) are both
-                    // nearest to the first real one otherwise, and the cards taken after the second never go on top.
-                    // The index of the last one used is kept beside the counts (saved with the turn-start state).
-                    int usedKey = SHUFFLE_USED_KEY + seat;
-                    int from = shuffles.getOrDefault(usedKey, -1) + 1;
-                    int near = from < realSeqs.size() ? from : 0;
-                    for (int i = near; i < realSeqs.size(); i++) {
-                        if (Math.abs(realSeqs.get(i) - e.getSeq()) < Math.abs(realSeqs.get(near) - e.getSeq())) {
-                            near = i;
-                        }
-                    }
-                    shuffles.put(usedKey, near);
-                    departuresOnTop(seat, realSeqs.get(near));
-                } else if (k < realSeqs.size()) {
-                    reorderLibrary(seat, realSeqs.get(k));
-                } else {
+                if (realSeq < 0) {
                     sample(result.samples, "shuffle " + (k + 1) + " of seat " + seat + " has no real counterpart");
+                } else if (beliefSamples) {
+                    shuffles.put(SHUFFLE_USED_KEY + seat, realSeqs.indexOf(realSeq));
+                    departuresOnTop(seat, realSeq);
+                } else {
+                    reorderLibrary(seat, realSeq);
                 }
             }
         }
@@ -2937,6 +2956,67 @@ public final class ShadowGame {
             }
         }
         return changed;
+    }
+
+    /** Per seat, the real shuffle chosen for the shadow's shuffle under way (its IDs came from it), until its event. */
+    private final Map<Integer, Long> plannedShuffle = new java.util.HashMap<>();
+
+    /**
+     * The real shuffle the shadow's {@code k}-th shuffle of a seat's library is (-1: none). Verification 1: the k-th
+     * real one (event numbers may have drifted). Verification 2: the real shuffle of this library nearest to this point
+     * (the k-th one is off when the shadow shuffled a different number of times, e.g. in mulligans); each real shuffle
+     * is used once: two shadow shuffles close together (two fetch lands) are both nearest to the first real one
+     * otherwise, and the cards taken after the second never go on top. The index of the last one used is kept beside
+     * the counts (saved with the turn-start state).
+     */
+    private long chooseRealShuffle(int seat, long atSeq, int k) {
+        List<Long> realSeqs = realShuffles.getOrDefault(seat, List.of());
+        if (beliefSamples) {
+            if (realSeqs.isEmpty()) {
+                return -1;
+            }
+            int from = shuffles.getOrDefault(SHUFFLE_USED_KEY + seat, -1) + 1;
+            int near = from < realSeqs.size() ? from : 0;
+            for (int i = near; i < realSeqs.size(); i++) {
+                if (Math.abs(realSeqs.get(i) - atSeq) < Math.abs(realSeqs.get(near) - atSeq)) {
+                    near = i;
+                }
+            }
+            return realSeqs.get(near);
+        }
+        return k < realSeqs.size() ? realSeqs.get(k) : -1;
+    }
+
+    /**
+     * Protocol 26: the shadow's session re-issues a shuffled library's IDs as the real game did. The real shuffle is
+     * chosen here, before the shadow's event (its number is not known yet: the last one plus one stands in), and kept
+     * for that event. With the hidden state at hand (verification 1), each new ID's identity goes with it.
+     */
+    private ForgeGameSession.ShufflePlan recordedShuffle(int seat) {
+        if (live != null) {
+            extendRecord();
+        }
+        int k = shuffles.getOrDefault(seat, 0);
+        long realSeq = chooseRealShuffle(seat, lastShadowSeq + 1, k);
+        if (realSeq < 0) {
+            return null;
+        }
+        Event real = rec.events.get(realSeq);
+        if (real == null || real.getBodyCase() != Event.BodyCase.LIBRARY_SHUFFLED) {
+            return null;
+        }
+        plannedShuffle.put(seat, realSeq);
+        Map<Long, Integer> rank = new java.util.HashMap<>();
+        if (!beliefSamples) {
+            PrivilegedRecord p = rec.privilegedAt(realSeq); // recorded right after the shuffle, with the new IDs
+            if (p != null) {
+                List<Long> created = p.getPrivileged().getCreationOrderList();
+                for (int i = 0; i < created.size(); i++) {
+                    rank.putIfAbsent(created.get(i), i);
+                }
+            }
+        }
+        return new ForgeGameSession.ShufflePlan(real.getLibraryShuffled(), rank);
     }
 
     /** Verification ①: after a shuffle, the shadow library takes the real order (from the privileged record). */

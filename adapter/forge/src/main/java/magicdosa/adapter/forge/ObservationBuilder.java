@@ -61,12 +61,7 @@ final class ObservationBuilder {
         for (Player p : game.getRegisteredPlayers()) {
             b.addPlayers(playerState(p));
         }
-        for (Card c : EntityIds.allCards(game)) {
-            if (c.getZone() != null && c.getZone().is(ZoneType.Stack) && c.isCopiedSpell()) {
-                continue; // spell copies are stack items only
-            }
-            b.addObjects(object(c, viewer));
-        }
+        b.addAllObjects(objects(game, viewer));
         for (SpellAbilityStackInstance si : game.getStack()) {
             b.addStack(stackItem(si));
         }
@@ -77,6 +72,40 @@ final class ObservationBuilder {
         b.addAllEffects(session.facts().effects()); // Q5: Forge can list every effect
         b.addAllPotentialCasts(session.potentialCasts(viewerSeat));
         return b.setEffectsProvided(true).build();
+    }
+
+    /**
+     * Every object the viewer can name, by player and zone. A library is listed in entity ID order, not in its real
+     * order: the real order is hidden information (Privileged.libraries), and a seat knows a card's place only from its
+     * stated position (GameObject.position / library_position). Other zones keep the engine's order.
+     */
+    List<magicdosa.protocol.v1.GameObject> objects(Game game, Player viewer) {
+        List<magicdosa.protocol.v1.GameObject> out = new java.util.ArrayList<>();
+        List<magicdosa.protocol.v1.GameObject> library = new java.util.ArrayList<>();
+        Player libraryOwner = null;
+        for (Card c : EntityIds.allCards(game)) {
+            if (c.getZone() != null && c.getZone().is(ZoneType.Stack) && c.isCopiedSpell()) {
+                continue; // spell copies are stack items only
+            }
+            boolean inLibrary = c.getZone() != null && c.getZone().is(ZoneType.Library);
+            if (!library.isEmpty() && (!inLibrary || c.getZone().getPlayer() != libraryOwner)) {
+                flushLibrary(library, out);
+            }
+            if (inLibrary) {
+                libraryOwner = c.getZone().getPlayer();
+                library.add(object(c, viewer));
+            } else {
+                out.add(object(c, viewer));
+            }
+        }
+        flushLibrary(library, out);
+        return out;
+    }
+
+    private static void flushLibrary(List<magicdosa.protocol.v1.GameObject> library, List<magicdosa.protocol.v1.GameObject> out) {
+        library.sort(java.util.Comparator.comparingLong(magicdosa.protocol.v1.GameObject::getId));
+        out.addAll(library);
+        library.clear();
     }
 
     /** Shadow game: the real game's match context, used as is (it does not change during a game). */
@@ -545,6 +574,12 @@ final class ObservationBuilder {
                 b.addIdentities(HiddenIdentity.newBuilder().setId(session.ids().idOf(c))
                     .setOracleId(session.keys().oracleId(c)).setFace(session.keys().face(c)));
             }
+        }
+        // protocol 26: the engine's creation order (Forge card IDs), which entity IDs no longer follow (training only)
+        List<Card> created = new java.util.ArrayList<>(EntityIds.allCards(game));
+        created.sort(java.util.Comparator.comparingInt(Card::getId));
+        for (Card c : created) {
+            b.addCreationOrder(session.ids().idOf(c));
         }
         for (Player p : game.getRegisteredPlayers()) {
             LibraryOrder.Builder lib = LibraryOrder.newBuilder().setSeat(session.seat(p));

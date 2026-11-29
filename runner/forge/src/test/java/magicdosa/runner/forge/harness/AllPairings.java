@@ -38,9 +38,12 @@ import java.util.concurrent.Future;
 public final class AllPairings {
     private AllPairings() {}
 
-    /** Intended delegations the gate reports by count (2026-11-07 wrap-up): copy retargets, uncommon costs, division. */
+    /**
+     * Intended delegations the gate reports by count (2026-11-07 wrap-up): copy retargets, uncommon costs, division;
+     * the order of simultaneous entries that are not all triggers with IDs (audit 2026-11-29, S3; target 0).
+     */
     private static final List<String> WATCHED = List.of("chooseNewTargetsFor", "chooseNewTargetsFor(divided)", "cost:", "chooseTargetsFor(divided)",
-        "orderCosts");
+        "orderCosts", "orderSimultaneousSa");
 
     /** Runs one pairing in its own JVM ({@link PairingWorker}) and reads its result. */
     private static PairingWorker.Result worker(String deckDir, String a, String b, int matches, Path logs, String agentSpec,

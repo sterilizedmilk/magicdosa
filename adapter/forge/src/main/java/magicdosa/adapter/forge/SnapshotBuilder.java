@@ -114,6 +114,10 @@ public final class SnapshotBuilder {
         }
         idToTag.forEach((id, t) -> tagToId.put(t, id));
 
+        Map<Long, Integer> created = new HashMap<>();
+        for (int i = 0; i < hidden.getCreationOrderCount(); i++) {
+            created.putIfAbsent(hidden.getCreationOrder(i), i);
+        }
         StringBuilder gs = new StringBuilder();
         boolean gameStart = o.getGame().getTurn() == 0; // the game-start snapshot: before opening hands, no turn yet
         int active = o.getGame().getActiveSeat();
@@ -148,16 +152,19 @@ public final class SnapshotBuilder {
             // Forge breaks ties between equal cards by its own card ID, which in the real game follows the deck
             // order (that first ID) and stays with the card through zone changes. They are created in the library
             // and then put in their zones (see place).
-            List<long[]> mine = new ArrayList<>(); // {first ID, entity ID}
+            // Protocol 26: entity IDs no longer follow that order; the hidden state records it (creation_order) where
+            // it is the real one (verification 1, recovery from the real record). A belief sample does not know it: the
+            // first ID then (an order that carries no information, as good as any).
+            List<long[]> mine = new ArrayList<>(); // {creation rank, entity ID}
             for (GameObject g : byId.values()) {
                 if (g.getOwnerSeat() == seat && g.getZone() != Zone.ZONE_LIBRARY) {
-                    mine.add(new long[] {firstId.applyAsLong(g.getId()), g.getId()});
+                    mine.add(new long[] {rank(created, firstId, g.getId()), g.getId()});
                 }
             }
             for (LibraryOrder lib : hidden.getLibrariesList()) {
                 if (lib.getSeat() == seat) {
                     for (long id : lib.getIdsList()) {
-                        mine.add(new long[] {firstId.applyAsLong(id), id});
+                        mine.add(new long[] {rank(created, firstId, id), id});
                     }
                 }
             }
@@ -336,6 +343,18 @@ public final class SnapshotBuilder {
         for (PlayerState ps : o.getPlayersList()) {
             game.getPlayers().get(ps.getSeat()).setLife(ps.getLife(), null);
         }
+    }
+
+    /**
+     * The order a card is created in: its place in the recorded creation order (protocol 26), after which come cards it
+     * does not name (none in a real record), by their first entity ID; without a recorded order, the first entity ID.
+     */
+    private static long rank(Map<Long, Integer> created, java.util.function.LongUnaryOperator firstId, long id) {
+        if (created.isEmpty()) {
+            return firstId.applyAsLong(id);
+        }
+        Integer r = created.get(id);
+        return r != null ? r : (long) Integer.MAX_VALUE + firstId.applyAsLong(id);
     }
 
     /**

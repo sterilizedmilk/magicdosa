@@ -86,6 +86,14 @@ public final class LogCheck {
                             problems.add(f.getFileName() + ": decision " + q.getDecisionId() + ": " + p);
                         }
                     }
+                    String d = repeatedCandidate(q);
+                    if (d != null) {
+                        problems.add(f.getFileName() + ": decision " + q.getDecisionId() + ": " + d);
+                    }
+                    String o = libraryOrder(q.getObservation());
+                    if (o != null) {
+                        problems.add(f.getFileName() + ": decision " + q.getDecisionId() + ": " + o);
+                    }
                 }
                 if (r.hasDecision() && r.getDecision().hasRequest() && r.getDecision().getRequest().hasBundle()) {
                     var q = r.getDecision().getRequest();
@@ -122,6 +130,38 @@ public final class LogCheck {
             problems.add(f.getFileName() + ": bundles never ended: " + openBundles.keySet());
         }
         return problems;
+    }
+
+    /**
+     * Two candidates of one request that are the same message: agent-core cannot tell them apart (audit 2026-11-29,
+     * S1: a card cast from exile under a may-play permission was offered twice).
+     */
+    static String repeatedCandidate(magicdosa.protocol.v1.DecisionRequest q) {
+        Set<magicdosa.protocol.v1.Candidate> seen = new HashSet<>();
+        for (int i = 0; i < q.getCandidatesCount(); i++) {
+            if (!seen.add(q.getCandidates(i))) {
+                return q.getType() + " candidate " + i + " repeats an earlier one: "
+                    + com.google.protobuf.TextFormat.shortDebugString(q.getCandidates(i));
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Protocol 24 (audit 2026-11-29, B1): each library is listed in entity ID order, never in its real (hidden) order.
+     */
+    static String libraryOrder(Observation o) {
+        Map<Integer, Long> last = new HashMap<>();
+        for (GameObject g : o.getObjectsList()) {
+            if (g.getZone() != magicdosa.protocol.v1.Zone.ZONE_LIBRARY) {
+                continue;
+            }
+            Long before = last.put(g.getOwnerSeat(), g.getId());
+            if (before != null && before >= g.getId()) {
+                return "library of seat " + g.getOwnerSeat() + " not listed in ID order (" + before + " before " + g.getId() + ")";
+            }
+        }
+        return null;
     }
 
     /**

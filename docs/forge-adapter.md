@@ -290,6 +290,51 @@ Forge's decision methods and their handling is `docs/player-controller-methods.m
   ability's token list) and is listed by RandomGames instead of counting as unmapped.
 - Hello carries match_id and game number (checked).
 
+## Pre-gen0 audit fixes (protocol 26, 2026-11-29)
+
+From the adapter audit (`E:/magicdosa-runs/metrics/audit-pre-gen0/adapter.md`):
+
+- B1: `Observation.objects` lists each library in entity ID order, never in its real order (before: top first, so the
+  repeated-field order exposed both libraries, also after shuffles). A known place is only in `position` /
+  `library_position`; the real order is `Privileged.libraries`, which is also where `SnapshotBuilder` takes it from.
+  `LogCheck` fails an observation whose libraries are not in ID order; `ObservationLibraryOrderTest` (agent-core tests).
+- S1: a card cast from exile under a may-play permission (Quantum Riddler after warp, Brazen Borrower on an adventure,
+  a card Expressive Iteration exiled) was offered twice with the same candidate and cost; the repeat is left out
+  (`AgentPlayerController.withoutRepeats`; two actions with one candidate but different costs are kept and noted).
+  Pool mana groups are merged by what the seat sees (two gone sources both showed as source 0). `LogCheck` fails a
+  request with two identical candidates.
+- S3: simultaneous entries that are copies nothing tells apart (replicate: Consign to Memory's copies get new targets
+  only after they are stacked) go on in Forge's order without a choice. Other lists with an entry that has no trigger
+  ID stay an intended delegation (`orderSimultaneousSa`), now on AllPairings' watched list (target 0).
+- S4: when the shadow Forge AI's priority action is not among the candidates and pass stands in for it, the answer's
+  step has `DecisionStep.substituted` (shard column `not_teacher_choice`, read by `magicdosa.imitation`); the session counts it as the
+  delegation `chooseSpellAbilityToPlay(shadow Forge AI, substituted)`, and imitation data leaves such steps out of the
+  policy target.
+
+- B2 (user approval 2026-11-29): entity IDs carry no information about hidden cards.
+  - The cards a game starts with get their first IDs in an order keyed by a secret salt (SHA-256 of the session
+    seed, never sent; `EntityIds.orderKey`), not the decklist: the same seed gives the same IDs.
+  - At a shuffle every card of the library gets a new ID in the same kind of order, and no stream is told a card's
+    previous ID (`LibraryShuffled.ids`, no ZoneMove).
+  - A library card Forge still lets a seat look at from before the shuffle is hidden from that seat again
+    (`ForgeGameSession.staleLook`).
+  - Tokens and spell copies keep Forge's creation order; other moves found together keep ascending previous ID (their
+    previous IDs are given, so the order says nothing more).
+  - The shadow takes the real re-issue from the stream (`ForgeGameSession.recordedShuffle`, identities from the
+    privileged record in verification 1).
+  - `SnapshotBuilder` creates cards in the engine's creation order recorded in `Privileged.creation_order`; a belief
+    sample without it falls back to the first entity ID.
+  - Choices among a set of cards (search, effect, cost, sacrifice, discard, delve) list their candidates by entity ID
+    (`AgentPlayerController.byEntityId`): Forge lists them by its card IDs (the decklist), which the shadow cannot
+    know for cards it has not seen created (verification 2). Lists whose order means something (the top of a library,
+    a hand, an order to put cards in) keep the engine's order.
+  - The shadow's re-issue pairs its library cards (by Forge card ID) with the real new IDs in the real creation order
+    where the privileged record gives it (verification 1), so the same card gets the same ID.
+  - Verification 2 (live): cards the shadow puts on top for a later look (a surveil, a dig) take the identities the
+    real stream names for them right away (`ShadowGame.shownOnTop`): after a re-issue the shadow no longer knows which
+    new ID is a card it saw go in, and the reveal's identity swap would come after the effect already holds its cards.
+  - `EntityIdOrderTest`.
+
 ## Results (2026-11-02, IzzetProwess random vs EsperBlink Forge AI)
 
 In-process stand-in for agent-core (before the gRPC server):
