@@ -15,8 +15,11 @@ public interface DelegatingClient extends DecisionClient {
     /** Whether the answer to the request just decided is "Forge AI decides". */
     boolean delegateLast();
 
-    /** Forge AI's answer to a delegated request, as indices into its candidates. */
-    void delegated(DecisionRequest request, List<Integer> chosen, String engineDecision);
+    /**
+     * Forge AI's answer to a delegated request, as indices into its candidates. {@code substituted}: Forge AI's own
+     * answer was not among the candidates and the decision layer answered in its place (DecisionStep.substituted).
+     */
+    void delegated(DecisionRequest request, List<Integer> chosen, String engineDecision, boolean substituted);
 
     /** Forge AI's answer to a delegated request matched no candidate. */
     void unmapped(DecisionRequest request, String engineDecision);

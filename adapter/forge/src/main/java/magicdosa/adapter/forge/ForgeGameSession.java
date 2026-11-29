@@ -2112,6 +2112,7 @@ public final class ForgeGameSession {
         boolean nested = forgeAiDepth > 0;
         if (!nested) {
             delegationDetail = null;
+            substitution = null;
         }
         List<Integer> chosen = null;
         if (forgeAi != null) {
@@ -2128,9 +2129,11 @@ public final class ForgeGameSession {
                 }
             }
         }
+        boolean substituted = !nested && substitution != null;
         DecisionResponse resp = chosen == null ? null : DecisionResponse.newBuilder().setGameId(req.getGameId())
             .setDecisionId(req.getDecisionId()).addAllChosen(chosen)
-            .addSteps(DecisionStep.newBuilder().setDecider(Decider.DECIDER_INTENDED_DELEGATION)).build();
+            .addSteps(DecisionStep.newBuilder().setDecider(Decider.DECIDER_INTENDED_DELEGATION).setSubstituted(substituted))
+            .build();
         if (nested) {
             return resp == null || !valid(req, resp) ? new Asked(req, null, FallbackReason.FALLBACK_REASON_ILLEGAL_ACTION)
                 : new Asked(req, resp, null);
@@ -2141,8 +2144,21 @@ public final class ForgeGameSession {
             d.unmapped(req, delegationDetail == null ? engineDecision : engineDecision + ": " + delegationDetail);
             return new Asked(req, null, FallbackReason.FALLBACK_REASON_ILLEGAL_ACTION);
         }
-        d.delegated(req, chosen, engineDecision);
+        d.delegated(req, chosen, engineDecision, substituted);
         return new Asked(req, resp, null);
+    }
+
+    /** Why the delegated answer being computed is not Forge AI's own (null: it is); see {@link #substituted}. */
+    private String substitution;
+
+    /**
+     * The delegated answer being computed stands in for Forge AI's own, which matched no candidate (its action is not
+     * offered: it passes instead). Marked on the answer (DecisionStep.substituted) and counted (audit 2026-11-29, S4).
+     */
+    void substituted(String why) {
+        if (forgeAiDepth <= 1) {
+            substitution = why;
+        }
     }
 
     /** What Forge AI answered, for the report of an answer that maps to no candidate. */
@@ -2173,7 +2189,8 @@ public final class ForgeGameSession {
                 && asked.response().getSteps(0).getDecider() == Decider.DECIDER_INTENDED_DELEGATION) {
             // agent-core answered with the shadow game's Forge AI (design: 의도된 위임)
             r.setDecider(Decider.DECIDER_INTENDED_DELEGATION);
-            stats.delegated(engineDecision + "(shadow Forge AI)", asked.request().getType());
+            stats.delegated(engineDecision + (asked.response().getSteps(0).getSubstituted()
+                ? "(shadow Forge AI, substituted)" : "(shadow Forge AI)"), asked.request().getType());
         } else {
             r.setDecider(Decider.DECIDER_MODEL);
             stats.decided(asked.request().getType());
