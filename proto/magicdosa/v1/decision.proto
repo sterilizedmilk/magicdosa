@@ -311,6 +311,18 @@ message SearchRun {
   // protocol 19 (Gumbel v2, 2026-11-28): sigma is taken of each node's min-max stretched completed Q (q_tilde), and
   // unvisited candidates are completed with v_mix; protocol 18 runs had neither
   bool q_normalize = 21;
+  // protocol 22 (2026-11-29 directive, confirmed kills left unclosed): a simulation that left the tree inside combat
+  // (declare attackers through combat damage) played on with this fast policy until combat damage was over, and the
+  // leaf network valued the first request after it (a game that ended meanwhile: its result). OFF, and protocol 21 and
+  // older runs: valued where it left the tree. OFF whenever no leaf network is loaded.
+  CombatLeaf combat_leaf = 22;
+}
+
+enum CombatLeaf {
+  COMBAT_LEAF_UNSPECIFIED = 0; // protocol 21 and older: off
+  COMBAT_LEAF_OFF = 1;
+  COMBAT_LEAF_FORGE_AI = 2;    // Forge AI on the decision layer answers both seats until combat damage is over
+  COMBAT_LEAF_RANDOM = 3;      // the uniform random policy answers (types the search always delegates stay Forge AI's)
 }
 
 enum SearchAlgorithm {

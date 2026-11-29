@@ -94,6 +94,8 @@ class GumbelSearchTest {
             assertEquals(50f, run.getCVisit(), 0);
             assertEquals(0.1f, run.getCScale(), 1e-7);
             assertTrue(run.getQNormalize());
+            // protocol 22: no leaf network loaded, so no combat leaf whatever the property says
+            assertEquals(magicdosa.protocol.v1.CombatLeaf.COMBAT_LEAF_OFF, run.getCombatLeaf());
         }
         assertEquals(magicdosa.protocol.v1.SearchAlgorithm.SEARCH_ALGORITHM_UCB1, new IsMcts(oneX(null))
             .search(new Values(flat(3, 0, 0.6)), 1).method().getRan().getAlgorithm());
