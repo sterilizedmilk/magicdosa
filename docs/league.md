@@ -272,7 +272,9 @@ How it resumes and stops:
 - **State:** each step is recorded in `<root>/loop/<gen>/state.json`. A rerun resumes the unfinished generation at
   its first unfinished step.
 - **Inside a step:** self-play units with a `summary.txt` and league runs with `GATE-DONE` are kept. A unit without
-  a summary is moved to `<unit>.crashed.<try>` and played again, up to 3 tries.
+  a summary is moved out of the run to `<gen>.crashed/<unit>.<n>` (the first free n) and played again, up to 3
+  tries. Training never reads `*.crashed*`, `*.unfinished*` or `repro` folders (`finetune.not_training_data`):
+  their complete games are replayed on the same seeds.
 - **Failure:** a failed step stops the loop with exit 1 and its log under `<root>/loop/<gen>/logs/`. Fix the cause
   and rerun.
 - **Stop:** `<root>/STOP` halts the loop at the next step boundary. `league-at.sh` also stops starting chunks.
