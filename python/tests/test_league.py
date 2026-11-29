@@ -412,3 +412,18 @@ def test_add_selfplay_is_idempotent_and_split_reads_a_run_once(lg, tmp_path):
     assert league.buffer_runs(lg) == [str(run)]
     split = finetune.split_runs([run, str(run)], 0.0, 0.0)
     assert len(split["train"]) == 1
+
+
+def test_rollback_twice_goes_further_back(lg, tmp_path):
+    _alarms(lg)
+    league.promote(lg, "gen4", [(0, 2), (0, 2), (2, 1)] * 100)
+    pt, onnx = _files(tmp_path, "gen5")
+    league.register(lg, "gen5", pt, onnx, "b")
+    (lg.gen_dir("gen5") / "alarms.json").write_text(json.dumps({"triggered": []}), encoding="utf-8")
+    league.promote(lg, "gen5", [(0, 2), (0, 2), (2, 1)] * 100)
+    assert lg.state["champion"] == "gen5"
+    assert league.rollback(lg, None, "gen5 bad") == "gen4"
+    assert league.rollback(lg, None, "gen4 bad too") == "gen3"  # not forward to gen5
+    assert lg.state["generations"]["gen5"]["status"] == lg.state["generations"]["gen4"]["status"] == "rolled back"
+    with pytest.raises(SystemExit, match="no earlier champion"):
+        league.rollback(lg, None, "again")

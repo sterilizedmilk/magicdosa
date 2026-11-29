@@ -866,11 +866,13 @@ def _record(lg: League, name: str, decision: Dict, event: Optional[str] = None, 
 def rollback(lg: League, to: Optional[str], reason: str) -> str:
     cur = lg.state["champion"]
     if to is None:
-        chain = lg.champion_chain()
-        earlier = [n for n in chain[:-1] if n != cur]
+        # walk back through the champions in the order they took the title, skipping the current one and any that
+        # was rolled back (a second rollback in a row must not go forward to the one just rolled back, S5)
+        earlier = [n for n in reversed(lg.champion_chain())
+                   if n != cur and lg.state["generations"].get(n, {}).get("status") != "rolled back"]
         if not earlier:
             raise SystemExit("no earlier champion to roll back to")
-        to = earlier[-1]
+        to = earlier[0]
     lg.gen(to)
     if to == cur:
         raise SystemExit(f"{to} is already the champion")
