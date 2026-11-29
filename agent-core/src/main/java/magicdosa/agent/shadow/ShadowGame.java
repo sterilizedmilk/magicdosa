@@ -511,6 +511,7 @@ public final class ShadowGame {
         long debugCpuMs = (java.lang.management.ManagementFactory.getThreadMXBean().getCurrentThreadCpuTime() - debugCpu) / 1_000_000;
         long debugProcCpuMs = (((com.sun.management.OperatingSystemMXBean) java.lang.management.ManagementFactory.getOperatingSystemMXBean()).getProcessCpuTime() - debugProcCpu) / 1_000_000;
         magicdosa.agent.Timing.addHistogram("search.decision", t0);
+        magicdosa.agent.search.SearchDepth.sampleHeap(); // measurement only
         live.searched(r, g.counts);
         if (r.searched()) {
             live.searched(null, Map.of("root tie: " + r.rootTie().name().toLowerCase(java.util.Locale.ROOT), 1));

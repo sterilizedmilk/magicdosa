@@ -129,6 +129,12 @@ class SearchScenarioTest {
     }
 
     private static java.util.Map<String, Integer> killWithLeaf(String name, String combatLeaf) throws Exception {
+        return killWithLeaf(name, combatLeaf, magicdosa.protocol.v1.SearchHorizon.SEARCH_HORIZON_NEXT_TURN);
+    }
+
+    /** {@code combatLeaf} null: the property unset (the horizon's default). */
+    private static java.util.Map<String, Integer> killWithLeaf(String name, String combatLeaf,
+                                                               magicdosa.protocol.v1.SearchHorizon horizon) throws Exception {
         Scenario s = new Scenario(name, 5, 0);
         s.seat(0).deck("Mountain", 30).deck("Monastery Swiftspear", 30)
             .library("Mountain", "Mountain", "Mountain", "Mountain")
@@ -139,9 +145,11 @@ class SearchScenarioTest {
             .hand("Forest")
             .battlefield("Forest", "Monastery Swiftspear");
         s.seat(1).life = 2;
-        s.search = SearchConfig.of(12);
+        s.search = SearchConfig.of(12).withHorizon(horizon);
         magicdosa.agent.model.LeafNetwork.use(new FlatNetwork(), "flat");
-        System.setProperty("magicdosa.search.combatLeaf", combatLeaf);
+        if (combatLeaf != null) {
+            System.setProperty("magicdosa.search.combatLeaf", combatLeaf);
+        }
         try {
             ShadowGame.Result r = s.play(1);
             LiveShadow.Stats st = s.stats;
@@ -170,6 +178,19 @@ class SearchScenarioTest {
         assertTrue(off.keySet().stream().noneMatch(k -> k.startsWith("combat leaf")), off.toString());
         java.util.Map<String, Integer> random = killWithLeaf("search-combat-leaf-2", "random");
         assertTrue(random.getOrDefault("combat leaf: game over", 0) > 0, random.toString());
+    }
+
+    /**
+     * The horizon lifted (2026-11-29 directive item 3, SEARCH_HORIZON_NONE): no simulation is cut at a turn boundary, and
+     * the combat leaf is on (Forge AI) without being set, so lethal lines still reach the game's end.
+     */
+    @Test
+    void withoutAHorizonNoSimulationIsCutAtTheTurnAndCombatPlaysOn() throws Exception {
+        java.util.Map<String, Integer> none = killWithLeaf("search-horizon-none-0", null,
+            magicdosa.protocol.v1.SearchHorizon.SEARCH_HORIZON_NONE);
+        assertTrue(none.keySet().stream().noneMatch(k -> k.startsWith("horizon")), none.toString());
+        assertTrue(none.getOrDefault("combat leaf: game over", 0) > 0, none.toString());
+        assertTrue(magicdosa.agent.search.SearchDepth.line().startsWith("depth sims="), magicdosa.agent.search.SearchDepth.line());
     }
 
     /**

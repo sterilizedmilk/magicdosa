@@ -369,3 +369,36 @@ combat playout runs. Protocol 21 records the setting in effect as `SearchRun.com
 - The 5 roots still missed with forge-ai have root values 0.98-0.9996 or exact visit ties between attacking and not
   (for example gg0-10-g3 D128: visits 12 / 12, value 0.835, answered "no attack"): no preference for winning sooner
   (log review 2026-11-29 finding 2), not combat valuation. Renderings: `E:/magicdosa-runs/log-samples/combat-leaf/`.
+
+## Horizon lifted (2026-11-29 user directive item 3, `-Dmagicdosa.search.horizon=none`, protocol 23)
+
+`SEARCH_HORIZON_NONE` cuts no simulation at a turn boundary. With a leaf network the leaf is where the walk leaves the
+tree; inside combat the combat leaf plays on through combat damage, and its default under this horizon is `forge-ai`
+(an explicit `-Dmagicdosa.search.combatLeaf` still wins). Without a network a simulation plays to the game's end.
+`SearchRun.horizon` and `SearchRun.combat_leaf` record the settings in effect. It is a switch until the gen0
+regeneration; then `SearchConfig.DEFAULT_HORIZON` becomes `NONE` (one build, one setting) and `next-turn` stays a switch.
+For the later SPRT (same net, horizon on vs off, 1x): `-Dmagicdosa.sideB.magicdosa.search.horizon=none` with
+`sprt-gate.sh` (the runner forwards `magicdosa.search.*` to each side's agent-core).
+
+**Measurement output** (always on, never read by a decision): agent-core's summary line and `SearchReplay` end with
+`depth sims=N decisions=mean/max turns=mean/max pastTurn=% heapMaxMb= liveMaxMb=` (`SearchDepth`): each simulation's
+tree decisions (root steps included) and turns from the root to its end, and the heap after each search (used, and the
+heap pools' live set after their last collection). ms per searched decision stays in the timing line
+(`search.decision`).
+
+**Measurement** (gen3-d on a build of c0dd52f + this change, since encoder-5 models are refused on main; Gumbel 1x,
+combat leaf forge-ai in both arms, reproducible, `SearchReplay -Dfollow=true`, the first game of each
+`gate1-gumbel-vs-greedy` unit, the Gumbel seat; 362 searched decisions, 12,564 simulations, one run after the other):
+
+| | next-turn | none |
+| --- | ---: | ---: |
+| tree decisions per simulation, mean / max | 3.08 / 10 | 3.31 / 11 |
+| turns from the root to the end, mean / max | 0.238 / 1 | 0.239 / 2 |
+| simulations past a turn boundary | 23.8% (cut there, boundary value) | 23.8% (played on to the tree exit) |
+| ms per searched decision | 1,047 | 1,164 (+11%) |
+| ms per simulation | 23.8 | 27.0 |
+| heap max / live set after GC (MB) | 846 / 588 | 873 / 595 |
+
+The walk rarely goes deeper than the next turn: at 12 simulations per candidate the tree leaves within a turn in 3 of
+4 simulations either way, so lifting the horizon mostly turns the 2,995 boundary values into tree-exit values a few
+decisions later.

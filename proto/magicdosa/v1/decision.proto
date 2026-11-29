@@ -340,6 +340,10 @@ enum SearchHorizon {
   SEARCH_HORIZON_OWN_TURN = 1;
   // The start of the next turn, whoever's it is (the end of the root's turn).
   SEARCH_HORIZON_NEXT_TURN = 2;
+  // protocol 23 (2026-11-29 user directive item 3, the horizon lifted; a switch until the gen0 regeneration makes it the
+  // default): no cut at a turn boundary. With a leaf network a simulation ends where the walk leaves the tree (inside
+  // combat: after combat damage, the combat leaf FORGE_AI unless set otherwise), without one it plays to the game's end.
+  SEARCH_HORIZON_NONE = 3;
 }
 
 // How a simulation's last state is valued when the game has not ended and no network values it. FORGE_STATIC is a

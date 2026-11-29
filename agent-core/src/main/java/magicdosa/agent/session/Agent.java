@@ -162,6 +162,7 @@ public final class Agent {
             + (shards == null ? "" : " shards=" + shardsWritten.get() + " shardErrors=" + shardErrors.get()
                 + " oov=" + shards.vocabulary().oovCount() + " " + shards.vocabulary().oovValues().keySet())
             + (shadowKeys == null ? "" : " " + magicdosa.agent.shadow.LiveShadow.totals())
-            + (magicdosa.agent.Timing.ON ? " " + magicdosa.agent.Timing.line() : "");
+            + (magicdosa.agent.Timing.ON ? " " + magicdosa.agent.Timing.line() : "")
+            + (magicdosa.agent.search.SearchDepth.line().isEmpty() ? "" : " " + magicdosa.agent.search.SearchDepth.line());
     }
 }
