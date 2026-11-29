@@ -208,9 +208,24 @@ public class GameCopier {
             // copyStack would then lose ("stack not copied: 0 of 1"): the entries go on the stack itself
             boolean frozen = newGame.getStack().isFrozen();
             newGame.getStack().setFrozen(false);
+            // MagicStack.add also records a cast: the copy's cast lists (rebuilt from the original's by copyCastLists)
+            // and each player's spells cast this game are put back as they were (2026-11-29 audit: a spell on the stack
+            // counted twice in spells_cast_this_turn)
+            Map<Player, Integer> castThisGame = new java.util.HashMap<>();
+            for (Player p : newGame.getPlayers()) {
+                castThisGame.put(p, p.getSpellsCastThisGame());
+            }
             try {
                 copyStack(origGame, newGame, gameObjectMap);
             } finally {
+                newGame.getStack().getSpellsCastThisTurn().clear();
+                newGame.getStack().getAbilityActivatedThisTurn().clear();
+                castThisGame.forEach((p, n) -> {
+                    p.resetSpellCastThisGame();
+                    for (int i = 0; i < n; i++) {
+                        p.addSpellCastThisTurn();
+                    }
+                });
                 newGame.getStack().setFrozen(frozen);
                 newGame.getTriggerHandler().setSuppressAllTriggers(false);
             }
@@ -266,7 +281,19 @@ public class GameCopier {
                         continue;
                     }
                 }
+                // the paying mana is the original's (its players are the original game's): MagicStack.add would count
+                // it as spent by the original players and queue ManaExpend triggers in the original game (2026-11-29
+                // audit S2: copying changed the shadow's waiting triggers and expentThisTurn). The add sees none; the
+                // copy's spell then holds the original's paying mana (a "mana spent to cast it" check on resolution),
+                // as mana of the copy's players.
+                List<Mana> paid = new ArrayList<>(origSa.getPayingMana());
+                setPayingMana(newSa, new ArrayList<>());
                 newGame.getStack().add(newSa);
+                List<Mana> mapped = new ArrayList<>();
+                for (Mana m : paid) {
+                    mapped.add(copyMana(m, newGame));
+                }
+                setPayingMana(newSa, mapped);
                 stackMap.put(origSa, newSa);
             }
         } 
@@ -290,6 +317,44 @@ public class GameCopier {
      * (Player.addExpentThisTurn queues a ManaExpend trigger in the original game, which then holds the copy until it runs
      * its waiting triggers: phase-3 search ran out of heap). Upstream candidate.
      */
+    private static final java.lang.reflect.Field PAYING_MANA;
+
+    static {
+        try {
+            PAYING_MANA = SpellAbility.class.getDeclaredField("payingMana");
+            PAYING_MANA.setAccessible(true);
+        } catch (NoSuchFieldException e) {
+            throw new ExceptionInInitializerError(e);
+        }
+    }
+
+    /** Gives {@code sa} its own paying-mana list (a copied ability may share the original's). */
+    private static void setPayingMana(SpellAbility sa, List<Mana> mana) {
+        try {
+            PAYING_MANA.set(sa, mana);
+        } catch (IllegalAccessException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    /** {@code m} as mana of the copy: the copied player, the copied source card and its matching mana ability. */
+    private Mana copyMana(Mana m, Game newGame) {
+        Player owner = m.getPlayer() == null ? null : playerMap.get(m.getPlayer());
+        Card src = m.getSourceCard();
+        Card copySrc = src == null ? null : newGame.findById(src.getId());
+        forge.game.spellability.AbilityManaPart part = m.getManaAbility();
+        if (copySrc != null && part != null && part.getSourceSA() != null) {
+            SpellAbility found = findSAInCard(part.getSourceSA(), copySrc);
+            if (found != null && found.getManaPart() != null) {
+                part = found.getManaPart();
+            }
+        }
+        if (owner == null || (copySrc == null && src == null)) {
+            return m; // nothing to rebuild it from
+        }
+        return new Mana(m.getColor(), copySrc != null ? copySrc : src, part, owner);
+    }
+
     private void copyManaPools(Game newGame) {
         for (Map.Entry<Player, Player> e : playerMap.entrySet()) {
             Player origPlayer = e.getKey();

@@ -429,8 +429,9 @@ opponent's main deck and `seen_in_earlier_games` were wrong. `deal()` also dealt
   - Replay of 6 gate1-gumbel-vs-greedy games (`gg1-0-g1..g3`, `gg2-11-g1..g3`, 30 decisions each, `SearchReplay 1 1 30`,
     follow, reproducible): 384 of 384 copy roots differed before (mulligans, game 2 and 3 match context, seen hand and
     library cards), 10 of 384 after.
-  - The 10 are copier differences, not knowledge (not fixed): a stack copy counting a spell cast once more
-    (`spells_cast_this_turn`, 2), a stack item's `source_id` (2), and a two-colour mana pool copied in another order (6).
+  - The 10 are copier differences, not knowledge: a stack copy counting a spell cast once more
+    (`spells_cast_this_turn`, 2; fixed with S2 below), a stack item's `source_id` (2, not fixed), and a two-colour mana
+    pool copied in another order (6, not fixed).
 - `-Dmagicdosa.search.inheritKnowledge=false` gives the old copies, for comparison only. Protocol 24 records the setting
   as `SearchRun.copy_knowledge` (shard column `search_copy_knowledge`).
 - No encoder or shard change: the real requests the shards encode are unchanged. Searches and their targets change,
@@ -454,3 +455,23 @@ the same "not recorded" values for older shards:
 - `search_combat_leaf` (the protocol's `CombatLeaf` value);
 - `search_root_arms`, `search_copy_knowledge`;
 - `search_leaf_model`, `search_leaf_model_sha256`.
+
+## A stack copy no longer changes the shadow (2026-11-29 pre-gen0 audit S2)
+
+`GameCopier.copyStack` puts each spell on the copy's stack with `MagicStack.add`, which also records a cast.
+
+**What went wrong.** The spell's paying mana was the original players' mana, so the add counted it as spent by the
+original player (`Player.addExpentThisTurn`). That queued a `ManaExpend` trigger in the original game, which is the live
+shadow or the anchor, and raised its `expentThisTurn`. The guard in `determinize` only counted this: 72 times in
+229,968 copies on gate1's Gumbel side, and 1 in 16 replayed games, where it now names the trigger (`ManaExpend`). The
+add also counted the spell once more in the copy's cast lists, giving one extra `spells_cast_this_turn`.
+
+**The fix.**
+
+- The add sees no paying mana.
+- The copy's spell then gets the original's paying mana as mana of the copy's players.
+- The copy's cast lists and spells cast this game are put back as they were before the stack copy. `copyCastLists`
+  rebuilds them from the original.
+
+Test: `GameCopierStackTest.copyingAPaidSpellLeavesTheOriginalAlone`, plus the flashback test. Without the fix the
+original's waiting triggers go from 0 to 1, and the copy shows 2 spells cast instead of 1.
