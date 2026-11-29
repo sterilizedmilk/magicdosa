@@ -101,3 +101,19 @@ def test_verdict_line():
     line = v.line()
     assert line.startswith("SPRT PASS (sprt decision): LLR")
     assert "matches 17" in line
+
+
+def test_fixed_length_kind_ignores_the_bounds_and_decides_at_the_cap():
+    s = sprt.Settings.of("promote45")
+    # 30 straight B wins would cross the upper bound of a sequential kind; this one keeps going to the cap.
+    assert sprt.run([(0, 2)] * 30, s).result == "running"
+    v = sprt.run([(0, 2), (2, 0)] * 250, s)  # 50% match score, 1000 games
+    assert v.reason == "cap" and v.result == "PASS" and v.stopped_at == 500  # Wilson lower end 45.6% >= 45%
+    v = sprt.run([(0, 2), (2, 0), (2, 0)] * 200, sprt.Settings.of("promote45"))  # 33% match score
+    assert v.result == "FAIL"
+
+
+def test_cap_lower_is_inclusive():
+    s = sprt.Settings(p0=0.5, p1=0.6, alpha=0.05, beta=0.05, cap_games=4, sequential=False,
+                      cap_lower=sprt.wilson(1, 2)[0])
+    assert sprt.run([(0, 2), (2, 0)], s).result == "PASS"
