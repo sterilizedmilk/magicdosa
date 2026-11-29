@@ -102,14 +102,15 @@ def main(argv=None) -> None:
     p.add_argument("--out", required=True)
     p.add_argument("--name", required=True)
     a = p.parse_args(argv)
+    from .finetune import check_checkpoint
     ck = torch.load(a.checkpoint, map_location="cpu")
-    if ck.get("model_version") != versions.MODEL_VERSION:
-        raise ValueError(f"checkpoint model_version {ck.get('model_version')}, expected {versions.MODEL_VERSION}")
+    table = shards.read_shard(a.shard)
+    names = {g: shards.feature_names(table, g) for g in ("global", "token", "candidate")}
+    # the ONNX metadata names the shard's features: the checkpoint must have been trained on the same ones (S4)
+    check_checkpoint(ck, a.checkpoint, names)
     net = PlayNet(ModelConfig(**ck["config"]))
     net.load_state_dict(ck["state"])
-    table = shards.read_shard(a.shard)
     example = shards.training_batch(table, range(min(4, table.num_rows)))["inputs"]
-    names = {g: shards.feature_names(table, g) for g in ("global", "token", "candidate")}
     print(export_onnx(net, example, a.out, a.name, names))
 
 
