@@ -265,7 +265,7 @@ def buffer_runs(lg: League) -> List[str]:
 
 
 def register(lg: League, name: str, checkpoint: str, onnx: str, build: str, data: str = "", seeds: str = "",
-             split: Optional[str] = None, bootstrap: bool = False) -> Dict:
+             split: Optional[str] = None, bootstrap: bool = False, train_log: Optional[str] = None) -> Dict:
     if name in lg.state["generations"]:
         raise SystemExit(f"generation {name} is already registered")
     d = lg.gen_dir(name)
@@ -284,7 +284,8 @@ def register(lg: League, name: str, checkpoint: str, onnx: str, build: str, data
     meta = {"name": name, "registered": _now(), "parent": lg.state["champion"], "build": build,
             "checkpoint": {"source": str(checkpoint), "sha256": _sha(d / "model.pt")},
             "onnx": {"source": str(onnx), "sha256": _sha(d / "model.onnx")},
-            "training_data": data, "training_seeds": seeds, "holdout_overlap": len(overlap)}
+            "training_data": data, "training_seeds": seeds, "holdout_overlap": len(overlap),
+            "training_log": str(train_log) if train_log else None}
     (d / "meta.json").write_text(json.dumps(meta, indent=1, ensure_ascii=False), encoding="utf-8")
     lg.state["generations"][name] = {"status": "candidate", "parent": lg.state["champion"], "registered": meta["registered"]}
     lg.event("registered", name, parent=lg.state["champion"], build=build, holdout_overlap=len(overlap))
@@ -737,6 +738,7 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
         s.add_argument(k, required=True)
     s.add_argument("--data", default=""); s.add_argument("--seeds", default=""); s.add_argument("--split")
     s.add_argument("--bootstrap", action="store_true")
+    s.add_argument("--train-log", help="finetune log.jsonl (training time for league_report)")
     for c in ("plan", "bench-summary", "promote", "gate-plan", "cycle-summary"):
         s = sub.add_parser(c); s.add_argument("root"); s.add_argument("name")
         s.add_argument("--runs", default="E:/magicdosa-runs/league-runs")
@@ -761,7 +763,7 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
     elif a.cmd == "buffer":
         print(" ".join(buffer_runs(lg)))
     elif a.cmd == "register":
-        meta = register(lg, a.name, a.checkpoint, a.onnx, a.build, a.data, a.seeds, a.split, a.bootstrap)
+        meta = register(lg, a.name, a.checkpoint, a.onnx, a.build, a.data, a.seeds, a.split, a.bootstrap, a.train_log)
         print(json.dumps(meta, ensure_ascii=False))
     elif a.cmd == "gate-plan":
         for p in gate_plan(lg, a.name, a.runs):
