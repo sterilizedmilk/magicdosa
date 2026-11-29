@@ -262,6 +262,43 @@ class EncoderTest {
         assertEquals(0.2f, e.candFeat()[cw + Encoder.candidateColumn("source_count")], 1e-6f);
     }
 
+    /**
+     * Protocol 23 options (audit B4): an option naming an ability points at its source with the key; colours and counter
+     * kinds are typed; an announced number says whether it is X (context choice_kind). Library places count from 1, so
+     * the top and bottom cards differ (audit logs 4).
+     */
+    @Test
+    void typedOptionsAndLibraryPlaces() throws Exception {
+        Vocab v = vocab7();
+        magicdosa.protocol.v1.AbilityKey key = magicdosa.protocol.v1.AbilityKey.newBuilder().setPrinted(
+            magicdosa.protocol.v1.PrintedAbility.newBuilder().setOracleId("push").setFace(1).setIndex(1)).build();
+        DecisionRequest.Builder b = request(1).toBuilder().clearCandidates().setType(DecisionType.DECISION_TYPE_CHOOSE_OPTION)
+            .addCandidates(Candidate.newBuilder().setOption(magicdosa.protocol.v1.OptionCandidate.newBuilder().setIndex(0)
+                .setSourceId(20).setAbility(key)))
+            .addCandidates(Candidate.newBuilder().setOption(magicdosa.protocol.v1.OptionCandidate.newBuilder().setIndex(1)
+                .addMana(magicdosa.protocol.v1.ManaUnit.newBuilder().setColor("U").setAmount(2))))
+            .addCandidates(Candidate.newBuilder().setOption(magicdosa.protocol.v1.OptionCandidate.newBuilder().setIndex(2)
+                .setCounterKind("+1/+1")))
+            .setContext(magicdosa.protocol.v1.DecisionContext.newBuilder().setSourceId(20).setChoiceKind("exiled"));
+        b.getObservationBuilder().addObjects(GameObject.newBuilder().setId(13).setZone(Zone.ZONE_LIBRARY).setOracleId("bolt")
+            .setLibraryPosition(LibraryPosition.newBuilder().setFromBottom(0)));
+        Encoder.Encoded e = new Encoder(v).encode(b.build());
+        int cw = Encoder.CANDIDATE.size();
+        assertEquals(e.tokenOfEntity().get(20L), e.candRef0()[0]);
+        assertEquals(v.ability(key), e.candKey()[0]);
+        assertEquals(0.2f, e.candFeat()[cw + Encoder.candidateColumn("pool_u")], 1e-6f);
+        assertEquals(v.of(Vocab.Kind.STRING, "counter:+1/+1"), e.candString()[2]);
+        int ctx = e.tokenKind().length - 1;
+        assertEquals(Encoder.CONTEXT, e.tokenKind()[ctx]);
+        assertEquals(1f, tf(e, ctx, "ctx_choice_other"));
+        assertEquals(0f, tf(e, ctx, "ctx_choice_x"));
+        int top = e.tokenOfEntity().get(11L), bottom = e.tokenOfEntity().get(13L);
+        assertEquals(1 / 60f, tf(e, top, "lib_from_top"), 1e-6f);
+        assertEquals(0f, tf(e, top, "lib_from_bottom"));
+        assertEquals(1 / 60f, tf(e, bottom, "lib_from_bottom"), 1e-6f);
+        assertEquals(0f, tf(e, bottom, "lib_from_top"));
+    }
+
     @Test
     void unknownLibraryCardsAreNotTokens() throws Exception {
         Vocab v = vocab();
@@ -271,7 +308,7 @@ class EncoderTest {
         int known = e.tokenOfEntity().get(11L);
         int width = Encoder.TOKEN.size();
         assertEquals(1f, e.tokenFeat()[known * width + Encoder.tokenColumn("lib_known")]);
-        assertEquals(0f, e.tokenFeat()[known * width + Encoder.tokenColumn("lib_from_top")]);
+        assertEquals(1 / 60f, e.tokenFeat()[known * width + Encoder.tokenColumn("lib_from_top")], 1e-6f); // the top card
         assertEquals(v.card("bolt"), e.tokenCard()[known]);
         // the candidate points at the hand card's token
         assertEquals(e.tokenOfEntity().get(10L), e.candRef0()[0]);

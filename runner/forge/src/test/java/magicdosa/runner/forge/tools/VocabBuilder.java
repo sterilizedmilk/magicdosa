@@ -100,6 +100,9 @@ public final class VocabBuilder {
         for (forge.game.card.CounterEnumType c : forge.game.card.CounterEnumType.values()) {
             found.get("string").add("counter:" + c.getName().toLowerCase(java.util.Locale.ROOT));
         }
+        for (forge.game.spellability.OptionalCost c : forge.game.spellability.OptionalCost.values()) {
+            found.get("string").add("optional_cost:" + magicdosa.adapter.forge.AgentPlayerController.optionalCostName(c));
+        }
         List<String> typeNames = new ArrayList<>();
         for (forge.card.CardType.CoreType t : forge.card.CardType.CoreType.values()) {
             typeNames.add(t.name());

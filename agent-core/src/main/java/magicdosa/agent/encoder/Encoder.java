@@ -105,7 +105,7 @@ public final class Encoder {
         "ek_shield",
         // encoder 7
         "potential_cast", "token_fallback", "token_ordinal", "chars_known", "color_w", "color_u", "color_b", "color_r",
-        "color_g", "colorless", "ctx_new_targets", "cost_known", "cost_w", "cost_u", "cost_b", "cost_r", "cost_g",
+        "color_g", "colorless", "ctx_new_targets", "ctx_choice_x", "ctx_choice_other", "cost_known", "cost_w", "cost_u", "cost_b", "cost_r", "cost_g",
         "cost_c", "cost_generic", "cost_hybrid", "cost_phyrexian", "cost_x", "cost_total", "paid_w", "paid_u", "paid_b",
         "paid_r", "paid_g", "paid_c", "dmg_total", "dmg_remaining", "dmg_trample", "dmg_recipient", "dmg_lethal",
         "dmg_default"), "zone_", 10, "duration_", 7), names(List.of(), "mode_", MODE_COLUMNS, "", 0));
@@ -113,11 +113,13 @@ public final class Encoder {
     /**
      * Candidate columns. pool_* and pool_amount: the mana a POOL_MANA candidate spends or (encoder 7) a MANA_SOURCE
      * candidate makes; face (encoder 7): the card face a land play or a cast uses (/2); source_count (encoder 7): how
-     * many identical sources a MANA_SOURCE candidate stands for (/10).
+     * many identical sources a MANA_SOURCE candidate stands for (/10); optional_costs (encoder 7): how many optional
+     * costs an option pays (/4). An option's colours or mana combination go in pool_*; what it names (protocol 23) in
+     * the reference, card, key and string indices.
      */
     public static final List<String> CANDIDATE = List.of("x", "x_set", "option_index", "mana_ability", "keep", "play",
         "pay_life", "pool_w", "pool_u", "pool_b", "pool_r", "pool_g", "pool_c", "pool_amount", "done", "face",
-        "source_count");
+        "source_count", "optional_costs");
 
     /**
      * Token kinds. CONTEXT (encoder 7): the spell or ability the decision is about ({@code DecisionContext}).
@@ -277,10 +279,11 @@ public final class Encoder {
             if (g.hasLibraryPosition()) {
                 var lp = g.getLibraryPosition();
                 f[T.get("lib_known")] = 1;
+                // (place + 1) / 60: the top card (from_top 0) and the bottom card (from_bottom 0) differ (audit logs 4)
                 if (lp.hasFromTop()) {
-                    f[T.get("lib_from_top")] = lp.getFromTop() / 60f;
+                    f[T.get("lib_from_top")] = (lp.getFromTop() + 1) / 60f;
                 } else if (lp.hasFromBottom()) {
-                    f[T.get("lib_from_bottom")] = lp.getFromBottom() / 60f;
+                    f[T.get("lib_from_bottom")] = (lp.getFromBottom() + 1) / 60f;
                 } else {
                     f[T.get("lib_group")] = lp.getBottomGroup().getSize() / 10f;
                 }
@@ -343,6 +346,10 @@ public final class Encoder {
             }
             modes(f, x.getModesList());
             f[T.get("ctx_new_targets")] = x.getNewTargets() ? 1 : 0;
+            // what an announced number is (protocol 23): X, or a number of the card's own (March's exile count)
+            if (!x.getChoiceKind().isEmpty()) {
+                f[T.get(x.getChoiceKind().equals("x") ? "ctx_choice_x" : "ctx_choice_other")] = 1;
+            }
             if (x.hasSpell()) {
                 f[T.get("face")] = x.getSpell().getCard().getFace() / 2f;
             }
@@ -691,11 +698,36 @@ public final class Encoder {
                 r1[i] = idx(ofEntity.get(c.getBlock().getAttackerId()));
             }
             case OPTION -> {
-                cf[base + C.get("option_index")] = Math.min(30, c.getOption().getIndex()) / 10f;
-                if (c.getOption().hasX()) {
-                    cf[base + C.get("x")] = c.getOption().getX() / 10f;
+                var op = c.getOption();
+                cf[base + C.get("option_index")] = Math.min(30, op.getIndex()) / 10f;
+                if (op.hasX()) {
+                    cf[base + C.get("x")] = op.getX() / 10f;
                     cf[base + C.get("x_set")] = 1;
                 }
+                // protocol 23 (audit B4): what the option names
+                if (op.getSourceId() != 0) {
+                    r0[i] = idx(ofEntity.get(op.getSourceId()));
+                }
+                if (op.hasSpell()) {
+                    cc[i] = vocab.card(op.getSpell().getCard().getOracleId());
+                    cf[base + C.get("face")] = op.getSpell().getCard().getFace() / 2f;
+                    ckey[i] = op.getSpell().hasCastMethod() ? vocab.ability(op.getSpell().getCastMethod()) : Vocab.PAD;
+                } else if (op.hasAbility()) {
+                    ckey[i] = vocab.ability(op.getAbility());
+                }
+                for (ManaUnit u : op.getManaList()) {
+                    Integer col = C.get("pool_" + u.getColor().toLowerCase(java.util.Locale.ROOT));
+                    if (col != null) {
+                        cf[base + col] += u.getAmount() / 10f;
+                    }
+                    cf[base + C.get("pool_amount")] += u.getAmount() / 10f;
+                }
+                if (!op.getCounterKind().isEmpty()) {
+                    cs[i] = vocab.of(Vocab.Kind.STRING, "counter:" + op.getCounterKind());
+                } else if (op.getOptionalCostsCount() > 0) {
+                    cs[i] = vocab.of(Vocab.Kind.STRING, "optional_cost:" + op.getOptionalCosts(0));
+                }
+                cf[base + C.get("optional_costs")] = op.getOptionalCostsCount() / 4f;
             }
             case CARD_ID -> r0[i] = idx(ofEntity.get(c.getCardId()));
             case MANA_SOURCE -> {
