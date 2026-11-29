@@ -1979,12 +1979,29 @@ public final class ForgeGameSession {
             response = client.decide(request);
             stats.decideNanos += System.nanoTime() - waitStart;
         } catch (Exception e) {
+            if (client instanceof DelegatingClient) {
+                // an in-process client (the shadow, a search copy) has no stream to lose: its failure is a bug of
+                // agent-core and must not turn into Forge AI's answer in a session whose log nobody reads (2026-11-29:
+                // a pregame answer refused by the search let the shadow's Forge AI bottom other cards than the real
+                // game). It goes up: the shadow records an error, a search copy a failed simulation.
+                stats.inProcessFailures++;
+                if (e instanceof RuntimeException r) {
+                    throw r;
+                }
+                throw new IllegalStateException(type + ": the in-process client failed", e);
+            }
             return new Asked(request, null, FallbackReason.FALLBACK_REASON_COMMUNICATION_ERROR);
         }
         if (client instanceof DelegatingClient d && d.delegateLast()) {
             return new Asked(request, null, null, true);
         }
         if (!valid(request, response)) {
+            if (client instanceof DelegatingClient) {
+                stats.inProcessFailures++;
+                throw new IllegalStateException(type + ": the in-process client's answer " + response.getChosenList()
+                    + " breaks the request's constraints " + com.google.protobuf.TextFormat.shortDebugString(
+                        request.getConstraints()) + " (" + request.getCandidatesCount() + " candidates)");
+            }
             return new Asked(request, response, FallbackReason.FALLBACK_REASON_ILLEGAL_ACTION);
         }
         return new Asked(request, response, null);

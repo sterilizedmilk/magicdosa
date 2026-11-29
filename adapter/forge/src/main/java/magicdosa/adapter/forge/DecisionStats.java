@@ -32,6 +32,8 @@ public final class DecisionStats implements java.io.Serializable {
     int costOrderMulti;
     int costOrderDiffered;
     int sendFailures;
+    /** An in-process client (shadow, search copy) that failed or broke the constraints: thrown, never a fallback. */
+    int inProcessFailures;
 
     void decided(DecisionType type) {
         decided.merge(type, 1, Integer::sum);
@@ -200,7 +202,7 @@ public final class DecisionStats implements java.io.Serializable {
     }
 
     public int errors() {
-        return translationErrors + sendFailures;
+        return translationErrors + sendFailures + inProcessFailures;
     }
 
     /** Adds another game's counts. */
@@ -231,5 +233,6 @@ public final class DecisionStats implements java.io.Serializable {
         costOrderDiffered += o.costOrderDiffered;
         copyFailures += o.copyFailures;
         sendFailures += o.sendFailures;
+        inProcessFailures += o.inProcessFailures;
     }
 }

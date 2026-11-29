@@ -32,6 +32,7 @@ same seeds give byte-identical game logs.
 | `ForgeRandom` | adapter | Per-thread seeded `MyRandom` (inheritable: Forge AI spawns a thread per decision) |
 | `ForgeMatchRunner` | runner | Bo3 match: creates each game through `GameCreation`, installs the controllers, runs the game, logs then sends `GameOver`; a game that throws ends its log with `GameAborted` (protocol 20) and the match with `MatchFailed`, whose games the harnesses leave out of the totals and count as failed |
 | `GrpcDecisionClient` | runner | The `DecisionClient` to agent-core: Hello + one bidirectional stream per game; a failed stream fails every later call of that game, recorded as an unintended fallback |
+| `DelegatingClient` failures | adapter | An in-process client (the shadow, a search copy) that throws or answers outside the request's constraints makes `ForgeGameSession.ask` throw (counted `inProcessFailures`), never Forge AI's answer: the shadow ends with an error (agent-core `shadowErrors`, HeadToHead "shadow errors seen by agent-core", RESULT FAIL), a search copy fails its simulation (`SearchRun.failed`). Only a client over a stream falls back, recorded as an unintended fallback (2026-11-29) |
 | `GameLogWriter` | runner | The `LogSink` that writes a gzipped log file and its digest |
 | `CandidateCheck` | runner | `PriorityCheck`: sampled check of the priority candidates against Forge's own pool payment on a game copy (`-Dmagicdosa.candidateCheck=N`), and the copy check (`-Dmagicdosa.copyCheck=N`) |
 
