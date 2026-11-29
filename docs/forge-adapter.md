@@ -323,6 +323,12 @@ From the adapter audit (`E:/magicdosa-runs/metrics/audit-pre-gen0/adapter.md`):
     privileged record in verification 1).
   - `SnapshotBuilder` creates cards in the engine's creation order recorded in `Privileged.creation_order`; a belief
     sample without it falls back to the first entity ID.
+  - Choices among a set of cards (search, effect, cost, sacrifice, discard, delve) list their candidates by entity ID
+    (`AgentPlayerController.byEntityId`): Forge lists them by its card IDs (the decklist), which the shadow cannot
+    know for cards it has not seen created (verification 2). Lists whose order means something (the top of a library,
+    a hand, an order to put cards in) keep the engine's order.
+  - The shadow's re-issue pairs its library cards (by Forge card ID) with the real new IDs in the real creation order
+    where the privileged record gives it (verification 1), so the same card gets the same ID.
   - `EntityIdOrderTest`.
 
 ## Results (2026-11-02, IzzetProwess random vs EsperBlink Forge AI)
