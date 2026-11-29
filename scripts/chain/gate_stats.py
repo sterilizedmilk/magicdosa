@@ -12,7 +12,7 @@ import pyarrow.ipc as ipc
 root, label = sys.argv[1], sys.argv[2]
 n = 0
 share = 0.0
-for f in glob.glob(os.path.join(root, "[nc][0-9]*", "shards-" + label, "*.arrow")):
+for f in glob.glob(os.path.join(root, "[ncr][0-9]*", "shards-" + label, "*.arrow")):
     with open(f, "rb") as fh:
         t = ipc.open_file(pa.BufferReader(fh.read())).read_all()
     for r in t.select(["step", "search_ran", "cand_visits"]).to_pylist():
@@ -22,7 +22,7 @@ for f in glob.glob(os.path.join(root, "[nc][0-9]*", "shards-" + label, "*.arrow"
         n += 1
         share += max(v) / sum(v)
 ms = dec = 0
-for lg in glob.glob(os.path.join(root, "[nc][0-9]*.log")):
+for lg in glob.glob(os.path.join(root, "[ncr][0-9]*.log")):
     for line in open(lg, encoding="utf-8", errors="replace"):
         if line.startswith("[agent-core " + label + "]") and "search.decision=" in line:
             m = re.search(r"search\.decision=(\d+)ms/(\d+)", line)

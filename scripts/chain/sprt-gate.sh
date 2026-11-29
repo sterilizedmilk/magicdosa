@@ -19,8 +19,14 @@
 # 2.0 GB, a 4x one at 2.9-3.4 GB (2g ran out of memory once), so give 4x sides -Dmagicdosa.sideB.magicdosa.agentXmx=3500m.
 # A chunk commits about 1g (runner) + both agent-core heaps; check the PC's commit limit (RAM 32 GB + pagefile 16 GB)
 # against SPRT_WORKERS x that sum before a run, and run 4x gates on fewer workers (e.g. SPRT_WORKERS=3).
+# Failed matches (a match the runner gave up on, e.g. an agent-core crash, inside a chunk that still finished): the match
+# is played again alone in r<match>.<try>/ with the same seed, its partial logs and shards moved to
+# <dir>.unfinished/failed-<match>/ first; if the chunk log shows an OutOfMemoryError, both agent-cores of the retry get
+# SPRT_RETRY_XMX (default 4g). If the retry also ends without a result (or 3 retry JVMs crash), the match goes to
+# <dir>/excluded.txt with the cause, the SPRT prefix skips it, and sprt.txt and the eval summary's A3 line count it.
 SPRT_WORKERS=${SPRT_WORKERS:-5}
 SPRT_CHUNK=${SPRT_CHUNK:-2}
+SPRT_RETRY_XMX=${SPRT_RETRY_XMX:-4g}
 
 sprt_py() { python "$(cygpath -w $C/sprt_status.py)" "$@"; }
 
@@ -28,6 +34,7 @@ sprt_py() { python "$(cygpath -w $C/sprt_status.py)" "$@"; }
 sprt_chunk() {
   local out=$1 seed=$2 first=$3 n=$4 prefix=$5 rc; shift 5
   mkdir -p $out
+  echo "$first $n" > $out.range
   ( cd $FORGE_GUI && exec $JAVA -Xmx1g -XX:ParallelGCThreads=2 -XX:ConcGCThreads=1 -Dfile.encoding=UTF-8 -Dmagicdosa.reproducible=true \
       "-Dmagicdosa.agentJvmArgs=-XX:ParallelGCThreads=2 -XX:ConcGCThreads=1" -Dmagicdosa.agentXmx=2g -Dmagicdosa.timing=true \
       -Dmagicdosa.seedBase=$seed -Dmagicdosa.firstMatch=$first "$@" \
@@ -45,15 +52,53 @@ sprt_kill() {
   powershell -NoProfile -Command "Get-CimInstance Win32_Process | Where-Object { \$_.ProcessId -ne \$PID -and \$_.CommandLine -like '*$w *' } | ForEach-Object { taskkill /F /T /PID \$_.ProcessId }" > /dev/null 2>&1
 }
 
+# Chunk folder (c<first>) that played match $2 of run $1, from the .range files.
+sprt_chunk_of() {
+  local r f c
+  for r in $1/c*.range; do
+    [ -f "$r" ] || continue
+    read -r f c < $r
+    [ $2 -ge $f ] && [ $2 -lt $((f+c)) ] && { echo ${r%.range}; return; }
+  done
+}
+
+# Next step for failed match $3 of run $1 (prefix $2), echoed: "retry <dir> [extra props]" or "exclude <reason>".
+sprt_failed() {
+  local dir=$1 prefix=$2 j=$3 ch cause="" n tries=0 done_tries=0 d f
+  ch=$(sprt_chunk_of $dir $j)
+  [ -n "$ch" ] && grep -q "OutOfMemoryError" $ch.log 2>/dev/null && cause=OOM
+  for d in $dir/r$j.*; do
+    [ -d $d ] || continue
+    tries=$((tries+1))
+    [ -f $d/summary.txt ] && done_tries=$((done_tries+1))
+    grep -q "OutOfMemoryError" $d.log 2>/dev/null && cause=OOM
+  done
+  if [ $done_tries -ge 1 ] || [ $tries -ge 3 ]; then
+    echo "exclude failed twice (${cause:-cause unknown}; $(basename "$ch"), retries $tries)"; return
+  fi
+  if [ $tries -eq 0 ] && [ -n "$ch" ]; then  # move the failed attempt's partial logs and shards aside
+    mkdir -p $dir.unfinished/failed-$j
+    for f in $ch/$prefix$j-g* $ch/shards-*/$prefix$j-g*; do
+      [ -e "$f" ] && mv "$f" $dir.unfinished/failed-$j/$(basename $(dirname "$f"))-$(basename "$f")
+    done
+  fi
+  n=$((tries+1))
+  if [ "$cause" = OOM ]; then
+    echo "retry $dir/r$j.$n -Dmagicdosa.sideA.magicdosa.agentXmx=$SPRT_RETRY_XMX -Dmagicdosa.sideB.magicdosa.agentXmx=$SPRT_RETRY_XMX"
+  else
+    echo "retry $dir/r$j.$n"
+  fi
+}
+
 sprt_gate_run() {
-  local dir=$1 seed=$2 kind=$3 prefix=$4 label=$5 notes=$6 name max first n rc verdict
+  local dir=$1 seed=$2 kind=$3 prefix=$4 label=$5 notes=$6 name max first n rc verdict k j act rout
   shift 6
   name=$(basename $dir)
   case $prefix in *-) ;; *) log "$name: refused, match prefix '$prefix' must end in -"; return 1 ;; esac
   max=$(sprt_py --max-matches $kind | tr -d '\r') || { log "$name: unknown gate kind $kind"; return 1; }
   mkdir -p $dir
   [ -f $dir/seeds.txt ] || echo "seeds $seed-$((seed+max-1)) (match j: seed $seed+j, ID $prefix""j, A in seat 0 when j is even); SPRT gate kind $kind, chunks of $SPRT_CHUNK matches, $SPRT_WORKERS workers; $notes; leaf $G3 $(sha256sum "$(cygpath -u $G3)" | cut -c1-16); build $B" > $dir/seeds.txt
-  declare -A pid tries
+  declare -A pid tries rdir
   local next=0 decided=0 stopped=0
   log "$name: SPRT gate $kind, matches 0-$((max-1)) in chunks of $SPRT_CHUNK, $SPRT_WORKERS workers"
   while :; do
@@ -62,11 +107,29 @@ sprt_gate_run() {
       kill -0 ${pid[$first]} 2>/dev/null && continue
       wait ${pid[$first]} 2>/dev/null
       unset "pid[$first]"
+      case $first in r*) unset "rdir[$first]"; continue ;; esac  # retries: see the failed-match pass below
       if [ ! -f $dir/c$first/summary.txt ]; then
         tries[$first]=$(( ${tries[$first]:-0} + 1 ))
         mv $dir/c$first $dir/c$first.crashed.${tries[$first]}; mv $dir/c$first.log $dir/c$first.crashed.${tries[$first]}.log 2>/dev/null
         if [ ${tries[$first]} -ge 3 ]; then log "$name: chunk c$first crashed 3 times, stopping"; stopped=1; fi
       fi
+    done
+    # failed matches: retry once alone (same seed), then exclude
+    for j in $(sprt_py --missing "$(cygpath -w $dir)" | tr -d '\r'); do
+      [ -n "${pid[r$j]}" ] && continue
+      act=$(sprt_failed $dir $prefix $j)
+      case $act in
+        exclude*)
+          echo "$j ${act#exclude }" >> $dir/excluded.txt; log "$name: match $j excluded, ${act#exclude }"
+          mkdir -p $dir.unfinished/failed-$j  # the retries' partial games stay out of metrics and samples
+          for k in $dir/r$j.*; do [ -e $k ] && mv $k $dir.unfinished/failed-$j/; done ;;
+        retry*)
+          { [ $stopped -eq 1 ] || [ ${#pid[@]} -ge $SPRT_WORKERS ]; } && continue
+          rout=$(echo $act | cut -d' ' -f2)
+          log "$name: match $j failed, retrying alone in $(basename $rout)"
+          sprt_chunk $rout $seed $j 1 $prefix "$@" $(echo $act | cut -d' ' -f3-) &
+          pid[r$j]=$!; rdir[r$j]=$(basename $rout) ;;
+      esac
     done
     verdict=$(sprt_py "$(cygpath -w $dir)" $kind --write | head -1 | tr -d '\r')
     case $verdict in "SPRT PASS"*|"SPRT FAIL"*) decided=1 ;; esac
@@ -97,10 +160,12 @@ sprt_gate_run() {
     fi
     wait -n 2>/dev/null
   done
-  for first in "${!pid[@]}"; do sprt_kill $dir/c$first; done
+  for k in "${!pid[@]}"; do
+    case $k in r*) sprt_kill $dir/${rdir[$k]} ;; *) sprt_kill $dir/c$k ;; esac
+  done
   wait
-  if ls -d $dir/c[0-9]* > /dev/null 2>&1; then
-    for d in $dir/c[0-9]*; do
+  if ls -d $dir/[cr][0-9]* > /dev/null 2>&1; then
+    for d in $dir/[cr][0-9]*; do
       [ -d $d ] && [ ! -f $d/summary.txt ] && case $d in *.crashed.*) ;; *)
         mkdir -p $dir.unfinished; mv $d $dir.unfinished/; mv $d.log $dir.unfinished/ 2>/dev/null ;; esac
     done
@@ -117,7 +182,7 @@ sprt_reports() {
   { cat $dir/sprt.txt
     python "$(cygpath -w $C/eval_summary.py)" "$(cygpath -w $dir)" | sed "s/trained (B)/$label (B)/; s/trained won/$label won/"
     python "$(cygpath -w $C/gate_stats.py)" "$(cygpath -w $dir)" $label
-    other=$(ls -d $dir/c[0-9]*/shards-* 2>/dev/null | xargs -n1 basename | sed 's/^shards-//' | sort -u | grep -v "^$label$" | head -1)
+    other=$(ls -d $dir/[cr][0-9]*/shards-* 2>/dev/null | xargs -n1 basename | sed 's/^shards-//' | sort -u | grep -v "^$label$" | head -1)
     [ -n "$other" ] && python "$(cygpath -w $C/gate_stats.py)" "$(cygpath -w $dir)" $other
   } > $dir/gate-summary.txt 2>&1
   mkdir -p $RUNS/metrics $RUNS/log-samples/$name

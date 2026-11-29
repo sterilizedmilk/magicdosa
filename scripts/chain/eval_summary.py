@@ -22,7 +22,7 @@ a = b = matches_a = matches_b = 0
 seat0_a = [0, 0]  # seat 0 wins / games with A in seat 0
 seat0_b = [0, 0]
 problems = {}
-units = sorted(glob.glob(os.path.join(root, "[nc][0-9]*", "summary.txt")))
+units = sorted(glob.glob(os.path.join(root, "[ncr][0-9]*", "summary.txt")))
 for f in units:
     t = open(f, encoding="utf-8", errors="replace").read()
     m = re.search(r"games won (\d+) / (\d+), matches won (\d+) / (\d+)", t)
@@ -37,9 +37,15 @@ for f in units:
                            ("unmapped", r"^unmapped: (\d+)"), ("log problems", r"log problems: (\d+)"),
                            ("protocol errors", r"protocol errors seen by agent-core \S+: (\d+)"),
                            ("shard errors", r"training shards \S+: \d+ written, (\d+) errors"),
+                           ("failed matches", r"^failed matches (\d+)"),
                            ("RESULT FAIL", r"RESULT (FAIL)")]:
         for v in re.findall(pattern, t, re.M):
             problems[label] = problems.get(label, 0) + (1 if v == "FAIL" else int(v))
+sprt_txt = os.path.join(root, "sprt.txt")  # SPRT runs: matches given up on after a retry
+if os.path.exists(sprt_txt):
+    m = re.search(r"^excluded matches: (\d+)", open(sprt_txt, encoding="utf-8").read(), re.M)
+    if m:
+        problems["excluded matches"] = int(m.group(1))
 n = a + b
 lo, hi = wilson(b, n)
 print(f"trained (B) won {b} of {n} games = {100.0 * b / max(1, n):.1f}% (95% Wilson {100 * lo:.1f}-{100 * hi:.1f}%); "
