@@ -18,8 +18,16 @@ train, validation (picks the epoch) and test (reported). `repro` folders are ski
 are already there). All shards must carry the current encoder and vocabulary versions; `--protocols` lists the
 older protocol versions accepted (their tensors are the same when the encoder version is).
 
-Writes to --out: `log.jsonl`, `best.pt` (lowest validation loss), `last.pt`, `split.json`, `metrics.json` (the init
-checkpoint, any `--compare` checkpoints and the best one on validation and test). `--eval-only` evaluates the init
+Value overfitting (directive 2026-11-29 "망 크기·과적합"): `--epochs` may be fractional (a generation passes over part
+of its buffer); the run is evaluated at `--evals` evenly spaced points (default max(4, ceil(epochs))), and `best.pt`
+is the checkpoint with the lowest validation VALUE loss (early stopping on the value head, which overfits first).
+Within-game correlation: `--value-positions-per-game N` trains the value head on at most N rows of each game (drawn
+anew every pass; the policy keeps every row), `--value-weight` scales the value loss.
+
+Writes to --out: `log.jsonl`, `best.pt` (lowest validation value loss), `last.pt`, `split.json`, `metrics.json` (the
+init checkpoint, any `--compare` checkpoints and the best one on validation and test, plus the policy capacity
+check), `curves.csv` / `curves.json` (per evaluation point: train sample and validation, value and policy apart) and
+`curves.png` when matplotlib is installed. `--eval-only` evaluates the init
 and `--compare` checkpoints on the same split (it depends only on the runs and fractions) without training.
 """
 
@@ -79,10 +87,11 @@ def matchup(table) -> str:
 
 
 def load(paths: Sequence[Path], protocols: Sequence[int], mix: Dict[str, int] | None = None,
-         matchups: List[str] | None = None):
+         matchups: List[str] | None = None, games: List[int] | None = None):
     """One table of the given games. Columns that only some shards carry (protocol 15 added the search's horizon and
     leaf evaluation, which training does not read) are dropped; the model's input and target columns are in all.
-    `matchups`, if given, gets each row's matchup label."""
+    `matchups`, if given, gets each row's matchup label; `games` each row's shard index (one shard = one game seen by
+    one seat, the unit whose rows share a value label)."""
     from . import imitation, shards
     tables = [shards.read_shard(p, protocols) for p in paths]
     if mix is not None:
@@ -91,6 +100,9 @@ def load(paths: Sequence[Path], protocols: Sequence[int], mix: Dict[str, int] | 
     if matchups is not None:
         for t in tables:
             matchups.extend([matchup(t)] * t.num_rows)
+    if games is not None:
+        for i, t in enumerate(tables):
+            games.extend([i] * t.num_rows)
     common = [c for c in tables[0].column_names if all(c in t.column_names for t in tables)]
     return imitation.concat([t.select(common) for t in tables])
 
@@ -114,17 +126,18 @@ def balanced_rows(rows: np.ndarray, labels: np.ndarray, rng) -> np.ndarray:
 
 def league_defaults(path: str | Path) -> Dict[str, object]:
     """finetune defaults from a league.json "generation" entry (docs/league.md, generation loop): lr, weight decay,
-    loss weights, per-matchup balancing and epochs = passes per sample / buffer generations (each sample stays in the
-    sliding buffer for that many generations and is passed over once per generation)."""
+    loss weights, the per-game value subsample, per-matchup balancing and epochs = passes per sample / buffer
+    generations (each sample stays in the sliding buffer for that many generations; a fraction of an epoch per
+    generation when passes < buffer generations)."""
     g = json.loads(Path(path).read_text(encoding="utf-8")).get("generation", {})
     if g.get("optimizer", "adamw") != "adamw":
         raise ValueError(f"optimizer {g['optimizer']}: finetune only has AdamW")
     out: Dict[str, object] = {}
-    for k in ("lr", "weight_decay", "value_weight", "policy_weight", "balance_matchups"):
+    for k in ("lr", "weight_decay", "value_weight", "policy_weight", "balance_matchups", "value_positions_per_game"):
         if k in g:
             out[k] = g[k]
     if "passes_per_sample" in g:
-        out["epochs"] = max(1, round(g["passes_per_sample"] / g.get("buffer_generations", 1)))
+        out["epochs"] = g["passes_per_sample"] / g.get("buffer_generations", 1)   # may be fractional
     return out
 
 
@@ -194,14 +207,19 @@ def batches(table, rows: np.ndarray, size: int, rng, shuffle: bool, value_only: 
     from . import shards
     if not shuffle:
         for j in range(0, len(rows), size):
-            yield batch(table, rows[j:j + size], value_only, target)
+            b = batch(table, rows[j:j + size], value_only, target)
+            b["rows"] = rows[j:j + size]
+            yield b
         return
     length = shards.list_lengths(table, "token_kind")[rows] + rng.uniform(0, 4, len(rows))
     order = rows[np.argsort(length, kind="stable")]
     starts = list(range(0, len(order), size))
     rng.shuffle(starts)
     for j in starts:
-        yield batch(table, np.sort(order[j:j + size]), value_only, target)
+        r = np.sort(order[j:j + size])
+        b = batch(table, r, value_only, target)
+        b["rows"] = r
+        yield b
 
 
 def losses(net, b):
@@ -239,6 +257,50 @@ def auc(score: np.ndarray, label: np.ndarray) -> float:
     return float((ranks[pos].sum() - pos.sum() * (pos.sum() + 1) / 2) / (pos.sum() * neg.sum()))
 
 
+def value_subsample(rows: np.ndarray, games: np.ndarray, per_game: int, rng) -> np.ndarray:
+    """Boolean mask over all rows: for each game, at most `per_game` of its rows among `rows` (uniformly, without
+    replacement), the rows the value loss reads this pass. per_game <= 0: every row."""
+    keep = np.zeros(len(games), bool)
+    if per_game <= 0:
+        keep[rows] = True
+        return keep
+    order = rows[rng.permutation(len(rows))]
+    g = games[order]
+    idx = np.argsort(g, kind="stable")
+    g_sorted = g[idx]
+    first = np.r_[0, np.flatnonzero(np.diff(g_sorted)) + 1]
+    rank = np.arange(len(g_sorted)) - np.repeat(first, np.diff(np.r_[first, len(g_sorted)]))
+    keep[order[idx[rank < per_game]]] = True
+    return keep
+
+
+def capacity_check(curves: List[Dict[str, float]], tolerance: float = 0.01, gap: float = 0.03,
+                   floor: float = 0.05) -> Dict[str, object]:
+    """Policy capacity-limit signal (directive 2026-11-29): over the second half of the evaluation points, the train
+    sample's and the validation policy losses both improve by less than `tolerance` (relative) and stay within `gap`
+    of each other: the policy stops fitting even the data it trains on, and not because it overfits; and the
+    validation loss is still more than `floor` above the target's entropy. A flat loss within `floor` of that entropy
+    is `at_target_floor` instead: the targets have nothing more to teach (the visit-ratio targets of protocol 15/16
+    sit there: excess about 0.02), which no network size changes."""
+    pts = [c for c in curves if c.get("train_policy_ce") is not None and c.get("val_policy_ce") is not None]
+    if len(pts) < 2:
+        return {"signal": None, "why": "fewer than two evaluation points with policy rows"}
+    half = pts[len(pts) // 2:] if len(pts) >= 4 else pts
+    tr = [c["train_policy_ce"] for c in half]
+    va = [c["val_policy_ce"] for c in half]
+    tr_gain = (tr[0] - min(tr)) / max(abs(tr[0]), 1e-9)
+    va_gain = (va[0] - min(va)) / max(abs(va[0]), 1e-9)
+    last = pts[-1]
+    out = {"train_gain": tr_gain, "val_gain": va_gain, "train_val_gap": last["val_policy_ce"] - last["train_policy_ce"],
+           "val_excess_over_target_entropy": last.get("val_policy_excess"),
+           "train_excess_over_target_entropy": last.get("train_policy_excess"), "points": len(half)}
+    flat = tr_gain < tolerance and va_gain < tolerance and abs(out["train_val_gap"]) < gap
+    excess = last.get("val_policy_excess")
+    out["at_target_floor"] = bool(flat and excess is not None and excess < floor)
+    out["signal"] = bool(flat and not out["at_target_floor"])
+    return out
+
+
 TURN_SCALE = 40    # Encoder.java: global "turn" = min(40, game turn) / 40
 DECISION_PRIORITY = 1
 CAND_PASS = 4      # cand_kind of a pass candidate (Candidate.ActionCase PASS; Encoder.java)
@@ -252,7 +314,7 @@ def evaluate(net, table, rows: np.ndarray, target: Dict[str, object] | None = No
     result, overall and by turn."""
     import torch
     net.eval()
-    ce, hit, n, per_type = 0.0, 0, 0, {}
+    ce, ent, hit, n, per_type = 0.0, 0.0, 0, 0, {}
     pri = {k: [] for k in ("top", "pass_prior", "pass_argmax", "pass_vr", "pass_vr_argmax", "pass_vr_unique", "tied",
                            "uniform", "n")}
     v_all, r_all, t_all, bce, nv = [], [], [], 0.0, 0
@@ -266,6 +328,7 @@ def evaluate(net, table, rows: np.ndarray, target: Dict[str, object] | None = No
                 pred = out["logits"].numpy()[pm].argmax(-1)
                 ok = vr[np.arange(len(pred)), pred] >= vr.max(-1) - 1e-6
                 ce += float(out["policy"]) * int(pm.sum())
+                ent += float(-(np.where(vr > 0, vr * np.log(np.where(vr > 0, vr, 1)), 0)).sum())
                 hit += int(ok.sum())
                 n += int(pm.sum())
                 for t, k in zip(b["inputs"]["decision_type"][pm], ok):
@@ -315,7 +378,10 @@ def evaluate(net, table, rows: np.ndarray, target: Dict[str, object] | None = No
                     "search_tied_most_visited": float(p["tied"].mean()),
                     "search_pass_visit_mean": float(p["pass_vr"].mean()),
                     "uniform_share_mean": float(p["uniform"].mean())}
-    return {"policy_rows": n, "policy_ce": ce / max(n, 1), "top1_vs_search": hit / max(n, 1), "priority": priority,
+    from .measure import value_errors
+    return {"policy_rows": n, "policy_ce": ce / max(n, 1), "policy_target_entropy": ent / max(n, 1),
+            "policy_excess": (ce - ent) / max(n, 1), "top1_vs_search": hit / max(n, 1), "priority": priority,
+            "ece": value_errors(v, r)["ece"] if len(v) else float("nan"),
             "per_type": {k: {"rows": a, "top1": h / a} for k, (a, h) in sorted(per_type.items())},
             "value_rows": nv, "value_bce": bce / max(nv, 1), "brier": float(((v - r) ** 2).mean()),
             "brier_base_rate": base * (1 - base), "value_accuracy": float(((v > 0.5) == (r > 0.5)).mean()),
@@ -349,7 +415,15 @@ def main(argv: Iterable[str] | None = None) -> None:
     p.add_argument("--out", required=True)
     p.add_argument("--protocols", type=int, nargs="*", default=[], help="older protocol versions accepted")
     p.add_argument("--threads", type=int, default=4)
-    p.add_argument("--epochs", type=int, default=8)
+    p.add_argument("--epochs", type=float, default=8,
+                   help="passes over the training rows; may be fractional (league: passes_per_sample / buffer)")
+    p.add_argument("--evals", type=int, default=0,
+                   help="evaluation points over the run (0: max(4, ceil(epochs))); best.pt = lowest val value loss")
+    p.add_argument("--train-eval-games", type=int, default=-1,
+                   help="training games evaluated at each point for the train curves (-1: as many as validation)")
+    p.add_argument("--value-positions-per-game", type=int, default=32,
+                   help="value loss on at most N rows per game, drawn anew each pass (0: every row); default 32 "
+                        "(2026-11-29 comparison in docs/python-training.md)")
     p.add_argument("--batch", type=int, default=128)
     p.add_argument("--lr", type=float, default=3e-4)
     p.add_argument("--weight-decay", type=float, default=1e-2)
@@ -401,8 +475,11 @@ def main(argv: Iterable[str] | None = None) -> None:
     t0 = time.time()
     mix: Dict[str, int] = {}
     labels: List[str] = []
-    tables = {k: load(v, a.protocols, mix, labels if k == "train" else None) for k, v in split.items()}
+    game_of: List[int] = []
+    tables = {k: load(v, a.protocols, mix, labels if k == "train" else None, game_of if k == "train" else None)
+              for k, v in split.items()}
     labels_arr = np.array(labels)
+    games_arr = np.array(game_of)
     imit = imitation.concat([imitation.read_imitation_shard(q, a.protocols) for q in imit_paths]) if imit_paths \
         else None
     from . import shards
@@ -439,56 +516,124 @@ def main(argv: Iterable[str] | None = None) -> None:
     torch.manual_seed(a.seed)
     opt = torch.optim.AdamW(net.parameters(), lr=a.lr, weight_decay=a.weight_decay)
     steps_per_epoch = (len(train_rows) + a.batch - 1) // a.batch
-    sched = torch.optim.lr_scheduler.OneCycleLR(opt, max_lr=a.lr, total_steps=steps_per_epoch * a.epochs,
-                                                pct_start=0.1)
+    total_steps = max(1, int(np.ceil(steps_per_epoch * a.epochs)))
+    sched = torch.optim.lr_scheduler.OneCycleLR(opt, max_lr=a.lr, total_steps=total_steps, pct_start=0.1)
 
     def save(name, epoch):
         torch.save({"config": ck["config"], "state": net.state_dict(), "epoch": epoch, "init": a.init,
                     "model_version": versions.MODEL_VERSION, "encoder_version": versions.ENCODER_VERSION,
                     "vocab_version": versions.VOCAB_VERSION}, out / name)
 
-    best, best_epoch = float("inf"), -1
+    # a fixed sample of training games, evaluated like validation (train curves without running averages)
+    n_tr = len(split["val"]) if a.train_eval_games < 0 else a.train_eval_games
+    tr_games = np.unique(games_arr)
+    tr_pick = np.sort(np.random.default_rng(a.seed + 7).choice(tr_games, size=min(n_tr, len(tr_games)), replace=False))
+    train_eval_rows = train_rows[np.isin(games_arr[train_rows], tr_pick)]
+    n_evals = a.evals or max(4, int(np.ceil(a.epochs)))
+    eval_at = sorted({max(1, int(round(total_steps * (i + 1) / n_evals))) for i in range(n_evals)})
+    curves: List[Dict[str, object]] = []
+    best, best_epoch, best_step = float("inf"), -1.0, 0
     step = 0
-    for epoch in range(1, a.epochs + 1):
+    sums = {"policy": 0.0, "value": 0.0, "imit_value": 0.0, "n": 0}
+
+    def batch_stream():
+        while True:
+            rows = balanced_rows(train_rows, labels_arr, rng) if a.balance_matchups else train_rows
+            keep = value_subsample(train_rows, games_arr, a.value_positions_per_game, rng) \
+                if a.value_positions_per_game > 0 else None
+            for b in batches(tables["train"], rows, a.batch, rng, shuffle=True, target=target):
+                if keep is not None:
+                    b["targets"]["value_mask"] = b["targets"]["value_mask"] & keep[b["rows"]]
+                yield b
+
+    for b in batch_stream():
+        if step >= total_steps:
+            break
         net.train()
-        sums = {"policy": 0.0, "value": 0.0, "imit_value": 0.0, "n": 0}
-        imit_iter = None
-        epoch_rows = balanced_rows(train_rows, labels_arr, rng) if a.balance_matchups else train_rows
-        for b in batches(tables["train"], epoch_rows, a.batch, rng, shuffle=True, target=target):
-            net.train()
-            terms = losses(net, b)
-            loss = a.policy_weight * terms["policy"] + a.value_weight * terms["value"]
-            if imit is not None:
-                rows = np.sort(rng.choice(imit.num_rows, size=a.imitation_batch, replace=False))
-                it = losses(net, batch(imit, rows, value_only=True))
-                loss = loss + a.value_weight * it["value"]
-                sums["imit_value"] += float(it["value"].detach())
-            opt.zero_grad()
-            loss.backward()
-            torch.nn.utils.clip_grad_norm_(net.parameters(), 1.0)
-            opt.step()
-            sched.step()
-            step += 1
-            sums["policy"] += float(terms["policy"].detach())
-            sums["value"] += float(terms["value"].detach())
-            sums["n"] += 1
+        terms = losses(net, b)
+        loss = a.policy_weight * terms["policy"] + a.value_weight * terms["value"]
+        if imit is not None:
+            rows = np.sort(rng.choice(imit.num_rows, size=a.imitation_batch, replace=False))
+            it = losses(net, batch(imit, rows, value_only=True))
+            loss = loss + a.value_weight * it["value"]
+            sums["imit_value"] += float(it["value"].detach())
+        opt.zero_grad()
+        loss.backward()
+        torch.nn.utils.clip_grad_norm_(net.parameters(), 1.0)
+        opt.step()
+        sched.step()
+        step += 1
+        sums["policy"] += float(terms["policy"].detach())
+        sums["value"] += float(terms["value"].detach())
+        sums["n"] += 1
+        if step not in eval_at:
+            continue
         k = max(sums["n"], 1)
+        epoch = round(step / steps_per_epoch, 3)
         ev = evaluate(net, tables["val"], all_rows["val"], target)
-        score = ev["policy_ce"] + ev["value_bce"]
-        write({"event": "epoch", "epoch": epoch, "step": step, "train_policy": sums["policy"] / k,
-               "train_value": sums["value"] / k, "train_imit_value": sums["imit_value"] / k,
-               "val_policy_ce": ev["policy_ce"], "val_top1": ev["top1_vs_search"], "val_value_bce": ev["value_bce"],
-               "val_brier": ev["brier"], "val_auc": ev["auc"], "elapsed_s": round(time.time() - t0, 1)})
-        if score < best:
-            best, best_epoch = score, epoch
+        tr = evaluate(net, tables["train"], train_eval_rows, target)
+        point = {"step": step, "epoch": epoch, "train_running_policy": sums["policy"] / k,
+                 "train_running_value": sums["value"] / k,
+                 "train_policy_ce": tr["policy_ce"] if tr["policy_rows"] else None,
+                 "train_policy_excess": tr["policy_excess"] if tr["policy_rows"] else None,
+                 "train_value_bce": tr["value_bce"], "train_auc": tr["auc"], "train_ece": tr["ece"],
+                 "val_policy_ce": ev["policy_ce"] if ev["policy_rows"] else None,
+                 "val_policy_excess": ev["policy_excess"] if ev["policy_rows"] else None,
+                 "val_top1": ev["top1_vs_search"], "val_value_bce": ev["value_bce"], "val_brier": ev["brier"],
+                 "val_auc": ev["auc"], "val_ece": ev["ece"], "elapsed_s": round(time.time() - t0, 1)}
+        curves.append(point)
+        write({"event": "epoch", **point, "train_policy": point["train_running_policy"],
+               "train_value": point["train_running_value"], "train_imit_value": sums["imit_value"] / k})
+        sums = {"policy": 0.0, "value": 0.0, "imit_value": 0.0, "n": 0}
+        if ev["value_bce"] < best:
+            best, best_epoch, best_step = ev["value_bce"], epoch, step
             save("best.pt", epoch)
+        write_curves(out, curves)
     save("last.pt", a.epochs)
     best_net, _ = load_net(out / "best.pt")
-    metrics.update({"best_epoch": best_epoch, "train_seconds": round(time.time() - t0, 1), "threads": a.threads,
+    metrics.update({"best_epoch": best_epoch, "best_step": best_step, "best_by": "validation value loss",
+                    "overfit_onset_epoch": best_epoch, "capacity_check": capacity_check(curves),
+                    "train_seconds": round(time.time() - t0, 1), "threads": a.threads,
                     "best_eval": {k: evaluate(best_net, tables[k], all_rows[k], target) for k in ("val", "test")}})
     (out / "metrics.json").write_text(json.dumps(metrics, indent=1))
-    write({"event": "done", "best_epoch": best_epoch, "test": metrics["best_eval"]["test"],
+    write({"event": "done", "best_epoch": best_epoch, "capacity_check": metrics["capacity_check"],
+           "test": metrics["best_eval"]["test"],
            "test_init": metrics["init_eval"]["test"]})
+
+
+CURVE_COLUMNS = ("step", "epoch", "train_policy_ce", "val_policy_ce", "train_policy_excess", "val_policy_excess",
+                 "train_value_bce", "val_value_bce", "train_auc", "val_auc", "train_ece", "val_ece",
+                 "train_running_policy", "train_running_value", "val_top1", "val_brier", "elapsed_s")
+
+
+def write_curves(out: Path, curves: List[Dict[str, object]]) -> None:
+    """Learning curves next to the checkpoint: curves.json, curves.csv and, with matplotlib, curves.png (value and
+    policy apart, train sample and validation)."""
+    (out / "curves.json").write_text(json.dumps(curves, indent=1))
+    lines = [",".join(CURVE_COLUMNS)]
+    for c in curves:
+        lines.append(",".join("" if c.get(k) is None else str(c.get(k)) for k in CURVE_COLUMNS))
+    (out / "curves.csv").write_text("\n".join(lines) + "\n")
+    try:
+        import matplotlib
+        matplotlib.use("Agg")
+        import matplotlib.pyplot as plt
+    except ImportError:
+        return
+    x = [c["epoch"] for c in curves]
+    fig, ax = plt.subplots(1, 2, figsize=(10, 4))
+    for side, axis, keys in (("value", ax[0], ("train_value_bce", "val_value_bce")),
+                             ("policy", ax[1], ("train_policy_ce", "val_policy_ce"))):
+        for k in keys:
+            y = [c.get(k) for c in curves]
+            if any(v is not None for v in y):
+                axis.plot(x, [float("nan") if v is None else v for v in y], marker="o", label=k.split("_")[0])
+        axis.set_title(side + " loss")
+        axis.set_xlabel("epoch")
+        axis.legend()
+    fig.tight_layout()
+    fig.savefig(out / "curves.png", dpi=80)
+    plt.close(fig)
 
 
 if __name__ == "__main__":
