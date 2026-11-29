@@ -221,6 +221,17 @@ message GameObject {
   optional uint32 entered_turn = 23;
   optional Step entered_step = 24;
   optional uint32 controlled_since_turn = 25;
+  // protocol 24 (2026-11-29 user decision): values the object chose as it entered or resolved, as public (Cavern of
+  // Souls' creature type, Disruptor Flute's card name, a chosen colour); a secretly chosen value is left out until revealed
+  repeated ChosenValue chosen = 26;
+}
+
+message ChosenValue {
+  oneof value {
+    string oracle_id = 1;           // a chosen card name, as the card's oracle_id
+    string type = 2;                // a chosen type, e.g. "Elf"
+    string color = 3;               // W U B R G
+  }
 }
 
 // Where a library card is, as far as a seat knows (E3). Counted from the end it was put at; a group is cards put on

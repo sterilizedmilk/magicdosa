@@ -36,7 +36,7 @@ public final class Fingerprint {
         "max_land_plays_this_turn", "land_plays_unlimited", "cards_drawn_this_turn", "permanent_left_battlefield_this_turn",
         // protocol 24: zone-entry and control-start turns (the step and control as the session saw them; a rebuilt
         // object starts without history) and the pass outcome (Forge's priority bookkeeping)
-        "entered_turn", "entered_step", "controlled_since_turn", "pass_outcome");
+        "entered_turn", "entered_step", "controlled_since_turn", "pass_outcome", "chosen");
 
     public enum Level { L1, L2, L3 }
 

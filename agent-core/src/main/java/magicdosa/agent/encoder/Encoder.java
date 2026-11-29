@@ -135,6 +135,8 @@ public final class Encoder {
      * card and key, related to its source token.
      */
     public static final int PLAYER = 1, OBJECT = 2, STACK = 3, EFFECT = 4, CONTEXT = 5, POTENTIAL = 6;
+    /** CHOSEN (encoder 7): a value a permanent chose (a card name as the card index, a type attribute, a colour). */
+    public static final int CHOSEN = 7;
     /** Relation kinds (E2). */
     public static final int ATTACHED = 1, ATTACKS = 2, BLOCKS = 3, TARGETS = 4, SOURCE = 5, AFFECTS = 6;
     /** Deck token groups (E3). */
@@ -330,6 +332,33 @@ public final class Encoder {
             ofEntity.put(g.getId(), kind.size());
             add(kind, card, key, feat, OBJECT, f[T.get("token_fallback")] > 0 ? Vocab.PAD : objectCard(g), objKey, f);
         }
+        // chosen values (encoder 7, protocol 24): a token each, related to the permanent that chose it
+        List<int[]> chosenOf = new ArrayList<>();
+        for (GameObject g : o.getObjectsList()) {
+            Integer owner = ofEntity.get(g.getId());
+            if (owner == null) {
+                continue;
+            }
+            for (var cv : g.getChosenList()) {
+                float[] f = new float[TOKEN.size()];
+                f[T.get("mine")] = feat.get(owner)[T.get("mine")];
+                int c = Vocab.PAD;
+                int self = kind.size();
+                switch (cv.getValueCase()) {
+                    case ORACLE_ID -> c = vocab.card(cv.getOracleId());
+                    case TYPE -> attr(attrTok, attrStr, attrVal, self, "type:" + cv.getType(), 1f);
+                    case COLOR -> {
+                        Integer i = T.get("color_" + cv.getColor().toLowerCase(java.util.Locale.ROOT));
+                        if (i != null) {
+                            f[i] = 1;
+                        }
+                    }
+                    default -> { }
+                }
+                chosenOf.add(new int[] {self, owner});
+                add(kind, card, key, feat, CHOSEN, c, Vocab.PAD, f);
+            }
+        }
         for (int i = 0; i < o.getStackCount(); i++) {
             StackItem s = o.getStack(i);
             float[] f = new float[TOKEN.size()];
@@ -466,6 +495,9 @@ public final class Encoder {
             }
         }
         for (int[] p : potentialOf) {
+            rel.add(new int[] {p[0], p[1], SOURCE});
+        }
+        for (int[] p : chosenOf) {
             rel.add(new int[] {p[0], p[1], SOURCE});
         }
         if (ctxToken >= 0) {

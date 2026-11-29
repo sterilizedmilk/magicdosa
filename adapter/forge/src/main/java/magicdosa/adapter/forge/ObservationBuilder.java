@@ -341,16 +341,22 @@ final class ObservationBuilder {
             // there): confirmed information
             || z == ZoneType.Hand && session.seen(viewerSeat, session.ids().idOf(c));
         if (visible) {
-            // protocol 24: when it entered this zone (Forge's turn; the step as the session saw the move) and since
-            // when its controller controls it
-            b.setEnteredTurn(c.getTurnInZone());
+            // protocol 24: when it entered this zone and since when its controller controls it, as the session saw it
             long id = session.ids().idOf(c);
-            Step at = session.enteredStep(id);
-            if (at != null) {
-                b.setEnteredStep(at);
+            Integer in = session.enteredTurn(id);
+            if (in != null) {
+                b.setEnteredTurn(in);
+                Step at = session.enteredStep(id);
+                if (at != null) {
+                    b.setEnteredStep(at);
+                }
             }
             if (z == ZoneType.Battlefield) {
-                b.setControlledSinceTurn(session.controlledSince(id, c.getTurnInZone()));
+                Integer since = session.controlledSince(id);
+                if (since != null) {
+                    b.setControlledSinceTurn(since);
+                }
+                b.addAllChosen(chosen(c));
             }
         }
         if (visible || known) {
@@ -397,6 +403,34 @@ final class ObservationBuilder {
             }
         }
         return b.build();
+    }
+
+    /** protocol 24: the values a permanent chose, as its public view shows them (a secret choice is not there yet). */
+    private List<magicdosa.protocol.v1.ChosenValue> chosen(Card c) {
+        List<magicdosa.protocol.v1.ChosenValue> out = new java.util.ArrayList<>();
+        var v = c.getView();
+        for (String t : new String[] {v.getChosenType(), v.getChosenType2()}) {
+            if (t != null && !t.isEmpty()) {
+                out.add(magicdosa.protocol.v1.ChosenValue.newBuilder().setType(t).build());
+            }
+        }
+        if (v.getNamedCard() != null) {
+            for (String n : v.getNamedCard()) {
+                String oracle = n == null || n.isEmpty() ? "" : session.keys().oracleIdByName(n);
+                if (oracle != null && !oracle.isEmpty()) {
+                    out.add(magicdosa.protocol.v1.ChosenValue.newBuilder().setOracleId(oracle).build());
+                }
+            }
+        }
+        if (v.getChosenColors() != null) {
+            for (String col : v.getChosenColors()) {
+                byte m = MagicColor.fromName(col);
+                if (m != 0) {
+                    out.add(magicdosa.protocol.v1.ChosenValue.newBuilder().setColor(colorLetter(m)).build());
+                }
+            }
+        }
+        return out;
     }
 
     Characteristics characteristicsOf(Card c) {

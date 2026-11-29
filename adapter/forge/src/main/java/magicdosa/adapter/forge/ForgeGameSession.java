@@ -347,6 +347,12 @@ public final class ForgeGameSession {
             if (g.hasLibraryPosition()) {
                 known.put(c, g.getLibraryPosition());
             }
+            if (g.hasEnteredTurn()) { // protocol 24: the real game's entry and control turns
+                entered.put(g.getId(), new int[] {g.getEnteredTurn(), g.hasEnteredStep() ? g.getEnteredStepValue() : 0});
+            }
+            if (g.hasControlledSinceTurn()) {
+                controlSince.put(g.getId(), new long[] {g.getControllerSeat(), g.getControlledSinceTurn()});
+            }
         }
         visibleIds.get(viewer).addAll(seenIds);
         for (magicdosa.protocol.v1.PlayerState ps : o.getPlayersList()) {
@@ -541,6 +547,12 @@ public final class ForgeGameSession {
     private Observation observation(int seat) {
         movedWithinLibraries();
         return observations.build(seat);
+    }
+
+    /** The seat's observation now, after taking in the zone changes and effects since the last look (tests, tools). */
+    public Observation observe(int seat) {
+        syncZones();
+        return observation(seat);
     }
 
     public DecisionRequest reask(DecisionRequest r) {
@@ -1048,19 +1060,28 @@ public final class ForgeGameSession {
     }
 
     /** Issues IDs for zone changes since the last call and streams them, with reveals (design: 사건 ② ③). */
-    /** protocol 24: the step each object entered its zone in, by entity ID (as this session saw the move). */
-    private final Map<Long, magicdosa.protocol.v1.Step> enteredStep = new HashMap<>();
+    /**
+     * protocol 24: the turn and step each object entered its zone in, by entity ID, as this session saw the move (the
+     * shadow sees the same moves; a shadow rebuilt at a turn start takes them from the snapshot's observation).
+     */
+    private final Map<Long, int[]> entered = new HashMap<>(); // id -> {turn, step}
     /** protocol 24: each battlefield object's controller as last seen, and the turn that control began. */
     private final Map<Long, long[]> controlSince = new HashMap<>(); // id -> {controller seat, turn}
 
-    magicdosa.protocol.v1.Step enteredStep(long id) {
-        return enteredStep.get(id);
+    Integer enteredTurn(long id) {
+        int[] e = entered.get(id);
+        return e == null ? null : e[0];
     }
 
-    /** The turn the object's current controller took control ({@code enteredTurn} unless control changed since). */
-    int controlledSince(long id, int enteredTurn) {
+    magicdosa.protocol.v1.Step enteredStep(long id) {
+        int[] e = entered.get(id);
+        return e == null || e[1] == 0 ? null : magicdosa.protocol.v1.Step.forNumber(e[1]);
+    }
+
+    /** The turn the object's current controller took control, or null when this session does not know. */
+    Integer controlledSince(long id) {
         long[] c = controlSince.get(id);
-        return c == null ? enteredTurn : (int) c[1];
+        return c == null ? null : (int) c[1];
     }
 
     private void trackControl() {
@@ -1071,7 +1092,8 @@ public final class ForgeGameSession {
                 long seat = seat(c.getController());
                 long[] was = controlSince.get(id);
                 if (was == null) {
-                    controlSince.put(id, new long[] {seat, c.getTurnInZone()});
+                    Integer in = enteredTurn(id);
+                    controlSince.put(id, new long[] {seat, in == null ? turn : in});
                 } else if (was[0] != seat) {
                     controlSince.put(id, new long[] {seat, turn});
                 }
@@ -1081,12 +1103,14 @@ public final class ForgeGameSession {
 
     void syncZones() {
         List<EntityIds.Move> moves = ids.sync(game);
+        for (EntityIds.Move m : moves) {
+            if (m.newId() != 0) {
+                entered.put(m.newId(), new int[] {game.getPhaseHandler().getTurn(), ObservationBuilder.step(game).getNumber()});
+            }
+        }
         trackControl();
         movedInLastSync.clear();
         for (EntityIds.Move m : moves) {
-            if (m.newId() != 0) {
-                enteredStep.put(m.newId(), ObservationBuilder.step(game));
-            }
             movedInLastSync.add(m.card().getId());
             if (actionDepth > 0 && m.prevId() != 0) {
                 idsAtActionStart.putIfAbsent(m.card().getId(), m.prevId());

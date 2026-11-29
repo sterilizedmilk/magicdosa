@@ -53,7 +53,8 @@ class EncoderTest {
             .addObjects(GameObject.newBuilder().setId(12).setZone(Zone.ZONE_LIBRARY))   // unknown
             .addObjects(GameObject.newBuilder().setId(20).setZone(Zone.ZONE_BATTLEFIELD).setOwnerSeat(1).setControllerSeat(1)
                 .setOracleId("push").setEnteredTurn(1).setControlledSinceTurn(3)
-                .setEnteredStep(magicdosa.protocol.v1.Step.STEP_MAIN1))
+                .setEnteredStep(magicdosa.protocol.v1.Step.STEP_MAIN1)
+                .addChosen(magicdosa.protocol.v1.ChosenValue.newBuilder().setOracleId("bolt")))
             .build();
         return DecisionRequest.newBuilder().setSeat(0).setType(DecisionType.DECISION_TYPE_PRIORITY).setObservation(o)
             .addCandidates(Candidate.newBuilder().setCardId(10))
@@ -328,6 +329,19 @@ class EncoderTest {
         assertEquals(0f, e.tokenFeat()[push * width + Encoder.tokenColumn("entered_step")]);
         assertEquals(1f, e.tokenFeat()[push * width + Encoder.tokenColumn("control_known")]);
         assertEquals(0f, e.tokenFeat()[push * width + Encoder.tokenColumn("controlled_turns_ago")]);
+        // protocol 24: the chosen name is a token of its own (the card index), related to the permanent
+        int chosen = -1;
+        for (int i = 0; i < e.tokenKind().length; i++) {
+            if (e.tokenKind()[i] == Encoder.CHOSEN) {
+                chosen = i;
+            }
+        }
+        assertEquals(v.card("bolt"), e.tokenCard()[chosen]);
+        boolean related = false;
+        for (int i = 0; i < e.relKind().length; i++) {
+            related |= e.relSrc()[i] == chosen && e.relDst()[i] == push && e.relKind()[i] == Encoder.SOURCE;
+        }
+        assertTrue(related);
         DecisionRequest.Builder pass = request(1).toBuilder();
         pass.getObservationBuilder().getGameBuilder().setPassOutcome(magicdosa.protocol.v1.PassOutcome.PASS_OUTCOME_RESOLVES_TOP);
         float[] g = new Encoder(v).encode(pass.build()).global();
