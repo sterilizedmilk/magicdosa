@@ -103,6 +103,9 @@ public class GameCopier {
 
     private Game releasedGame;
 
+    /** Tests only: sees every copy this class makes (to check that finished copies can be freed). */
+    static volatile java.util.function.Consumer<Game> copyWatcher;
+
     public Game getCopiedGame() {
         return gameObjectMap != null ? gameObjectMap.getGame() : releasedGame;
     }
@@ -126,6 +129,10 @@ public class GameCopier {
         Match newMatch = new Match(currentRules, newPlayers, origGame.getView().getTitle());
         Game newGame = GameCreation.newGame(newPlayers, currentRules, newMatch);
         newGame.markAsSimulationCopy();
+        java.util.function.Consumer<Game> watcher = copyWatcher;
+        if (watcher != null) {
+            watcher.accept(newGame);
+        }
         newGame.setNoGUIUser();
         newGame.dangerouslySetTimestamp(origGame.getTimestamp());
 
