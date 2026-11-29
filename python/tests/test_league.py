@@ -142,6 +142,22 @@ def test_policy_stats():
     assert st["1"]["uniform"] == pytest.approx(st["1"]["entropy_ref"]) and st["1"]["kl_ref_new"] > 1
 
 
+def test_policy_stats_leave_out_types_and_rows_the_policy_does_not_learn():
+    # mulligan (9), bottom cards (10), play/draw (11) and sideboard (12) get no policy loss: a flat output there is not
+    # an alarm (pre-gen0 audit B1); rows outside the trained population (delegations, no search) are left out too
+    n = 60
+    mask = np.ones((4 * n, 2), bool)
+    dtype = np.repeat([1, 9, 10, 12], n)
+    flat = np.full((4 * n, 2), 0.5)
+    sharp = np.tile([0.99, 0.01], (4 * n, 1))
+    new = np.where((dtype == 1)[:, None], sharp, flat)
+    st = league.policy_stats(new, sharp, mask, dtype)
+    assert list(st) == ["1"] and league.check_alarms(CFG, st, None, None) == []
+    trained = np.zeros(4 * n, bool)
+    trained[:10] = True
+    assert league.policy_stats(new, sharp, mask, dtype, trained)["1"]["rows"] == 10
+
+
 def test_entropy_alarms_flat_and_change_either_way():
     assert league.check_alarms(CFG, {"1": _policy(entropy=0.5, ref=0.6)}, None, None) == []
     al = league.check_alarms(CFG, {"1": _policy(entropy=0.86, uniform=0.9, ref=0.8)}, None, None)
@@ -266,8 +282,9 @@ def test_policy_outputs_runs_a_checkpoint(tmp_path, table, config):
     ck = tmp_path / "m.pt"
     torch.save({"config": asdict(config), "state": PlayNet(config).state_dict(),
                 "model_version": versions.MODEL_VERSION}, ck)
-    p, mask, dtype = league.policy_outputs(ck, [table])
-    assert p.shape == mask.shape and len(dtype) == table.num_rows
+    p, mask, dtype, trained = league.policy_outputs(ck, [table])
+    assert p.shape == mask.shape and len(dtype) == table.num_rows == len(trained)
+    assert trained.dtype == bool
     assert np.allclose(np.where(mask, p, 0).sum(-1)[mask.sum(-1) > 0], 1, atol=1e-4)
 
 

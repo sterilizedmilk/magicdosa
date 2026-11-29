@@ -522,9 +522,16 @@ def kl(p: np.ndarray, q: np.ndarray, mask: np.ndarray, eps: float = 1e-9) -> np.
     return np.where(mask & (pp > 0), pp * np.log(np.where(pp > 0, pp, 1.0) / qq), 0.0).sum(-1)
 
 
-def policy_stats(new: np.ndarray, ref: Optional[np.ndarray], mask: np.ndarray, dtype: np.ndarray) -> Dict:
-    """Per decision type over rows with 2+ candidates: mean policy entropy of new and reference, mean KL(ref || new)."""
-    multi = mask.sum(-1) >= 2
+def policy_stats(new: np.ndarray, ref: Optional[np.ndarray], mask: np.ndarray, dtype: np.ndarray,
+                 trained: Optional[np.ndarray] = None) -> Dict:
+    """Per decision type over rows with 2+ candidates: mean policy entropy of new and reference, mean KL(ref || new).
+    Only decision types the play policy learns count (not shards.NOT_PLAY_POLICY: mulligan, bottom cards, play/draw
+    and sideboard get no policy loss, so their output is whatever the shared head gives), and, when `trained` is
+    given, only the rows the policy trains on (policy_trained_rows)."""
+    from . import shards
+    multi = (mask.sum(-1) >= 2) & ~np.isin(dtype, shards.NOT_PLAY_POLICY)
+    if trained is not None:
+        multi &= np.asarray(trained, bool)
     out = {}
     for d in np.unique(dtype[multi]):
         s = multi & (dtype == d)
@@ -537,15 +544,23 @@ def policy_stats(new: np.ndarray, ref: Optional[np.ndarray], mask: np.ndarray, d
     return out
 
 
+def policy_trained_rows(table) -> np.ndarray:
+    """Holdout rows of the population the policy trains on: decided by the model with a completed search, of a
+    decision type the play policy learns (shards.policy_target_rows plus search_status completed)."""
+    from . import shards
+    return shards.policy_target_rows(table) & (table.column("search_status").to_numpy() == shards.STATUS_COMPLETED)
+
+
 def policy_outputs(checkpoint: str | Path, tables) -> tuple:
-    """Softmax policy of a checkpoint over the holdout rows (the PyTorch twin of the ONNX model): prob, mask, dtype."""
+    """Softmax policy of a checkpoint over the holdout rows (the PyTorch twin of the ONNX model): prob, mask, dtype,
+    and per row whether the policy trains on it (policy_trained_rows)."""
     import torch
     from . import finetune
     from .diag import _batches
     from .model import to_tensors
     net, _ = finetune.load_net(checkpoint)
     net.eval()
-    probs, masks, dtypes = [], [], []
+    probs, masks, dtypes, trained = [], [], [], []
     width = max((int(t.column("cand_kind").combine_chunks().value_lengths().to_numpy().max()) for t in tables
                  if t.num_rows), default=1)
     with torch.no_grad():
@@ -560,7 +575,8 @@ def policy_outputs(checkpoint: str | Path, tables) -> tuple:
             probs.append(p[:, :width])
             masks.append(m[:, :width].astype(bool))
             dtypes.append(np.asarray(x["decision_type"]))
-    return np.concatenate(probs), np.concatenate(masks), np.concatenate(dtypes)
+            trained.append(policy_trained_rows(_t)[_rows])
+    return np.concatenate(probs), np.concatenate(masks), np.concatenate(dtypes), np.concatenate(trained)
 
 
 def score_drop_significant(new: Dict, old: Dict, z: float = 1.96) -> bool:
@@ -618,15 +634,16 @@ def alarms(lg: League, name: str, use_policy: bool = True, policy_fn=policy_outp
     else:
         from . import shards
         tables = [shards.read_shard(p, lg.config["holdout_protocols"]) for p in holdout.read_text(encoding="utf-8").split()]
-        p_new, mask, dtype = policy_fn(lg.model(name, "pt"), tables)
+        p_new, mask, dtype, *rest = policy_fn(lg.model(name, "pt"), tables)
+        trained = rest[0] if rest else None
         p_ref = None
         if ref and ref != name:
-            p_ref, mask_ref, _ = policy_fn(lg.model(ref, "pt"), tables)
+            p_ref, mask_ref, *_ = policy_fn(lg.model(ref, "pt"), tables)
             w = min(p_new.shape[1], p_ref.shape[1])
             p_new, p_ref, mask = p_new[:, :w], p_ref[:, :w], mask[:, :w]
         else:
             notes.append("no reference generation: entropy reported, KL and entropy ratio not checked")
-        policy = policy_stats(p_new, p_ref, mask, dtype)
+        policy = policy_stats(p_new, p_ref, mask, dtype, trained)
     bf = lg.gen_dir(name) / "benchmark.json"
     bench = json.loads(bf.read_text(encoding="utf-8")) if bf.exists() else None
     champ = lg.state["champion"]

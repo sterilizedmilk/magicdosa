@@ -94,6 +94,9 @@ thresholds are in `league.json` under `alarms`.
 | Benchmark win rate | A cell's match score is `matchup_drop_points` (10) or more below the champion's same cell AND significant: the 95% interval of the drop (Wald, two independent proportions) lies wholly above zero. Both cells need at least `matchup_min_matches` (30) matches. |
 
 Decision types with fewer than `min_rows` (50) holdout rows are reported but neither alarmed nor averaged into the KL.
+Only decision types the play policy learns count: mulligan, bottom cards, play/draw and sideboard get no policy loss
+(`shards.NOT_PLAY_POLICY`), so their output is left out. Only rows the policy trains on count: model-decided rows
+with a completed search (`league.policy_trained_rows`).
 Mean turns is reported only and never raises an alarm.
 
 How entropy and KL are computed: the PyTorch checkpoints of the new generation and of the reference (its parent,
