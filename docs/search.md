@@ -438,3 +438,19 @@ opponent's main deck and `seen_in_earlier_games` were wrong. `deal()` also dealt
 - `CanonicalKey.of` (tree reuse, UCB1 only) still leaves mulligans and library objects out of its key. The copies now
   match the real session there too, so these exclusions could go, but tree reuse is off under Gumbel and changing the
   key was not measured; it is left as it was.
+
+## Settings that change the targets, in the shards (protocol 24, shard schema 4; 2026-11-29 pre-gen0 audit S3)
+
+Shards could not tell apart searches whose targets differ by settings `SearchRun` recorded only in the protocol log
+(the combat leaf, the completed-Q constants), or did not record at all (root arms, copy knowledge). Protocol 24 adds
+`SearchRun.root_arms` and `SearchRun.copy_knowledge` (false in older runs, whatever they did).
+
+Shard schema 4 adds these columns per row, set where search ran and 0, NaN or empty otherwise. Python's reader fills
+the same "not recorded" values for older shards:
+
+- `search_gumbel_k`;
+- `search_c_visit`, `search_c_scale`;
+- `search_q_normalize`;
+- `search_combat_leaf` (the protocol's `CombatLeaf` value);
+- `search_root_arms`, `search_copy_knowledge`;
+- `search_leaf_model`, `search_leaf_model_sha256`.
