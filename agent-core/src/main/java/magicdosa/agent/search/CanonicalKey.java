@@ -66,7 +66,8 @@ public final class CanonicalKey {
      * The library's size stays in the player states.
      */
     private static DecisionRequest sessionFree(DecisionRequest r) {
-        magicdosa.protocol.v1.Observation.Builder o = r.getObservation().toBuilder().clearObjects();
+        magicdosa.protocol.v1.Observation.Builder o = r.getObservation().toBuilder().clearObjects()
+            .clearCombatSummary(); // protocol 21: derived by agent-core, on the root only
         for (magicdosa.protocol.v1.GameObject g : r.getObservation().getObjectsList()) {
             if (g.getZone() != magicdosa.protocol.v1.Zone.ZONE_LIBRARY) {
                 o.addObjects(g);

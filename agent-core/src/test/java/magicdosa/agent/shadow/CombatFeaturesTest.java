@@ -1,0 +1,114 @@
+package magicdosa.agent.shadow;
+
+import forge.deck.Deck;
+import forge.game.Game;
+import forge.game.GameRules;
+import forge.game.GameType;
+import forge.game.Match;
+import forge.game.player.RegisteredPlayer;
+import forge.player.GamePlayerUtil;
+import magicdosa.adapter.forge.GameCreation;
+import magicdosa.agent.DeckFiles;
+import magicdosa.agent.search.CombatFeatures;
+import magicdosa.protocol.v1.CombatOutlook;
+import magicdosa.protocol.v1.CombatSummary;
+import magicdosa.protocol.v1.DecisionRequest;
+import magicdosa.protocol.v1.DecisionResponse;
+import magicdosa.protocol.v1.DecisionType;
+import org.junit.jupiter.api.Test;
+
+import java.io.File;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
+import java.util.concurrent.atomic.AtomicReference;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/**
+ * Protocol 21's combat summary on Forge boards: this turn's attack before combat (best blocks and no blocks), the
+ * opponent's next turn, the attack after combat damage moving to the next turn, and Forge AI's burn estimate from the
+ * seat's own hand. Also the request and answer plumbing (attach, record, asEncoded).
+ */
+class CombatFeaturesTest {
+
+    @Test
+    void summariesOnForgeBoards() throws Exception {
+        Scenario.keys(); // Forge, once per JVM
+        AtomicReference<Throwable> failed = new AtomicReference<>();
+        Thread t = new Thread(() -> {
+            try {
+                check();
+            } catch (Throwable e) {
+                failed.set(e);
+            }
+        }, "Game-combat-features-test"); // a "Game" thread: GameAction.invoke runs inline
+        t.start();
+        t.join();
+        if (failed.get() != null) {
+            throw new AssertionError(failed.get());
+        }
+    }
+
+    private static void check() throws Exception {
+        // seat 0 (active, main 1): Craw Wurm 6/4 and Grizzly Bears 2/2 against Llanowar Elves; Lightning Bolt in hand
+        Game g = newGame("MAIN1", "Craw Wurm;Grizzly Bears;Mountain", "Llanowar Elves", "Lightning Bolt", 5);
+        CombatSummary s = CombatFeatures.summary(g, 0, DecisionType.DECISION_TYPE_PRIORITY);
+        CombatOutlook mine = s.getMyAttack();
+        assertTrue(mine.getThisTurn());
+        assertEquals(2, mine.getMinDamage(), "the Elves block the Wurm");
+        assertEquals(8, mine.getMaxDamage());
+        assertEquals(5, mine.getDefenderLife());
+        assertFalse(mine.getApproximate());
+        assertEquals(3, s.getMyNoncombatDamage(), "Lightning Bolt, paid by the Mountain");
+        CombatOutlook theirs = s.getOpponentAttack();
+        assertFalse(theirs.getThisTurn(), "the opponent attacks next turn");
+        assertEquals(1, theirs.getMaxDamage());
+        assertEquals(0, theirs.getMinDamage(), "the Bears or the Wurm block the Elves");
+        // the other seat's view: the same attacks, mirrored; its hand holds no burn
+        CombatSummary other = CombatFeatures.summary(g, 1, DecisionType.DECISION_TYPE_PRIORITY);
+        assertEquals(mine, other.getOpponentAttack());
+        assertEquals(theirs, other.getMyAttack());
+        assertEquals(0, other.getMyNoncombatDamage());
+
+        // after combat (main 2): seat 0's next attack is its next turn
+        Game after = newGame("MAIN2", "Craw Wurm;Grizzly Bears", "Llanowar Elves", "", 5);
+        CombatOutlook next = CombatFeatures.summary(after, 0, DecisionType.DECISION_TYPE_PRIORITY).getMyAttack();
+        assertFalse(next.getThisTurn());
+        assertEquals(8, next.getMaxDamage());
+
+        // plumbing: attached to the request, recorded on the answer, restored from a logged pair
+        DecisionRequest r = DecisionRequest.newBuilder().setSeat(0).setType(DecisionType.DECISION_TYPE_PRIORITY).build();
+        DecisionRequest withSummary = CombatFeatures.attach(r, g);
+        assertEquals(s, withSummary.getObservation().getCombatSummary());
+        DecisionResponse resp = CombatFeatures.record(withSummary, DecisionResponse.getDefaultInstance());
+        assertEquals(s, resp.getCombatSummary());
+        assertEquals(withSummary, CombatFeatures.asEncoded(r, resp));
+        assertEquals(r, CombatFeatures.asEncoded(r, DecisionResponse.getDefaultInstance()));
+    }
+
+    private static Game newGame(String phase, String mine, String theirs, String myHand, int theirLife) throws Exception {
+        Deck deck = DeckFiles.load(new File(System.getProperty("magicdosa.decks", "../../decks"), "IzzetProwess.dck"));
+        List<RegisteredPlayer> ps = new ArrayList<>();
+        RegisteredPlayer a = new RegisteredPlayer(new Deck(deck));
+        a.setPlayer(GamePlayerUtil.createAiPlayer("A", 0));
+        RegisteredPlayer b = new RegisteredPlayer(new Deck(deck));
+        b.setPlayer(GamePlayerUtil.createAiPlayer("B", 1));
+        ps.add(a);
+        ps.add(b);
+        Game game = GameCreation.createGame(new Match(new GameRules(GameType.Constructed), ps, "combat-features-test"));
+        game.setNoGUIUser();
+        forge.game.GameState st = new forge.game.GameState() { };
+        List<String> lines = new ArrayList<>(Arrays.asList("turn=3", "activeplayer=human", "activephase=" + phase,
+            "humanlife=20", "ailife=" + theirLife, "humanlibrary=Island;Island;Island", "ailibrary=Island;Island;Island",
+            "humanbattlefield=" + mine, "aibattlefield=" + theirs));
+        if (!myHand.isEmpty()) {
+            lines.add("humanhand=" + myHand);
+        }
+        st.parse(lines);
+        st.applyToGame(game);
+        return game;
+    }
+}

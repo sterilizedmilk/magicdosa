@@ -221,6 +221,7 @@ public final class ShadowGame {
      * the answer took lethal damage that some blocks would have prevented. Counted in the live stats ("kill: ...").
      */
     private DecisionResponse judgeCombat(DecisionRequest real, DecisionResponse resp) {
+        resp = magicdosa.agent.search.CombatFeatures.record(real, resp); // protocol 21, on every answer path
         if (live == null || (real.getType() != magicdosa.protocol.v1.DecisionType.DECISION_TYPE_DECLARE_ATTACKERS
                 && real.getType() != magicdosa.protocol.v1.DecisionType.DECISION_TYPE_DECLARE_BLOCKERS)) {
             return resp;
@@ -2572,6 +2573,12 @@ public final class ShadowGame {
                 }
             }
             DecisionResponse resp = recorded;
+            if (resp == null && stage != 3) {
+                // protocol 21: the combat summary from the shadow, which stands where the real game does
+                long tc = magicdosa.agent.Timing.start(); // measurement only
+                real = magicdosa.agent.search.CombatFeatures.attach(real, game);
+                magicdosa.agent.Timing.add("shadow.combatSummary", tc);
+            }
             if (resp == null) {
                 if (stage != 3 && live.search() != null && !GameCopier.stackCopyable(game)) {
                     // a triggered ability (or a copy) on the stack: a search copy could not hold it; the shadow's Forge
