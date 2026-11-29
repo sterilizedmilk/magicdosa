@@ -139,8 +139,40 @@ final class ObservationBuilder {
         Player prio = game.getPhaseHandler().getPriorityPlayer();
         if (prio != null) {
             b.setPrioritySeat(session.seat(prio));
+            b.setPassOutcome(passOutcome(game, prio));
         }
         return b.build();
+    }
+
+    private static final java.lang.reflect.Field FIRST_PRIORITY;
+
+    static {
+        try {
+            FIRST_PRIORITY = forge.game.phase.PhaseHandler.class.getDeclaredField("pFirstPriority");
+            FIRST_PRIORITY.setAccessible(true);
+        } catch (NoSuchFieldException e) {
+            throw new ExceptionInInitializerError(e);
+        }
+    }
+
+    /**
+     * What {@code prio} passing priority now leads to, as Forge's PhaseHandler decides it: when the next player is the
+     * one who first had priority since the last action, everyone else has passed (the stack resolves, or the step ends
+     * on an empty stack); otherwise the next player gets priority.
+     */
+    static magicdosa.protocol.v1.PassOutcome passOutcome(Game game, Player prio) {
+        Player next = game.getNextPlayerAfter(prio);
+        Object first;
+        try {
+            first = FIRST_PRIORITY.get(game.getPhaseHandler());
+        } catch (IllegalAccessException e) {
+            throw new IllegalStateException(e);
+        }
+        if (next == null || first != next) {
+            return magicdosa.protocol.v1.PassOutcome.PASS_OUTCOME_OPPONENT_PRIORITY;
+        }
+        return game.getStack().isEmpty() ? magicdosa.protocol.v1.PassOutcome.PASS_OUTCOME_STEP_ADVANCES
+            : magicdosa.protocol.v1.PassOutcome.PASS_OUTCOME_RESOLVES_TOP;
     }
 
     static Step step(Game game) {
@@ -173,7 +205,12 @@ final class ObservationBuilder {
             .setHandSize(p.getCardsIn(ZoneType.Hand).size())
             .setLibrarySize(p.getCardsIn(ZoneType.Library).size())
             .setMulligans(session.mulligans(session.seat(p)))
-            .setSpellsCastThisTurn(p.getSpellsCastThisTurn());
+            .setSpellsCastThisTurn(p.getSpellsCastThisTurn())
+            // protocol 24: the land-play limit and the this-turn conditions the decks' cards check (Forge's own counts)
+            .setMaxLandPlaysThisTurn(p.getMaxLandPlays())
+            .setLandPlaysUnlimited(p.getMaxLandPlaysInfinite())
+            .setCardsDrawnThisTurn(p.getNumDrawnThisTurn())
+            .setPermanentLeftBattlefieldThisTurn(p.hasRevolt());
         if (p.isControlled()) {
             b.setControlledBySeat(session.seat(p.getControllingPlayer()));
         }
@@ -303,6 +340,19 @@ final class ObservationBuilder {
             // a card in a hand the viewer has seen as this object (revealed from that hand, or seen before it went
             // there): confirmed information
             || z == ZoneType.Hand && session.seen(viewerSeat, session.ids().idOf(c));
+        if (visible) {
+            // protocol 24: when it entered this zone (Forge's turn; the step as the session saw the move) and since
+            // when its controller controls it
+            b.setEnteredTurn(c.getTurnInZone());
+            long id = session.ids().idOf(c);
+            Step at = session.enteredStep(id);
+            if (at != null) {
+                b.setEnteredStep(at);
+            }
+            if (z == ZoneType.Battlefield) {
+                b.setControlledSinceTurn(session.controlledSince(id, c.getTurnInZone()));
+            }
+        }
         if (visible || known) {
             b.setOracleId(session.keys().oracleId(c)).setFace(session.keys().face(c)).setCopy(c.isCloned());
             // protocol 24: current characteristics of every object whose identity the viewer knows (encoder 7 reads

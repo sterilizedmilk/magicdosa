@@ -114,6 +114,16 @@ message GameGlobal {
   uint32 active_seat = 3;
   optional uint32 priority_seat = 4; // unset when nobody holds priority (e.g. pregame decisions)
   DayNight day_night = 5;           // game state, not a player designation (Q13)
+  // protocol 24 (2026-11-29 directive "input check"): what passing priority now leads to, by the rules (read from the
+  // engine); set while someone holds priority
+  PassOutcome pass_outcome = 6;
+}
+
+enum PassOutcome {
+  PASS_OUTCOME_UNSPECIFIED = 0;
+  PASS_OUTCOME_RESOLVES_TOP = 1;          // every other player passed since the last action: the top of the stack resolves
+  PASS_OUTCOME_OPPONENT_PRIORITY = 2;     // the next player gets priority
+  PASS_OUTCOME_STEP_ADVANCES = 3;         // every other player passed and the stack is empty: the step ends
 }
 
 enum DayNight {
@@ -139,6 +149,13 @@ message PlayerState {
   // Optional engine-provided field (design: protocol 선택 필드). agent-core computes or leaves it when absent.
   optional uint32 spells_cast_this_turn = 10;
   optional uint32 controlled_by_seat = 11; // set while another player controls this player (deck item 4)
+  // protocol 24 (2026-11-29 directive "input enrichment addendum"), optional engine-provided fields:
+  optional uint32 max_land_plays_this_turn = 12; // lands this player may play this turn in all (1 + extra plays)
+  bool land_plays_unlimited = 13;                // any number (Azusa-like effects); then max_land_plays is not a limit
+  // This-turn conditions the target decks' cards check (Narset, Parter of Veils: cards drawn; Fatal Push's Revolt: a
+  // permanent this player controlled left the battlefield). Not a general event history (deferred).
+  optional uint32 cards_drawn_this_turn = 14;
+  optional bool permanent_left_battlefield_this_turn = 15;
 }
 
 // Mana in a pool (Q6).
@@ -198,6 +215,12 @@ message GameObject {
   // A library card whose place the viewer knows (E3: scry, surveil, a card put on top or bottom); its oracle_id is set
   // when the viewer knows which card it is.
   LibraryPosition library_position = 22;
+  // protocol 24 (2026-11-29 directive "input check"; design 관측 스키마 "존 진입 턴(과 단계)·현 조종자의 조종 시작 턴"),
+  // set on public objects: the game turn and step it entered its current zone, and the turn its current controller
+  // took control (the entry turn unless control changed since). The step is unset when not seen (an object a rebuild made).
+  optional uint32 entered_turn = 23;
+  optional Step entered_step = 24;
+  optional uint32 controlled_since_turn = 25;
 }
 
 // Where a library card is, as far as a seat knows (E3). Counted from the end it was put at; a group is cards put on

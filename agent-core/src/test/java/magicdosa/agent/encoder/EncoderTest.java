@@ -44,14 +44,16 @@ class EncoderTest {
                 .addPlayers(MatchPlayer.newBuilder().setSeat(0).addCurrentDeck(count("bolt", 4)).addCurrentDeck(count("mountain", 2)))
                 .addPlayers(MatchPlayer.newBuilder().setSeat(1).addMain(count("push", 3))))
             .setGame(GameGlobal.newBuilder().setTurn(3).setActiveSeat(0).setPrioritySeat(0))
-            .addPlayers(PlayerState.newBuilder().setSeat(0).setLife(20))
+            .addPlayers(PlayerState.newBuilder().setSeat(0).setLife(20).setLandsPlayedThisTurn(1).setMaxLandPlaysThisTurn(2)
+                .setCardsDrawnThisTurn(3).setPermanentLeftBattlefieldThisTurn(true))
             .addPlayers(PlayerState.newBuilder().setSeat(1).setLife(18))
             .addObjects(GameObject.newBuilder().setId(10).setZone(Zone.ZONE_HAND).setOracleId("bolt").setFace(1))
             .addObjects(GameObject.newBuilder().setId(11).setZone(Zone.ZONE_LIBRARY).setOracleId("bolt").setFace(1)
                 .setLibraryPosition(LibraryPosition.newBuilder().setFromTop(0)))
             .addObjects(GameObject.newBuilder().setId(12).setZone(Zone.ZONE_LIBRARY))   // unknown
             .addObjects(GameObject.newBuilder().setId(20).setZone(Zone.ZONE_BATTLEFIELD).setOwnerSeat(1).setControllerSeat(1)
-                .setOracleId("push"))
+                .setOracleId("push").setEnteredTurn(1).setControlledSinceTurn(3)
+                .setEnteredStep(magicdosa.protocol.v1.Step.STEP_MAIN1))
             .build();
         return DecisionRequest.newBuilder().setSeat(0).setType(DecisionType.DECISION_TYPE_PRIORITY).setObservation(o)
             .addCandidates(Candidate.newBuilder().setCardId(10))
@@ -312,6 +314,25 @@ class EncoderTest {
         assertEquals(v.card("bolt"), e.tokenCard()[known]);
         // the candidate points at the hand card's token
         assertEquals(e.tokenOfEntity().get(10L), e.candRef0()[0]);
+        // protocol 24 player state: one land play left, three cards drawn, revolt on; the other seat has none of it
+        int me = e.tokenOfPlayer().get(0), opp = e.tokenOfPlayer().get(1);
+        assertEquals(1 / 3f, e.tokenFeat()[me * width + Encoder.tokenColumn("land_plays_left")], 1e-6f);
+        assertEquals(1f, e.tokenFeat()[me * width + Encoder.tokenColumn("land_plays_known")]);
+        assertEquals(3 / 5f, e.tokenFeat()[me * width + Encoder.tokenColumn("cards_drawn")], 1e-6f);
+        assertEquals(1f, e.tokenFeat()[me * width + Encoder.tokenColumn("left_battlefield")]);
+        assertEquals(0f, e.tokenFeat()[opp * width + Encoder.tokenColumn("land_plays_known")]);
+        // protocol 24: entered on turn 1 (now turn 3), under its controller since turn 3; the step only counts this turn
+        int push = e.tokenOfEntity().get(20L);
+        assertEquals(0.2f, e.tokenFeat()[push * width + Encoder.tokenColumn("entered_turns_ago")], 1e-6f);
+        assertEquals(0f, e.tokenFeat()[push * width + Encoder.tokenColumn("entered_this_turn")]);
+        assertEquals(0f, e.tokenFeat()[push * width + Encoder.tokenColumn("entered_step")]);
+        assertEquals(1f, e.tokenFeat()[push * width + Encoder.tokenColumn("control_known")]);
+        assertEquals(0f, e.tokenFeat()[push * width + Encoder.tokenColumn("controlled_turns_ago")]);
+        DecisionRequest.Builder pass = request(1).toBuilder();
+        pass.getObservationBuilder().getGameBuilder().setPassOutcome(magicdosa.protocol.v1.PassOutcome.PASS_OUTCOME_RESOLVES_TOP);
+        float[] g = new Encoder(v).encode(pass.build()).global();
+        assertEquals(1f, g[Encoder.globalColumn("pass_resolves")]);
+        assertEquals(0f, g[Encoder.globalColumn("pass_opponent")]);
     }
 
     /** Encoder 6: the combat summary's columns; without a summary they are all zero and combat_known is 0. */

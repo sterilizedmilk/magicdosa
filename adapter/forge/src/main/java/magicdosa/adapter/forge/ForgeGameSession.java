@@ -1048,10 +1048,45 @@ public final class ForgeGameSession {
     }
 
     /** Issues IDs for zone changes since the last call and streams them, with reveals (design: 사건 ② ③). */
+    /** protocol 24: the step each object entered its zone in, by entity ID (as this session saw the move). */
+    private final Map<Long, magicdosa.protocol.v1.Step> enteredStep = new HashMap<>();
+    /** protocol 24: each battlefield object's controller as last seen, and the turn that control began. */
+    private final Map<Long, long[]> controlSince = new HashMap<>(); // id -> {controller seat, turn}
+
+    magicdosa.protocol.v1.Step enteredStep(long id) {
+        return enteredStep.get(id);
+    }
+
+    /** The turn the object's current controller took control ({@code enteredTurn} unless control changed since). */
+    int controlledSince(long id, int enteredTurn) {
+        long[] c = controlSince.get(id);
+        return c == null ? enteredTurn : (int) c[1];
+    }
+
+    private void trackControl() {
+        int turn = game.getPhaseHandler().getTurn();
+        for (Player p : game.getPlayers()) {
+            for (Card c : p.getCardsIn(ZoneType.Battlefield)) {
+                long id = ids.idOf(c);
+                long seat = seat(c.getController());
+                long[] was = controlSince.get(id);
+                if (was == null) {
+                    controlSince.put(id, new long[] {seat, c.getTurnInZone()});
+                } else if (was[0] != seat) {
+                    controlSince.put(id, new long[] {seat, turn});
+                }
+            }
+        }
+    }
+
     void syncZones() {
         List<EntityIds.Move> moves = ids.sync(game);
+        trackControl();
         movedInLastSync.clear();
         for (EntityIds.Move m : moves) {
+            if (m.newId() != 0) {
+                enteredStep.put(m.newId(), ObservationBuilder.step(game));
+            }
             movedInLastSync.add(m.card().getId());
             if (actionDepth > 0 && m.prevId() != 0) {
                 idsAtActionStart.putIfAbsent(m.card().getId(), m.prevId());

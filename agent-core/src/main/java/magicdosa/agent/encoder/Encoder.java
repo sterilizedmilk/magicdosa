@@ -90,7 +90,9 @@ public final class Encoder {
 
     public static final List<String> GLOBAL = concat(concat(names(List.of("turn", "my_turn", "my_priority",
         "nobody_priority", "day", "night", "sel_min", "sel_max", "ordered", "game_number", "my_games_won", "opp_games_won",
-        "on_the_play", "start_known", "acting_for_other", "effects_provided"), "step_", 15, "type_", 15), COMBAT), MANA);
+        "on_the_play", "start_known", "acting_for_other", "effects_provided",
+        // encoder 7 (protocol 24): what passing priority now leads to (GameGlobal.pass_outcome)
+        "pass_resolves", "pass_opponent", "pass_advances"), "step_", 15, "type_", 15), COMBAT), MANA);
 
     /** Mode multi-hot columns: {@code mode_0} .. {@code mode_7}; mode_7 also holds every later mode. */
     static final int MODE_COLUMNS = 8;
@@ -98,6 +100,9 @@ public final class Encoder {
     public static final List<String> TOKEN = concat(names(List.of(
         "mine", "life", "poison", "hand", "library", "lands_played", "mulligans", "pool_w", "pool_u", "pool_b", "pool_r",
         "pool_g", "pool_c", "designations", "player_counters", "spells_cast", "spells_cast_known", "controlled_by_other",
+        // encoder 7 (protocol 24): land plays left this turn, the this-turn conditions the decks check
+        "land_plays_left", "land_plays_unlimited", "land_plays_known", "cards_drawn", "cards_drawn_known",
+        "left_battlefield", "left_battlefield_known",
         "face", "token", "copy", "face_down", "owner_mine", "position", "tapped", "sick", "power", "toughness",
         "power_known", "damage", "lib_from_top", "lib_from_bottom",
         "lib_group", "lib_known", "can_attack", "can_attack_known", "attached", "attacking", "blocking", "selected",
@@ -108,7 +113,10 @@ public final class Encoder {
         "color_g", "colorless", "ctx_new_targets", "ctx_choice_x", "ctx_choice_other", "cost_known", "cost_w", "cost_u", "cost_b", "cost_r", "cost_g",
         "cost_c", "cost_generic", "cost_hybrid", "cost_phyrexian", "cost_x", "cost_total", "paid_w", "paid_u", "paid_b",
         "paid_r", "paid_g", "paid_c", "dmg_total", "dmg_remaining", "dmg_trample", "dmg_recipient", "dmg_lethal",
-        "dmg_default"), "zone_", 10, "duration_", 7), names(List.of(), "mode_", MODE_COLUMNS, "", 0));
+        "dmg_default",
+        // encoder 7 (protocol 24): zone-entry and control-start turns, as turns ago (/10, capped at 1)
+        "entered_known", "entered_turns_ago", "entered_this_turn", "entered_step", "control_known",
+        "controlled_turns_ago"), "zone_", 10, "duration_", 7), names(List.of(), "mode_", MODE_COLUMNS, "", 0));
 
     /**
      * Candidate columns. pool_* and pool_amount: the mana a POOL_MANA candidate spends or (encoder 7) a MANA_SOURCE
@@ -217,6 +225,19 @@ public final class Encoder {
             f[T.get("spells_cast")] = p.getSpellsCastThisTurn() / 10f;
             f[T.get("spells_cast_known")] = p.hasSpellsCastThisTurn() ? 1 : 0;
             f[T.get("controlled_by_other")] = p.hasControlledBySeat() && p.getControlledBySeat() != p.getSeat() ? 1 : 0;
+            if (p.hasMaxLandPlaysThisTurn()) {
+                f[T.get("land_plays_known")] = 1;
+                f[T.get("land_plays_left")] = Math.max(0, p.getMaxLandPlaysThisTurn() - p.getLandsPlayedThisTurn()) / 3f;
+            }
+            f[T.get("land_plays_unlimited")] = p.getLandPlaysUnlimited() ? 1 : 0;
+            if (p.hasCardsDrawnThisTurn()) {
+                f[T.get("cards_drawn_known")] = 1;
+                f[T.get("cards_drawn")] = Math.min(10, p.getCardsDrawnThisTurn()) / 5f;
+            }
+            if (p.hasPermanentLeftBattlefieldThisTurn()) {
+                f[T.get("left_battlefield_known")] = 1;
+                f[T.get("left_battlefield")] = p.getPermanentLeftBattlefieldThisTurn() ? 1 : 0;
+            }
             ofPlayer.put(p.getSeat(), kind.size());
             add(kind, card, key, feat, PLAYER, Vocab.PAD, Vocab.PAD, f);
             for (var d : p.getDesignationsList()) {
@@ -247,6 +268,19 @@ public final class Encoder {
                 f[T.get("power_known")] = 1;
             }
             f[T.get("damage")] = g.getDamage() / 10f;
+            int now = o.getGame().getTurn();
+            if (g.hasEnteredTurn()) {
+                f[T.get("entered_known")] = 1;
+                f[T.get("entered_turns_ago")] = Math.min(10, Math.max(0, now - g.getEnteredTurn())) / 10f;
+                f[T.get("entered_this_turn")] = g.getEnteredTurn() == now ? 1 : 0;
+                if (g.hasEnteredStep() && g.getEnteredTurn() == now) {
+                    f[T.get("entered_step")] = g.getEnteredStepValue() / 14f;
+                }
+            }
+            if (g.hasControlledSinceTurn()) {
+                f[T.get("control_known")] = 1;
+                f[T.get("controlled_turns_ago")] = Math.min(10, Math.max(0, now - g.getControlledSinceTurn())) / 10f;
+            }
             int self = kind.size(); // this object's token
             for (Counter c : g.getCountersList()) {
                 attr(attrTok, attrStr, attrVal, self, "counter:" + c.getKind(), c.getCount() / 10f);
@@ -630,6 +664,12 @@ public final class Encoder {
         }
         f[G.get("acting_for_other")] = q.hasActingSeat() && q.getActingSeat() != me ? 1 : 0;
         f[G.get("effects_provided")] = o.getEffectsProvided() ? 1 : 0;
+        switch (o.getGame().getPassOutcome()) {
+            case PASS_OUTCOME_RESOLVES_TOP -> f[G.get("pass_resolves")] = 1;
+            case PASS_OUTCOME_OPPONENT_PRIORITY -> f[G.get("pass_opponent")] = 1;
+            case PASS_OUTCOME_STEP_ADVANCES -> f[G.get("pass_advances")] = 1;
+            default -> { }
+        }
         if (o.hasCombatSummary()) {
             CombatSummary c = o.getCombatSummary();
             f[G.get("combat_known")] = 1;
