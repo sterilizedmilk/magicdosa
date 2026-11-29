@@ -129,7 +129,24 @@ public class ObservedAiController extends PlayerControllerAi {
     }
 
     protected final CardCollectionView forgeAiTuckCards(CardCollectionView hand, int cardsToReturn) {
-        return super.tuckCardsViaMulligan(hand, cardsToReturn);
+        return tucking(() -> super.tuckCardsViaMulligan(hand, cardsToReturn));
+    }
+
+    /**
+     * How deep Forge AI is in choosing its own cards to bottom after a mulligan. Its rule asks this controller's
+     * {@link #willPutCardOnTop} about each card of the hand (would it scry it to the bottom?): an estimate inside one
+     * answer, not a choice in the game. Those questions get Forge AI's own answer and are neither reported as public
+     * choices, nor recorded as delegations, nor asked of agent-core or the replay.
+     */
+    private int tucking;
+
+    private <T> T tucking(java.util.function.Supplier<T> s) {
+        tucking++;
+        try {
+            return s.get();
+        } finally {
+            tucking--;
+        }
     }
 
     protected final int forgeAiNumberForKeywordCost(SpellAbility sa, Cost cost, KeywordInterface keyword, String prompt, int max) {
@@ -325,7 +342,7 @@ public class ObservedAiController extends PlayerControllerAi {
 
     @Override
     public CardCollectionView tuckCardsViaMulligan(CardCollectionView hand, int cardsToReturn) {
-        CardCollectionView chosen = super.tuckCardsViaMulligan(hand, cardsToReturn);
+        CardCollectionView chosen = tucking(() -> super.tuckCardsViaMulligan(hand, cardsToReturn));
         reportBottom(chosen);
         delegated("tuckCardsViaMulligan", DecisionType.DECISION_TYPE_BOTTOM_CARDS);
         return chosen;
@@ -913,6 +930,9 @@ public class ObservedAiController extends PlayerControllerAi {
 
     @Override
     public final boolean willPutCardOnTop(Card c) {
+        if (tucking > 0) {
+            return super.willPutCardOnTop(c); // Forge AI weighing its own bottom cards (see tucking)
+        }
         boolean r;
         answering++;
         try {

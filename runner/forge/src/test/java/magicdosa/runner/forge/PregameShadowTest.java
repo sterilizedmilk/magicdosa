@@ -135,4 +135,67 @@ class PregameShadowTest {
         String matched = lines.stream().filter(l -> l.startsWith("shadow.matched=")).findFirst().orElseThrow();
         assertEquals(decisions.substring("shadow.decisions=".length()), matched.substring("shadow.matched=".length()), text);
     }
+
+    /**
+     * The other seat's Forge AI (smart mulligan off, the default since 11-30) mulligans a deck with 8 lands in 44 cards (a hand of 0 or 1 land) and
+     * bottoms cards by its plain rule, which asks its own controller "would you scry this card to the bottom?" about
+     * each card of the hand. Those questions are Forge AI weighing its own answer, not choices in the game. Before the
+     * fix they were reported as public ResolutionChoices (willPutCardOnTop) before the BottomCards event, so the
+     * shadow's replay found no recorded bottom cards, its Forge AI bottomed other cards, and at the agent seat's next
+     * mulligan the shadow's hand sizes were off (real 5, shadow 7): recovery 2 failed and the search was skipped
+     * (AllPairings 16x3 on main 721ac6e: all 4 search skips).
+     */
+    @Test
+    void theOtherSeatsMulligansAndBottomCardsKeepTheShadowInStep(@TempDir Path dir) throws Exception {
+        Deck fewLands = new Deck(deck);
+        int lands = 0;
+        for (var e : new ArrayList<>(fewLands.getMain().toFlatList())) {
+            if (e.getRules().getType().isLand() && lands++ >= 8) {
+                fewLands.getMain().remove(e);
+            }
+        }
+        // matches until the other seat has bottomed cards (each match is checked in full)
+        int bottoms = 0;
+        StringBuilder seen = new StringBuilder();
+        for (int m = 0; m < 6 && bottoms == 0; m++) {
+            Path matchDir = dir.resolve("m" + m);
+            Path stats = matchDir.resolve("stats");
+            System.setProperty("magicdosa.shadowStats", stats.toString());
+            try {
+                Agent agent = new Agent(new RandomPolicy(), null, keys, null); // the shadow Forge AI policy
+                ForgeMatchRunner runner = new ForgeMatchRunner(new LocalDecisionClient(agent), keys, Mode.MODE_TRAINING,
+                    "test", true);
+                runner.playMatch("tm", deck, fewLands, Set.of(0), 91_201 + m, matchDir);
+            } finally {
+                System.clearProperty("magicdosa.shadowStats");
+            }
+            for (int g = 1; Files.exists(matchDir.resolve("tm-g" + g + ".pb.gz")); g++) {
+                String game = "match " + m + " game " + g;
+                for (LogRecord r : read(matchDir.resolve("tm-g" + g + ".pb.gz"))) {
+                    if (!r.hasEvent()) {
+                        continue;
+                    }
+                    var e = r.getEvent();
+                    if (e.hasMulligan() && e.getMulligan().getSeat() == 1) {
+                        seen.append(' ').append(game).append(e.getMulligan().getKeep() ? ": keep" : ": mulligan");
+                    }
+                    if (e.hasBottomCards() && e.getBottomCards().getSeat() == 1) {
+                        bottoms++; // which cards stays hidden from seat 0
+                    }
+                    assertTrue(!e.hasResolutionChoice()
+                            || !e.getResolutionChoice().getEnginePrompt().equals("willPutCardOnTop"),
+                        game + ": Forge AI's own weighing reported as a choice: " + e);
+                }
+                List<String> lines = Files.readAllLines(stats.resolve("tm-g" + g + ".txt"));
+                String text = String.join("\n", lines);
+                assertTrue(lines.contains("shadow.recoveries=0/0/0"), game + ": " + text);
+                assertTrue(lines.contains("withoutShadow={}"), game + ": " + text);
+                String decisions = lines.stream().filter(l -> l.startsWith("shadow.decisions=")).findFirst().orElseThrow();
+                String matched = lines.stream().filter(l -> l.startsWith("shadow.matched=")).findFirst().orElseThrow();
+                assertEquals(decisions.substring("shadow.decisions=".length()), matched.substring("shadow.matched=".length()),
+                    game + ": " + text);
+            }
+        }
+        assertTrue(bottoms > 0, "the other seat bottomed no cards: the scenario did not happen;" + seen);
+    }
 }
