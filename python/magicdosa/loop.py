@@ -122,7 +122,8 @@ class DryRun(Executor):
 
 class Loop:
     def __init__(self, root: str | Path, gen: Optional[str] = None, executor: Optional[Executor] = None,
-                 dry_run: bool = False):
+                 dry_run: bool = False, accept_selfplay: Optional[str] = None):
+        self.accept_selfplay = accept_selfplay
         self.lg = league.League(root)
         self.root = self.lg.root
         self.cfg = league._merge(DEFAULT_LOOP, self.lg.config.get("loop", {}))
@@ -318,7 +319,25 @@ class Loop:
                 units.append((f"u{len(units)}", last[1] + last[2], more))
         else:
             raise StepFailed(f"{what}: units without a summary after {self.cfg['max_unit_tries']} tries")
+        if not self.dry:
+            self.check_units(out, units, what)
         return units, None if self.dry else games
+
+    def check_units(self, out: Path, units: List, what: str) -> None:
+        """Acceptance of self-play and holdout units (direction A5): every unit's summary reports 0 unintended
+        fallbacks, 0 refusals and RESULT PASS, else the step stops (held) until a person reruns it with
+        --accept-selfplay "<reason>" (recorded in the loop state)."""
+        bad = {u[0]: league.summary_problems(out / u[0] / "summary.txt") for u in units}
+        bad = {k: v for k, v in bad.items() if v}
+        if not bad:
+            return
+        line = "; ".join(f"{k}: {', '.join(v)}" for k, v in sorted(bad.items()))
+        if self.accept_selfplay:
+            self.state.setdefault("accepted", []).append({"time": _now(), "what": what, "problems": bad,
+                                                          "reason": self.accept_selfplay})
+            self.save()
+            return
+        raise StepFailed(f"{what} not accepted ({line}); check the units, then rerun with --accept-selfplay <reason>")
 
     # ---------------- holdout
     def holdout_dir(self) -> Path:
@@ -483,6 +502,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     r.add_argument("--gen")
     r.add_argument("--dry-run", action="store_true")
     r.add_argument("--until", choices=STEPS)
+    r.add_argument("--accept-selfplay", help="reason to use self-play units whose summaries report problems")
     s = sub.add_parser("status")
     s.add_argument("root")
     h = sub.add_parser("holdout", help="dedicated holdout run of the champion on its own seed block (once)")
@@ -505,7 +525,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             left = [x for x in STEPS if x not in st["steps"]]
             print(f"{d.name}: champion {st['champion']}, {'finished ' + st['finished'] if st.get('finished') else 'next ' + (left[0] if left else '-')}")
         return 0
-    loop = Loop(a.root, a.gen, dry_run=a.dry_run)
+    loop = Loop(a.root, a.gen, dry_run=a.dry_run, accept_selfplay=a.accept_selfplay)
     try:
         res = loop.run(a.until)
     except Stopped as e:

@@ -432,11 +432,11 @@ def policy_healthy(lg: League, name: str) -> tuple[bool, str]:
     return (not bad), ("; ".join(bad) if bad else "policy entropy and KL within limits")
 
 
-def gate_plan(lg: League, name: str, runs: str | Path) -> List[Dict]:
-    """Phase-4 gate runs of a generation; refuses while the policy health check has not passed. Each entry lists the
-    runner support it still needs (`requires`), so nothing is started with properties the runner ignores."""
+def gate_plan(lg: League, name: str, runs: str | Path, check: bool = True) -> List[Dict]:
+    """Phase-4 gate runs of a generation; refuses while the policy health check has not passed (`check`). Each entry
+    lists the runner support it still needs (`requires`), so nothing is started with properties the runner ignores."""
     ok, why = policy_healthy(lg, name)
-    if not ok:
+    if check and not ok:
         raise SystemExit(f"phase-4 gates of {name} not attempted: policy health check not passed ({why})")
     g = lg.config["phase4_gates"]
     new = str(lg.model(name))
@@ -459,6 +459,30 @@ def gate_plan(lg: League, name: str, runs: str | Path) -> List[Dict]:
     return out
 
 
+def gate_summary(lg: League, name: str, runs: str | Path) -> List[Dict]:
+    """Verdicts of the phase-4 gate runs into generations/<name>/gates.json. A gate passes only when its kind's verdict
+    is PASS and the run is accepted (run_health: 0 unintended fallbacks, 0 refusals, RESULT PASS in every summary);
+    an unhealthy run is "held", never passed or failed silently. Report-only runs get no verdict."""
+    out = []
+    for p in gate_plan(lg, name, runs, check=False):
+        d = Path(p["dir"])
+        results, excluded = run_results(lg, d) if d.exists() else ([], {})
+        h = run_health(d)
+        row = {"gate": p["gate"], "run": p["run"], "kind": p["kind"], "report_only": p["report_only"],
+               **cell_score(results), "excluded_matches": {str(k): r for k, r in sorted(excluded.items())},
+               "health": h}
+        if not p["report_only"]:
+            v = sprt.run(results, sprt.Settings.of(p["kind"]))
+            row["verdict"] = v.line()
+            row["outcome"] = ("held: " + health_line(h)) if not h["ok"] else \
+                ("running" if v.result == "running" else v.result)
+        out.append(row)
+    (lg.gen_dir(name) / "gates.json").write_text(json.dumps(out, indent=1, ensure_ascii=False), encoding="utf-8")
+    lg.event("gates", name, outcomes={r["run"]: r.get("outcome") for r in out if not r["report_only"]})
+    lg.save()
+    return out
+
+
 def cycle_summary(lg: League, name: str, runs: str | Path) -> List[Dict]:
     """Cycle-check results of a generation into generations/<name>/cycle.json and the trend table cycle-trend.md."""
     rows = []
@@ -466,7 +490,7 @@ def cycle_summary(lg: League, name: str, runs: str | Path) -> List[Dict]:
         if "cycle" not in p:
             continue
         results, _ = run_results(lg, p["dir"]) if Path(p["dir"]).exists() else ([], {})
-        rows.append({"generation": name, **p["cycle"], **cell_score(results)})
+        rows.append({"generation": name, **p["cycle"], **cell_score(results), "health": run_health(p["dir"])})
     (lg.gen_dir(name) / "cycle.json").write_text(json.dumps(rows, indent=1), encoding="utf-8")
     lines = ["# Cycle check trend", "",
              "New net (B) against the net 2-3 generations back (A); a match score at or below 50% hints at a cycle.", "",
@@ -498,6 +522,63 @@ def run_results(lg: League, run_dir: str | Path) -> tuple[list, dict]:
     mod = _status_module(lg)
     results, _finished, _missing, excluded = mod.chunk_state(str(run_dir))
     return results, excluded
+
+
+# Run acceptance (direction A5, 2026-11-29): every summary.txt of a run (chunks c<first>/, retries r<match>.<try>/,
+# self-play units) must report 0 unintended fallbacks, 0 refusals and RESULT PASS; otherwise the run's verdict is
+# held for a person (promote --accept-health, loop --accept-selfplay), never used silently.
+_COUNTS = (("unintended fallbacks", re.compile(r"^unintended fallbacks: (\d+)", re.M)),
+           ("constraint refusals", re.compile(r"^refusals of answers that broke a stated constraint[^:]*: (\d+)", re.M)))
+_ENGINE_REFUSALS = re.compile(r"^engine refusals asked again[^:]*: \{(.*)\}\s*$", re.M)
+_RESULT = re.compile(r"^RESULT (PASS|FAIL)\s*$", re.M)
+_SUMMARY_DIR = re.compile(r"(c\d+|r\d+\.\d+|u\d+|n\d+|w\d+)")
+
+
+def summary_problems(path: str | Path) -> List[str]:
+    """Problems of one runner summary.txt: unintended fallbacks, refusals (constraint refusals, and engine refusals
+    asked again: the safety net, still an adapter defect), RESULT not PASS or missing."""
+    f = Path(path)
+    if not f.exists():
+        return ["no summary.txt"]
+    t = f.read_text(encoding="utf-8", errors="replace")
+    out = []
+    for label, rx in _COUNTS:
+        n = sum(int(v) for v in rx.findall(t))
+        if n:
+            out.append(f"{label} {n}")
+    refusals = 0
+    for body in _ENGINE_REFUSALS.findall(t):
+        refusals += sum(int(v) for v in re.findall(r"=(\d+)", body))
+    if refusals:
+        out.append(f"engine refusals {refusals}")
+    results = _RESULT.findall(t)
+    if not results:
+        out.append("no RESULT line")
+    elif results[-1] != "PASS":
+        out.append("RESULT FAIL")
+    return out
+
+
+def run_health(run_dir: str | Path) -> Dict:
+    """Acceptance of a run: the problems of every summary.txt in its chunk, retry and unit folders (crashed and
+    unfinished ones moved aside are not part of the run). ok = at least one summary and no problem."""
+    d = Path(run_dir)
+    problems: Dict[str, List[str]] = {}
+    n = 0
+    for sub in sorted(d.iterdir()) if d.exists() else []:
+        if not (sub.is_dir() and _SUMMARY_DIR.fullmatch(sub.name) and (sub / "summary.txt").exists()):
+            continue
+        n += 1
+        pr = summary_problems(sub / "summary.txt")
+        if pr:
+            problems[sub.name] = pr
+    return {"summaries": n, "problems": problems, "ok": n > 0 and not problems}
+
+
+def health_line(h: Dict) -> str:
+    if h["summaries"] == 0:
+        return "no finished summary"
+    return "; ".join(f"{k}: {', '.join(v)}" for k, v in sorted(h["problems"].items()))
 
 
 def cell_score(results: list) -> Dict:
@@ -539,6 +620,8 @@ def bench_summary(lg: League, name: str, runs: str | Path, metrics: str | Path) 
         results, excluded = run_results(lg, p["dir"]) if Path(p["dir"]).exists() else ([], {})
         c = cell_score(results)
         c["excluded"] = len(excluded)
+        c["excluded_matches"] = {str(k): v for k, v in sorted(excluded.items())}
+        c["health"] = run_health(p["dir"])
         md = Path(metrics) / f"{p['run']}.md"
         rows = behaviour_rows(md.read_text(encoding="utf-8")) if md.exists() else {}
         mode = p["cell"].split("/")[1]
@@ -645,6 +728,10 @@ def check_alarms(cfg: Dict, policy: Optional[Dict], bench: Optional[Dict], champ
             kls.append(r["kl_ref_new"])
     if kls and sum(kls) / len(kls) > a["kl_max"]:
         out.append(f"policy KL vs reference: mean over {len(kls)} decision types {sum(kls) / len(kls):.3f} > {a['kl_max']}")
+    for cell, c in (bench or {}).get("cells", {}).items():
+        h = c.get("health")
+        if h is not None and not h["ok"]:
+            out.append(f"run health, benchmark {cell}: {health_line(h)}")
     if bench and champ_bench:
         for cell, c in bench["cells"].items():
             o = champ_bench["cells"].get(cell)
@@ -705,7 +792,12 @@ def alarms(lg: League, name: str, use_policy: bool = True, policy_fn=policy_outp
 
 # ---------------------------------------------------------------- promote / rollback
 
-def promote(lg: League, name: str, results: list, accept_alarms: Optional[str] = None) -> Dict:
+def promote(lg: League, name: str, results: list, accept_alarms: Optional[str] = None,
+            excluded: Optional[Dict] = None, health: Optional[Dict] = None,
+            accept_health: Optional[str] = None) -> Dict:
+    """SPRT verdict + alarms + run health (direction A5) -> promoted, rejected or held. `excluded` (matches given up
+    on) and `health` (run_health of the promotion run) are recorded in promotion.json; an unhealthy run holds the
+    verdict, whichever way it went, unless `accept_health` gives a reason."""
     g = lg.gen(name)
     if g["status"] not in ("candidate", "held"):
         raise SystemExit(f"{name} is {g['status']}, not a candidate")
@@ -714,7 +806,8 @@ def promote(lg: League, name: str, results: list, accept_alarms: Optional[str] =
     v = sprt.run(results, s)
     decision = {"generation": name, "champion": champ, "time": _now(), "verdict": v.line(), "matches": v.matches,
                 "score": v.score(), "decided_by": v.reason, "settings": {"p0": s.p0, "p1": s.p1, "alpha": s.alpha,
-                "beta": s.beta, "cap_games": s.cap_games, "cap_score": s.cap_score}}
+                "beta": s.beta, "cap_games": s.cap_games, "cap_score": s.cap_score},
+                "excluded_matches": {str(k): r for k, r in sorted((excluded or {}).items())}, "health": health}
     if v.result == "running":
         decision["outcome"] = "not decided"
         decision["reason"] = f"{v.matches} matches, run not finished (cap {s.cap_games} games)"
@@ -723,6 +816,12 @@ def promote(lg: League, name: str, results: list, accept_alarms: Optional[str] =
            if v.reason == "sprt" else
            f"cap decision at {v.games} games: match score {100 * v.score():.1f}% "
            f"{'>=' if v.result == 'PASS' else '<'} {100 * s.cap_score:.0f}%")
+    if health is not None and not health["ok"]:
+        if not accept_health:
+            g["status"] = "held"
+            decision.update(outcome="held", reason=why + "; promotion run not accepted: " + health_line(health))
+            return _record(lg, name, decision, event="held")
+        decision["health_accepted"] = accept_health
     if v.result == "FAIL":
         g["status"] = "rejected"
         decision["outcome"] = "rejected"
@@ -795,13 +894,14 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
     s.add_argument("--data", default=""); s.add_argument("--seeds", default=""); s.add_argument("--split")
     s.add_argument("--bootstrap", action="store_true")
     s.add_argument("--train-log", help="finetune log.jsonl (training time for league_report)")
-    for c in ("plan", "bench-summary", "promote", "gate-plan", "cycle-summary"):
+    for c in ("plan", "bench-summary", "promote", "gate-plan", "gate-summary", "cycle-summary"):
         s = sub.add_parser(c); s.add_argument("root"); s.add_argument("name")
         s.add_argument("--runs", default="E:/magicdosa-runs/league-runs")
         if c == "bench-summary":
             s.add_argument("--metrics", default="E:/magicdosa-runs/metrics")
         if c == "promote":
             s.add_argument("--accept-alarms")
+            s.add_argument("--accept-health", help="reason to use a promotion run whose summaries report problems")
     s = sub.add_parser("alarms"); s.add_argument("root"); s.add_argument("name")
     s.add_argument("--no-policy", action="store_true"); s.add_argument("--threads", type=int, default=4)
     s = sub.add_parser("rollback"); s.add_argument("root"); s.add_argument("--to"); s.add_argument("--reason", required=True)
@@ -826,6 +926,8 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
             need = f"\tREQUIRES {','.join(p['requires'])}" if p["requires"] else ""
             print("\t".join([p["dir"], str(p["seed"]), p["kind"], p["prefix"], p["label"], p["notes"],
                              " ".join(p["props"])]) + need)
+    elif a.cmd == "gate-summary":
+        print(json.dumps(gate_summary(lg, a.name, a.runs), indent=1, ensure_ascii=False))
     elif a.cmd == "cycle-summary":
         print(json.dumps(cycle_summary(lg, a.name, a.runs), indent=1))
     elif a.cmd == "plan":
@@ -845,8 +947,9 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
         p = [x for x in plan(lg, a.name, a.runs) if "cell" not in x and "cycle" not in x]
         if not p:
             raise SystemExit("no champion to play against (register with --bootstrap)")
-        results, _ = run_results(lg, p[0]["dir"])
-        d = promote(lg, a.name, results, a.accept_alarms)
+        results, excluded = run_results(lg, p[0]["dir"])
+        d = promote(lg, a.name, results, a.accept_alarms, excluded=excluded, health=run_health(p[0]["dir"]),
+                    accept_health=a.accept_health)
         print(f"{d['outcome']}: {d['reason']}\n{d['verdict']}")
     elif a.cmd == "rollback":
         print(f"champion is now {rollback(lg, a.to, a.reason)}")
