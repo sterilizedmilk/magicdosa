@@ -22,7 +22,7 @@ if no mana was spent to cast it	rule	checked by the engine as the spell is cast 
 if you would draw one or more cards	input	PlayerState.hand_size (the static's condition: one or fewer cards in hand)
 exiled with it|exile three cards from your graveyard	rule	counted by the engine as it happens
 opening hand|starting player	input	MatchContext.starting_seat; opening-hand actions are CHOOSE_OPTION candidates with their card (protocol 24)
-chosen type|chosen name	unpaired	the type or name a permanent chose (Cavern of Souls, Disruptor Flute) is not in the observation
+chosen type|chosen name	input	GameObject.chosen (protocol 24): a chosen-value token (card index for a name, type: attribute) related to the permanent
 first strike|double strike	input	Characteristics.keywords (keyword: attributes)
 instead add one mana of any color|add \{C\}\{C\} instead|add \{B\} instead	input	the mana source's candidates (produced mana) and AvailableMana
 two of those cards into your hand instead|put two \+1/\+1 counters on it instead|deals 6 damage instead|destroy that creature if it has mana value 4 or less instead	rule	the alternative result is the card's own rule; its condition is listed in its own row
