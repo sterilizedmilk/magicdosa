@@ -205,7 +205,7 @@ def test_league_defaults_from_generation_entry(tmp_path):
     f.write_text(json.dumps(league.DEFAULT_CONFIG, ensure_ascii=False), encoding="utf-8")
     d = finetune.league_defaults(f)
     assert d == {"lr": 1e-3, "weight_decay": 1e-4, "value_weight": 1.0, "policy_weight": 1.0,
-                 "balance_matchups": True, "value_positions_per_game": 0,
+                 "balance_matchups": True, "value_positions_per_game": 32,
                  "epochs": 0.5}  # 2 passes per sample over a 4-generation buffer
     f.write_text(json.dumps({"generation": {"optimizer": "sgd"}}))
     with pytest.raises(ValueError):
@@ -257,8 +257,11 @@ def test_value_subsample_caps_rows_per_game():
 
 
 def test_capacity_check():
-    flat = [{"train_policy_ce": 1.000 - 0.001 * i, "val_policy_ce": 1.010 - 0.001 * i} for i in range(8)]
+    flat = [{"train_policy_ce": 1.000 - 0.001 * i, "val_policy_ce": 1.010 - 0.001 * i, "val_policy_excess": 0.2}
+            for i in range(8)]
     assert finetune.capacity_check(flat)["signal"] is True
+    floor = [dict(c, val_policy_excess=0.02) for c in flat]     # flat at the target's entropy: nothing left to learn
+    assert finetune.capacity_check(floor)["signal"] is False and finetune.capacity_check(floor)["at_target_floor"]
     learning = [{"train_policy_ce": 1.2 - 0.05 * i, "val_policy_ce": 1.25 - 0.04 * i} for i in range(8)]
     assert finetune.capacity_check(learning)["signal"] is False
     overfit = [{"train_policy_ce": 0.6, "val_policy_ce": 1.1} for _ in range(8)]

@@ -83,7 +83,7 @@ DEFAULT_CONFIG: Dict = {
     # buffer_generations generations. passes_per_sample 2 (directive 2026-11-29 "망 크기·과적합", was 4): the value
     # head overfits after about one pass.
     "generation": {"games": 500, "buffer_generations": 4, "balance_matchups": True, "passes_per_sample": 2,
-                   "value_positions_per_game": 0,
+                   "value_positions_per_game": 32,
                    "optimizer": "adamw", "lr": 1e-3, "weight_decay": 1e-4, "policy_weight": 1.0, "value_weight": 1.0,
                    "promote_every_generation": True},
     # Self-play exploration (user directive 2026-11-29 item 6): Gumbel noise only, no opening randomisation, pure

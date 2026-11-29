@@ -274,11 +274,14 @@ def value_subsample(rows: np.ndarray, games: np.ndarray, per_game: int, rng) -> 
     return keep
 
 
-def capacity_check(curves: List[Dict[str, float]], tolerance: float = 0.01, gap: float = 0.03) -> Dict[str, object]:
+def capacity_check(curves: List[Dict[str, float]], tolerance: float = 0.01, gap: float = 0.03,
+                   floor: float = 0.05) -> Dict[str, object]:
     """Policy capacity-limit signal (directive 2026-11-29): over the second half of the evaluation points, the train
     sample's and the validation policy losses both improve by less than `tolerance` (relative) and stay within `gap`
-    of each other: the policy stops fitting even the data it trains on, and not because it overfits. Also reported:
-    the validation excess over the target's entropy (what is left to learn at all)."""
+    of each other: the policy stops fitting even the data it trains on, and not because it overfits; and the
+    validation loss is still more than `floor` above the target's entropy. A flat loss within `floor` of that entropy
+    is `at_target_floor` instead: the targets have nothing more to teach (the visit-ratio targets of protocol 15/16
+    sit there: excess about 0.02), which no network size changes."""
     pts = [c for c in curves if c.get("train_policy_ce") is not None and c.get("val_policy_ce") is not None]
     if len(pts) < 2:
         return {"signal": None, "why": "fewer than two evaluation points with policy rows"}
@@ -291,7 +294,10 @@ def capacity_check(curves: List[Dict[str, float]], tolerance: float = 0.01, gap:
     out = {"train_gain": tr_gain, "val_gain": va_gain, "train_val_gap": last["val_policy_ce"] - last["train_policy_ce"],
            "val_excess_over_target_entropy": last.get("val_policy_excess"),
            "train_excess_over_target_entropy": last.get("train_policy_excess"), "points": len(half)}
-    out["signal"] = bool(tr_gain < tolerance and va_gain < tolerance and abs(out["train_val_gap"]) < gap)
+    flat = tr_gain < tolerance and va_gain < tolerance and abs(out["train_val_gap"]) < gap
+    excess = last.get("val_policy_excess")
+    out["at_target_floor"] = bool(flat and excess is not None and excess < floor)
+    out["signal"] = bool(flat and not out["at_target_floor"])
     return out
 
 
@@ -415,8 +421,9 @@ def main(argv: Iterable[str] | None = None) -> None:
                    help="evaluation points over the run (0: max(4, ceil(epochs))); best.pt = lowest val value loss")
     p.add_argument("--train-eval-games", type=int, default=-1,
                    help="training games evaluated at each point for the train curves (-1: as many as validation)")
-    p.add_argument("--value-positions-per-game", type=int, default=0,
-                   help="value loss on at most N rows per game, drawn anew each pass (0: every row)")
+    p.add_argument("--value-positions-per-game", type=int, default=32,
+                   help="value loss on at most N rows per game, drawn anew each pass (0: every row); default 32 "
+                        "(2026-11-29 comparison in docs/python-training.md)")
     p.add_argument("--batch", type=int, default=128)
     p.add_argument("--lr", type=float, default=3e-4)
     p.add_argument("--weight-decay", type=float, default=1e-2)

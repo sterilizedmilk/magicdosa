@@ -316,6 +316,50 @@ unchanged; changing it (sharper targets, more simulations, tie handling in the s
 (the encoder stores min(40, turn) / 40; finetune decoded / 20, fixed in 3f5d48f). The overall AUC, Brier and policy
 numbers are unaffected. Correct per-turn numbers are below.
 
+## Value overfitting (2026-11-29, directive "망 크기·과적합")
+
+Every generation so far kept its first epoch: the value head overfits after about one pass (validation value BCE
+gen1-a 0.79 → 2.01 over 8 epochs, gen2-c 0.60 → 0.77, gen3-d 0.455 → 0.499 over 4), while the policy loss is flat and
+close on train and validation (gen3-d: 0.024 nats above its targets' entropy on validation, 0.026 on train). Changes:
+
+- `best.pt` is the checkpoint with the lowest validation value loss (was policy + value). `--epochs` may be fractional
+  and the run is evaluated at `--evals` points (default max(4, ceil(epochs))).
+- Learning curves next to the checkpoint: `curves.csv` and `curves.json` per evaluation point, for a fixed sample of
+  training games (as many as validation, evaluated the same way, not running averages) and for validation, value and
+  policy apart, with AUC, ECE and the policy's excess over its target's entropy; `curves.png` when matplotlib is
+  installed (it is not in `.venv-train`).
+- `metrics.json` `capacity_check`: `signal` when, over the second half of the points, train and validation policy loss
+  both improve by less than 1% and stay within 0.03 of each other while the validation loss is still more than 0.05
+  above the target's entropy; flat within 0.05 of it is `at_target_floor` (the targets have nothing more to teach).
+  Watch it once completed-Q targets are trained on; the visit-ratio data below is at the floor.
+- League `passes_per_sample` 2 (was 4): half an epoch of the 4-generation buffer per generation.
+- `--value-positions-per-game` (default 32): the value loss reads at most 32 positions of each game, drawn anew each
+  pass; the policy reads every position. Chosen by the comparison below.
+
+Comparison on the same data: gen3-d's (b0021-b0040, encoder-5 shards copied to encoder 6 with the 17 combat columns
+zero, `E:\magicdosa-runs\exp-value-overfit\data`; same split, train 1668 shards / 146k rows, validation 182, test 172),
+init gen2-c (128x3; its weights carried over, the new combat input columns zero, the shared policy head fresh), visit
+targets (these shards have no N and Q), lr 1e-4, 4 epochs, 8 evaluation points, seed 1, 2 threads each, about 45 min
+per arm. The init itself: validation value BCE 0.470, AUC 0.856, ECE 0.042.
+
+| Arm | Validation value BCE at epochs 0.5, 1, ..., 4 | Lowest (onset) | Validation BCE / AUC / ECE there | Test BCE / AUC / ECE (best.pt) | Train sample BCE at epoch 4 |
+| --- | --- | --- | --- | --- | --- |
+| baseline: every position, value weight 1 | 0.429 0.455 0.469 0.469 0.486 0.489 0.501 0.504 | 0.5 | 0.429 / 0.880 / 0.026 | 0.466 / 0.860 / 0.019 | 0.332 |
+| A: value on at most 32 positions per game | 0.435 0.451 0.436 0.436 0.442 0.453 0.448 0.448 | 0.5 | 0.435 / 0.876 / 0.016 | 0.461 / 0.863 / 0.025 | 0.418 |
+| B: every position, value weight 0.5 | 0.429 0.450 0.478 0.468 0.491 0.491 0.496 0.499 | 0.5 | 0.429 / 0.880 / 0.025 | 0.463 / 0.862 / 0.020 | 0.327 |
+
+- All three overfit from the first point on: the onset is within the first half epoch, so half an epoch per
+  generation with the value-loss early stopping is about right; a finer onset needs more points.
+- At their best checkpoints the arms are within noise of each other (test BCE 0.461-0.466, AUC 0.860-0.863).
+- After it, A degrades far less (validation 0.448 at epoch 4 against 0.504 and 0.499; train-validation gap 0.03
+  against 0.17): it depends much less on picking the right point or number of passes. B (half the value weight)
+  barely differs from the baseline. A is the default.
+- Policy (visit targets): train and validation CE flat at 1.060 / 1.070, 0.022 above the targets' entropy in all arms:
+  `at_target_floor`, not a capacity limit.
+
+Sizes: the trained generations (gen0-run2 to gen3-d) are 128x3 (`d_model` 128, 3 layers, FF 256, 4 heads), not
+`ModelConfig`'s 64x2 placeholder default; this comparison ran at 128x3.
+
 ## Holdout measurements (`magicdosa.measure`, 2026-11-28)
 
 Holdout: the validation + test games of the gen-3 split (354 shards of `selfplay\b0021`-`b0040`, Izzet mirror only;
@@ -355,7 +399,7 @@ Everything here exists only to make the pipeline run. None of it is a design dec
 
 | Placeholder | Where |
 | --- | --- |
-| Sizes: d_model 64, 4 heads, 2 layers, FF 128 | `ModelConfig` |
+| Sizes: d_model 64, 4 heads, 2 layers, FF 128 (the default; the trained generations gen0-run2 to gen3-d are 128 x 3, FF 256, set by `pretrain --d-model --layers`) | `ModelConfig` |
 | `vocab_headroom` 64 spare embedding rows per kind | `ModelConfig.rows` |
 | Global vector as a token; its output is the pooled observation | `Encoder` |
 | Segment embeddings (global / entity) | `Encoder` |
