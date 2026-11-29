@@ -167,7 +167,7 @@ only; imitation rows never enter the replay buffer.
   `shards.policy_target_rows` stays 0 for these rows (their decider is a delegation).
 - Split by match (crc32 of `<run>/<match>`): 5% of matches held out (201 games), plus every game of
   `fin4-layer` IzzetProwess-vs-EsperBlink (151 games) as a second held-out set. 4194 training games, 1.35M rows.
-- `python -m magicdosa.pretrain --runs <dirs> --out <dir> --threads 4 --epochs N [--d-model --layers]`: AdamW,
+- `python -m magicdosa.pretrain --runs <dirs> --out <dir> --threads 4 --epochs N [--d-model 128 --layers 3]`: AdamW,
   one-cycle LR (max 1e-3), batch 256, gradient clip 1, losses policy CE + value BCE (1/1). Writes `log.jsonl`,
   `checkpoint.pt`, `split.json`, `metrics.json`. Held-out evaluation: top-1 agreement with Forge AI (overall, on
   steps with 2+ candidates, per decision type), value Brier score and accuracy, and the base-rate Brier score.
@@ -357,8 +357,8 @@ per arm. The init itself: validation value BCE 0.470, AUC 0.856, ECE 0.042.
 - Policy (visit targets): train and validation CE flat at 1.060 / 1.070, 0.022 above the targets' entropy in all arms:
   `at_target_floor`, not a capacity limit.
 
-Sizes: the trained generations (gen0-run2 to gen3-d) are 128x3 (`d_model` 128, 3 layers, FF 256, 4 heads), not
-`ModelConfig`'s 64x2 placeholder default; this comparison ran at 128x3.
+Sizes: the trained generations (gen0-run2 to gen3-d) are 128x3 (`d_model` 128, 3 layers, FF 256, 4 heads); this
+comparison ran at 128x3, which is now also `ModelConfig`'s default (user decision 2026-11-29).
 
 ## Holdout measurements (`magicdosa.measure`, 2026-11-28)
 
@@ -399,7 +399,7 @@ Everything here exists only to make the pipeline run. None of it is a design dec
 
 | Placeholder | Where |
 | --- | --- |
-| Sizes: d_model 64, 4 heads, 2 layers, FF 128 (the default; the trained generations gen0-run2 to gen3-d are 128 x 3, FF 256, set by `pretrain --d-model --layers`) | `ModelConfig` |
+| Sizes: d_model 128, 4 heads, 3 layers, FF 256 (default since 2026-11-29, user decision: the size of gen0-run2 to gen3-d; the new gen0 keeps it; `pretrain --d-model --layers` override it, the tests use 64x2 explicitly for speed) | `ModelConfig` |
 | `vocab_headroom` 64 spare embedding rows per kind | `ModelConfig.rows` |
 | Global vector as a token; its output is the pooled observation | `Encoder` |
 | Segment embeddings (global / entity) | `Encoder` |

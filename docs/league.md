@@ -285,7 +285,8 @@ heaps and training threads. `parallel` picks the mode:
 Still manual:
 
 - Freeze a build and set `loop.build`.
-- Bootstrap the first champion (the new gen0, from imitation data), with `register --bootstrap`.
+- Bootstrap the first champion (the new gen0, from imitation data, `pretrain` at the default 128x3: d_model 128,
+  3 layers, FF 256; user decision 2026-11-29), with `register --bootstrap`.
 - Switch the holdout to the new gen0's seed range.
 - Review held generations (`promote --accept-alarms`) and roll back (`rollback`).
 - Run the phase-4 gates (`gate-plan`, played by hand or by a script).

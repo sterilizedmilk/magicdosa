@@ -39,11 +39,11 @@ class ModelConfig:
     global_width: int
     token_width: int
     candidate_width: int
-    # PLACEHOLDER sizes: not decided by the design.
-    d_model: int = 64
+    # 128x3 (user decision 2026-11-29): the size of every trained generation so far (gen0-run2 to gen3-d).
+    d_model: int = 128
     n_heads: int = 4
-    n_layers: int = 2
-    d_ff: int = 128
+    n_layers: int = 3
+    d_ff: int = 256
     vocab_headroom: int = 64          # spare rows so an appended vocabulary entry does not need a resize right away
     extra: Dict[str, int] = field(default_factory=dict)
 
