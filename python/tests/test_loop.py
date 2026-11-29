@@ -280,3 +280,19 @@ def test_promote_step_after_an_applied_promotion_is_not_repeated(root):
     assert not any("promote" in j["argv"] for _, j in f2.calls)  # no second league promote
     st = json.loads((root / "loop" / "gen1" / "state.json").read_text())
     assert st["steps"]["promote"]["outcome"] == "promoted" and st["steps"]["promote"]["recorded"]
+
+
+def test_champion_change_mid_generation_is_refused(root, tmp_path):
+    lp = loop.Loop(root, executor=Fake())
+    lp.run(until="train")
+    lg = league.League(root)
+    pt, onnx = tmp_path / "x.pt", tmp_path / "x.onnx"
+    pt.write_bytes(b"pt")
+    onnx.write_bytes(b"onnx")
+    league.register(lg, "other", str(pt), str(onnx), "b")
+    lg.state["generations"]["gen0"]["status"] = "rolled back"
+    lg.state["generations"]["other"]["status"] = "champion"
+    lg.state["champion"] = "other"
+    lg.save()
+    with pytest.raises(loop.StepFailed, match="started with champion gen0, the league's champion is now other"):
+        loop.Loop(root, executor=Fake()).run()

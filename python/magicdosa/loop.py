@@ -198,6 +198,13 @@ class Loop:
         """Runs the remaining steps; returns "finished", "stopped" or the step it stopped before (--until)."""
         if self.lg.state["champion"] is None:
             raise StepFailed("the league has no champion: register the first generation with --bootstrap")
+        now = self.lg.state["champion"]
+        if not self.done("promote") and now != self.champion:
+            # one champion per generation (S7): self-play, the training init and the buffer entry use the one this
+            # generation started with, while the promotion run and the champion cells would play the current one
+            raise StepFailed(f"{self.gen} started with champion {self.champion}, the league's champion is now {now} "
+                             f"(rollback?); finish nothing of it: start a new generation (--gen <new name>) and "
+                             f"leave {self.dir} as it is")
         if self.cfg.get("require_holdout", True) and not league.holdout_shards(self.lg) and not self.dry:
             raise StepFailed("no holdout: play the dedicated holdout run first (python -m magicdosa.loop holdout "
                              f"{self.root})")
