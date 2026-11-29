@@ -1,6 +1,7 @@
 // What one player can see (design: 관측 스키마, protocol 결정 요청 / 선택 필드 / 학습 전용 블록).
 // Derived features (확정 정보: probabilities, combat lethality, available-mana analysis, ...) are computed by
-// agent-core and are not part of the protocol, except the optional engine-provided fields marked below.
+// agent-core and are not part of the protocol, except the optional engine-provided fields marked below and
+// `Observation.combat_summary`, which agent-core itself fills (protocol 21).
 syntax = "proto3";
 
 package magicdosa.v1;
@@ -50,6 +51,32 @@ message Observation {
   // The viewer's spells and abilities that need more mana than the pool holds but could be paid if the viewer made
   // it from its sources (approximate). Castable ones are the PRIORITY candidates instead.
   repeated PotentialCast potential_casts = 10;
+  // protocol 21 (2026-11-29; design 관측·행동 "전투·피해 계산", decided 2026-11-16): combat numbers agent-core derives
+  // from its shadow game. Engines never set it (agent-core refuses a request that has it); agent-core sets it on its own
+  // copy of the request before encoding and records it on the answer (DecisionResponse.combat_summary), so the log keeps it.
+  CombatSummary combat_summary = 11;
+}
+
+// From the deciding seat's view: public information (KillCheck: Forge's block legality and lethal damage, the defender's
+// best blocks by maximum-weight matching) and the deciding seat's own hand. Unset when agent-core has no synchronised
+// game for the request (no shadow yet, the shadow stopped, or the turn could not be followed).
+message CombatSummary {
+  CombatOutlook my_attack = 1;        // the deciding seat's creatures attacking the opponent
+  CombatOutlook opponent_attack = 2;  // the opponent's creatures attacking the deciding seat
+  // Forge AI's estimate of the damage the deciding seat can deal the opponent outside combat now
+  // (ComputerUtil.possibleNonCombatDamage: the largest one spell or ability from hand or battlefield the seat can pay
+  // for, plus life loss from attack triggers). Uses the seat's own hand; the opponent's hand is hidden and not estimated.
+  uint32 my_noncombat_damage = 3;
+}
+
+// One side's attack: this turn's while it is still ahead (the attacker is the active player and combat damage has
+// not been dealt), else the attacker's next turn (creatures that can attack then, blockers that can block then).
+message CombatOutlook {
+  bool this_turn = 1;
+  uint32 min_damage = 2;              // to the defending player, with the defender's best blocks (KillCheck)
+  uint32 max_damage = 3;              // no blocks
+  bool approximate = 4;               // KillCheck left factors out (menace, combat triggers, several blockers, ...)
+  int32 defender_life = 5;
 }
 
 message PotentialCast {

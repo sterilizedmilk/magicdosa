@@ -198,7 +198,8 @@ public final class ShardWriter {
         decided = withSteps;
         for (Decided d : decided) {
             long oovStart = encoder.vocab().oovCount();
-            Encoder.Encoded e = encoder.encode(d.request());
+            // protocol 21: the combat summary agent-core encoded is on the answer
+            Encoder.Encoded e = encoder.encode(magicdosa.agent.search.CombatFeatures.asEncoded(d.request(), d.response()));
             int oov = (int) (encoder.vocab().oovCount() - oovStart);
             PrivilegedRecord priv = privileged.get(d.request().getDecisionId() + "/" + d.request().getSeat());
             List<Integer> selectedTokens = new ArrayList<>();

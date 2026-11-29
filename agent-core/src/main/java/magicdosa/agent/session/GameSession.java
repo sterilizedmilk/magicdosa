@@ -119,6 +119,9 @@ public final class GameSession {
         if (r.getCandidatesCount() == 0) {
             throw error("decision " + r.getDecisionId() + " without candidates");
         }
+        if (r.getObservation().hasCombatSummary()) {
+            throw error("decision " + r.getDecisionId() + ": combat_summary is agent-core's to fill, not the engine's");
+        }
         lastDecisionId = r.getDecisionId();
         decisions++;
         DecisionResponse response;

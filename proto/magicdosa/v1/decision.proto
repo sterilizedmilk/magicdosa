@@ -204,6 +204,9 @@ message DecisionResponse {
   // wherever it runs (attack and block declarations); measurement only, the answer does not read it
   KillCheckOutcome kill_check = 5;
   bool kill_check_approximate = 6;  // the verdict leaves factors out (menace, combat triggers, ...)
+  // protocol 21: the Observation.combat_summary agent-core encoded for this decision (unset when it had none), kept
+  // here because the logged request is the engine's
+  CombatSummary combat_summary = 7;
 }
 
 enum KillCheckOutcome {
