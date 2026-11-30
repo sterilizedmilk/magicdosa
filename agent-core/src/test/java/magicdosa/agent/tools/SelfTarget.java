@@ -60,6 +60,7 @@ public final class SelfTarget {
     public static final Map<String, Effect> EFFECTS = new LinkedHashMap<>();
     /** Damage spells whose target may be either player's face (DealDamage, ValidTgts$ Any). */
     public static final List<String> FACE_DAMAGE = List.of("Lightning Bolt", "Lava Dart");
+    static final Map<String, Integer> DAMAGE = Map.of("Lightning Bolt", 3, "Lava Dart", 1);
 
     static {
         for (String n : List.of(
@@ -141,6 +142,7 @@ public final class SelfTarget {
         public int harmful;
         public int opportunities;
         public int selfHarm;            // on opportunities
+        public int selfLethal;          // own face hit by FACE_DAMAGE at least as large as own life
         public int forced;              // harmful, no OPP candidate, nothing-choice not offered
         public int forcedOwn;
         public int noOppOptional;       // harmful, no OPP candidate, may choose nothing
@@ -163,6 +165,7 @@ public final class SelfTarget {
             harmful += o.harmful;
             opportunities += o.opportunities;
             selfHarm += o.selfHarm;
+            selfLethal += o.selfLethal;
             forced += o.forced;
             forcedOwn += o.forcedOwn;
             noOppOptional += o.noOppOptional;
@@ -261,6 +264,12 @@ public final class SelfTarget {
                                     }
                                 }
                                 t.cases.add(dec);
+                                int dmg = DAMAGE.getOrDefault(dec.card(), 0);
+                                boolean face = dec.applied().stream().anyMatch(i -> i < dec.targets().size()
+                                    && dec.targets().get(i).side() == Side.OWN && dec.targets().get(i).kind().equals("face"));
+                                if (face && dmg >= dec.ownLife()) {
+                                    t.selfLethal++;
+                                }
                             }
                             if (FACE_DAMAGE.contains(dec.card()) && !dec.stats().isEmpty()) {
                                 t.damage.add(dec);
@@ -412,15 +421,15 @@ public final class SelfTarget {
         out.add("Logs " + logs + " (" + skipped + " without a game-over record, left out). Observation only.");
         out.add("");
         out.add("| mode | seat-games | harmful target decisions | opportunities (opp target legal) | self-harm / opportunity"
-            + " | self-harm per game | games with ≥1 | forced own (no opp target) | optional, no opp target: own chosen"
+            + " | self-harm per game | games with ≥1 | own face, lethal to self | forced own (no opp target) | optional, no opp target: own chosen"
             + " | controlled player (left out) | beneficial on opp | other | unclassified |");
-        out.add("| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |");
+        out.add("| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |");
         byMode.forEach((mode, t) -> {
             long withAny = t.perGame.stream().filter(x -> x > 0).count();
             out.add("| " + mode + " | " + t.games + " | " + t.harmful + " | " + t.opportunities + " | "
                 + share(t.selfHarm, t.opportunities) + " | "
                 + String.format(Locale.ROOT, "%.3f", (double) t.selfHarm / Math.max(1, t.games)) + " | "
-                + share((int) withAny, t.games) + " | " + t.forcedOwn + "/" + t.forced + " | "
+                + share((int) withAny, t.games) + " | " + t.selfLethal + " | " + t.forcedOwn + "/" + t.forced + " | "
                 + t.noOppOptionalOwn + "/" + t.noOppOptional + " | " + t.controlled + " | "
                 + share(t.beneficialOpp, t.beneficial) + " | " + t.other + " | " + t.unclassified + " |");
         });

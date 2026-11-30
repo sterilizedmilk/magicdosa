@@ -109,6 +109,7 @@ class SelfTargetTest {
         assertEquals(4, t.harmful);
         assertEquals(3, t.opportunities);
         assertEquals(2, t.selfHarm);
+        assertEquals(0, t.selfLethal);                               // 3 damage at 20 life
         assertEquals(1, t.forced);
         assertEquals(1, t.forcedOwn);
         assertEquals(2, t.beneficial);
