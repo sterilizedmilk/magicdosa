@@ -122,10 +122,16 @@ public class ReplayAiController extends ObservedAiController {
                     // pick its own, which are not public when hidden (from a hand)
                     List<Long> costIds = e.getBodyCase() == Event.BodyCase.CAST_SPELL ? e.getCastSpell().getCostIdsList()
                         : e.getBodyCase() == Event.BodyCase.ACTIVATE_ABILITY ? e.getActivateAbility().getCostIdsList() : List.of();
+                    long sourceId = e.getBodyCase() == Event.BodyCase.CAST_SPELL ? e.getCastSpell().getCardId()
+                        : e.getBodyCase() == Event.BodyCase.ACTIVATE_ABILITY ? e.getActivateAbility().getSourceId() : 0;
                     boolean costCards = false;
                     for (long id : costIds) {
                         Card c = card(id);
-                        costCards |= c != null && c.isInZone(ZoneType.Hand);
+                        // a card from the hand, or any card other than the action's own source (a permanent sacrificed
+                        // for Lava Dart's flashback): which one is the seat's choice, and Forge AI's may differ from
+                        // the agent's (2026-11-30, sf-4-g1: Steam Vents sacrificed for the recorded Mountain, recovery 3).
+                        // Its own source (a fetch land, Mishra's Bauble) leaves Forge AI's way unchanged
+                        costCards |= c != null && (c.isInZone(ZoneType.Hand) || id != sourceId);
                     }
                     if ((e.getBodyCase() == Event.BodyCase.CAST_SPELL || e.getBodyCase() == Event.BodyCase.ACTIVATE_ABILITY)
                             && !costCards) {

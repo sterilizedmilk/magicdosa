@@ -299,4 +299,83 @@ class ShadowScenarioTest {
         assertTrue(saga.getSpellAbilities().stream().anyMatch(sa -> sa.getApi() == forge.game.ability.ApiType.Token),
             "Urza's Saga gains the Construct ability");
     }
+
+    /**
+     * 2026-11-30 (sf8 rerun, sf-4-g1 D101 and sf-2-g3 D257, recovery 3): the other seat is an agent and casts Lava Dart
+     * by flashback, sacrificing a basic Mountain where Forge AI would sacrifice its Steam Vents. The shadow plays a
+     * recorded action Forge AI also chose Forge AI's own way, and Forge AI picked the cost's card itself: the shadow
+     * sacrificed the Steam Vents, and every later decision of the turn differed. A cost that uses a card other than the
+     * action's own source is now paid with the recorded cards (the recorded action played the scripted way).
+     */
+    @Test
+    void theOtherSeatsSacrificeForAFlashbackCostIsTheRecordedOne() throws Exception {
+        String sacrificed = "a3fb7228-e76b-4e96-a40e-20b5fed75685"; // the basic Mountain
+        // as in sf-4-g1: seat 0's turn, the other seat's lands tapped, Slickshot Show-Off on its side; the other seat
+        // flashes Lava Dart back in seat 0's first main phase, where the shadow's Forge AI makes the same play (and,
+        // before the fix, sacrificed the Steam Vents)
+        Scenario s = new Scenario("flashback-sac-0", 5, 0);
+        s.seat(0).deck("Island", 30).deck("Mountain", 26).deck("Lightning Bolt", 4)
+            .library("Island", "Mountain", "Island", "Mountain")
+            .hand("Mountain", "Lightning Bolt") // an instant: seat 0 is asked again after the other seat's cast
+            .battlefield("Island", "Mountain");
+        s.seat(0).life = 5;
+        s.seat(1).deck("Mountain", 20).deck("Steam Vents", 20).deck("Lava Dart", 10).deck("Slickshot Show-Off", 10)
+            .library("Slickshot Show-Off", "Slickshot Show-Off", "Slickshot Show-Off", "Slickshot Show-Off")
+            .battlefield("Slickshot Show-Off")
+            .tapped("Mountain", "Steam Vents")
+            .graveyard("Lava Dart");
+        // seat 0 holds its Lightning Bolt and passes (so it is asked at every stop after the other seat's cast)
+        s.search = magicdosa.agent.search.SearchConfig.of(2);
+        s.script = r -> {
+            for (int i = 0; i < r.getCandidatesCount(); i++) {
+                if (r.getType() == magicdosa.protocol.v1.DecisionType.DECISION_TYPE_PRIORITY && r.getCandidates(i).hasPass()) {
+                    return magicdosa.protocol.v1.DecisionResponse.newBuilder().setGameId(r.getGameId())
+                        .setDecisionId(r.getDecisionId()).addChosen(i).build();
+                }
+            }
+            return null;
+        };
+        boolean[] cast = {false};
+        s.seat1Script = r -> {
+            int pick = -1;
+            switch (r.getType()) {
+                case DECISION_TYPE_PRIORITY -> {
+                    boolean main = r.getObservation().getGame().getStep() == magicdosa.protocol.v1.Step.STEP_MAIN1;
+                    for (int i = 0; i < r.getCandidatesCount() && !cast[0] && main; i++) {
+                        if (r.getCandidates(i).hasCastSpell()) {
+                            pick = i;
+                            cast[0] = true;
+                        }
+                    }
+                }
+                case DECISION_TYPE_TARGET -> {
+                    for (int i = 0; i < r.getCandidatesCount() && pick < 0; i++) {
+                        if (r.getCandidates(i).hasTarget() && r.getCandidates(i).getTarget().hasPlayerSeat()
+                                && r.getCandidates(i).getTarget().getPlayerSeat() == 0) {
+                            pick = i;
+                        }
+                    }
+                }
+                case DECISION_TYPE_CHOOSE_CARDS -> {
+                    for (int i = 0; i < r.getCandidatesCount() && pick < 0; i++) {
+                        long id = r.getCandidates(i).getCardId();
+                        if (r.getObservation().getObjectsList().stream()
+                                .anyMatch(o -> o.getId() == id && o.getOracleId().equals(sacrificed))) {
+                            pick = i;
+                        }
+                    }
+                }
+                default -> { }
+            }
+            return pick < 0 ? null : magicdosa.protocol.v1.DecisionResponse.newBuilder().setGameId(r.getGameId())
+                .setDecisionId(r.getDecisionId()).addChosen(pick).build();
+        };
+        ShadowGame.Result r = s.play(2); // seat 0 is first asked in its turn 6; the shadow follows turn 5 from the start
+        assertTrue(cast[0], "seat 1 did not cast Lava Dart by flashback");
+        assertTrue(s.events.stream().anyMatch(e -> e.hasZoneMove() && e.getZoneMove().getOwnerSeat() == 1
+            && e.getZoneMove().getFrom() == magicdosa.protocol.v1.Zone.ZONE_BATTLEFIELD
+            && e.getZoneMove().getTo() == magicdosa.protocol.v1.Zone.ZONE_GRAVEYARD
+            && e.getZoneMove().getOracleId().equals(sacrificed)), "seat 1 did not sacrifice the scripted land");
+        clean(r);
+    }
 }
