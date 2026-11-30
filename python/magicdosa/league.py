@@ -46,14 +46,15 @@ DEFAULT_CONFIG: Dict = {
     "promotion": {"base": "promote", "p0": 0.45, "p1": 0.55, "alpha": 0.05, "beta": 0.05, "cap_games": 800,
                   "cap_score": 0.50, "mode": "search"},
     # Fixed benchmark: every generation against the same opponents in every measured mode. Never old generations.
-    # Cell length (2026-11-30 directive "preliminary gen0" item 4, evaluation cost): light_games per cell every
-    # generation, full_games every full_every-th generation (registration order, the first generation full). A light
-    # cell whose win-rate or behaviour alarm fires is re-checked alone with full_games on a fresh seed block
+    # Cell length (2026-11-30 directive "preliminary gen0" item 4, evaluation cost): light_matches Bo3 matches per cell
+    # every generation (30, so the win-rate alarm's matchup_min_matches can be met), full_games games every
+    # full_every-th generation (registration order, the first generation full; 100 games = 34-50 matches, about 40).
+    # A light cell whose win-rate or behaviour alarm fires is re-checked alone with full_games on a fresh seed block
     # (league-<gen>-bench-<opponent>-<mode>-recheck) before the alarm holds the promotion; the recheck's numbers then
-    # stand for the cell. Games are the gate kinds' cap_games (about 2.4 per Bo3 match).
+    # stand for the cell. Matches are the gate kind's cap_matches, games its cap_games.
     "benchmark": {"kind": "bench", "opponents": ["random", "forge-ai", "champion"],
                   "modes": ["search", "net-argmax", "net-sample", "value-greedy"],
-                  "light_games": 30, "full_games": 100, "full_every": 3},
+                  "light_matches": 30, "full_games": 100, "full_every": 3},
     # Seed allocator: each run gets the next block of fresh seeds (match j of a run: block start + j). `reserved`: named
     # blocks the allocator never hands out (2026-11-30 directive "preliminary gen0" item 4): "holdout" is the dedicated
     # holdout run's block (9,000,000-9,000,999), given only to `loop holdout`. Recorded in state.json
@@ -482,15 +483,20 @@ def bench_length(lg: League, name: str) -> str:
     return "full" if every <= 1 or i % every == 0 else "light"
 
 
-def bench_kind(lg: League, length: str) -> tuple[str, int]:
-    """The gate kind file of a benchmark cell length (<root>/bench-<length>.json: the base kind with cap_games set)
-    and its games."""
+def bench_kind(lg: League, length: str) -> tuple[str, Dict[str, int]]:
+    """The gate kind file of a benchmark cell length (<root>/bench-<length>.json: the base kind with cap_matches set
+    for a light cell, cap_games for a full one) and its length ({"matches": n} or {"games": n})."""
     b = lg.config["benchmark"]
-    games = int(b["full_games"] if length == "full" else b["light_games"])
+    size = {"games": int(b["full_games"])} if length == "full" else {"matches": int(b["light_matches"])}
     f = lg.root / f"bench-{length}.json"
     lg.root.mkdir(parents=True, exist_ok=True)
-    f.write_text(json.dumps({"base": b["kind"], "cap_games": games}, indent=1), encoding="utf-8")
-    return str(f), games
+    f.write_text(json.dumps({"base": b["kind"], **{f"cap_{k}": v for k, v in size.items()}}, indent=1),
+                 encoding="utf-8")
+    return str(f), size
+
+
+def _size_text(size: Dict[str, int]) -> str:
+    return " ".join(f"{v} {k}" for k, v in size.items())
 
 
 def pending_rechecks(lg: League, name: str) -> List[str]:
@@ -518,8 +524,8 @@ def plan(lg: League, name: str, runs: str | Path) -> List[Dict]:
                     "notes": f"league promotion: A champion {champ} ({mode}), B {name} ({mode})",
                     "props": COMMON + side_props("A", mode, str(lg.model(champ))) + side_props("B", mode, new)})
     length = bench_length(lg, name)
-    kind, games = bench_kind(lg, length)
-    full_kind, full_games = bench_kind(lg, "full")
+    kind, size = bench_kind(lg, length)
+    full_kind, full_size = bench_kind(lg, "full")
     pending = set(pending_rechecks(lg, name))
     rechecks = []
     for opp in cfg_b["opponents"]:
@@ -531,15 +537,15 @@ def plan(lg: League, name: str, runs: str | Path) -> List[Dict]:
             cell = f"{opp}/{mode}"
             who = f"A {opp}{' ' + champ + ' (' + mode + ')' if opp == 'champion' else ''}, B {name} ({mode})"
             out.append({"run": r, "dir": str(Path(runs) / r), "seed": lg.seeds_for(r), "kind": kind,
-                        "prefix": f"lb{name}-", "label": name, "cell": cell, "length": length, "games": games,
-                        "notes": f"league benchmark ({length}, {games} games): {who}",
+                        "prefix": f"lb{name}-", "label": name, "cell": cell, "length": length, **size,
+                        "notes": f"league benchmark ({length}, {_size_text(size)}): {who}",
                         "props": COMMON + a + side_props("B", mode, new)})
             rr = r + "-recheck"
             if length == "light" and (cell in pending or rr in lg.state.get("seed_blocks", {})):
                 rechecks.append({"run": rr, "dir": str(Path(runs) / rr), "seed": lg.seeds_for(rr), "kind": full_kind,
-                                 "prefix": f"lr{name}-", "label": name, "recheck_of": cell, "games": full_games,
-                                 "notes": f"league benchmark recheck ({full_games} games) of the light cell {cell}: "
-                                          f"{who}",
+                                 "prefix": f"lr{name}-", "label": name, "recheck_of": cell, **full_size,
+                                 "notes": f"league benchmark recheck ({_size_text(full_size)}) of the light cell "
+                                          f"{cell}: {who}",
                                  "props": COMMON + a + side_props("B", mode, new)})
     out += rechecks
     cyc = lg.config["cycle"]
@@ -961,6 +967,7 @@ def _cell_stats(lg: League, p: Dict, metrics: str | Path, mode: str) -> Dict:
     rows = behaviour_rows(md.read_text(encoding="utf-8")) if md.exists() else {}
     c["behaviour"] = rows.get(f"all|{MODE_ROW[mode]}")
     c["games_planned"] = p.get("games")
+    c["matches_planned"] = p.get("matches")
     c["finished"] = sprt.run(results, sprt.Settings.of(p["kind"])).result != "running"
     return c
 
@@ -1188,7 +1195,7 @@ def promote(lg: League, name: str, results: list, accept_alarms: Optional[str] =
                 "excluded_matches": {str(k): r for k, r in sorted((excluded or {}).items())}, "health": health}
     if v.result == "running":
         decision["outcome"] = "not decided"
-        decision["reason"] = f"{v.matches} matches, run not finished (cap {s.cap_games} games)"
+        decision["reason"] = f"{v.matches} matches, run not finished (cap {s.cap_text()})"
         return _record(lg, name, decision)
     why = (f"SPRT accepted {'H1' if v.result == 'PASS' else 'H0'} (LLR {v.llr:.2f}) after {v.matches} matches"
            if v.reason == "sprt" else

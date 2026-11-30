@@ -87,7 +87,7 @@ def unit_results(root):
 
 def main():
     if sys.argv[1] == "--max-matches":  # most matches a run of this kind can need (every match >= 2 games)
-        print(sprt.Settings.of(sys.argv[2]).cap_games // 2)
+        print(sprt.Settings.of(sys.argv[2]).max_matches())
         return
     if sys.argv[1] == "--missing":  # matches of finished chunks with no result, not excluded
         print(" ".join(str(j) for j in chunk_state(sys.argv[2])[2]))
@@ -103,7 +103,7 @@ def main():
         finished = len(results)
     v = sprt.run(results, s)
     lines = [v.line(),
-             f"gate kind {kind}: p0 {s.p0}, p1 {s.p1}, alpha {s.alpha}, beta {s.beta}, cap {s.cap_games} games, "
+             f"gate kind {kind}: p0 {s.p0}, p1 {s.p1}, alpha {s.alpha}, beta {s.beta}, cap {s.cap_text()}, "
              f"unit {s.unit}, draws {s.draw}; read {v.stopped_at} of {len(results)} matches in order "
              f"({finished} finished)"]
     if chunked:

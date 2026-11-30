@@ -426,15 +426,21 @@ def test_benchmark_cells_are_light_with_a_full_length_every_third_generation(lg,
     lengths = {}
     for g in ("gen3", "gen4", "gen5", "gen6"):  # registration order 0..3
         cells = [p for p in league.plan(lg, g, runs) if "cell" in p]
-        assert len({(p["length"], p["kind"], p["games"]) for p in cells}) == 1
-        lengths[g] = (cells[0]["length"], cells[0]["games"], json.loads(Path(cells[0]["kind"]).read_text()))
-    assert lengths["gen3"][:2] == ("full", 100) and lengths["gen6"][:2] == ("full", 100)
-    assert lengths["gen4"][:2] == lengths["gen5"][:2] == ("light", 30)
-    assert lengths["gen4"][2] == {"base": "bench", "cap_games": 30}
+        size = lambda p: (p.get("matches"), p.get("games"))  # noqa: E731
+        assert len({(p["length"], p["kind"], size(p)) for p in cells}) == 1
+        lengths[g] = (cells[0]["length"], size(cells[0]), json.loads(Path(cells[0]["kind"]).read_text()))
+    # light cells are counted in Bo3 matches, full cells in games
+    assert lengths["gen3"][:2] == ("full", (None, 100)) and lengths["gen6"][:2] == ("full", (None, 100))
+    assert lengths["gen4"][:2] == lengths["gen5"][:2] == ("light", (30, None))
+    assert lengths["gen4"][2] == {"base": "bench", "cap_matches": 30}
     assert lengths["gen3"][2] == {"base": "bench", "cap_games": 100}
     from magicdosa import sprt
     light = sprt.Settings.of(str(lg.root / "bench-light.json"))
-    assert sprt.run([(0, 2)] * 14, light).result == "running" and sprt.run([(0, 2)] * 15, light).result != "running"
+    # 30 matches whatever their length (3-game matches would have reached 30 games at match 10)
+    assert sprt.run([(1, 2)] * 29, light).result == "running"
+    v = sprt.run([(1, 2)] * 29 + [(0, 2)], light)
+    assert v.result != "running" and v.matches == 30 and v.reason == "cap"
+    assert light.max_matches() == 33 and sprt.Settings.of(str(lg.root / "bench-full.json")).max_matches() == 50
 
 
 def _light_cell(score, matches, behaviour=None, recheck=None):
@@ -461,6 +467,10 @@ def test_a_light_cell_alarm_waits_for_its_recheck():
     bad = {"matches": 40, "score": 0.8, "behaviour": worse, "finished": True}
     al = league.check_alarms(CFG, None, _light_cell(0.8, 12, worse, bad), champ, [])
     assert len(al) == 1 and al[0].endswith("(full-length recheck)")
+    # a light cell has 30 matches: its win-rate alarm can fire, and also waits for the recheck
+    rechecks = []
+    assert league.check_alarms(CFG, None, _light_cell(0.30, 30), _bench(0.80, 40), rechecks) == []
+    assert [r["cell"] for r in rechecks] == ["random/search"]
     # a full-length cell's alarms hold at once
     assert league.check_alarms(CFG, None, _bench(0.8, 40, **worse), champ, rechecks := []) != [] and not rechecks
 
@@ -476,7 +486,7 @@ def test_bench_recheck_end_to_end(lg, tmp_path):
     plan = league.plan(lg, "gen4", runs)  # gen4 is light
     for p in plan:
         bad = p.get("cell") == "random/search"
-        _chunk(Path(p["dir"]), 0, [(2, 0)] * 15 if bad else [(0, 2)] * 15)
+        _chunk(Path(p["dir"]), 0, [(2, 0)] * 30 if bad else [(0, 2)] * 30)  # a light cell: 30 matches
     (metrics / "league-gen4-bench-random-search.md").write_text(
         "| matchup | mode | ③ land not played |\n| --- | --- | ---: |\n| all | search | 40.0% |\n", encoding="utf-8")
     (metrics / "league-gen3-bench-random-search.md").write_text(
@@ -486,6 +496,7 @@ def test_bench_recheck_end_to_end(lg, tmp_path):
     assert b["cells"]["random/search"]["length"] == "light" and b["cells"]["random/search"]["finished"]
     out = league.alarms(lg, "gen4", use_policy=False)
     assert out["triggered"] == [] and [r["cell"] for r in out["rechecks"]] == ["random/search"]
+    assert len(out["rechecks"][0]["alarms"]) == 2  # the win-rate drop and the behaviour alarm
     d = league.promote(lg, "gen4", [(0, 2), (0, 2), (2, 1)] * 100)
     assert d["outcome"] == "not decided" and "rechecks pending" in d["reason"]
     assert lg.state["generations"]["gen4"]["status"] == "candidate"

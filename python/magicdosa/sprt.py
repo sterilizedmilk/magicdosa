@@ -60,6 +60,19 @@ class Settings:
     draw: str = "half"
     sequential: bool = True
     cap_score: float | None = None
+    # Cap in matches instead of games (league light benchmark cells, 2026-11-30): when set, the run stops after this
+    # many matches and cap_games is not used.
+    cap_matches: int | None = None
+
+    def cap_text(self) -> str:
+        return f"{self.cap_matches} matches" if self.cap_matches is not None else f"{self.cap_games} games"
+
+    def max_matches(self) -> int:
+        """Most matches a run of this kind can need: every match >= 2 games under a game cap; under a match cap, the
+        cap plus a tenth (at least 1) of spare matches that stand in for excluded ones."""
+        if self.cap_matches is not None:
+            return self.cap_matches + max(1, -(-self.cap_matches // 10))
+        return self.cap_games // 2
 
     @staticmethod
     def of(kind: str) -> "Settings":
@@ -166,7 +179,7 @@ class Verdict:
 
 def run(results: list[tuple[int, int]], s: Settings) -> Verdict:
     """Feeds match results (games won by A, games won by B) in order and stops at the first bound crossing or at the
-    game cap. Returns the verdict at the stopping point, or "running" if the results end before either."""
+    game cap (the match cap when cap_matches is set). Returns the verdict at the stopping point, or "running" if the results end before either."""
     lower, upper = s.bounds()
     w = d = l = games = games_b = 0
     value = 0.0
@@ -183,7 +196,7 @@ def run(results: list[tuple[int, int]], s: Settings) -> Verdict:
         if s.sequential and (value >= upper or value <= lower):
             return Verdict("PASS" if value >= upper else "FAIL", "sprt", value, lower, upper, w + d + l, w, d, l,
                            games, games_b, i)
-        if games >= s.cap_games:
+        if (i >= s.cap_matches) if s.cap_matches is not None else (games >= s.cap_games):
             lo, _ = wilson(w + 0.5 * d, w + d + l)
             ok = lo > s.p0 if s.cap_score is None else (w + 0.5 * d) / max(1, w + d + l) >= s.cap_score - 1e-12
             return Verdict("PASS" if ok else "FAIL", "cap", value, lower, upper, w + d + l, w, d, l,

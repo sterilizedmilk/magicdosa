@@ -102,12 +102,15 @@ allocator: base 9,000,000, a block of 1000 per run, remembered in `state.json`. 
 
 | setting | default | meaning |
 | --- | --- | --- |
-| `light_games` | 30 | a light cell, every generation (about 12 Bo3 matches) |
-| `full_games` | 100 | a full cell (about 40 matches) |
+| `light_matches` | 30 | a light cell, every generation: 30 Bo3 matches (counted in matches, not games) |
+| `full_games` | 100 | a full cell: 100 games, 34-50 matches (about 40), so never below 30 matches |
 | `full_every` | 3 | every 3rd generation in registration order is full, the first one included (gen0, gen3, gen6, ...) |
 
-- `plan` writes the kinds `<root>/bench-light.json` and `bench-full.json` (`bench` with `cap_games` set) and gives
-  every cell its `length` and `games`. The promotion SPRT runs every generation as before (cap 800 games).
+- `plan` writes the kinds `<root>/bench-light.json` (`bench` with `cap_matches` 30: the run stops after 30 matches,
+  `cap_games` unused) and `bench-full.json` (`bench` with `cap_games` 100), and gives every cell its `length` and
+  `matches` (light) or `games` (full, recheck). `sprt_status.py --max-matches` reads either cap; under a match cap
+  it schedules a tenth more (33 for 30) so that excluded matches are replaced by the next seeds and the cell still
+  reaches 30. The promotion SPRT runs every generation as before (cap 800 games).
 - **Recheck:** when a light cell's win-rate or behaviour alarm fires, it does not hold the promotion yet.
   `alarms.json` lists the cell under `rechecks`, and `promote` answers "not decided" while any is listed. `plan`
   then adds `league-<gen>-bench-<opponent>-<mode>-recheck`: the same cell, `full_games` games, on a fresh seed
@@ -115,9 +118,8 @@ allocator: base 9,000,000, a block of 1000 per run, remembered in `state.json`. 
   (`effective_cell`), so its alarms hold the promotion or the alarm is gone. A recheck, once planned, stays in the
   plan. Run-health alarms never wait for a recheck.
 - **Win-rate alarm on light cells:** the alarm needs `matchup_min_matches` (30) matches in both cells. A light cell
-  of 30 games is about 12 matches, so its win-rate alarm cannot fire; only its behaviour alarms can send it to a
-  recheck. The full cells, and rechecks, reach 30+ matches. (The directive counts games; if 30 matches per light
-  cell was meant, set `light_games` to about 72, or lower `matchup_min_matches`: left to the planning chat.) `bench-summary` writes, for each cell, the match score with
+  has exactly 30 matches (user, 2026-11-30: the light cell is 30 matches, not 30 games), so both its win-rate and its
+  behaviour alarms can send it to a recheck; full cells and rechecks have 34+ matches. `bench-summary` writes, for each cell, the match score with
 its Wilson interval, the game totals, and the `all` row of BehaviorMetrics for the side-B mode.
 
 ## Alarms
@@ -454,7 +456,8 @@ Still manual:
 
 ## Not decided here (defaults chosen, configurable)
 
-- Promotion cap: 800 games. Benchmark cell length: 30 games (light), 100 games every 3rd generation and for rechecks.
+- Promotion cap: 800 games. Benchmark cell length: 30 matches (light), 100 games (about 40 matches) every 3rd generation and for
+  rechecks.
 - Seed block: 9,000,000+ (9,000,000-9,000,999 reserved for the holdout run).
 - Win-rate significance test: a Wald interval of the difference. Mean turns carries no alarm.
 - Champion-cell behaviour mixes both sides when they share a mode, because BehaviorMetrics rows are per mode, not

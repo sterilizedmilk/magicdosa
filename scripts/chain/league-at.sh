@@ -4,8 +4,8 @@
 # benchmark summary, the alarms and the promotion decision. Starts game runs: only with the coordinator's go.
 # The promotion run stops by SPRT (H0 45% / H1 55%, alpha = beta = 0.05, cap 800 games with the cap rule "match score
 # >= 50%"): its kind is <league root>/promotion-sprt.json, written by `plan` from league.json. Failed matches are
-# retried once and then excluded as in every sprt_gate_run. Benchmark cells are fixed length: 30 games (light), 100 games
-# every 3rd generation (full; <league root>/bench-<light|full>.json, league.json benchmark.*). A light cell whose alarm
+# retried once and then excluded as in every sprt_gate_run. Benchmark cells are fixed length: 30 Bo3 matches (light), 100
+# games (about 40 matches) every 3rd generation (full; <league root>/bench-<light|full>.json, league.json benchmark.*). A light cell whose alarm
 # fired is re-checked alone with 100 games on fresh seeds (only=recheck, run ...-recheck) before the alarm holds the
 # promotion. The cycle check (every 3rd generation, against the nets 2 and 3 generations back) is kind bench. The phase-4 gates are not played here:
 # `league gate-plan` lists them once the policy health check passed, with the runner support they still need.

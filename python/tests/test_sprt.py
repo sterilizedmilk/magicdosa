@@ -128,6 +128,15 @@ def test_promote_cap_passes_equal_strength():
     assert v.reason == "cap" and v.score() < 0.5 and v.result == "FAIL"
 
 
+def test_match_cap_counts_matches_not_games():
+    s = sprt.Settings(p0=0.5, p1=0.6, alpha=0.05, beta=0.05, cap_games=4, sequential=False, cap_matches=5)
+    assert sprt.run([(2, 1)] * 4, s).result == "running"  # 12 games: the game cap is not used
+    v = sprt.run([(2, 1)] * 5 + [(0, 2)], s)
+    assert v.reason == "cap" and v.matches == 5 and v.stopped_at == 5
+    assert s.max_matches() == 6 and s.cap_text() == "5 matches"
+    assert sprt.Settings.of("bench").max_matches() == 50 and sprt.Settings.of("bench").cap_text() == "100 games"
+
+
 def test_settings_from_json_file(tmp_path):
     f = tmp_path / "promote.json"
     f.write_text('{"base": "promote", "p1": 0.6, "cap_games": 100}')
