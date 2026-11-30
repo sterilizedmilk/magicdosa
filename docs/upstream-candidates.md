@@ -430,3 +430,23 @@ Root-cause analysis of every entry (Forge file:line, minimal repro, scope, fix o
     "known cause (candidate 23)". `-DdumpDir` on the determinism harness still writes both logs.
 - **Fix upstream:** let the tasks only decide the defender, then add the forced attackers on the calling thread in
   the order of `this.attackers`.
+
+## 24. Paying with a mana source mid-payment is GUI code; no exact "can pay from available sources" check (2026-11-30)
+
+- **What:** two gaps met in the survey for moving mana-source choice into cost payment (user directive 11-30; report
+  `E:/magicdosa-runs/metrics/mana-payment-survey-1130.md`). Neither blocks the change.
+  - Activating a mana ability while a cost is being paid (601.2g) and applying its mana straight to the cost lives in
+    forge-gui `InputPayMana.activateManaAbility`: pick the ability, set its express colour choice
+    (`SpellAbility.setManaExpressChoice`), `PlaySpellAbility.playSpellAbility`, check
+    `AbilityManaPart.meetsManaRestrictions(saPaidFor)`, then `ManaPool.payManaFromAbility`. A non-GUI controller
+    (ours, a network client) must copy that sequence.
+  - forge-game has no rules-exact "can this player pay this cost with its pool and untapped sources" check. The one
+    used today is Forge AI's `ComputerUtilCost.canPayCost` / `ComputerUtilMana.canPayManaCost`, which also weighs AI
+    state (sources held back in `AiCardMemory`, AI preferences); our `payableWithMoreMana` clears that memory around
+    the call and still treats the answer as approximate (potential casts).
+- **Our side:** none yet. When the change is implemented the adapter copies the `InputPayMana` sequence (public
+  forge-game methods only) and checks castability itself (a matching of cost symbols to source options, as
+  `ManaPaymentSurvey` does in agent-core test tools).
+- **Fix upstream:** move the source-payment sequence from `InputPayMana` into forge-game (e.g. a `ManaPool` or
+  `PlaySpellAbility` helper the GUI input calls), and offer an exact `canPay(cost, player, sources)` that does not
+  read AI state.
