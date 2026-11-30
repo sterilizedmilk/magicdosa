@@ -144,7 +144,8 @@ public final class ManaWaste {
      * the seat cast a spell after the loss in the same turn.
      */
     public record Burn(String gameId, int seat, long decisionId, int turn, Step step, int amount, String mana,
-                       String sources, String hand, int castable, boolean castOffered, boolean castLater) {
+                       String sources, String hand, int castable, boolean castOffered, boolean castLater,
+                       List<Tap> taps) {
         /** Harmful: a spell was castable (cast candidate or potential cast) and nothing was cast later that turn. */
         public boolean harmful() {
             return castable > 0 && !castLater;
@@ -154,6 +155,54 @@ public final class ManaWaste {
         public boolean harmfulStrict() {
             return castOffered && !castLater;
         }
+    }
+
+    /**
+     * A decision that made mana later burned: it chose a mana ability whose source made some of the lost mana, in the
+     * same turn and step. {@code qGap} = Q(chosen) - Q(pass) from the step's candidate_stats (protocol 17+), null when
+     * either Q is missing; visits are the root visit counts.
+     */
+    public record Tap(long decisionId, Double qGap, long visitsChosen, long visitsPass, long visitsTotal) {}
+
+    /** The tap view of one decision, or null when it did not choose a mana ability of one of {@code sources}. */
+    static Tap tap(DecisionRecord d, Set<Long> sources) {
+        DecisionRequest q = d.getRequest();
+        if (q.getType() != DecisionType.DECISION_TYPE_PRIORITY || d.getResponse().getStepsCount() == 0) {
+            return null;
+        }
+        var st = d.getResponse().getSteps(0);
+        int chosen = (int) st.getChosen();
+        if (chosen >= st.getCandidatesCount() || !st.getCandidates(chosen).hasIndex()) {
+            return null;
+        }
+        int ri = st.getCandidates(chosen).getIndex();
+        if (ri >= q.getCandidatesCount() || !q.getCandidates(ri).hasActivateAbility()
+            || !q.getCandidates(ri).getActivateAbility().getManaAbility()
+            || !sources.contains(q.getCandidates(ri).getActivateAbility().getSourceId())) {
+            return null;
+        }
+        int pass = -1;
+        for (int i = 0; i < st.getCandidatesCount(); i++) {
+            var c = st.getCandidates(i);
+            if (c.hasIndex() && c.getIndex() < q.getCandidatesCount() && q.getCandidates(c.getIndex()).hasPass()) {
+                pass = i;
+            }
+        }
+        Double gap = null;
+        long vc = 0;
+        long vp = 0;
+        long total = 0;
+        if (st.getCandidateStatsCount() == st.getCandidatesCount() && pass >= 0) {
+            var a = st.getCandidateStats(chosen);
+            var b = st.getCandidateStats(pass);
+            vc = a.getVisits();
+            vp = b.getVisits();
+            total = st.getCandidateStatsList().stream().mapToLong(x -> x.getVisits()).sum();
+            if (a.hasMeanValue() && b.hasMeanValue()) {
+                gap = (double) a.getMeanValue() - b.getMeanValue();
+            }
+        }
+        return new Tap(q.getDecisionId(), gap, vc, vp, total);
     }
 
     /** The seat's lands on the battlefield in an observation. */
@@ -179,6 +228,8 @@ public final class ManaWaste {
         Set<Integer> castTurns = new HashSet<>();                // turns in which the seat cast a spell
         List<Event> events = new ArrayList<>();
         List<DecisionRecord> before = new ArrayList<>();         // the seat's last decision before each event
+        List<DecisionRecord> decisions = new ArrayList<>();      // the seat's decisions in record order
+        List<Integer> seen = new ArrayList<>();                  // decisions recorded before each event
         DecisionRecord last = null;
         boolean screwKnown = h.getProtocolVersion() >= 25;
         t.screwKnownGames = screwKnown ? 1 : 0;
@@ -194,6 +245,7 @@ public final class ManaWaste {
                 Observation o = q.getObservation();
                 remember(o, oracle);
                 last = d;
+                decisions.add(d);
                 boolean cast = q.getCandidatesList().stream().anyMatch(Candidate::hasCastSpell);
                 if (o.getGame().getActiveSeat() == seat && (cast || o.getPotentialCastsCount() > 0)) {
                     offered.add(o.getGame().getTurn());
@@ -208,6 +260,7 @@ public final class ManaWaste {
                 Event e = r.getEvent();
                 events.add(e);
                 before.add(last);
+                seen.add(decisions.size());
                 if (e.hasZoneMove() && !e.getZoneMove().getOracleId().isEmpty()) {
                     oracle.put(e.getZoneMove().getId(), e.getZoneMove().getOracleId());
                 }
@@ -217,7 +270,7 @@ public final class ManaWaste {
             }
         }
         int first = burns.size();
-        burns(events, before, seat, h.getGameId(), oracle, cards, t, burns);
+        burns(events, before, decisions, seen, seat, h.getGameId(), oracle, cards, t, burns);
         Map<Integer, Integer> landBucket = new HashMap<>();     // turn -> land bucket at its start
         for (int turn = 1; turn <= over.getTurns(); turn++) {
             Observation o = snapshots.get(turn);
@@ -302,8 +355,9 @@ public final class ManaWaste {
     }
 
     /** ⑥: burns among the seat's own stream (see the class comment). */
-    static void burns(List<Event> es, List<DecisionRecord> before, int seat, String gameId, Map<Long, String> oracle,
-                      BehaviorMetrics.Types cards, Tally t, List<Burn> out) {
+    static void burns(List<Event> es, List<DecisionRecord> before, List<DecisionRecord> decisions, List<Integer> seen,
+                      int seat, String gameId, Map<Long, String> oracle, BehaviorMetrics.Types cards, Tally t,
+                      List<Burn> out) {
         List<PoolMana> pool = new ArrayList<>();
         for (int i = 0; i < es.size(); i++) {
             Event e = es.get(i);
@@ -337,10 +391,12 @@ public final class ManaWaste {
             int amount = 0;
             Map<String, Integer> byColor = new TreeMap<>((a, b) -> COLORS.indexOf(a) - COLORS.indexOf(b));
             Set<String> sources = new LinkedHashSet<>();
+            Set<Long> sourceIds = new HashSet<>();
             for (PoolMana m : gone) {
                 if (m.getPersists() || m.getAmount() == 0) {
                     continue;
                 }
+                sourceIds.add(m.getSourceId());
                 amount += m.getAmount();
                 byColor.merge(m.getColor(), m.getAmount(), Integer::sum);
                 int c = COLORS.indexOf(m.getColor());
@@ -356,6 +412,17 @@ public final class ManaWaste {
             }
             t.burned += amount;
             DecisionRecord d = before.get(i);
+            List<Tap> taps = new ArrayList<>();
+            for (int k = seen.get(i) - 1; k >= 0; k--) {
+                var g = decisions.get(k).getRequest().getObservation().getGame();
+                if (g.getTurn() != e.getTurn() || g.getStep() != e.getStep()) {
+                    break;
+                }
+                Tap tp = tap(decisions.get(k), sourceIds);
+                if (tp != null) {
+                    taps.add(0, tp);
+                }
+            }
             String hand = "";
             int castable = 0;
             boolean offered = false;
@@ -374,7 +441,7 @@ public final class ManaWaste {
             }
             out.add(new Burn(gameId, seat, d == null ? 0 : d.getRequest().getDecisionId(), e.getTurn(), e.getStep(),
                 amount, byColor.entrySet().stream().map(x -> x.getValue() + x.getKey()).collect(Collectors.joining(" ")),
-                String.join(", ", sources), hand, castable, offered, later));
+                String.join(", ", sources), hand, castable, offered, later, taps));
         }
     }
 
@@ -569,6 +636,7 @@ public final class ManaWaste {
                 (double) t.burnedByLands[i] / Math.max(1, n)) + pct(t.burnedByLands[i], t.producedByLands[i])
                 + String.format(Locale.ROOT, " | %.3f |", (double) t.harmfulByLands[i] / Math.max(1, n)));
         }
+        out.addAll(qGaps(burns));
         out.add("");
         out.add("| game turn | share of burned mana | burn rate |");
         out.add("| --- | ---: | ---: |");
@@ -577,6 +645,52 @@ public final class ManaWaste {
                 + pct(t.burnedByTurn[i], t.producedByTurn[i]) + " |");
         }
         return out;
+    }
+
+    /**
+     * Q(chosen mana ability) - Q(pass) at the decisions that made the lost mana, for harmful and harmless burns:
+     * quantiles, the share within 0.01 / 0.02 / 0.05 (near ties), the share below 0 (pass valued higher), and the
+     * chosen candidate's share of the two candidates' visits.
+     */
+    static List<String> qGaps(List<Burn> burns) {
+        List<String> out = new ArrayList<>();
+        out.add("");
+        out.add("| tap decisions of | taps | with Q | Q gap p10 / p25 / median / p75 / p90 | abs gap ≤ 0.01 | ≤ 0.02 | ≤ 0.05 "
+            + "| gap < 0 | chosen visits / (chosen + pass) |");
+        out.add("| --- | ---: | ---: | --- | ---: | ---: | ---: | ---: | ---: |");
+        for (boolean harm : new boolean[] {true, false}) {
+            List<Double> gaps = new ArrayList<>();
+            int taps = 0;
+            long vc = 0;
+            long vp = 0;
+            for (Burn b : burns) {
+                if (b.harmful() != harm) {
+                    continue;
+                }
+                for (Tap tp : b.taps()) {
+                    taps++;
+                    vc += tp.visitsChosen();
+                    vp += tp.visitsPass();
+                    if (tp.qGap() != null) {
+                        gaps.add(tp.qGap());
+                    }
+                }
+            }
+            gaps.sort(Double::compare);
+            int n = gaps.size();
+            String q = n == 0 ? "-" : String.format(Locale.ROOT, "%+.3f / %+.3f / %+.3f / %+.3f / %+.3f",
+                quantile(gaps, .1), quantile(gaps, .25), quantile(gaps, .5), quantile(gaps, .75), quantile(gaps, .9));
+            out.add("| " + (harm ? "harmful" : "harmless") + " burns | " + taps + " | " + n + " | " + q + " | "
+                + pct(gaps.stream().filter(g -> Math.abs(g) <= .01).count(), n) + " | "
+                + pct(gaps.stream().filter(g -> Math.abs(g) <= .02).count(), n) + " | "
+                + pct(gaps.stream().filter(g -> Math.abs(g) <= .05).count(), n) + " | "
+                + pct(gaps.stream().filter(g -> g < 0).count(), n) + " | " + pct(vc, vc + vp) + " |");
+        }
+        return out;
+    }
+
+    static double quantile(List<Double> sorted, double p) {
+        return sorted.get(Math.min(sorted.size() - 1, (int) Math.floor(p * (sorted.size() - 1) + 0.5)));
     }
 
     /** Markdown list of the largest burns: most mana first, then most castable spells offered. */

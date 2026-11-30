@@ -91,6 +91,9 @@ class ManaWasteTest {
         // D45: Unholy Heat castable (cast candidate) and nothing cast later in turn 7 -> harmful;
         // D61: Lightning Bolt castable, nothing cast later in turn 11 -> harmful
         assertEquals(List.of(true, true), burns.stream().map(Burn::harmfulStrict).toList());
+        // the tapping decisions D44 and D60 (protocol 15: no candidate_stats, so no Q)
+        assertEquals(List.of(44L, 60L), burns.stream().map(b -> b.taps().get(0).decisionId()).toList());
+        assertNull(burns.get(0).taps().get(0).qGap());
         assertTrue(burns.get(0).sources().endsWith("#198"));        // Mountain#198
         assertEquals(2, t.burned);
         assertEquals(2, t.burnedByColor[ManaWaste.COLORS.indexOf('R')]);
@@ -194,6 +197,25 @@ class ManaWasteTest {
         assertEquals(1, t.harmful);
         assertEquals(1, t.harmfulEvents);
         assertEquals(3, t.burnEvents);
+    }
+
+    /** The Q gap at a tapping decision: Q(chosen mana ability) - Q(pass), from candidate_stats. */
+    @Test
+    void tapQGap() {
+        DecisionRequest q = DecisionRequest.newBuilder().setDecisionId(7).setType(DecisionType.DECISION_TYPE_PRIORITY)
+            .addCandidates(Candidate.newBuilder().setPass(PassCandidate.getDefaultInstance()))
+            .addCandidates(Candidate.newBuilder().setActivateAbility(magicdosa.protocol.v1.ActivateAbilityCandidate
+                .newBuilder().setSourceId(50).setManaAbility(true))).build();
+        DecisionStep st = DecisionStep.newBuilder().setChosen(1)
+            .addCandidates(StepCandidate.newBuilder().setIndex(0)).addCandidates(StepCandidate.newBuilder().setIndex(1))
+            .addCandidateStats(magicdosa.protocol.v1.CandidateStats.newBuilder().setVisits(10).setMeanValue(0.50f))
+            .addCandidateStats(magicdosa.protocol.v1.CandidateStats.newBuilder().setVisits(14).setMeanValue(0.53f)).build();
+        DecisionRecord d = DecisionRecord.newBuilder().setRequest(q).setResponse(DecisionResponse.newBuilder().addSteps(st)).build();
+        ManaWaste.Tap tp = ManaWaste.tap(d, java.util.Set.of(50L));
+        assertEquals(0.03, tp.qGap(), 1e-6);
+        assertEquals(14, tp.visitsChosen());
+        assertEquals(10, tp.visitsPass());
+        assertNull(ManaWaste.tap(d, java.util.Set.of(51L)));   // another source's mana was lost
     }
 
     /** ⑥ by lands: burns and production fall in the bucket of the seat's lands at the turn's start. */
@@ -326,9 +348,9 @@ class ManaWasteTest {
         t.burnedByColor[ManaWaste.COLORS.indexOf('R')] = 4;
         t.burnedByColor[ManaWaste.COLORS.indexOf('U')] = 2;
         assertEquals("0.100 (3.00/game; U 1.00 R 2.00)", ManaWaste.burnedCell(t, 2, 60));
-        List<Burn> burns = List.of(new Burn("g", 0, 4, 2, Step.STEP_UPKEEP, 1, "1R", "Mountain#5", "", 0, false, false),
-            new Burn("g", 0, 9, 3, Step.STEP_END, 2, "2U", "Island#6", "bolt", 1, true, false),
-            new Burn("g", 0, 8, 3, Step.STEP_MAIN1, 1, "1R", "Mountain#5", "bolt", 2, true, true));
+        List<Burn> burns = List.of(new Burn("g", 0, 4, 2, Step.STEP_UPKEEP, 1, "1R", "Mountain#5", "", 0, false, false, List.of()),
+            new Burn("g", 0, 9, 3, Step.STEP_END, 2, "2U", "Island#6", "bolt", 1, true, false, List.of()),
+            new Burn("g", 0, 8, 3, Step.STEP_MAIN1, 1, "1R", "Mountain#5", "bolt", 2, true, true, List.of()));
         List<String> rows = ManaWaste.cases(burns, 2);
         assertEquals(4, rows.size());
         assertTrue(rows.get(2).startsWith("| 1 | g | P0 | D9 | 3 | end | 2U |"));
