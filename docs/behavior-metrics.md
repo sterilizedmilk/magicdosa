@@ -59,6 +59,19 @@ records are never read.
   activation, tap or payment in the same step. A `ManaPoolEmptied`, should one appear, burns what the tracked pool held.
   Only the seat's own stream is read. The case list (`--cases`) records each burn with the seat's last decision before
   it and the mana's sources.
+- **⑥ breakdown (`--harm FILE`, 2026-11-30 follow-up, not in the table and not alarmed):** per seat mode.
+  - *Burn rate:* burned mana ÷ mana produced, where produced is every `ManaAdded` into the seat's pool. It normalises for
+    how many lands the seat has.
+  - *By lands / by turn:* per game turn, the seat's lands on the battlefield at that turn's start snapshot (0–1, 2–3,
+    4–5, 6+), with produced, burned and harmful mana per turn and the burn rate; and burned mana by turn number.
+  - *Harmful:* a burn is harmful when the seat's last decision before the loss offered a castable spell (a cast
+    candidate, or a potential cast payable with its untapped sources) and the seat cast no spell later that turn.
+    *Strict* counts only a cast candidate, meaning a spell payable from the pool that still held the lost mana.
+    Otherwise the burn is harmless: nothing was castable, or the turn went on to a cast.
+  - *Search view:* the decisions earlier in the same turn and step that chose a mana ability of a source of the lost
+    mana. At each, Q(chosen) − Q(pass) and the root visits come from `candidate_stats` (protocol 17+). The report gives
+    the gap quantiles, the share within 0.01 / 0.02 / 0.05, the share below 0 and the visit split, for harmful and
+    harmless burns.
 - **⑦ Colour screw:** this covers the seat's PRIORITY requests whose response recorded `available_mana` (protocol 25).
   The metric is the share in which some spell in the seat's hand was not a cast candidate though the timing allowed it
   (an instant or flash spell, or any spell in the seat's own main phase with an empty stack), its mana value was at most
