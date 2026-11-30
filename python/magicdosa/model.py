@@ -45,6 +45,8 @@ class ModelConfig:
     n_layers: int = 3
     d_ff: int = 256
     vocab_headroom: int = 64          # spare rows so an appended vocabulary entry does not need a resize right away
+    # training-only auxiliary head "outcome within a horizon" (magicdosa.outcome, directive 2026-11-30); never exported
+    aux_outcome: bool = False
     extra: Dict[str, int] = field(default_factory=dict)
 
     def rows(self, kind: str) -> int:
@@ -166,6 +168,15 @@ class PlayNet(nn.Module):
         self.type_emb = nn.Embedding(N_DECISION_TYPES, d)
         self.head = PolicyHead(d)
         self.value = nn.Sequential(nn.Linear(d, d), nn.GELU(), nn.Linear(d, 1))
+        # Created last, so the other modules' initialization does not depend on whether it exists. Training only:
+        # forward() does not call it, so the ONNX export (ExportWrapper) has neither its output nor its weights.
+        if c.aux_outcome:
+            from .outcome import N_CLASSES
+            self.outcome = nn.Sequential(nn.Linear(d, d), nn.GELU(), nn.Linear(d, N_CLASSES))
+
+    def outcome_logits(self, pooled: Tensor) -> Tensor:
+        """[B, outcome.N_CLASSES] logits of the auxiliary outcome head (aux_outcome only)."""
+        return self.outcome(pooled)
 
     def candidates(self, x: Mapping[str, Tensor], tokens: Tensor) -> Tensor:
         e = self.encoder
