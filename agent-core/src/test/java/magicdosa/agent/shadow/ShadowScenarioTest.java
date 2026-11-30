@@ -378,4 +378,104 @@ class ShadowScenarioTest {
             && e.getZoneMove().getOracleId().equals(sacrificed)), "seat 1 did not sacrifice the scripted land");
         clean(r);
     }
+
+    /**
+     * 2026-11-30 (tm-12-g1 D113, tm-32-g2, tm-102-g2; recovery 3): an agent seat floats R from two Mountains (and U) and
+     * pays a {1}{R} spell choosing the second Mountain's R first. Forge's pool removes the first unit equal to the chosen
+     * one (Mana.equals ignores the source of a basic land's mana), so the pool spent the other Mountain's R while the
+     * payment recorded the chosen one: the record named one Mountain twice, and the other seat's shadow kept another
+     * unit than the real game. The decision layer now takes the chosen unit itself out of the pool: the recorded payment
+     * and the units the pool spent agree, and the shadow follows.
+     */
+    @Test
+    void theRecordedPaymentNamesTheUnitsThePoolSpent() throws Exception {
+        Scenario s = new Scenario("pool-twice-0", 5, 1);
+        s.seat(0).deck("Island", 30).deck("Mountain", 26).deck("Lightning Bolt", 4)
+            .library("Island", "Mountain", "Island", "Mountain")
+            .hand("Lightning Bolt") // an instant: seat 0 is asked after the other seat's cast
+            .battlefield("Island", "Mountain");
+        s.seat(1).deck("Mountain", 20).deck("Island", 20).deck("Slickshot Show-Off", 16).deck("Preordain", 4)
+            .library("Mountain", "Mountain", "Mountain", "Mountain")
+            .hand("Slickshot Show-Off", "Preordain") // {1}{R} and {U}: every land stays worth tapping
+            .battlefield("Mountain", "Mountain", "Island");
+        // seat 0 holds its Lightning Bolt and passes
+        s.search = magicdosa.agent.search.SearchConfig.of(2);
+        s.script = r -> {
+            for (int i = 0; i < r.getCandidatesCount(); i++) {
+                if (r.getType() == magicdosa.protocol.v1.DecisionType.DECISION_TYPE_PRIORITY && r.getCandidates(i).hasPass()) {
+                    return magicdosa.protocol.v1.DecisionResponse.newBuilder().setGameId(r.getGameId())
+                        .setDecisionId(r.getDecisionId()).addChosen(i).build();
+                }
+            }
+            return null;
+        };
+        // seat 1 taps all three lands in its first main phase, casts Slickshot Show-Off, and pays from the pool with
+        // the last R unit offered (not the first: Forge removes the first equal unit)
+        boolean[] cast = {false};
+        s.seat1Script = r -> {
+            int pick = -1;
+            boolean main = r.getObservation().getGame().getStep() == magicdosa.protocol.v1.Step.STEP_MAIN1;
+            if (r.getType() == magicdosa.protocol.v1.DecisionType.DECISION_TYPE_PRIORITY && main && !cast[0]) {
+                // the Mountains, then the Island (its U floats beside the two R)
+                for (String color : new String[] {"{R}", "{U}"}) {
+                    for (int i = 0; i < r.getCandidatesCount() && pick < 0; i++) {
+                        var c = r.getCandidates(i);
+                        if (c.hasActivateAbility() && c.getActivateAbility().getManaAbility()
+                                && c.getActivateAbility().getAbility().getKeyword().getParamsList().contains(color)) {
+                            pick = i;
+                        }
+                    }
+                }
+                boolean twoR = r.getObservation().getPlayersList().stream().filter(p -> p.getSeat() == 1)
+                    .flatMap(p -> p.getManaPoolList().stream()).filter(m -> m.getColor().equals("R"))
+                    .mapToInt(m -> Math.max(1, m.getAmount())).sum() >= 2 && r.getObservation().getPlayersList().stream()
+                    .filter(p -> p.getSeat() == 1).flatMap(p -> p.getManaPoolList().stream()).anyMatch(m -> m.getColor().equals("U"));
+                for (int i = 0; i < r.getCandidatesCount() && twoR && pick < 0; i++) {
+                    if (r.getCandidates(i).hasCastSpell() && r.getCandidates(i).getCastSpell().getSpell().getCard()
+                            .getOracleId().equals("74c7a029-59aa-4511-8e4c-f8f167cda4e2")) { // Slickshot Show-Off
+                        pick = i;
+                        cast[0] = true;
+                    }
+                }
+            } else if (r.getType() == magicdosa.protocol.v1.DecisionType.DECISION_TYPE_MANA_PAYMENT) {
+                for (int i = 0; i < r.getCandidatesCount(); i++) {
+                    if (r.getCandidates(i).hasPoolMana() && r.getCandidates(i).getPoolMana().getColor().equals("R")) {
+                        pick = i;
+                    }
+                }
+            }
+            return pick < 0 ? null : magicdosa.protocol.v1.DecisionResponse.newBuilder().setGameId(r.getGameId())
+                .setDecisionId(r.getDecisionId()).addChosen(pick).build();
+        };
+        ShadowGame.Result r = s.play(2); // seat 0 is asked again in turn 6
+        assertTrue(cast[0], "seat 1 did not cast Slickshot Show-Off");
+        // the Slickshot cast's recorded payment against the units the pool spent right after it
+        List<magicdosa.protocol.v1.Event> ev = new java.util.ArrayList<>(s.events);
+        int at = -1;
+        for (int i = 0; i < ev.size(); i++) {
+            if (ev.get(i).hasCastSpell() && ev.get(i).getCastSpell().getSeat() == 1 && ev.get(i).getCastSpell().getSpell()
+                    .getCard().getOracleId().equals("74c7a029-59aa-4511-8e4c-f8f167cda4e2")) {
+                at = i;
+            }
+        }
+        List<String> recorded = new java.util.ArrayList<>();
+        for (var piece : ev.get(at).getCastSpell().getPaymentList()) {
+            recorded.add(piece.getAbility().getProduced(0).getColor() + "/" + piece.getAbility().getSourceId());
+        }
+        List<String> spent = new java.util.ArrayList<>();
+        for (int i = at + 1; i < ev.size() && spent.size() < recorded.size(); i++) {
+            if (ev.get(i).hasManaSpent() && ev.get(i).getManaSpent().getSeat() == 1) {
+                for (var m : ev.get(i).getManaSpent().getManaList()) {
+                    for (int k = 0; k < Math.max(1, m.getAmount()); k++) {
+                        spent.add(m.getColor() + "/" + m.getSourceId());
+                    }
+                }
+            }
+        }
+        java.util.Collections.sort(recorded);
+        java.util.Collections.sort(spent);
+        assertEquals(2, new java.util.HashSet<>(spent).size(), "the scenario spends R from two Mountains: " + spent);
+        assertEquals(spent, recorded, "recorded payment against the units the pool spent");
+        clean(r);
+    }
 }

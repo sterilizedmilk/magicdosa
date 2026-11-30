@@ -1344,7 +1344,40 @@ public class AgentPlayerController extends ObservedAiController {
     }
 
     private void payWith(ManaCostBeingPaid toPay, SpellAbility ability, Mana mana) {
-        if (player.getManaPool().tryPayCostWithMana(ability, toPay, mana, false)) {
+        forge.game.mana.ManaPool pool = player.getManaPool();
+        List<Mana> before = new ArrayList<>();
+        pool.forEach(before::add);
+        if (pool.tryPayCostWithMana(ability, toPay, mana, false)) {
+            // the pool removes the first unit equal to the chosen one, and Mana.equals ignores the source of a basic
+            // land's mana: with R from two Mountains it may take the other R, while the payment records this one, so
+            // the record named one source twice and the pool kept the unit the agent chose to spend (2026-11-30,
+            // tm-12-g1). The chosen unit leaves the pool instead and the one taken goes back.
+            Mana removed = null;
+            boolean chosenLeft = false;
+            for (Mana m : pool) {
+                chosenLeft |= m == mana;
+            }
+            if (chosenLeft) {
+                for (Mana b : before) {
+                    boolean present = false;
+                    for (Mana m : pool) {
+                        present |= m == b;
+                    }
+                    if (!present) {
+                        removed = b;
+                        break;
+                    }
+                }
+            }
+            if (removed != null) {
+                for (java.util.Iterator<Mana> it = pool.iterator(); it.hasNext(); ) {
+                    if (it.next() == mana) {
+                        it.remove();
+                        break;
+                    }
+                }
+                pool.addManaNoEvent(removed);
+            }
             ability.getPayingMana().add(mana);
         }
     }
