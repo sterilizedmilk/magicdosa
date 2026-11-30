@@ -253,6 +253,10 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names {
     private final Map<Integer, Map<Integer, Integer>> libraryPositionsNow = new HashMap<>();
     /** Per seat, the positions of the library cards the root seat sees at the root. */
     private final Map<Integer, Map<Integer, Integer>> seenLibraryPositions = new HashMap<>();
+    /** Per seat, the library positions at the root of the cards the root seat sees there (no offset for cards that left). */
+    private final Map<Integer, Map<Integer, Integer>> seenAtRoot = new HashMap<>();
+    /** Per seat, the cards that left the library since the anchor and that the root seat knows now (drawn, milled, fetched). */
+    private final Map<Integer, Set<Integer>> knownLeft = new HashMap<>();
 
     static final Set<DecisionType> DELEGATED = Set.of(DecisionType.DECISION_TYPE_MANA_PAYMENT,
         DecisionType.DECISION_TYPE_DAMAGE_ASSIGNMENT, DecisionType.DECISION_TYPE_TRIGGER_ORDER,
@@ -494,18 +498,24 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names {
                     }
                 }
             }
+            Set<Integer> known = new java.util.HashSet<>();
             for (int k = 0; k < left.size(); k++) {
                 Card now = shadow.findById(left.get(k));
                 if (now != null && !now.isInZone(ZoneType.Library) && now.getView().canBeShownTo(viewerNow.getView())) {
                     seen.put(left.get(k), k);
+                    known.add(left.get(k));
                 }
             }
+            Map<Integer, Integer> atRoot = new HashMap<>();
             at.forEach((id, i) -> {
                 if (seenNow.contains(id)) {
                     seen.put(id, i + left.size());
+                    atRoot.put(id, i);
                 }
             });
             seenLibraryPositions.put(seat, seen);
+            seenAtRoot.put(seat, atRoot);
+            knownLeft.put(seat, known);
         });
         this.shadow = shadow;
         this.shadowSession = shadowSession;
@@ -724,6 +734,65 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names {
         }
     }
 
+    /**
+     * A library shuffle in the copy while the anchor's answers are replayed (a fetch land's search between the anchor and
+     * the root): the shuffle undoes where {@link #deal} put the cards the root seat sees at the root, so a scry root after
+     * it looked at other cards and every simulation missed the root. After such a shuffle, the cards that leave the
+     * library before the root and that the root seat knows now go on top (in the shuffled order), and the cards it sees in
+     * the library at the root go where the shadow has them, as many places lower; the rest keep the shuffled order.
+     */
+    List<Card> arrangeShuffled(int seat, List<Card> shuffled) {
+        Map<Integer, Integer> atRoot = seenAtRoot.getOrDefault(seat, Map.of());
+        Set<Integer> left = knownLeft.getOrDefault(seat, Set.of());
+        if (atRoot.isEmpty() && left.isEmpty()) {
+            return shuffled;
+        }
+        List<Card> top = new ArrayList<>();
+        for (Card c : shuffled) {
+            if (left.contains(c.getId())) {
+                top.add(c);
+            }
+        }
+        Map<Integer, Card> fixedAt = new TreeMap<>();
+        for (int i = 0; i < top.size(); i++) {
+            fixedAt.put(i, top.get(i));
+        }
+        for (Card c : shuffled) {
+            Integer at = atRoot.get(c.getId());
+            if (at != null && at + top.size() < shuffled.size() && !fixedAt.containsKey(at + top.size())) {
+                fixedAt.put(at + top.size(), c);
+            }
+        }
+        List<Card> rest = new ArrayList<>(shuffled);
+        rest.removeAll(fixedAt.values());
+        List<Card> out = new ArrayList<>(shuffled.size());
+        java.util.Iterator<Card> it = rest.iterator();
+        for (int i = 0; i < shuffled.size(); i++) {
+            Card f = fixedAt.get(i);
+            out.add(f != null ? f : it.next());
+        }
+        return out;
+    }
+
+    /** The copy's decision layer; before the root of an anchored search, its library shuffles keep what the root sees. */
+    private AgentPlayerController controller(Game copy, Player p, ForgeGameSession s, Client client) {
+        if (anchor == null) {
+            return new AgentPlayerController(copy, p, p.getLobbyPlayer(), s);
+        }
+        int seat = copy.getRegisteredPlayers().indexOf(p);
+        return new AgentPlayerController(copy, p, p.getLobbyPlayer(), s) {
+            @Override
+            public forge.game.card.CardCollectionView cheatShuffle(forge.game.card.CardCollectionView list) {
+                forge.game.card.CardCollectionView shuffled = super.cheatShuffle(list);
+                if (client.askedRoot) {
+                    return shuffled;
+                }
+                count("replay: library shuffled before the root");
+                return new forge.game.card.CardCollection(arrangeShuffled(seat, new ArrayList<>(shuffled)));
+            }
+        };
+    }
+
     private double play(Game copy, Chooser chooser, SplittableRandom rng) {
         Client client = new Client(chooser, rng.split());
         ForgeGameSession s = new ForgeGameSession(copy, matchId, gameNumber, decks, gamesWon.clone(), Set.of(0, 1), client,
@@ -737,7 +806,7 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names {
             s.inheritKnowledge(shadowSession);
         }
         for (Player p : copy.getRegisteredPlayers()) {
-            p.dangerouslySetController(new AgentPlayerController(copy, p, p.getLobbyPlayer(), s));
+            p.dangerouslySetController(controller(copy, p, s, client));
         }
         java.util.Random saved = ForgeRandom.current();
         ForgeRandom.seed(rng.nextLong());
@@ -993,6 +1062,12 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names {
             boolean anyCard = false;
             for (int i = 0; i < n; i++) {
                 int card = forgeCard(shadowSession, recorded.getCandidates(i));
+                if (card < 0 && chosen.contains(i)) {
+                    // a chosen card that has moved since (a fetch land's land, now on the battlefield): the card it
+                    // became. By index it named another card, since the copy's library is in another order (the
+                    // replay took a different land, the later scry root never matched: search failed, 2026-11-30)
+                    card = formerCard(recorded.getCandidates(i));
+                }
                 if (card < 0) {
                     continue;
                 }
@@ -1025,6 +1100,13 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names {
                 out.add(map[i] >= 0 ? map[i] : i);
             }
             return out;
+        }
+
+        /** The Forge card number of the card a recorded candidate named, followed through its moves since; -1 if none. */
+        private int formerCard(Candidate c) {
+            long id = c.getCardId() != 0 ? c.getCardId() : c.hasTarget() && c.getTarget().hasEntityId() ? c.getTarget().getEntityId() : 0;
+            Card card = id == 0 ? null : shadowSession.cardOfFormer(id);
+            return card == null ? -1 : card.getId();
         }
 
         /** The Forge card number a candidate names (a card choice's or a target's), -1 when it names none or is unknown. */

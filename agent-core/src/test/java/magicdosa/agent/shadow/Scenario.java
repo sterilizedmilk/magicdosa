@@ -278,7 +278,17 @@ final class Scenario {
         @Override
         public DecisionResponse decide(DecisionRequest r) throws Exception {
             requests.add(r);
-            return shadow.decide(r);
+            DecisionResponse scripted = script == null ? null : script.apply(r);
+            if (scripted == null) {
+                return shadow.decide(r);
+            }
+            // the search runs as usual, then the shadow plays the scripted answer (SearchReplay's follow)
+            ShadowGame.FOLLOW = scripted;
+            try {
+                return shadow.decide(r);
+            } finally {
+                ShadowGame.FOLLOW = null;
+            }
         }
     }
 
@@ -288,6 +298,11 @@ final class Scenario {
      */
     /** Search settings for seat 0's priority decisions (phase 3), or null for the shadow Forge AI policy. */
     magicdosa.agent.search.SearchConfig search;
+    /**
+     * Seat 0's scripted answers (null: the search's or policy's own): a searched request is still searched, then its
+     * scripted answer is played, so a scenario reaches the root it is for whatever the search would choose.
+     */
+    java.util.function.Function<DecisionRequest, DecisionResponse> script;
     /** The live shadow's counts after {@link #play}. */
     LiveShadow.Stats stats;
 

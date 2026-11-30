@@ -271,6 +271,80 @@ class SearchScenarioTest {
     }
 
     /**
+     * 2026-11-30 (thread-mode run tr-5-g3, "replay differs at step 3", search failed): a fetch land cracked with Preordain
+     * on the stack, then Preordain's scry. The scry root is searched from the anchor taken at the fetch's activation,
+     * so each copy replays the fetch: its land choice by the card (the chosen land has a new ID since, and by index the
+     * copy took another land), and after the fetch's shuffle the cards the scry shows go back where the shadow has them.
+     * Before, no simulation of the scry root (or of the order of the bottom cards after it) met the root.
+     */
+    @Test
+    void aScryAfterAFetchShuffleIsSearchedWithTheCardsItShows() throws Exception {
+        Scenario s = new Scenario("search-fetch-scry-0", 5, 0);
+        s.seat(0).deck("Island", 20).deck("Mountain", 10).deck("Scalding Tarn", 4).deck("Preordain", 26)
+            .library("Mountain", "Preordain", "Island", "Island", "Preordain", "Mountain", "Island", "Preordain")
+            .hand("Preordain")
+            .battlefield("Island", "Island", "Scalding Tarn");
+        s.seat(1).deck("Forest", 60)
+            .library("Forest", "Forest", "Forest", "Forest")
+            .hand("Forest")
+            .battlefield("Forest");
+        boolean[] cast = {false};
+        boolean[] cracked = {false};
+        s.script = r -> {
+            if (r.getType() != magicdosa.protocol.v1.DecisionType.DECISION_TYPE_PRIORITY || cracked[0]) {
+                return null;
+            }
+            int pick = -1;
+            for (int i = 0; i < r.getCandidatesCount(); i++) {
+                var c = r.getCandidates(i);
+                if (!cast[0] && c.hasCastSpell()) {
+                    pick = i; // Preordain (a sorcery: main phase, empty stack)
+                    cast[0] = true;
+                    break;
+                }
+                if (cast[0] && r.getObservation().getStackCount() > 0 && c.hasActivateAbility()
+                        && !c.getActivateAbility().getManaAbility()) {
+                    pick = i; // the fetch land, Preordain on the stack
+                    cracked[0] = true;
+                    break;
+                }
+            }
+            boolean main = r.getObservation().getGame().getStep() == magicdosa.protocol.v1.Step.STEP_MAIN1;
+            for (int i = 0; i < r.getCandidatesCount() && pick < 0 && !cast[0] && main; i++) {
+                var c = r.getCandidates(i);
+                if (c.hasActivateAbility() && c.getActivateAbility().getManaAbility()) {
+                    pick = i; // the decision layer offers a cast once the mana for it is in the pool
+                }
+            }
+            if (pick < 0) {
+                // until then the fetch stays: pass, or play the land in hand where nothing else is scripted
+                for (int i = 0; i < r.getCandidatesCount() && pick < 0; i++) {
+                    if (r.getCandidates(i).hasPlayLand()) {
+                        pick = i;
+                    }
+                }
+                for (int i = 0; i < r.getCandidatesCount() && pick < 0; i++) {
+                    if (r.getCandidates(i).hasPass()) {
+                        pick = i;
+                    }
+                }
+            }
+            return pick < 0 ? null : magicdosa.protocol.v1.DecisionResponse.newBuilder().setGameId(r.getGameId())
+                .setDecisionId(r.getDecisionId()).addChosen(pick).build();
+        };
+        s.search = SearchConfig.of(12);
+        ShadowGame.Result r = s.play(1);
+        LiveShadow.Stats st = s.stats;
+        String why = st.line() + " samples: " + r.samples;
+        System.out.println("search fetch scry scenario: " + why);
+        assertTrue(cracked[0], "the fetch was not cracked with Preordain on the stack: " + why);
+        assertTrue(st.search.getOrDefault("replay: library shuffled before the root", 0) > 0, why);
+        assertTrue(st.search.getOrDefault("root CHOOSE_CARDS", 0) >= 2, why); // the fetch's land and the scry
+        assertEquals(st.simulations, st.backedUp, why);
+        assertEquals(r.decisions, r.decisionsMatched, why);
+    }
+
+    /**
      * With a leaf network, a walk that reaches the horizon inside the tree is valued by the network, never by Forge's
      * score (2026-11-28 user decision, protocol 16): since protocol 17 at the turn boundary itself, and the run records it.
      */

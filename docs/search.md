@@ -129,6 +129,15 @@ This file records how the code does it and what is not done yet. It changes no d
   phase "until" command): a rebuild in a turn where one is pending loses it. Not fixed.
 - Inner roots whose replay crosses an action of the other seat (it cast or activated something since the anchor)
   fail every simulation and are answered at random (search failed); the rate is to be measured.
+- Fixed 2026-11-30 (thread-mode run tr-5-g3, "replay differs at step 3", search failed 2 of 2 there): a fetch land
+  cracked with Preordain on the stack, then Preordain's scry. The anchor (the fetch's activation) replays the fetch in
+  each copy. (1) The land choice was replayed by index (the chosen land has a new ID since, protocol 26 reissues the
+  library at the shuffle too), so the copy, whose library is in another order, fetched another land; now a chosen
+  card that moved is followed to the card it became (`ForgeGameSession.cardOfFormer`). (2) The fetch's shuffle in the
+  copy undid where `deal` put the cards the scry shows; now a library shuffle before the root (the copy's
+  `cheatShuffle`) puts the known cards that leave the library later on top and the cards seen at the root where the
+  shadow has them (counted "replay: library shuffled before the root"). `SearchReplay` of tr-5-g3: decisions 117 and
+  118 backed up 36 / 36 and 24 / 24 (were 0 / 36, 0 / 24). Test: `SearchScenarioTest.aScryAfterAFetchShuffleIsSearchedWithTheCardsItShows`.
 - Scry, surveil and "top X" choices are tree steps like other multi-selects; the >24-combination rule (one card at a
   time) holds because every multi-select is stepped one card at a time; trigger order stays delegated.
 - The root seat's library is dealt anew apart from cards Forge shows it; positions the shadow session knows (after

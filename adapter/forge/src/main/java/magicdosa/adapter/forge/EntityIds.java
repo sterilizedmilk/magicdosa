@@ -150,6 +150,32 @@ final class EntityIds {
         return null;
     }
 
+    /**
+     * The card that had entity ID {@code id} at any time: the card with that ID now, else the object it became through
+     * its later zone changes (the IDs that name {@code id} as their previous ID), or null (a token that ceased).
+     */
+    Card cardOfFormer(long id) {
+        long at = id;
+        for (int guard = 0; guard < 10_000; guard++) {
+            Card c = cardOf(at);
+            if (c != null) {
+                return c;
+            }
+            long later = 0;
+            for (Map.Entry<Long, Long> e : prevOf.entrySet()) {
+                if (e.getValue() == at) {
+                    later = e.getKey();
+                    break;
+                }
+            }
+            if (later == 0) {
+                return null;
+            }
+            at = later;
+        }
+        return null;
+    }
+
     /** Every tracked card (its current state) with its entity ID now. */
     void forEachCurrent(java.util.function.BiConsumer<Card, Long> each) {
         for (Tracked t : cards.values()) {

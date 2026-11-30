@@ -648,6 +648,14 @@ public final class ForgeGameSession {
         return ids.cardOf(id);
     }
 
+    /**
+     * The card the stream named {@code id} at any time: the card with that ID now, else the object it has become since
+     * (followed through its zone changes), or null (shadow game).
+     */
+    public Card cardOfFormer(long id) {
+        return ids.cardOfFormer(id);
+    }
+
     /** The entity ID of a card now, 0 if none (shadow game). */
     public long idOf(Card c) {
         return ids.idOf(c);
