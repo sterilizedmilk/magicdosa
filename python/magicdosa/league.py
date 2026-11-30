@@ -73,6 +73,9 @@ DEFAULT_CONFIG: Dict = {
         "behaviour_worse": {"① kill not closed": 10.0, "② free damage missed": 10.0, "③ land not played": 10.0},
         # ...and these either way
         "behaviour_either": {"④ pass share": 10.0},
+        # mana waste (user directive 2026-11-30), relative to the champion's same cell: alarm if worse (up) by this
+        # fraction or more (a rise from 0 counts); observation only, never a training signal
+        "behaviour_worse_ratio": {"⑥ mana burned / turn": 0.10, "⑦ colour screw": 0.10, "⑧ mana left (b)+(c)": 0.10},
         # benchmark cell match score: alarm if at least this many points below the champion's same cell AND the 95%
         # interval of the difference (Wald, two independent proportions) lies wholly below zero
         "matchup_drop_points": 10.0,
@@ -163,7 +166,8 @@ DEFAULT_CONFIG: Dict = {
     "chain_dir": None,  # folder with sprt_status.py (default: <repo>/scripts/chain)
 }
 
-MODE_ROW = {"search": "search", "value-greedy": "search", "net-argmax": "network", "net-sample": "network"}
+# BehaviorMetrics seat mode of each benchmark mode (value-greedy seats are told apart since 2026-11-30)
+MODE_ROW = {"search": "search", "value-greedy": "value-greedy", "net-argmax": "network", "net-sample": "network"}
 
 
 # ---------------------------------------------------------------- files
@@ -1110,6 +1114,9 @@ def cell_alarms(a: Dict, cell: str, c: Dict, o: Dict) -> List[str]:
     for col, lim in a["behaviour_either"].items():
         if col in nb and col in ob and abs(nb[col] - ob[col]) >= lim:
             out.append(f"behaviour {cell} {col}: {nb[col]:g} vs champion {ob[col]:g} (changed by {lim:g}+ points)")
+    for col, r in a.get("behaviour_worse_ratio", {}).items():
+        if col in nb and col in ob and nb[col] > ob[col] and nb[col] >= ob[col] * (1 + r) - 1e-9:
+            out.append(f"behaviour {cell} {col}: {nb[col]:g} vs champion {ob[col]:g} (worse by {100 * r:g}%+)")
     return out
 
 

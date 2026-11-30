@@ -134,6 +134,7 @@ thresholds are in `league.json` under `alarms`.
 | KL | KL(reference ‖ new) on the holdout, as the unweighted mean over decision types, exceeds `kl_max` (0.5 nats). |
 | Behaviour, worse direction only | `① kill not closed`, `② free damage missed` or `③ land not played` rises by `behaviour_worse` (10 points) or more against the champion's same benchmark cell. |
 | Behaviour, either direction | `④ pass share` moves by `behaviour_either` (10 points) or more. |
+| Mana waste, worse direction only (2026-11-30) | `⑥ mana burned / turn`, `⑦ colour screw` or `⑧ mana left (b)+(c)` is higher than the champion's same benchmark cell by `behaviour_worse_ratio` (10% of the champion's value) or more; a rise from 0 counts. Definitions in `docs/behavior-metrics.md`; observation only. |
 | Benchmark win rate | A cell's match score is `matchup_drop_points` (10) or more below the champion's same cell AND significant: the 95% interval of the drop (Wald, two independent proportions) lies wholly above zero. Both cells need at least `matchup_min_matches` (30) matches. |
 
 Decision types with fewer than `min_rows` (50) holdout rows are reported but neither alarmed nor averaged into the KL.
@@ -477,3 +478,5 @@ Still manual:
 - Win-rate significance test: a Wald interval of the difference. Mean turns carries no alarm.
 - Champion-cell behaviour mixes both sides when they share a mode, because BehaviorMetrics rows are per mode, not
   per side.
+- BehaviorMetrics reports a `value-greedy` seat as its own mode since 2026-11-30 (before, it counted as `search`), so
+  a `value-greedy` cell reads the `all|value-greedy` row (`MODE_ROW`) and no longer mixes with a search side.

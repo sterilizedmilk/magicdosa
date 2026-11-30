@@ -11,6 +11,7 @@ import magicdosa.protocol.v1.KillCheckOutcome;
 import magicdosa.protocol.v1.LogHeader;
 import magicdosa.protocol.v1.LogRecord;
 import magicdosa.protocol.v1.Prior;
+import magicdosa.protocol.v1.SearchAlgorithm;
 import magicdosa.protocol.v1.Zone;
 
 import java.io.BufferedReader;
@@ -57,9 +58,19 @@ import java.util.stream.Stream;
 public final class BehaviorMetrics {
     public static final double CONFIDENT = 0.9;
 
-    /** Whether a battlefield object is a creature. */
+    /** Card facts from outside the log: whether a battlefield object is a creature; names and faces when known. */
     public interface Types {
         boolean isCreature(GameObject o);
+
+        /** The card's name, or null when unknown. */
+        default String name(String oracleId) {
+            return null;
+        }
+
+        /** Face {@code face} (1 = front) of the card, or null when unknown. */
+        default ManaWaste.Face face(String oracleId, int face) {
+            return null;
+        }
     }
 
     /** One group's counts (or one seat's in one game). */
@@ -80,6 +91,7 @@ public final class BehaviorMetrics {
         public int confidentGames;
         public long confidentTurnsToEnd;
         public int confidentWins;
+        public final ManaWaste.Tally mana = new ManaWaste.Tally();
 
         void add(Tally o) {
             games += o.games;
@@ -98,11 +110,12 @@ public final class BehaviorMetrics {
             confidentGames += o.confidentGames;
             confidentTurnsToEnd += o.confidentTurnsToEnd;
             confidentWins += o.confidentWins;
+            mana.add(o.mana);
         }
     }
 
-    /** One agent seat's result in one game. */
-    public record SeatResult(int seat, String matchup, String mode, Tally tally) {}
+    /** One agent seat's result in one game, with its mana burns (⑥) for case lists. */
+    public record SeatResult(int seat, String matchup, String mode, Tally tally, List<ManaWaste.Burn> burns) {}
 
     /** The metrics of every agent seat in one game; empty when the game has no game-over record. */
     public static List<SeatResult> game(List<LogRecord> records, Types types) {
@@ -131,6 +144,7 @@ public final class BehaviorMetrics {
             boolean searched = false;
             boolean learned = false;
             boolean uniform = false;
+            boolean greedyOnly = true;
             Set<Integer> killTurns = new HashSet<>();
             Set<Integer> killExact = new HashSet<>();
             Set<Integer> landOffered = new HashSet<>();
@@ -145,6 +159,9 @@ public final class BehaviorMetrics {
                 int turn = q.getObservation().getGame().getTurn();
                 for (DecisionStep st : d.getResponse().getStepsList()) {
                     searched |= st.getMethod().hasRan();
+                    if (st.getMethod().hasRan() && !oneSimulationPerCandidate(st, q.getCandidatesCount())) {
+                        greedyOnly = false;
+                    }
                     learned |= st.getMethod().getPrior() == Prior.PRIOR_LEARNED_HEAD;
                     uniform |= st.getMethod().getPrior() == Prior.PRIOR_UNIFORM;
                     if (confidentTurn < 0 && (st.getMethod().hasRan() ? st.getMethod().getRan().getRootValue() >= CONFIDENT
@@ -216,9 +233,23 @@ public final class BehaviorMetrics {
             String own = deck(h, seat);
             String opp = h.getPlayersList().stream().filter(p -> p.getSeat() != seat).map(p -> p.getDeckName())
                 .findFirst().orElse("?");
-            out.add(new SeatResult(seat, own + " vs " + opp, mode(searched, learned, uniform), t));
+            List<ManaWaste.Burn> burns = new ArrayList<>();
+            t.mana.add(ManaWaste.seat(records, h, over, seat, types, burns));
+            String mode = searched && greedyOnly ? "value-greedy" : mode(searched, learned, uniform);
+            out.add(new SeatResult(seat, own + " vs " + opp, mode, t, burns));
         }
         return out;
+    }
+
+    /**
+     * A search step of the one-step value-greedy policy (league mode value-greedy: UCB1, one simulation per candidate):
+     * its budget equals the request's candidate count (or the step's, which can be smaller: later steps of a
+     * multi-pick, merged identical candidates). A seat whose every searched step is one is reported as "value-greedy".
+     */
+    static boolean oneSimulationPerCandidate(DecisionStep st, int requestCandidates) {
+        var ran = st.getMethod().getRan();
+        return ran.getAlgorithm() != SearchAlgorithm.SEARCH_ALGORITHM_GUMBEL && ran.getBudget() > 0
+            && (ran.getBudget() == requestCandidates || ran.getBudget() == st.getCandidatesCount());
     }
 
     static String mode(boolean searched, boolean learnedPrior, boolean uniformPrior) {
@@ -235,8 +266,9 @@ public final class BehaviorMetrics {
     public static List<String> table(Map<String, Tally> groups) {
         List<String> out = new ArrayList<>();
         out.add("| matchup | mode | games | win % | ① kill not closed | ② free damage missed | ③ land not played"
-            + " | ④ pass share | ⑤ mean turns | ⑤ turns from value ≥ 0.9 to end (games, won %) |");
-        out.add("| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |");
+            + " | ④ pass share | ⑤ mean turns | ⑤ turns from value ≥ 0.9 to end (games, won %)"
+            + " | ⑥ mana burned / turn | ⑦ colour screw | ⑧ mana left (b)+(c) |");
+        out.add("| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |");
         groups.forEach((key, t) -> out.add(row(key.split("\t")[0], key.split("\t")[1], t)));
         return out;
     }
@@ -250,7 +282,9 @@ public final class BehaviorMetrics {
             + String.format(Locale.ROOT, "%.1f", 100.0 * t.wins / Math.max(1, t.games)) + " | " + kill + " | "
             + share(t.freeMissed, t.freeCombats) + " | " + share(t.landMissed, t.landTurns) + " | "
             + share(t.passed, t.priorityChoices) + " | "
-            + String.format(Locale.ROOT, "%.1f", (double) t.turns / Math.max(1, t.games)) + " | " + confident + " |";
+            + String.format(Locale.ROOT, "%.1f", (double) t.turns / Math.max(1, t.games)) + " | " + confident + " | "
+            + ManaWaste.burnedCell(t.mana, t.games, t.turns) + " | " + ManaWaste.screwCell(t.mana, t.games) + " | "
+            + ManaWaste.leftCell(t.mana) + " |";
     }
 
     static String share(int k, int n) {
@@ -267,7 +301,7 @@ public final class BehaviorMetrics {
     public static final class CardScripts implements Types {
         private final Path dir;
         private final Map<String, String> forgeName = new HashMap<>();          // oracle id -> Forge card name
-        private final Map<Character, Map<String, List<String>>> byLetter = new HashMap<>(); // name -> Types lines
+        private final Map<Character, Map<String, List<ManaWaste.Face>>> byLetter = new HashMap<>(); // name -> faces
 
         public CardScripts(Path cardsfolder) {
             this.dir = cardsfolder;
@@ -293,19 +327,30 @@ public final class BehaviorMetrics {
             if (o.getFaceDown() || o.getOracleId().isEmpty()) {
                 return true;
             }
-            String name = forgeName.get(o.getOracleId());
-            List<String> lines = name == null ? null : scripts(name).get(name);
-            if (lines == null || lines.isEmpty()) {
-                return true;
-            }
-            String typeLine = lines.get(o.getFace() < lines.size() ? o.getFace() : 0);
-            return Set.of(typeLine.split(" ")).contains("Creature");
+            ManaWaste.Face f = face(o.getOracleId(), o.getFace());
+            return f == null || f.is("Creature");
         }
 
-        private Map<String, List<String>> scripts(String name) {
+        @Override
+        public String name(String oracleId) {
+            return forgeName.get(oracleId);
+        }
+
+        /** Face {@code face} (1 = front; 0, unknown, falls back to the front) of the card's script. */
+        @Override
+        public ManaWaste.Face face(String oracleId, int face) {
+            String name = forgeName.get(oracleId);
+            List<ManaWaste.Face> faces = name == null ? null : scripts(name).get(name);
+            if (faces == null || faces.isEmpty()) {
+                return null;
+            }
+            return faces.get(face >= 1 && face <= faces.size() ? face - 1 : 0);
+        }
+
+        private Map<String, List<ManaWaste.Face>> scripts(String name) {
             char letter = Character.toLowerCase(name.charAt(0));
             return byLetter.computeIfAbsent(letter, c -> {
-                Map<String, List<String>> m = new HashMap<>();
+                Map<String, List<ManaWaste.Face>> m = new HashMap<>();
                 Path sub = dir.resolve(String.valueOf(c));
                 if (!Files.isDirectory(sub)) {
                     return m;
@@ -313,16 +358,29 @@ public final class BehaviorMetrics {
                 try (Stream<Path> files = Files.list(sub)) {
                     for (Path f : (Iterable<Path>) files::iterator) {
                         String n = null;
-                        List<String> types = new ArrayList<>();
+                        List<ManaWaste.Face> faces = new ArrayList<>();
+                        String types = null;
+                        String cost = null;
+                        boolean flash = false;
                         for (String l : Files.readAllLines(f, StandardCharsets.UTF_8)) {
-                            if (n == null && l.startsWith("Name:")) {
+                            if (l.startsWith("ALTERNATE")) {
+                                faces.add(new ManaWaste.Face(types == null ? "" : types, cost, flash));
+                                types = null;
+                                cost = null;
+                                flash = false;
+                            } else if (n == null && l.startsWith("Name:")) {
                                 n = l.substring(5).trim();
                             } else if (l.startsWith("Types:")) {
-                                types.add(l.substring(6).trim());
+                                types = l.substring(6).trim();
+                            } else if (l.startsWith("ManaCost:")) {
+                                cost = l.substring(9).trim();
+                            } else if (l.trim().equals("K:Flash")) {
+                                flash = true;
                             }
                         }
+                        faces.add(new ManaWaste.Face(types == null ? "" : types, cost, flash));
                         if (n != null) {
-                            m.putIfAbsent(n, types);
+                            m.putIfAbsent(n, faces);
                         }
                     }
                 } catch (IOException e) {
@@ -339,22 +397,28 @@ public final class BehaviorMetrics {
         String label = "run";
         Path cards = Path.of("res/cardsfolder");
         Path out = null;
+        Path casesOut = null;
+        int top = 10;
         List<Path> inputs = new ArrayList<>();
         for (int i = 0; i < args.length; i++) {
             switch (args[i]) {
                 case "--label" -> label = args[++i];
                 case "--cards" -> cards = Path.of(args[++i]);
                 case "--out" -> out = Path.of(args[++i]);
+                case "--cases" -> casesOut = Path.of(args[++i]);
+                case "--top" -> top = Integer.parseInt(args[++i]);
                 default -> inputs.add(Path.of(args[i]));
             }
         }
         if (inputs.isEmpty() || !Files.isDirectory(cards)) {
-            System.err.println("usage: BehaviorMetrics --label NAME [--cards res/cardsfolder] [--out table.md] <log dir or file>...");
+            System.err.println("usage: BehaviorMetrics --label NAME [--cards res/cardsfolder] [--out table.md]"
+                + " [--cases burns.md [--top N]] <log dir or file>...");
             System.exit(2);
         }
         Types types = new CardScripts(cards);
         Map<String, Tally> groups = new TreeMap<>();
         Map<String, Tally> all = new TreeMap<>();
+        Map<String, List<ManaWaste.Burn>> burns = new TreeMap<>();   // mode -> burns
         int logs = 0;
         int skipped = 0;
         for (Path in : inputs) {
@@ -371,6 +435,7 @@ public final class BehaviorMetrics {
                 for (SeatResult s : seats) {
                     groups.computeIfAbsent(s.matchup() + "\t" + s.mode(), k -> new Tally()).add(s.tally());
                     all.computeIfAbsent("all\t" + s.mode(), k -> new Tally()).add(s.tally());
+                    burns.computeIfAbsent(s.mode(), k -> new ArrayList<>()).addAll(s.burns());
                 }
             }
         }
@@ -388,6 +453,21 @@ public final class BehaviorMetrics {
             Files.createDirectories(out.toAbsolutePath().getParent());
             Files.write(out, lines, StandardCharsets.UTF_8);
             lines.forEach(System.out::println);
+        }
+        if (casesOut != null) {
+            List<String> c = new ArrayList<>();
+            c.add("## " + label + ": largest mana burns (⑥)");
+            c.add("");
+            c.add("Most mana lost first, then most castable spells offered at the seat's last decision before the loss"
+                + " (cast candidates plus potential casts). Hand as that decision showed it. Observation only.");
+            for (var e : burns.entrySet()) {
+                c.add("");
+                c.add("### mode " + e.getKey() + " (" + e.getValue().size() + " burns)");
+                c.add("");
+                c.addAll(ManaWaste.cases(e.getValue(), top));
+            }
+            Files.createDirectories(casesOut.toAbsolutePath().getParent());
+            Files.write(casesOut, c, StandardCharsets.UTF_8);
         }
     }
 }

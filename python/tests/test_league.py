@@ -228,6 +228,29 @@ def test_behaviour_alarms_worse_direction_and_pass_share_either_way():
     assert league.check_alarms(CFG, None, _bench(0.7, **{**old, "⑤ mean turns": 20.0}), _bench(0.7, **old)) == []
 
 
+
+def test_mana_waste_alarms_relative_and_worse_direction_only():
+    old = {"⑥ mana burned / turn": 0.100, "⑦ colour screw": 4.0, "⑧ mana left (b)+(c)": 20.0}
+    same = league.check_alarms(CFG, None, _bench(0.7, **old), _bench(0.7, **old))
+    assert same == []
+    worse = {"⑥ mana burned / turn": 0.110, "⑦ colour screw": 4.3, "⑧ mana left (b)+(c)": 22.5}
+    al = league.check_alarms(CFG, None, _bench(0.7, **worse), _bench(0.7, **old))
+    assert len(al) == 2 and "⑥ mana burned / turn" in al[0] and "⑧ mana left (b)+(c)" in al[1]  # ⑦ +7.5%: no alarm
+    better = {k: v / 2 for k, v in old.items()}
+    assert league.check_alarms(CFG, None, _bench(0.7, **better), _bench(0.7, **old)) == []
+    zero = {**old, "⑦ colour screw": 0.0}
+    assert len(league.check_alarms(CFG, None, _bench(0.7, **old), _bench(0.7, **zero))) == 1  # a rise from 0
+    assert league.check_alarms(CFG, None, _bench(0.7, **zero), _bench(0.7, **zero)) == []
+
+
+def test_behaviour_rows_parse_mana_waste_cells():
+    md = ("| matchup | mode | games | ⑥ mana burned / turn | ⑦ colour screw | ⑧ mana left (b)+(c) |\n"
+          "| --- | --- | ---: | ---: | ---: | ---: |\n"
+          "| all | value-greedy | 478 | 0.071 (1.23/game; R 1.10 U 0.13) | n/a (protocol < 25) "
+          "| 55.6% (b 11.1%, c 44.4%, a 0.0% of 9 turns; 0.89 lands) |\n")
+    row = league.behaviour_rows(md)["all|value-greedy"]
+    assert row == {"games": 478, "⑥ mana burned / turn": 0.071, "⑧ mana left (b)+(c)": 55.6}
+
 SAMPLE_SHARD = Path(__file__).parent / "data" / "sample-shard.arrow"
 
 
