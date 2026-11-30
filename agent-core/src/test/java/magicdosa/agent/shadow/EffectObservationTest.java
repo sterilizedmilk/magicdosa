@@ -7,16 +7,20 @@ import forge.game.GameType;
 import forge.game.Match;
 import forge.game.ability.AbilityUtils;
 import forge.game.card.Card;
+import forge.card.CardStateName;
 import forge.game.player.Player;
 import forge.game.player.RegisteredPlayer;
+import forge.game.replacement.ReplacementEffect;
 import forge.game.spellability.SpellAbility;
 import forge.game.zone.ZoneType;
 import forge.player.GamePlayerUtil;
+import magicdosa.adapter.forge.CardKeys;
 import magicdosa.adapter.forge.DecisionClient;
 import magicdosa.adapter.forge.ForgeGameSession;
 import magicdosa.adapter.forge.GameCreation;
 import magicdosa.adapter.forge.LogSink;
 import magicdosa.agent.DeckFiles;
+import magicdosa.protocol.v1.AbilityKey;
 import magicdosa.protocol.v1.AdapterMessage;
 import magicdosa.protocol.v1.DecisionRequest;
 import magicdosa.protocol.v1.DecisionResponse;
@@ -25,6 +29,7 @@ import magicdosa.protocol.v1.EffectDuration;
 import magicdosa.protocol.v1.EffectKind;
 import magicdosa.protocol.v1.GameObject;
 import magicdosa.protocol.v1.Hello;
+import magicdosa.protocol.v1.KeywordAbility;
 import magicdosa.protocol.v1.HelloReply;
 import magicdosa.protocol.v1.Mode;
 import magicdosa.protocol.v1.ObjectRef;
@@ -65,6 +70,54 @@ class EffectObservationTest {
         if (failed.get() != null) {
             throw new AssertionError(failed.get());
         }
+    }
+
+    @Test
+    void adventureEffect() throws Exception {
+        Scenario.keys();
+        AtomicReference<Throwable> failed = new AtomicReference<>();
+        Thread t = new Thread(() -> {
+            try {
+                checkAdventure();
+            } catch (Throwable e) {
+                failed.set(e);
+            }
+        }, "Game-effect-observation-adventure-test");
+        t.start();
+        t.join();
+        if (failed.get() != null) {
+            throw new AssertionError(failed.get());
+        }
+    }
+
+    /**
+     * The adventure rule's exile-and-may-cast effect (Brazen Borrower after Petty Theft): its creator's root is the rule's
+     * exile ability, which has no text. The effect is named by the permission it grants, rule:adventure; it was counted
+     * as an unmapped "ability of Petty Theft" before (pre-gen0 audit, AllPairings seeds 85000+).
+     */
+    private static void checkAdventure() throws Exception {
+        Game g = newGame("Island", "Colossal Dreadmaw", "Brazen Borrower", "Island;Island;Island");
+        Deck deck = DeckFiles.load(new File(System.getProperty("magicdosa.decks", "../../decks"), "IzzetProwess.dck"));
+        CardKeys keys = Scenario.keys();
+        ForgeGameSession s = new ForgeGameSession(g, "effect-test", 1, List.of(deck, deck), new int[2], Set.of(0), NO_CLIENT,
+            keys, LogSink.DISCARD, Mode.MODE_TRAINING, 1);
+        s.attachToCopy();
+        s.observe(0);
+        Player me = g.getRegisteredPlayers().get(0);
+        Card borrower = me.getCardsIn(ZoneType.Hand).get(0);
+        ReplacementEffect adventure = borrower.getState(CardStateName.Secondary).getReplacementEffects().stream()
+            .filter(r -> "Adventure".equals(r.getParam("Description"))).findFirst().orElseThrow();
+        SpellAbility exile = adventure.getOverridingAbility();
+        exile.setActivatingPlayer(me);
+        AbilityUtils.resolve(exile); // the exile part finds no card on the stack; the may-cast effect is made all the same
+
+        Observation o = s.observe(0);
+        Effect e = o.getEffectsList().stream().filter(x -> x.getDescription().endsWith("'s Adventure")).findFirst()
+            .orElseThrow(() -> new AssertionError("no adventure effect in " + o.getEffectsList()));
+        assertEquals(AbilityKey.newBuilder().setKeyword(KeywordAbility.newBuilder().setName("adventure")).build(),
+            e.getAbility(), "the adventure effect is keyed by its rule");
+        assertTrue(keys.unmapped().stream().noneMatch(u -> u.contains("Petty Theft") || u.contains("Brazen Borrower")),
+            "unmapped: " + keys.unmapped());
     }
 
     private static final DecisionClient NO_CLIENT = new DecisionClient() {

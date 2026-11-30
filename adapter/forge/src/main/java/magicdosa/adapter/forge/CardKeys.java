@@ -355,7 +355,7 @@ public final class CardKeys {
                 }
             } else if (spec[0].equals("rule")) {
                 // Q17: a permission a game rule grants (adventure 715.4, prepared) is a rule key: its name, no parameters
-                return AbilityKey.newBuilder().setKeyword(KeywordAbility.newBuilder().setName(spec[1])).build();
+                return ruleKey(spec[1]);
             } else if (spec[0].equals("printed")) {
                 Row row = row(card);
                 if (row != null) {
@@ -365,6 +365,11 @@ public final class CardKeys {
             }
         }
         return null;
+    }
+
+    /** Q17 rule key: a permission a game rule grants (adventure 715.4, prepared), its name and no parameters. */
+    static AbilityKey ruleKey(String name) {
+        return AbilityKey.newBuilder().setKeyword(KeywordAbility.newBuilder().setName(name)).build();
     }
 
     /** Key of the card's keyword whose name starts {@code name} ("Plot" for "Plotted"), or null. */
