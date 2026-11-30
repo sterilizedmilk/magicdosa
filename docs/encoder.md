@@ -45,10 +45,54 @@ vocabulary misses.
   (protocol 25 `Candidate.trigger_source`: the trigger is not on the stack yet).
 - E7: optional fields have a "known" column (`power_known`, `can_attack_known`, `spells_cast_known`, `start_known`);
   hiding them for training is done in Python.
-- Derived features: the combat summary (encoder 6) and the available mana (encoder 7), below. Not in this version
+- Derived features: the combat summary (encoder 6), the available mana (encoder 7) and encoder 8's opponent mana and
+  candidate outlooks, below. Not in this version
   (deferred 2026-11-29): event history (E4), granted abilities, choice constraints beyond min/max (required objects,
   pair limits), pool mana restrictions and persistence, designation kinds, belief, strategy labels, refusal counts;
   Forge AI evaluation values are out (design 관측·행동 "망 입력 목록").
+
+## Encoder 8 (protocol 28, 2026-11-30)
+
+Directive 2026-11-30 "입력 추가" (user-approved items 1, 3, 4, 5; item 2, how long hidden cards have been in the
+opponent's hand, was rejected: it belongs to belief, and a real hand can be shuffled).
+
+- **Opponent's available mana** (`Observation.opponent_available_mana`, global `opp_mana_*`): `ManaFeatures` for the
+  opponent seat, from public information only (its untapped sources on the battlefield and its pool), the same
+  columns as the seat's own: known, total, approximate, the 31 colour sets. What it can still do at instant speed.
+- **Combat pairings** (`DecisionRequest.candidate_outlooks[].combat`, candidate `cmb_*`), `CandidateFeatures`:
+  a BLOCK candidate's block alone (the attacker destroyed, the blocker destroyed; blockable always 1); an ATTACK
+  candidate against the defending player's best blocker (one that destroys it and survives, else one that destroys
+  it, else one that survives, else any): blockable by one creature, the attacker destroyed, that blocker destroyed.
+  Forge AI's combat rules on the board as it is (`ComputerUtilCombat.canDestroyAttacker/Blocker` without activated
+  abilities: first strike, double strike, deathtouch, indestructible, flanking, ...). Approximate: the attacker has
+  combat triggers (`KillCheck`'s list) or menace, or the block is one of several on the attacker. Other creatures in
+  the same combat are left out.
+- **Graveyard aggregates** (player token `gy_size` /20, `gy_types` /8, `gy_instants_sorceries` /10): counted by the
+  encoder from the graveyard's objects (public): its size, its distinct card types (artifact, battle, creature,
+  enchantment, instant, kindred, land, planeswalker, sorcery: delirium is 4), its instants and sorceries (delve,
+  flashback counts).
+- **Mana left after a cast** (`candidate_outlooks[].mana_after`, candidate `after_known`, `after_total` /10,
+  `after_approx`, `after_w`..`after_g` /10: the most of each colour), `ManaFeatures.after`: for CAST_SPELL and non-mana
+  ACTIVATE_ABILITY candidates, the available mana once the cost is paid. Priority candidates are payable from the
+  pool (mana is made in advance), so the cost (Forge's, with cost changes, X at its least) is taken from the pool:
+  coloured symbols from their colour, {C} from colourless, generic from colourless first, then the colour the pool
+  has most of. A mana source the cost taps or sacrifices is gone. Approximate as the available mana is, and also when
+  the generic part had several colours to choose from, for hybrid, Phyrexian, X and snow symbols, and for costs other
+  than mana, tapping or sacrificing the source, life, discarding and exiling.
+- **Plumbing**: like the combat summary. agent-core attaches them from its synchronised game (`CombatFeatures.attach`
+  with the session that names the game's objects: the shadow's, a search copy's at leaves and boundaries), records
+  them on the answer (`DecisionResponse.opponent_available_mana`, `candidate_outlooks`) and restores them on replay
+  (`asEncoded`); an engine that sets them is refused; `CanonicalKey` leaves them out. Without a game: known 0.
+  The reads must leave the shadow game as it was: its Forge AI may answer next. A first version looked a candidate's
+  ability up through Forge AI's ability lists (`ComputerUtilAbility.getSpellAbilities`,
+  `getOriginalAndAltCostAbilities`), which change the card's abilities (alternative and optional cost copies, a
+  kicker spell's); the shadow's Forge AI then played differently (AllPairings 16×3 on the same seeds: 27 of 112 games
+  differed from main, against 2, the known attacker-order race, between two main runs). The lookup now reads the
+  card's own abilities only (`AgentPlayerController.withActionFor`, the activating player put back; a cast by an
+  alternative cost or a granted ability gets no mana-after), and runs inside `IdCounters.keeping`, which puts the
+  game's per-game ability ID counters (Forge bb13cb2) back in case a cost calculation makes an ability.
+- **Widths**: global 134, token 127, candidate 31. Model version stays 3: the ONNX inputs are the same tensors (widths
+  travel in the shard metadata and the model's config), and an encoder-7 model is refused by the encoder version.
 
 ## Encoder 7 (protocol 25, 2026-11-29)
 
@@ -224,6 +268,8 @@ Rows of the phase-1 random policy have a uniform prior and no search: `policy_ro
 The encoder version is raised whenever what the encoder is given changes, also when the tensors' layout stays the
 same: a model trained on shards of one version is not fed observations of another.
 
+- **8 (2026-11-30, protocol 28, vocabulary 6, model 3)**: section "Encoder 8". The sample shard was converted from
+  the encoder 7 one (columns moved by name, new ones zero).
 - **7 (2026-11-29, protocol 25, vocabulary 4, model 3)**: section "Encoder 7". The sample shard was converted from
   the encoder 6 one (columns moved by name, new ones zero, attributes empty).
 - **6 (2026-11-29, protocol 21)**: the combat summary columns at the end of `global` (section above). The sample shard

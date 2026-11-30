@@ -356,6 +356,11 @@ public class AgentPlayerController extends ObservedAiController {
     }
 
     private Candidate candidate(SpellAbility sa) {
+        return candidateOf(session, sa);
+    }
+
+    /** The priority candidate the session names {@code sa} by (land play, cast, activation). */
+    public static Candidate candidateOf(ForgeGameSession session, SpellAbility sa) {
         Card host = sa.getHostCard();
         long id = session.ids().idOf(host);
         if (sa.isLandAbility()) {
@@ -372,6 +377,44 @@ public class AgentPlayerController extends ObservedAiController {
             a.setAbility(key);
         }
         return Candidate.newBuilder().setActivateAbility(a).build();
+    }
+
+    /**
+     * protocol 28 (encoder 8): the spell or ability of {@code p} a CAST_SPELL or ACTIVATE_ABILITY candidate names, as
+     * {@link #candidateOf} names it, among its card's own abilities (every face), or null; for agent-core's derived
+     * numbers only. Read-only: Forge AI's ability lists are not used (they make alternative and optional cost copies
+     * and change the card's abilities, and the shadow game read here goes on with Forge AI deciding: AllPairings 16x3,
+     * 25 more games played differently), so a cast by an alternative cost or a granted ability is not found. The
+     * abilities' activating player is put back; {@code use} gets the ability with {@code p} activating it.
+     */
+    public static <T> T withActionFor(ForgeGameSession session, Player p, Candidate c,
+                                      java.util.function.Function<SpellAbility, T> use) {
+        if (!c.hasCastSpell() && !c.hasActivateAbility()) {
+            return null;
+        }
+        if (c.hasCastSpell() && c.getCastSpell().getSpell().hasCastMethod()) {
+            return null; // an alternative cost: a copy of the spell Forge would make
+        }
+        long id = c.hasCastSpell() ? c.getCastSpell().getCardId() : c.getActivateAbility().getSourceId();
+        Card host = session.cardOf(id);
+        if (host == null) {
+            return null;
+        }
+        for (SpellAbility sa : host.getAllSpellAbilities()) {
+            if (sa.isLandAbility() || sa.isSpell() != c.hasCastSpell()) {
+                continue;
+            }
+            Player was = sa.getActivatingPlayer();
+            try {
+                sa.setActivatingPlayer(p);
+                if (candidateOf(session, sa).equals(c)) {
+                    return use.apply(sa);
+                }
+            } finally {
+                sa.setActivatingPlayer(was);
+            }
+        }
+        return null;
     }
 
     private String poolText() {

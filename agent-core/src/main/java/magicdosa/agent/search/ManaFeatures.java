@@ -39,16 +39,9 @@ public final class ManaFeatures {
                 return null;
             }
             Player me = players.get(seat);
-            List<Source> sources = new ArrayList<>();
-            for (Card c : me.getCardsIn(ZoneType.Battlefield)) {
-                Source s = source(c, me);
-                if (s != null) {
-                    sources.add(s);
-                }
-            }
+            List<Source> sources = sources(me, null);
             for (Mana m : me.getManaPool()) {
-                boolean restricted = m.getManaAbility() != null && !m.getManaAbility().getManaRestrictions().isEmpty();
-                sources.add(new Source(colorBits(m.getColor()), 1, restricted));
+                sources.add(poolUnit(m));
             }
             return of(sources);
         } catch (RuntimeException e) {
@@ -56,6 +49,139 @@ public final class ManaFeatures {
             return null;
         }
     }
+
+    /** The mana sources {@code me} controls, one each, without {@code gone} (a source a cost uses up), or all. */
+    static List<Source> sources(Player me, Card gone) {
+        List<Source> out = new ArrayList<>();
+        for (Card c : me.getCardsIn(ZoneType.Battlefield)) {
+            if (c == gone) {
+                continue;
+            }
+            Source s = source(c, me);
+            if (s != null) {
+                out.add(s);
+            }
+        }
+        return out;
+    }
+
+    static Source poolUnit(Mana m) {
+        boolean restricted = m.getManaAbility() != null && !m.getManaAbility().getManaRestrictions().isEmpty();
+        return new Source(colorBits(m.getColor()), 1, restricted);
+    }
+
+    /**
+     * protocol 28 (encoder 8): {@code me}'s available mana once {@code sa}'s mana cost is paid from the pool (priority
+     * candidates are payable from the pool: mana is made in advance) and a mana source its cost taps or sacrifices is
+     * gone. Coloured symbols take pool mana of their colour, {C} colourless, generic colourless first and then the colour
+     * the pool has most of; approximate where that choice was not forced (several colours left for the generic part),
+     * for hybrid, Phyrexian and X symbols, for costs other than mana, tapping or sacrificing the source, life, discarding
+     * and exiling, or when the pool could not cover the cost. Null when reading failed.
+     */
+    public static AvailableMana after(Player me, SpellAbility sa) {
+        try {
+            forge.game.mana.ManaCostBeingPaid cost = magicdosa.adapter.forge.ManaPayments.costNow(me, sa);
+            boolean approximate = false;
+            Card host = sa.getHostCard();
+            Card gone = null;
+            if (sa.getPayCosts() != null) {
+                for (forge.game.cost.CostPart part : sa.getPayCosts().getCostParts()) {
+                    if (part instanceof CostTap
+                            || part instanceof forge.game.cost.CostSacrifice sac && sac.payCostFromSource()) {
+                        gone = host;
+                    } else if (!(part instanceof forge.game.cost.CostPartMana || part instanceof forge.game.cost.CostPayLife
+                            || part instanceof forge.game.cost.CostDiscard || part instanceof forge.game.cost.CostExile)) {
+                        approximate = true;
+                    }
+                }
+            }
+            List<Source> pool = new ArrayList<>();
+            for (Mana m : me.getManaPool()) {
+                pool.add(poolUnit(m));
+            }
+            approximate |= cost != null && cost.getXcounter() > 0;
+            approximate |= pay(pool, cost == null ? forge.card.mana.ManaCost.ZERO : cost.toManaCost());
+            List<Source> all = sources(me, gone);
+            all.addAll(pool);
+            AvailableMana a = of(all);
+            return approximate ? a.toBuilder().setApproximate(true).build() : a;
+        } catch (RuntimeException e) {
+            FAILURES.incrementAndGet();
+            return null;
+        }
+    }
+
+    /** Takes {@code cost} out of {@code pool} (one mana per unit); true when the result is approximate. */
+    static boolean pay(List<Source> pool, forge.card.mana.ManaCost cost) {
+        boolean approximate = false;
+        int generic = cost.getGenericCost();
+        for (forge.card.mana.ManaCostShard s : cost) {
+            if (s.isGeneric() && !s.isOr2Generic()) {
+                generic += s.getCmc(); // snow; {X} counts 0 (X at its least is in the generic part already)
+                approximate |= s.isSnow();
+                continue;
+            }
+            int colors = 0;
+            for (int i = 0; i < COLORS.length(); i++) {
+                if (s.canBePaidWithManaOfColor(FORGE_COLORS[i])) {
+                    colors |= 1 << i;
+                }
+            }
+            approximate |= s.isHybrid() || s.isPhyrexian() || s.isOr2Generic();
+            boolean colorless = s.isColorless() && colors == 0;
+            Source used = null;
+            for (Source u : pool) {
+                boolean fits = colorless ? u.colors() == 0 : (u.colors() & colors) != 0;
+                if (fits && (used == null || Integer.bitCount(u.colors()) < Integer.bitCount(used.colors()))) {
+                    used = u;
+                }
+            }
+            if (used != null) {
+                pool.remove(used);
+            } else if (s.isOr2Generic()) {
+                generic += 2;
+            } else if (!s.isPhyrexian()) { // Phyrexian without the colour: paid with life
+                approximate = true; // the pool could not cover it
+            }
+        }
+        for (int k = 0; k < generic; k++) {
+            if (pool.isEmpty()) {
+                return true;
+            }
+            Source pick = null;
+            for (Source u : pool) {
+                if (u.colors() == 0) {
+                    pick = u;
+                    break;
+                }
+            }
+            if (pick == null) {
+                java.util.Map<Integer, Integer> count = new java.util.TreeMap<>();
+                for (Source u : pool) {
+                    count.merge(u.colors(), 1, Integer::sum);
+                }
+                int best = -1;
+                for (var e : count.entrySet()) {
+                    if (best < 0 || e.getValue() > count.get(best)) {
+                        best = e.getKey();
+                    }
+                }
+                approximate |= count.size() > 1;
+                for (Source u : pool) {
+                    if (u.colors() == best) {
+                        pick = u;
+                        break;
+                    }
+                }
+            }
+            pool.remove(pick);
+        }
+        return approximate;
+    }
+
+    /** Forge's colour codes in WUBRG order. */
+    private static final byte[] FORGE_COLORS = {forge.card.MagicColor.WHITE, forge.card.MagicColor.BLUE,
+        forge.card.MagicColor.BLACK, forge.card.MagicColor.RED, forge.card.MagicColor.GREEN};
 
     private static final java.util.concurrent.atomic.AtomicLong FAILURES = new java.util.concurrent.atomic.AtomicLong();
 

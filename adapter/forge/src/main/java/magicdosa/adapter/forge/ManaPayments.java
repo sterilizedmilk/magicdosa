@@ -92,6 +92,26 @@ public final class ManaPayments {
      * Whether {@code sa} can be cast or activated now with pool mana and its non-mana costs (approximate: the
      * smallest X, cost changes as Forge computes them before payment). Mana abilities without a mana cost pass.
      */
+    /**
+     * protocol 28 (encoder 8): the mana {@code sa} costs now, as {@link #payableNow} computes it (cost changes applied,
+     * X at its least), or null without a cost.
+     */
+    public static ManaCostBeingPaid costNow(Player p, SpellAbility sa) {
+        Cost cost = sa.getPayCosts();
+        if (cost == null) {
+            return null;
+        }
+        Cost adjusted = CostAdjustment.adjust(cost, sa, false);
+        CostPartMana part = adjusted.getCostMana();
+        ManaCostBeingPaid m = new ManaCostBeingPaid(part == null ? forge.card.mana.ManaCost.ZERO : part.getManaCostFor(sa));
+        if (m.getXcounter() > 0) {
+            int minX = Math.max(0, AbilityUtils.getAnnouncementBounds(sa, "X").getMinimum());
+            m.setXManaCostPaid(minX, sa.getXColor());
+        }
+        CostAdjustment.adjust(m, sa, p, null, true, false);
+        return m;
+    }
+
     public static boolean payableNow(Player p, SpellAbility sa) {
         Cost cost = sa.getPayCosts();
         if (cost == null) {

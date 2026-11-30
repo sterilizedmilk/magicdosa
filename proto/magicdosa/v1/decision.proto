@@ -44,6 +44,33 @@ message DecisionRequest {
   // Q18: set on each step of a multi-choice whose candidates change with earlier picks (mana payment, sideboarding).
   // A multi-choice with a fixed candidate list is one request with steps[] instead (Q9).
   StepBundle bundle = 14;
+  // protocol 28 (2026-11-30, encoder 8): what agent-core derives for single candidates from its shadow game. Engines
+  // never set it (agent-core refuses a request that has it); recorded on DecisionResponse.candidate_outlooks.
+  repeated CandidateOutlook candidate_outlooks = 15;
+}
+
+// One candidate's derived numbers (protocol 28). Unset parts are unknown (no synchronised game, or not that kind).
+message CandidateOutlook {
+  uint32 index = 1;                   // into DecisionRequest.candidates
+  CombatPairing combat = 2;           // ATTACK and BLOCK candidates
+  // CAST_SPELL and non-mana ACTIVATE_ABILITY candidates: the deciding seat's available mana once the candidate's mana
+  // cost is paid from the pool (and a mana source its cost taps or sacrifices is gone). approximate also where the
+  // payment is not fixed (generic paid from a pool of several colours, hybrid, Phyrexian, X) or other costs are left out.
+  AvailableMana mana_after = 3;
+}
+
+// A combat pairing's outcome by Forge's combat rules on the board as it is (first strike, double strike, deathtouch,
+// indestructible, ...; activated pumps and tricks left out).
+message CombatPairing {
+  // BLOCK: always true. ATTACK: some creature of the defending player can block this attacker alone.
+  bool blockable = 1;
+  // BLOCK: this block destroys the attacker. ATTACK: the defender's best blocker destroys it (the best blocker: one
+  // that destroys it and survives, else one that destroys it, else one that survives, else any).
+  bool attacker_dies = 2;
+  // BLOCK: the attacker destroys this blocker. ATTACK: it destroys that best blocker.
+  bool blocker_dies = 3;
+  // Left out: other blockers or attackers in the same combat, menace-like rules, combat triggers.
+  bool approximate = 4;
 }
 
 // The steps of one choice asked one request at a time (Q18). The log closes every bundle with a BundleEnd record.
@@ -233,6 +260,9 @@ message DecisionResponse {
   CombatSummary combat_summary = 7;
   // protocol 25: the Observation.available_mana agent-core encoded for this decision, kept for the same reason
   AvailableMana available_mana = 8;
+  // protocol 28: Observation.opponent_available_mana and DecisionRequest.candidate_outlooks as agent-core encoded them
+  AvailableMana opponent_available_mana = 9;
+  repeated CandidateOutlook candidate_outlooks = 10;
 }
 
 enum KillCheckOutcome {
