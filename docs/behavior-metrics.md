@@ -84,9 +84,17 @@ same cell by 10% of the champion's value or more, a rise from 0 included (`behav
 
 ## Trend by generation
 
+Phase-3 baseline for ⑥–⑧ (computed 2026-11-30 from existing logs only): the last three rows. Report, cases and
+validation: `E:/magicdosa-runs/metrics/mana-waste-baseline-1130.md`. No network-alone seat exists in those logs;
+the gate's one-step value-greedy side is the closest to it and has its own row.
+
 One row for each run and seat mode, over all matchups. The per-matchup tables are in `E:/magicdosa-runs/metrics/<run>.md`.
 
 | run (generation, date) | mode | games | win % | ① kill not closed | ② free damage missed | ③ land not played | ④ pass share | ⑤ mean turns | ⑤ turns from value ≥ 0.9 to end (games, won %) | ⑥ mana burned / turn | ⑦ colour screw | ⑧ mana left (b)+(c) |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | gate1-search-vs-net (gen2-c, 2026-11-28, protocol 15, Izzet mirror, 1× search vs network alone) | search | 388 | 92.0 | n/a (protocol < 17) | 25.1% (678/2701) | 48.4% (1695/3504) | 58.2% (12938/22223) | 25.7 | 13.2 (358, 98%) | not run | n/a | not run |
 | gate1-search-vs-net (same games) | network | 388 | 8.0 | n/a (protocol < 17) | 2.9% (4/136) | 84.6% (3736/4415) | 89.8% (26279/29278) | 25.7 | - | not run | n/a | not run |
+| gate1-gumbel-vs-greedy (phase-3 gate 1, gen3-d leaf, protocol 19, Izzet mirror, Gumbel 1× vs value-greedy) | search | 478 | 73.4 | 10.7% (29/272) (approx 1) | 20.9% (352/1683) | 33.9% (967/2850) | 51.3% (10091/19660) | 17.5 | 8.2 (359, 91%) | 0.275 (4.82/game; U 1.74 R 3.07) | n/a (protocol < 25) | 29.9% (b 12.7%, c 17.3%, a 2.7% of 3313 turns; 0.48 lands) |
+| gate1-gumbel-vs-greedy (phase-3 gate 1, gen3-d leaf, protocol 19, Izzet mirror, Gumbel 1× vs value-greedy) | value-greedy | 478 | 26.6 | 52.3% (103/197) | 26.0% (336/1294) | 31.8% (877/2761) | 39.1% (5733/14680) | 17.5 | 10.4 (197, 59%) | 0.285 (4.99/game; U 2.43 R 2.56) | n/a (protocol < 25) | 33.0% (b 14.2%, c 18.9%, a 2.6% of 3438 turns; 0.60 lands) |
+| gen2-c self-play b0021-b0040 (1016 logs, 5 without game over, protocol 15-17, UCB1 search both seats) | search | 2022 | 50.0 | n/a (protocol < 17) | 20.0% (1244/6225) | 41.6% (5660/13615) | 55.0% (45750/83173) | 19.6 | 10.0 (1165, 82%) | 0.302 (5.91/game; U 2.93 R 2.98) | n/a (protocol < 25) | 34.0% (b 19.3%, c 14.8%, a 3.0% of 15984 turns; 0.66 lands) |
+| gen3-d self-play b0041 (48 logs, protocol 17, UCB1 search both seats) | search | 96 | 50.0 | 17.1% (7/41) (approx 1) | 17.0% (45/264) | 28.9% (151/522) | 48.6% (1777/3653) | 16.9 | 8.3 (48, 88%) | 0.292 (4.95/game; U 2.06 R 2.89) | n/a (protocol < 25) | 29.6% (b 13.3%, c 16.3%, a 2.3% of 649 turns; 0.46 lands) |
