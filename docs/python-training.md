@@ -413,6 +413,34 @@ the end: with one turn remaining the deciding seat (on its own turn, about to lo
 gen3 predicts 0.35 on average (ECE .18). The net does not see a coming lethal attack. The shards carry no KillCheck
 outcome, so confirmed kills/deaths cannot be split out yet.
 
+## Auxiliary head: outcome within a horizon (2026-11-30 directive)
+
+Directive "0세대 망: 시간대별 승패 보조 헤드와 턴 구간별 가치 정확도". Early positions have a distant, noisy win/loss
+signal; a second target that does not depend on how the game is won should help the shared encoder learn them.
+Code: `magicdosa/outcome.py`, `PlayNet.outcome` (`ModelConfig.aux_outcome`), `pretrain --aux-outcome-weight`.
+
+- **Classes:** one softmax over 9 classes from the deciding seat's view (the value head's seat): {wins, opponent
+  wins} x game-turn intervals (0,2], (2,4], (4,8], after 8, plus draw. The distance d = (game's last turn) -
+  (decision's game turn) + 1 counts the current turn as the first; game turns count both players' turns.
+  P(win within k) for k = 2, 4, 8 sums the win classes of the intervals up to k, so horizons nest by construction.
+  Draws are "not over" at every k.
+- **Targets** come at training time from the shard (`turns`, `result`, `is_draw`, the global feature `turn`). A shard
+  is one game, so nothing carries over between games of a Bo3 match. The encoder caps `turn` at 40: a row at the cap
+  in a game longer than 40 turns has no auxiliary target unless every possible distance gives the same class (no
+  such game in the gen0 imitation data; longest 38 turns).
+- **Loss:** cross-entropy over the 9 classes, weight `--aux-outcome-weight` 0.25 relative to the value loss, on
+  exactly the value rows (value_mask after the 32-per-game subsample), independent of the policy rows.
+  `--aux-outcome-weight 0` builds no head (old checkpoints have none: `aux_outcome` defaults to False).
+- **Not exported:** `PlayNet.forward` does not call the head and `ExportWrapper` returns policy and value only, so
+  the ONNX graph (outputs and weights) is identical with or without it (`test_outcome.test_head_is_not_exported`).
+  The model version stays 3. The head is created last in `PlayNet.__init__`, so every other weight is initialized
+  the same with or without it (same seed). `finetune` (gen1+) loads such a checkpoint but does not train the head
+  yet.
+- **Reports:** `pretrain` evaluation and `league.holdout_value` give value BCE / Brier / ECE / AUC per bucket of the
+  deciding seat's own turns (1-3, 4-6, 7+; rows before its first turn count in 1-3), the draw rate, and the
+  auxiliary head's three-class log loss, base-rate log loss and ECE of P(win within k) and P(opponent wins within k)
+  per bucket and k. `league value-trend` keeps the per-generation table (docs/league.md). No alarm rule yet.
+
 ## Placeholders
 
 Everything here exists only to make the pipeline run. None of it is a design decision.
