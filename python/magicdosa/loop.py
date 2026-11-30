@@ -260,6 +260,9 @@ class Loop:
         model = str(self.lg.model(self.champion))
         props = league.COMMON + league.side_props("A", "search", model) + league.side_props("B", "search", model) \
             + list(sp.get("props", []))
+        if reserved is not None:
+            # the holdout is an evaluation set (gen0 acceptance, value and policy metrics): full budget, as the gates
+            props = [p for p in props if not league.budget_random_props([p])]
         if par["mode"] == "threads":
             props.append(f"-Dmagicdosa.h2hThreads={par['threads']}")
         # the search's policy prior only for a champion whose prior-health verdict passed (docs/league.md)

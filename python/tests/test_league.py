@@ -677,3 +677,20 @@ def test_holdout_protocols_follow_versions(lg):
     lg.config["holdout_extra_protocols"] = [14]
     assert 14 in league.holdout_protocols(lg)
     assert "holdout_protocols" not in league.DEFAULT_CONFIG
+
+
+def test_budget_randomization_is_refused_outside_self_play(lg, tmp_path, monkeypatch):
+    # 2026-11-30 directive "처리량" item 3: promotion, benchmark, gates and acceptance always search on the full budget
+    on = ["-Dmagicdosa.search.fullBudgetP=0.25", "-Dmagicdosa.sideB.magicdosa.search.reducedBudgetFraction=0.25",
+          "-Dmagicdosa.agentJvmArgs=-Xss4m -Dmagicdosa.search.fullBudgetP=0.5"]
+    assert league.budget_random_props(on + ["-Dmagicdosa.search.gumbelNoise=true"]) == on
+    for p in on:
+        with pytest.raises(SystemExit, match="self-play only"):
+            league.check_full_budget([{"run": "x", "props": [p]}], "gate")
+    league.check_full_budget([{"run": "x", "props": ["-Dmagicdosa.search.gumbelNoise=true"]}], "gate")
+    assert all(not league.budget_random_props(p["props"]) for p in league.plan(lg, "gen4", tmp_path / "runs"))
+    monkeypatch.setattr(league, "COMMON", league.COMMON + [on[0]])
+    with pytest.raises(SystemExit, match="promotion and benchmark run .*self-play only"):
+        league.plan(lg, "gen4", tmp_path / "runs")
+    with pytest.raises(SystemExit, match="gen0 acceptance run .*self-play only"):
+        league.gen0_runs(lg, "gen4", tmp_path / "runs")

@@ -557,6 +557,7 @@ def plan(lg: League, name: str, runs: str | Path) -> List[Dict]:
                     "props": COMMON + side_props("A", cyc["mode"], str(lg.model(old)))
                     + side_props("B", cyc["mode"], new)})
     lg.save()
+    check_full_budget(out, "promotion and benchmark")
     return out
 
 
@@ -597,6 +598,7 @@ def gate_plan(lg: League, name: str, runs: str | Path, check: bool = True) -> Li
                         "props": COMMON + (["-Dmagicdosa.pairedSeeds=true"] if g["paired_seeds"] else [])
                         + side_props("A", cfg["opponent"], None) + side_props("B", mode, new)})
     lg.save()
+    check_full_budget(out, "gate")
     return out
 
 
@@ -641,6 +643,7 @@ def gen0_runs(lg: League, name: str, runs: str | Path) -> List[Dict]:
                     "props": COMMON + (["-Dmagicdosa.pairedSeeds=true"] if cfg["paired_seeds"] else [])
                     + side_props("A", r["opponent"], None) + side_props("B", r["mode"], new)})
     lg.save()
+    check_full_budget(out, "gen0 acceptance")
     return out
 
 
@@ -716,6 +719,25 @@ def prior_healthy(lg: League, name: str) -> tuple[bool, str]:
 
 
 _PRIOR_POLICY = re.compile(r"search\.prior=policy\b")
+
+
+# Budget randomization (2026-11-30 directive "처리량" item 3, playout cap randomization): self-play only. Promotion,
+# benchmark, gate and acceptance runs always search on the full budget; the holdout run drops the properties.
+_BUDGET_RANDOM = re.compile(r"search\.(fullBudgetP|reducedBudgetFraction)=")
+
+
+def budget_random_props(props: Sequence[str]) -> List[str]:
+    """The properties that turn the budget randomization on (directly, for a side, or inside agentJvmArgs)."""
+    return [p for p in props if _BUDGET_RANDOM.search(p)]
+
+
+def check_full_budget(runs: Sequence[Dict], what: str) -> None:
+    """Refuses planned runs (promotion, benchmark, gates, acceptance) that carry budget-randomization properties."""
+    for r in runs:
+        bad = budget_random_props(r.get("props", []))
+        if bad:
+            raise SystemExit(f"{what} run {r.get('run')}: budget randomization is for self-play only, refused: "
+                             + " ".join(bad))
 
 
 def check_prior_props(lg: League, name: str, props: Sequence[str]) -> None:
