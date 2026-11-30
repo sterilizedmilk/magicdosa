@@ -54,8 +54,11 @@ DEFAULT_CONFIG: Dict = {
     "benchmark": {"kind": "bench", "opponents": ["random", "forge-ai", "champion"],
                   "modes": ["search", "net-argmax", "net-sample", "value-greedy"],
                   "light_games": 30, "full_games": 100, "full_every": 3},
-    # Seed allocator: each run gets the next block of fresh seeds (match j of a run: block start + j).
-    "seeds": {"base": 9_000_000, "block": 1000},
+    # Seed allocator: each run gets the next block of fresh seeds (match j of a run: block start + j). `reserved`: named
+    # blocks the allocator never hands out (2026-11-30 directive "preliminary gen0" item 4): "holdout" is the dedicated
+    # holdout run's block (9,000,000-9,000,999), given only to `loop holdout`. Recorded in state.json
+    # (reserved_seed_blocks) when the league is created.
+    "seeds": {"base": 9_000_000, "block": 1000, "reserved": {"holdout": 9_000_000}},
     # Alarms (user directive 2026-11-29 item 3). Any triggered alarm holds the promotion.
     "alarms": {
         # policy entropy per decision type on the holdout: alarm if the mean is above flat_ratio x the uniform entropy
@@ -191,6 +194,7 @@ class League:
         st = self.root / "state.json"
         self.state = json.loads(st.read_text(encoding="utf-8")) if st.exists() else {
             "champion": None, "generations": {}, "events": [], "next_seed": self.config["seeds"]["base"]}
+        self.reserved_blocks()
 
     # state
     def save(self) -> None:
@@ -213,12 +217,41 @@ class League:
     def model(self, name: str, kind: str = "onnx") -> Path:
         return self.gen_dir(name) / ("model.onnx" if kind == "onnx" else "model.pt")
 
-    def seeds_for(self, run: str) -> int:
-        """Seed base of a run: allocated once from the league block allocator and remembered."""
+    def reserved_blocks(self) -> Dict[str, int]:
+        """Named seed blocks the allocator never hands out (state.json reserved_seed_blocks, from league.json
+        seeds.reserved the first time). A state whose holdout already has a block (allocated before reservations)
+        keeps that one as the holdout's."""
+        r = self.state.get("reserved_seed_blocks")
+        if r is None:
+            r = {k: int(v) for k, v in (self.config["seeds"].get("reserved") or {}).items()}
+            had = sorted(v for k, v in self.state.get("seed_blocks", {}).items() if k.startswith("holdout-"))
+            if had and "holdout" in r:
+                r["holdout"] = had[0]
+            self.state["reserved_seed_blocks"] = r
+        return r
+
+    def seeds_for(self, run: str, reserved: Optional[str] = None) -> int:
+        """Seed base of a run: allocated once from the league block allocator and remembered. The allocator skips the
+        reserved blocks; `reserved` names the reserved block this run is for (the holdout run), refused when another
+        run already has it."""
         runs = self.state.setdefault("seed_blocks", {})
+        blocks = self.reserved_blocks()
+        if reserved is not None:
+            if reserved not in blocks:
+                raise SystemExit(f"no reserved seed block {reserved} (league.json seeds.reserved)")
+            base = blocks[reserved]
+            other = sorted(k for k, v in runs.items() if v == base and k != run)
+            if other:
+                raise SystemExit(f"reserved seed block {reserved} ({base}) already belongs to {', '.join(other)}")
+            runs[run] = base
+            return base
         if run not in runs:
-            runs[run] = self.state["next_seed"]
-            self.state["next_seed"] += self.config["seeds"]["block"]
+            size = self.config["seeds"]["block"]
+            nxt = self.state["next_seed"]
+            while any(r < nxt + size and nxt < r + size for r in blocks.values()):
+                nxt += size  # never a reserved block, nor one overlapping it
+            runs[run] = nxt
+            self.state["next_seed"] = nxt + size
         return runs[run]
 
     def promotion_settings(self) -> tuple[sprt.Settings, Path]:
@@ -291,6 +324,9 @@ def init(root: str | Path, holdout_from: Optional[str] = None, holdout_shards: O
         _write_holdout(lg, paths)
         lg.state["holdout"] = [{"time": _now(), "definition": h, "shards": len(paths)}]
         lg.event("holdout", None, source=h.get("source"), seed_range=h.get("seed_range"), shards=len(paths))
+    if not any(e["event"] == "seeds-reserved" for e in lg.state["events"]):
+        size = lg.config["seeds"]["block"]
+        lg.event("seeds-reserved", None, blocks={k: f"{v}-{v + size - 1}" for k, v in lg.reserved_blocks().items()})
     lg.save()
     return lg
 

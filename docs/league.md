@@ -154,7 +154,8 @@ definition, including its source and seed range, in `state.json`.
 
 - **Phase 4 (pre-gen0 audit B4):** `kind: runs`. After `register --bootstrap` of the new gen0, run
   `python -m magicdosa.loop holdout <root>` once. It plays a dedicated self-play run of the champion (`holdout.games`,
-  100 games) on its own league seed block (`holdout-<champion>`, in `state.json` `seed_blocks`), into
+  100 games) on the league seed block reserved for it, 9,000,000-9,000,999 (`holdout-<champion>`, in `state.json`
+  `seed_blocks`; see "Seed blocks"), into
   `<selfplay_dir>/holdout-<champion>`. That run never enters the training buffer. Its shards freeze `holdout.txt`
   and its seed range is recorded. `loop run` refuses to start a generation while `holdout.txt` has no shards
   (`loop.require_holdout`).
@@ -322,6 +323,15 @@ Runner support (2026-11-29, closing the three gaps found earlier):
 - **Seed blocks:** match m of a run has the session key `seeds.base`-block start + m, so a run must stay below
   `seeds.block` (1000) matches; `loop` refuses a self-play or holdout plan that would not. Every unit passes
   `-Dmagicdosa.seedLedger` (league.json `loop.seed_ledger`), so a run that reaches another run's seeds fails.
+  League runs played by `league-at.sh` register too: `sprt_gate_run` passes the same ledger
+  (`SEED_LEDGER`, default `E:/magicdosa-runs/seed-ledger.tsv`) to every chunk.
+- **Reserved blocks** (2026-11-30 directive "preliminary gen0" item 4): `seeds.reserved` names blocks the allocator
+  never hands out, recorded in `state.json` `reserved_seed_blocks` (and a `seeds-reserved` event) when the league is
+  created. The default reserves **9,000,000-9,000,999 for the holdout run**; only `loop holdout` gets it
+  (`seeds_for(run, reserved="holdout")`), and a second run asking for it is refused. Ordinary runs start at
+  9,001,000 and skip any block overlapping a reserved one. A state whose holdout already had a block keeps that one
+  as the reserved holdout block. The seed ledger has no row for the reservation: a ledger row of another identity
+  would make the holdout run itself fail; the holdout run adds its own row when it plays.
 
 ## Progress table
 
@@ -445,7 +455,7 @@ Still manual:
 ## Not decided here (defaults chosen, configurable)
 
 - Promotion cap: 800 games. Benchmark cell length: 30 games (light), 100 games every 3rd generation and for rechecks.
-- Seed block: 9,000,000+.
+- Seed block: 9,000,000+ (9,000,000-9,000,999 reserved for the holdout run).
 - Win-rate significance test: a Wald interval of the difference. Mean turns carries no alarm.
 - Champion-cell behaviour mixes both sides when they share a mode, because BehaviorMetrics rows are per mode, not
   per side.

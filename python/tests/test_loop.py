@@ -271,7 +271,7 @@ def test_holdout_run_on_its_own_seed_block_before_the_first_generation(root):
     train = [j for k, j in f.calls if k == "magicdosa.finetune"][0]["argv"]
     assert "--exclude" in train and str(lp.holdout_dir()) not in train  # never in the buffer
     seeds = league.League(root).state["seed_blocks"]
-    assert seeds["holdout-gen0"] != seeds["selfplay-gen1"]
+    assert seeds["holdout-gen0"] == 9_000_000 != seeds["selfplay-gen1"]  # the reserved holdout block
 
 
 def test_holdout_refuses_unreadable_shards(root):

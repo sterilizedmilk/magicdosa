@@ -242,8 +242,9 @@ class Loop:
         return self.play_plan(self.lg.config["generation"]["games"], f"selfplay-{self.gen}", self.selfplay_dir(),
                               f"s{self.gen}-")
 
-    def play_plan(self, games: int, seed_run: str, out: Path, prefix: str) -> Dict:
-        """Champion-vs-itself HeadToHead units for `games` games on the seed block of `seed_run`."""
+    def play_plan(self, games: int, seed_run: str, out: Path, prefix: str, reserved: Optional[str] = None) -> Dict:
+        """Champion-vs-itself HeadToHead units for `games` games on the seed block of `seed_run` (the reserved block
+        `reserved` names, for the holdout run)."""
         sp = self.lg.config["selfplay"]
         par = self.cfg["parallel"]
         matches = math.ceil(games / self.cfg["games_per_match"])
@@ -252,7 +253,10 @@ class Loop:
         block = self.lg.config["seeds"]["block"]
         if matches > block:  # match m has seed key base + m: more matches than the block would reach the next run's seeds
             raise StepFailed(f"{games} games are {matches} matches, more than a seed block ({block}); raise seeds.block")
-        seed = self.lg.seeds_for(seed_run)
+        try:
+            seed = self.lg.seeds_for(seed_run, reserved)
+        except SystemExit as e:
+            raise StepFailed(str(e))
         model = str(self.lg.model(self.champion))
         props = league.COMMON + league.side_props("A", "search", model) + league.side_props("B", "search", model) \
             + list(sp.get("props", []))
@@ -377,7 +381,7 @@ class Loop:
                              "decks or matchups)")
         games = int(self.lg.config["holdout"].get("games") or 100)
         champ = self.champion
-        plan = self.play_plan(games, f"holdout-{champ}", self.holdout_dir(), f"h{champ}-")
+        plan = self.play_plan(games, f"holdout-{champ}", self.holdout_dir(), f"h{champ}-", reserved="holdout")
         units, played = self.play(plan, "holdout")
         matches = sum(u[2] for u in units)
         seed_range = f"{plan['seed']}-{plan['seed'] + matches - 1} (match m: base + m)"

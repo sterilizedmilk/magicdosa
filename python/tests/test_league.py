@@ -38,7 +38,7 @@ def test_register_keeps_files_and_metadata(lg):
     assert lg.state["champion"] == "gen3" and lg.state["generations"]["gen4"]["status"] == "candidate"
     again = league.League(lg.root)  # state survives a reload
     assert again.state["champion"] == "gen3" and [e["event"] for e in again.state["events"]] == \
-        ["holdout", "registered", "bootstrap", "registered"]
+        ["holdout", "seeds-reserved", "registered", "bootstrap", "registered"]
     with pytest.raises(SystemExit):
         league.register(again, "gen4", str(d / "model.pt"), str(d / "model.onnx"), "x")
 
@@ -51,7 +51,8 @@ def test_plan_has_promotion_and_twelve_cells_with_fixed_fresh_seeds(lg, tmp_path
     assert len(cells) == 12 and "champion/net-sample" in cells and "forge-ai/search" in cells
     assert not any("gen0" in " ".join(x["props"]) for x in p)
     seeds = [x["seed"] for x in p]
-    assert seeds == sorted(set(seeds)) and seeds[0] == 9_000_000 and seeds[1] - seeds[0] == 1000
+    # 9,000,000-9,000,999 is reserved for the holdout run: the first run gets the next block
+    assert seeds == sorted(set(seeds)) and seeds[0] == 9_001_000 and seeds[1] - seeds[0] == 1000
     assert [x["seed"] for x in league.plan(league.League(lg.root), "gen4", tmp_path / "runs")] == seeds  # remembered
     champ = [x for x in p if x.get("cell") == "champion/value-greedy"][0]["props"]
     assert any(s.startswith("-Dmagicdosa.sideA.magicdosa.search.leafModel=") and "gen3" in s for s in champ)
@@ -62,6 +63,36 @@ def test_plan_has_promotion_and_twelve_cells_with_fixed_fresh_seeds(lg, tmp_path
 
 def _alarms(lg, triggered=()):
     (lg.gen_dir("gen4") / "alarms.json").write_text(json.dumps({"triggered": list(triggered)}), encoding="utf-8")
+
+
+def test_the_holdout_seed_block_is_reserved(lg, tmp_path):
+    assert lg.state["reserved_seed_blocks"] == {"holdout": 9_000_000}
+    assert [e["blocks"] for e in lg.state["events"] if e["event"] == "seeds-reserved"] == \
+        [{"holdout": "9000000-9000999"}]
+    seeds = [lg.seeds_for(f"run{k}") for k in range(5)]
+    assert 9_000_000 not in seeds and seeds[0] == 9_001_000
+    assert lg.seeds_for("holdout-gen3", reserved="holdout") == 9_000_000
+    assert lg.seeds_for("holdout-gen3", reserved="holdout") == 9_000_000  # remembered, the same run again
+    with pytest.raises(SystemExit, match="already belongs to holdout-gen3"):
+        lg.seeds_for("holdout-gen4", reserved="holdout")
+    with pytest.raises(SystemExit, match="no reserved seed block"):
+        lg.seeds_for("x", reserved="nothing")
+    lg.save()
+    again = league.League(lg.root)
+    assert again.state["reserved_seed_blocks"] == {"holdout": 9_000_000}
+    assert again.seeds_for("run9") not in (9_000_000, *seeds)
+    # a block that would overlap a reserved one (another block size) is skipped too
+    st = {"champion": None, "generations": {}, "events": [], "next_seed": 8_999_500}
+    (tmp_path / "other").mkdir()
+    (tmp_path / "other" / "state.json").write_text(json.dumps(st))
+    other = league.League(tmp_path / "other")
+    assert other.seeds_for("a") == 9_001_500  # 8,999,500 and 9,000,500 overlap the reserved block
+    # an older state whose holdout already had a block keeps it as the reserved one
+    old = {"champion": None, "generations": {}, "events": [], "next_seed": 9_003_000,
+           "seed_blocks": {"selfplay-gen1": 9_000_000, "holdout-gen0": 9_002_000}}
+    (tmp_path / "old").mkdir()
+    (tmp_path / "old" / "state.json").write_text(json.dumps(old))
+    assert league.League(tmp_path / "old").reserved_blocks() == {"holdout": 9_002_000}
 
 
 def test_promote_replaces_champion_when_sprt_accepts_h1(lg):
