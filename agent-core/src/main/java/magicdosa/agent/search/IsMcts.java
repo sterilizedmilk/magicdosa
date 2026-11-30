@@ -26,9 +26,17 @@ import java.util.SplittableRandom;
  */
 public final class IsMcts {
     private final SearchConfig config;
+    /** Playout cap randomization (self-play only; null: every decision gets the full budget). */
+    private final BudgetRandomization randomization;
 
+    /** The JVM's budget randomization setting ({@link BudgetRandomization#SETTING}, off by default). */
     public IsMcts(SearchConfig config) {
+        this(config, BudgetRandomization.SETTING);
+    }
+
+    public IsMcts(SearchConfig config, BudgetRandomization randomization) {
         this.config = config;
+        this.randomization = randomization;
     }
 
     /** Statistics of one action at a node. */
@@ -102,6 +110,14 @@ public final class IsMcts {
      * budget - inherited root visits new simulations, at least one per root action.
      */
     public SearchResult search(SearchGame game, long seed, TreeReuse.Inherited inherited) {
+        return search(game, seed, inherited, false);
+    }
+
+    /**
+     * {@code forceFull}: the full budget whatever the budget randomization draws (a confirmed kill is on the table at
+     * this decision, 2026-11-30 directive "처리량" item 3).
+     */
+    public SearchResult search(SearchGame game, long seed, TreeReuse.Inherited inherited, boolean forceFull) {
         List<String> rootActions = List.copyOf(game.rootActions());
         int n = rootActions.size();
         SearchResult.Builder out = new SearchResult.Builder(config, seed, n);
@@ -122,8 +138,12 @@ public final class IsMcts {
                 representatives.add(a);
             }
         }
-        long budget = config.budgetFor(representatives.size());
+        long fullBudget = config.budgetFor(representatives.size());
+        long budget = randomization == null ? fullBudget
+            : randomization.budget(fullBudget, representatives.size(), config.gumbel(), seed, forceFull);
         out.budget = budget;
+        out.fullBudget = fullBudget;
+        out.randomization = randomization;
         long simulations = budget;
         SearchConfig.Gumbel gumbel = config.gumbel();
         if (gumbel != null) {

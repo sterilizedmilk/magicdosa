@@ -383,6 +383,17 @@ message SearchRun {
   // the requests the leaf network valued observed what the real game's would; before, a copy knew only Forge's view.
   bool root_arms = 23;
   bool copy_knowledge = 24;
+  // protocol 29 (2026-11-30 user directive "처리량" item 3, playout cap randomization, self-play only): with probability
+  // full_budget_p the search got its full budget (candidates x 12 x multiplier), otherwise max(floor, ceil(
+  // reduced_budget_fraction x full)), the floor being what Gumbel sequential halving needs (docs/search.md). A decision
+  // where the confirmed-kill checker found a kill always got the full budget. reduced_budget: budget < full_budget, the
+  // decision trains the value head only (its visits are no policy target). full_budget_p and reduced_budget_fraction are
+  // 0 when the randomization is off (the default; gates, promotion, benchmarks); full_budget is the full budget either
+  // way (0 in protocol 28 and older runs: read it as budget).
+  bool reduced_budget = 25;
+  uint64 full_budget = 26;
+  float full_budget_p = 27;
+  float reduced_budget_fraction = 28;
 }
 
 enum CombatLeaf {

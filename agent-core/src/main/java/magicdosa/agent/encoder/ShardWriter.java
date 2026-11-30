@@ -79,8 +79,10 @@ public final class ShardWriter {
      * 5 (protocol 27, 2026-11-29 pre-gen0 audit S3: the search settings that change the targets): search_gumbel_k,
      * search_c_visit, search_c_scale, search_q_normalize, search_combat_leaf (the protocol's CombatLeaf), search_root_arms,
      * search_copy_knowledge, search_leaf_model, search_leaf_model_sha256 (0, NaN or empty without search).
+     * 6 (protocol 29, 2026-11-30 directive "처리량" item 3, budget randomization): search_status 4 (reduced budget) and
+     * search_full_budget (the root's full budget; search_budget is the budget it got, 0 without search).
      */
-    public static final int SHARD_SCHEMA_VERSION = 5;
+    public static final int SHARD_SCHEMA_VERSION = 6;
 
     /** {@code search_status}: no search decision on this step (another decider, or no method recorded). */
     public static final int STATUS_NONE = 0;
@@ -90,11 +92,16 @@ public final class ShardWriter {
     public static final int STATUS_SKIPPED = 2;
     /** The wall-clock safety net stopped the shadow (hang safeguard): {@code SEARCH_SKIP_REASON_SHADOW_STOPPED}. */
     public static final int STATUS_ABORTED = 3;
+    /**
+     * Search ran on a reduced budget (protocol 29, budget randomization in self-play): a value target only, its visits are
+     * no policy target.
+     */
+    public static final int STATUS_REDUCED_BUDGET = 4;
 
     /** The step's search status (protocol 17 column; derived from the step's method, so older logs give the same). */
     public static int searchStatus(DecisionStep step) {
         if (step.getMethod().hasRan()) {
-            return STATUS_COMPLETED;
+            return step.getMethod().getRan().getReducedBudget() ? STATUS_REDUCED_BUDGET : STATUS_COMPLETED;
         }
         if (step.getMethod().getSkipped() == magicdosa.protocol.v1.SearchSkipReason.SEARCH_SKIP_REASON_SHADOW_STOPPED) {
             return STATUS_ABORTED;
@@ -278,6 +285,9 @@ public final class ShardWriter {
         r.put("search_inherited_visits", step.getMethod().hasRan() ? step.getMethod().getRan().getInheritedVisits() : 0L);
         r.put("search_nodes", step.getMethod().hasRan() ? step.getMethod().getRan().getNodes() : 0L);
         r.put("search_budget", step.getMethod().hasRan() ? step.getMethod().getRan().getBudget() : 0L);
+        // shard schema 6: the full budget (protocol 28 and older runs recorded none: their budget was the full one)
+        r.put("search_full_budget", !step.getMethod().hasRan() ? 0L : step.getMethod().getRan().getFullBudget() != 0
+            ? step.getMethod().getRan().getFullBudget() : step.getMethod().getRan().getBudget());
         r.put("search_seed", step.getMethod().hasRan() ? step.getMethod().getRan().getSeed() : 0L);
         r.put("chosen", step.getChosen());
         r.put("visit_ratio", toList(step.getVisitRatioList()));
@@ -410,6 +420,7 @@ public final class ShardWriter {
         fields.add(new Field("search_inherited_visits", FieldType.notNullable(I64), null));
         fields.add(new Field("search_nodes", FieldType.notNullable(I64), null));
         fields.add(new Field("search_budget", FieldType.notNullable(I64), null));
+        fields.add(new Field("search_full_budget", FieldType.notNullable(I64), null));
         fields.add(new Field("search_seed", FieldType.notNullable(I64), null));
         for (String c : INT_COLS) {
             fields.add(new Field(c, FieldType.notNullable(I32), null));
@@ -441,6 +452,7 @@ public final class ShardWriter {
                 ((BigIntVector) root.getVector("search_inherited_visits")).setSafe(i, (Long) r.get("search_inherited_visits"));
                 ((BigIntVector) root.getVector("search_nodes")).setSafe(i, (Long) r.get("search_nodes"));
                 ((BigIntVector) root.getVector("search_budget")).setSafe(i, (Long) r.get("search_budget"));
+                ((BigIntVector) root.getVector("search_full_budget")).setSafe(i, (Long) r.get("search_full_budget"));
                 ((BigIntVector) root.getVector("search_seed")).setSafe(i, (Long) r.get("search_seed"));
                 for (String c : INT_COLS) {
                     ((IntVector) root.getVector(c)).setSafe(i, ((Number) r.get(c)).intValue());
