@@ -588,6 +588,17 @@ public class ReplayAiController extends ObservedAiController {
      * by color and source (the public view of the pool); Forge's Mana.equals compares by value, so the pool's own
      * iterator removes the exact unit.
      */
+    /** Whether the pool holds a unit of {@code colorSource} ("R/352"). */
+    private boolean poolHas(ObservationBuilder observations, String colorSource) {
+        for (forge.game.mana.Mana m : player.getManaPool()) {
+            magicdosa.protocol.v1.PoolMana pm = observations.poolMana(m);
+            if ((pm.getColor() + "/" + pm.getSourceId()).equals(colorSource)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     private void settlePayment(SpellAbility sa, List<magicdosa.protocol.v1.ManaPayment> payment) {
         ObservationBuilder observations = session.observationBuilder();
         List<String> recorded = new ArrayList<>();
@@ -614,6 +625,22 @@ public class ReplayAiController extends ObservedAiController {
                 wrong.add(m);
             }
         }
+        // a spent unit of a recorded color from another source than the record names pays alike (the record's source of
+        // a color can be wrong, see below): it stands for that recorded unit when the record's source has none left
+        for (java.util.Iterator<forge.game.mana.Mana> it = wrong.iterator(); it.hasNext(); ) {
+            String color = observations.poolMana(it.next()).getColor();
+            String named = null;
+            for (String r : missing) {
+                if (r.startsWith(color + "/") && !poolHas(observations, r)) {
+                    named = r;
+                    break;
+                }
+            }
+            if (named != null) {
+                missing.remove(named);
+                it.remove();
+            }
+        }
         for (forge.game.mana.Mana w : wrong) {
             forge.game.mana.Mana swap = null;
             for (forge.game.mana.Mana m : player.getManaPool()) {
@@ -623,6 +650,26 @@ public class ReplayAiController extends ObservedAiController {
                     break;
                 }
             }
+            String taken = null;
+            if (swap == null) {
+                // a recorded unit of this color whose source is not in the pool: the record can name the wrong one of
+                // two units of a color (Forge's pool removes the first equal unit, so the real game spent R from one
+                // Mountain and recorded the other's; 2026-11-30, tm-12-g1: "R from 352" twice). Units of one color
+                // pay alike, so a pool unit of a missing recorded color takes its place
+                for (forge.game.mana.Mana m : player.getManaPool()) {
+                    String color = observations.poolMana(m).getColor();
+                    for (String r : missing) {
+                        if (r.startsWith(color + "/")) {
+                            swap = m;
+                            taken = r;
+                            break;
+                        }
+                    }
+                    if (swap != null) {
+                        break;
+                    }
+                }
+            }
             if (swap == null) {
                 List<String> spent = new ArrayList<>();
                 paying.forEach(m -> spent.add(observations.poolMana(m).getColor() + "/" + observations.poolMana(m).getSourceId()));
@@ -630,7 +677,7 @@ public class ReplayAiController extends ObservedAiController {
                 return;
             }
             magicdosa.protocol.v1.PoolMana pm = observations.poolMana(swap);
-            missing.remove(pm.getColor() + "/" + pm.getSourceId());
+            missing.remove(taken != null ? taken : pm.getColor() + "/" + pm.getSourceId());
             for (java.util.Iterator<forge.game.mana.Mana> it = player.getManaPool().iterator(); it.hasNext(); ) {
                 if (it.next() == swap) {
                     it.remove();
