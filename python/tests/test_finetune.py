@@ -314,3 +314,57 @@ def test_checkpoint_of_other_encoder_or_features_is_refused():
     finetune.check_checkpoint(old, "x.pt", names)  # no names saved: widths are checked
     with pytest.raises(ValueError, match="width"):
         finetune.check_checkpoint(old, "x.pt", {**names, "global": ["turn", "life", "x"]})
+
+
+def test_older_shards_read_with_the_schema6_columns(table, tmp_path):
+    # protocol 29 / shard schema 6 (budget randomization): older shards' searches all got their full budget
+    old = table.drop_columns([c for c in ("search_full_budget",) if c in table.column_names])
+    p28 = write(old, tmp_path / "p28.arrow", protocol_version="28", shard_schema_version="5")
+    t = shards.read_shard(p28)                                  # protocol 28 is read without being asked
+    assert t.column("search_full_budget").to_pylist() == old.column("search_budget").to_pylist()
+    assert not shards.reduced_budget_rows(t).any()
+    new = write(t.select(list(reversed(t.column_names))), tmp_path / "p29.arrow", protocol_version="29",
+                shard_schema_version="6")
+    assert shards.read_shards([p28, new]).num_rows == 2 * table.num_rows
+
+
+def test_reduced_budget_rows_train_the_value_only(table):
+    # 2026-11-30 directive "처리량" item 3: a reduced-budget search (search_status 4) is no policy target, in either
+    # target mode, and stays a value sample
+    status = np.where(np.arange(table.num_rows) % 2 == 0, shards.STATUS_REDUCED_BUDGET, shards.STATUS_COMPLETED)
+    t, _, _ = _searched(table, status)
+    rows = np.arange(t.num_rows)
+    play = ~np.isin(t.column("decision_type").to_numpy(), shards.NOT_PLAY_POLICY)
+    reduced = status == shards.STATUS_REDUCED_BUDGET
+    assert (shards.reduced_budget_rows(t) == reduced).all()
+    assert (shards.policy_target_rows(t) == (play & ~reduced)).all()
+    assert not (shards.policy_rows(t) & reduced).any()
+    for tgt in (None, finetune.completed_q_target()):
+        y = finetune.batch(t, rows, target=tgt)["targets"]
+        assert (y["policy_mask"] == (play & ~reduced)).all()
+        assert (y["value_mask"] == shards.value_target_rows(t)).all()
+        assert y["value_mask"][reduced].any()                 # reduced rows are value samples
+    # the same rows all at full budget: every play row is a policy target
+    full, _, _ = _searched(table, np.full(table.num_rows, shards.STATUS_COMPLETED))
+    assert (finetune.batch(full, rows)["targets"]["policy_mask"] == play).all()
+
+
+def test_reduced_budget_rows_add_nothing_to_the_policy_loss(table, config):
+    torch = pytest.importorskip("torch")
+    from magicdosa.model import PlayNet
+    net = PlayNet(config).eval()
+    rows = np.arange(table.num_rows)
+    reduced = np.where(rows % 2 == 0, shards.STATUS_REDUCED_BUDGET, shards.STATUS_COMPLETED)
+    t_mixed, _, _ = _searched(table, reduced)
+    t_full, _, _ = _searched(table, np.full(table.num_rows, shards.STATUS_COMPLETED))
+    keep = rows[reduced == shards.STATUS_COMPLETED]
+    with torch.no_grad():
+        mixed = finetune.losses(net, finetune.batch(t_mixed, rows))
+        only_full = finetune.losses(net, finetune.batch(t_full, keep))
+        everything = finetune.losses(net, finetune.batch(t_full, rows))
+    # the policy loss over the mixed rows is the policy loss over their full-budget rows alone
+    assert mixed["n_policy"] == only_full["n_policy"] < everything["n_policy"]
+    assert torch.isclose(mixed["policy"], only_full["policy"], atol=1e-5)
+    # the value loss keeps every row
+    assert mixed["n_value"] == everything["n_value"]
+    assert torch.isclose(mixed["value"], everything["value"], atol=1e-5)
