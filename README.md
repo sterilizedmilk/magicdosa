@@ -13,7 +13,7 @@ trained on Forge and meant to play through any engine that speaks its protocol.
 | `adapter/forge/` | Forge <-> protocol translation library (used by runner/forge and agent-core) |
 | `runner/forge/` | real Forge games for training and gates |
 | `python/magicdosa` | training, evaluation, ONNX export (a separate project: open `python/` on its own) |
-| `decks/` | test decks |
+| `decks/` | test decks: IzzetProwess, EsperBlink, AzoriousControl, Broodscale (브루드스케일: 2026-11-30 모던 금지, 교체 예정) |
 | `forge/` | Forge as a git submodule, pinned to the commit everything is built against |
 | `scripts/` | setup scripts |
 

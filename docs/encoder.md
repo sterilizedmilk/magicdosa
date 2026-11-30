@@ -148,7 +148,7 @@ decisions did not see what they were for.
 
 - **Player state** (protocol 25, directive "input enrichment addendum"; the adapter fills optional engine fields from
   Forge): `land_plays_left` ((max plays − lands played) / 3, `land_plays_known`) and `land_plays_unlimited`
-  (`PlayerState.max_land_plays_this_turn`, `land_plays_unlimited`); the two this-turn conditions the four decks check
+  (`PlayerState.max_land_plays_this_turn`, `land_plays_unlimited`); the two this-turn conditions the four decks (브루드스케일: 2026-11-30 모던 금지, 교체 예정) check
   that were not inputs yet: `cards_drawn` (/5, Narset, Parter of Veils) and `left_battlefield` (Fatal Push's Revolt),
   each with a `_known` column. Lands played (River of Tears) and spells cast (Cori-Steel Cutter, High Noon) were
   inputs already. No general event history.
@@ -177,7 +177,7 @@ decisions did not see what they were for.
   applies to the card itself show in its current P/T and keywords. Not covered, listed: a non-keyword ability granted
   to a card (Forge's changed card traits, e.g. a granted trigger) and a replacement Forge adds to the card itself
   (`LeaveBattlefield` on a pumped or flickered card): neither is an Effect nor an input (granted abilities deferred).
-- **Replacement and prevention effects** in the four decks (2026-11-29 check): no card creates a shield (an Effect of
+- **Replacement and prevention effects** in the four decks (브루드스케일: 2026-11-30 모던 금지, 교체 예정) (2026-11-29 check): no card creates a shield (an Effect of
   kind SHIELD). The replacements there are static abilities of permanents (shock and tap lands' entering tapped,
   Monumental Henge, Shifting Woodland, Theorist's Sanctum, Murktide Regent's counters, Quantum Riddler's draw,
   Grafdigger's Cage, Supreme Verdict's "can't be countered"): they are named by the object and its ability key, not
