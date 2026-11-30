@@ -1,12 +1,16 @@
 # Behaviour metrics (monitoring)
 
-User directive 2026-11-28. **Observation only: these numbers never feed a training signal, reward or target.** They
-watch how the agent plays across generations. The code and these definitions are the one source:
-`agent-core/src/test/java/magicdosa/agent/tools/BehaviorMetrics.java` (test: `BehaviorMetricsTest`).
+User directive 2026-11-28 (①–⑤) and 2026-11-30 (⑥–⑧, mana waste). **Observation only: these numbers never feed a
+training signal, reward, target or network input.** They watch how the agent plays across generations. The code and
+these definitions are the one source: `agent-core/src/test/java/magicdosa/agent/tools/BehaviorMetrics.java` and
+`ManaWaste.java` (tests: `BehaviorMetricsTest`, `ManaWasteTest`).
 
 ```powershell
-mvn -pl agent-core exec:exec "-Djvm.args=-Xmx1g" "-Dexec.mainClass=magicdosa.agent.tools.BehaviorMetrics" "-Dexec.args=--label <run> --out <absolute table.md> <absolute log dir>..."
+mvn -pl agent-core exec:exec "-Djvm.args=-Xmx1g" "-Dexec.mainClass=magicdosa.agent.tools.BehaviorMetrics" "-Dexec.args=--label <run> --out <absolute table.md> [--cases <absolute burns.md> --top 10] <absolute log dir>..."
 ```
+
+`--cases` writes the largest mana burns (⑥) per seat mode: game, seat, decision, turn, step, mana lost, the sources
+that made it, the cast candidates plus potential casts offered at that decision, and the hand it showed.
 
 `--cards DIR` names Forge's `res/cardsfolder` (default: relative to the working directory, which is `forge/forge-gui`
 under exec). It reads only logs and card scripts as text, so no Forge game is started.
@@ -17,7 +21,10 @@ Each metric is counted per agent seat and game, then grouped by matchup (own dec
 judgement uses only what the deciding seat knew from its own request: the public state plus its own hand. Privileged
 records are never read.
 
-- **Seat mode:** `search` if any of the seat's decision steps ran search; else `network` if a step's prior was the
+- **Seat mode:** `value-greedy` if the seat searched and every searched step was the one-step value-greedy policy
+  (league mode `value-greedy`: not Gumbel, a budget equal to the step's candidate count, so one simulation per
+  candidate; told apart since 2026-11-30, before which it counted as `search`); else `search` if any of the seat's
+  decision steps ran search; else `network` if a step's prior was the
   learned policy head (the network alone); else `random` if the steps were decided without search on the uniform
   prior (the random policy); else `delegated`. The log header does not name the policy, so the mode comes from the
   steps (`Method.prior`). Before 2026-11-28 a random seat was counted as `network`.
@@ -43,13 +50,43 @@ records are never read.
   search root value for search steps, or the value head (`Diagnostics.value`) for network-alone steps when it is
   logged (it is not logged in gate-1 logs, so network rows show `-` there).
 
+- **⑥ Mana burned:** mana that sat in the seat's pool and vanished when a step ended, unused. Persisting mana never
+  counts. The cell prints the mean per game turn (both seats' turns, the number the alarm reads), then the mean per
+  game and per game by colour (W U B R G C). The adapter logs the step-end clear as a `ManaSpent` (it has a
+  `ManaPoolEmptied` event but does not emit it in practice), so a `ManaSpent` of the seat counts as burned when the
+  event before it (mana events skipped) is a priority pass and the event after it is in a later step or turn. In 100
+  checked logs (protocols 15–19) every `ManaSpent` fell either in that pattern (the burns) or right after a cast,
+  activation, tap or payment in the same step. A `ManaPoolEmptied`, should one appear, burns what the tracked pool held.
+  Only the seat's own stream is read. The case list (`--cases`) records each burn with the seat's last decision before
+  it and the mana's sources.
+- **⑦ Colour screw:** this covers the seat's PRIORITY requests whose response recorded `available_mana` (protocol 25).
+  The metric is the share in which some spell in the seat's hand was not a cast candidate though the timing allowed it
+  (an instant or flash spell, or any spell in the seat's own main phase with an empty stack), its mana value was at most
+  `available_mana.total`, and its coloured pips failed Hall's condition against the 31 colour-set amounts. Mana costs
+  come from the Forge card scripts (`ManaCost:`, X = 0). Hybrid, Phyrexian, snow and `{C}` costs and colourless costs
+  are not judged. Older logs show `n/a (protocol < 25)`. Alternative and additional costs are not modelled.
+- **⑧ Mana left:** this covers the seat's own turns in which some request offered a castable spell (a cast candidate,
+  or a potential cast: castable once mana is made from its sources). The turn's end state is the seat's next
+  turn-start snapshot (the opponent's turn, taken before its untap step, so the seat's lands are as they ended). Turns
+  with untapped lands then split into (a) an instant-speed spell (instant, or a flash card) in hand and the seat cast a
+  spell during the opponent's turn that followed (a legitimate hold); (b) one in hand but nothing cast then; (c) no
+  instant-speed spell in hand. The cell prints (b)+(c) as a share of the counted turns (the number the alarm reads),
+  then each part, the turn count and the mean untapped lands per counted turn. Any land counts (a fetch land too), and
+  the cast in the opponent's turn need not be the held spell. The game's last turn is left out.
+
 Shares print as `percent (count/denominator)`, and `-` means the denominator is 0.
+
+## Alarms
+
+`league.py` reads the `all` row of each benchmark cell's mode. ①–③ alarm when worse by 10 points, ④ when it moves 10
+points either way (`behaviour_worse`, `behaviour_either`). ⑥, ⑦ and ⑧ alarm when worse (higher) than the champion's
+same cell by 10% of the champion's value or more, a rise from 0 included (`behaviour_worse_ratio`, 2026-11-30).
 
 ## Trend by generation
 
 One row for each run and seat mode, over all matchups. The per-matchup tables are in `E:/magicdosa-runs/metrics/<run>.md`.
 
-| run (generation, date) | mode | games | win % | ① kill not closed | ② free damage missed | ③ land not played | ④ pass share | ⑤ mean turns | ⑤ turns from value ≥ 0.9 to end (games, won %) |
-| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| gate1-search-vs-net (gen2-c, 2026-11-28, protocol 15, Izzet mirror, 1× search vs network alone) | search | 388 | 92.0 | n/a (protocol < 17) | 25.1% (678/2701) | 48.4% (1695/3504) | 58.2% (12938/22223) | 25.7 | 13.2 (358, 98%) |
-| gate1-search-vs-net (same games) | network | 388 | 8.0 | n/a (protocol < 17) | 2.9% (4/136) | 84.6% (3736/4415) | 89.8% (26279/29278) | 25.7 | - |
+| run (generation, date) | mode | games | win % | ① kill not closed | ② free damage missed | ③ land not played | ④ pass share | ⑤ mean turns | ⑤ turns from value ≥ 0.9 to end (games, won %) | ⑥ mana burned / turn | ⑦ colour screw | ⑧ mana left (b)+(c) |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| gate1-search-vs-net (gen2-c, 2026-11-28, protocol 15, Izzet mirror, 1× search vs network alone) | search | 388 | 92.0 | n/a (protocol < 17) | 25.1% (678/2701) | 48.4% (1695/3504) | 58.2% (12938/22223) | 25.7 | 13.2 (358, 98%) | not run | n/a | not run |
+| gate1-search-vs-net (same games) | network | 388 | 8.0 | n/a (protocol < 17) | 2.9% (4/136) | 84.6% (3736/4415) | 89.8% (26279/29278) | 25.7 | - | not run | n/a | not run |
