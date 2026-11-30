@@ -70,13 +70,25 @@ public record SearchConfig(long budget, double exploration, boolean opponentInTr
      * not (evaluation and gates: top-k by the prior logits only, ties by the seed); {@code maxK} root candidates at most
      * enter sequential halving; {@code cVisit}, {@code cScale}: sigma(q) = (cVisit + max_b N(b)) * cScale * q, the same
      * as python/magicdosa/targets.py; {@code normalize}: sigma of the children's min-max stretched q_hat (default on).
-     * The prior logits are all 0 (uniform; no policy head in the search).
+     * {@code policyPrior} (2026-11-30 directive "preliminary gen0" item 4, {@code -Dmagicdosa.search.prior=policy}):
+     * the prior logits are the leaf network's policy head (log of its softmax) at the root and at every tree node;
+     * false (the default, {@code uniform}) keeps them all 0, the search as before the switch.
      */
-    public record Gumbel(boolean noise, int maxK, double cVisit, double cScale, boolean normalize) {
+    public record Gumbel(boolean noise, int maxK, double cVisit, double cScale, boolean normalize, boolean policyPrior) {
         public Gumbel {
             if (maxK < 1 || cVisit < 0 || cScale <= 0) {
                 throw new IllegalArgumentException("bad Gumbel settings");
             }
+        }
+
+        /** A uniform prior (logits all 0). */
+        public Gumbel(boolean noise, int maxK, double cVisit, double cScale, boolean normalize) {
+            this(noise, maxK, cVisit, cScale, normalize, false);
+        }
+
+        /** The same settings with the policy-head prior on or off. */
+        public Gumbel withPolicyPrior(boolean on) {
+            return new Gumbel(noise, maxK, cVisit, cScale, normalize, on);
         }
 
         public static final double C_VISIT = GumbelMath.C_VISIT, C_SCALE = GumbelMath.C_SCALE;
@@ -85,11 +97,15 @@ public record SearchConfig(long budget, double exploration, boolean opponentInTr
         /**
          * From {@code magicdosa.search.algorithm} (gumbel, the default, or ucb1: null), {@code .gumbelNoise} (default
          * false: evaluation and gates; self-play sets true), {@code .gumbelK}, {@code .cVisit}, {@code .cScale},
-         * {@code .gumbelNormalize} (default true).
+         * {@code .gumbelNormalize} (default true), {@code .prior} (uniform, the default, or policy).
          */
         public static Gumbel fromSystemProperties() {
             String a = System.getProperty("magicdosa.search.algorithm", "gumbel");
+            boolean policy = priorIsPolicy(System.getProperty("magicdosa.search.prior", "uniform"));
             if (a.equals("ucb1")) {
+                if (policy) {
+                    throw new IllegalArgumentException("magicdosa.search.prior=policy needs the Gumbel search, not ucb1");
+                }
                 return null;
             }
             if (!a.equals("gumbel")) {
@@ -99,7 +115,16 @@ public record SearchConfig(long budget, double exploration, boolean opponentInTr
                 Integer.getInteger("magicdosa.search.gumbelK", MAX_K),
                 Double.parseDouble(System.getProperty("magicdosa.search.cVisit", Double.toString(C_VISIT))),
                 Double.parseDouble(System.getProperty("magicdosa.search.cScale", Double.toString(C_SCALE))),
-                Boolean.parseBoolean(System.getProperty("magicdosa.search.gumbelNormalize", "true")));
+                Boolean.parseBoolean(System.getProperty("magicdosa.search.gumbelNormalize", "true")), policy);
+        }
+
+        /** "uniform" (false) or "policy" (true); anything else is refused. */
+        public static boolean priorIsPolicy(String name) {
+            return switch (name) {
+                case "uniform" -> false;
+                case "policy" -> true;
+                default -> throw new IllegalArgumentException("magicdosa.search.prior: uniform or policy, not " + name);
+            };
         }
     }
 
@@ -140,7 +165,8 @@ public record SearchConfig(long budget, double exploration, boolean opponentInTr
         return (perCandidate == 0 ? "budget " + budget : perCandidate + " per candidate x" + multiplier) + ", rollout "
             + rolloutName(rollout) + ", horizon " + horizonName(horizon) + ", leaf " + leafName(leafEvaluation)
             + (gumbel == null ? ", ucb1" : ", gumbel k" + gumbel.maxK() + (gumbel.noise() ? " noise" : "")
-                + " cVisit " + gumbel.cVisit() + " cScale " + gumbel.cScale() + (gumbel.normalize() ? " normalized" : ""));
+                + " cVisit " + gumbel.cVisit() + " cScale " + gumbel.cScale() + (gumbel.normalize() ? " normalized" : "")
+                + (gumbel.policyPrior() ? " policy prior" : ""));
     }
 
     /** "own-turn", "next-turn" or "none". */

@@ -64,9 +64,14 @@ public final class SearchResult {
 
     /**
      * One step of the answer: the actions seen at the step's node, their visits and mean values, the chosen one (most
-     * visits, then the higher mean value, then candidate order) and how a tie was broken.
+     * visits, then the higher mean value, then candidate order) and how a tie was broken. {@code logits}: the prior logits
+     * the search used (policy prior; NaN where unknown), null with a uniform prior.
      */
-    public record Step(List<String> actions, long[] visits, double[] mean, int chosen, Tie tie) {
+    public record Step(List<String> actions, long[] visits, double[] mean, int chosen, Tie tie, double[] logits) {
+        public Step(List<String> actions, long[] visits, double[] mean, int chosen, Tie tie) {
+            this(actions, visits, mean, chosen, tie, null);
+        }
+
         public List<Float> visitRatios() {
             long total = 0;
             for (long v : visits) {
@@ -125,7 +130,7 @@ public final class SearchResult {
 
     /**
      * Per-candidate statistics of a step (protocol 17): N, Q (the root seat's mean win probability; unset when N = 0) and
-     * no prior (the search's prior is uniform).
+     * the prior logit the search used (unset with a uniform prior).
      */
     public static List<magicdosa.protocol.v1.CandidateStats> candidateStats(Step s) {
         List<magicdosa.protocol.v1.CandidateStats> out = new ArrayList<>();
@@ -134,6 +139,9 @@ public final class SearchResult {
                 .setVisits(s.visits()[i]);
             if (s.visits()[i] > 0) {
                 b.setMeanValue((float) s.mean()[i]);
+            }
+            if (s.logits() != null && !Double.isNaN(s.logits()[i])) {
+                b.setPrior((float) s.logits()[i]);
             }
             out.add(b.build());
         }
@@ -171,9 +179,10 @@ public final class SearchResult {
         return steps.isEmpty() ? Tie.NONE : steps.get(0).tie();
     }
 
-    /** The decision step's method: uniform prior, this search run. */
+    /** The decision step's method: the prior (uniform, or the learned head with the policy prior), this search run. */
     public Method method() {
-        return Method.newBuilder().setPrior(Prior.PRIOR_UNIFORM).setRan(SearchRun.newBuilder()
+        return Method.newBuilder().setPrior(config.gumbel() != null && config.gumbel().policyPrior()
+                ? Prior.PRIOR_LEARNED_HEAD : Prior.PRIOR_UNIFORM).setRan(SearchRun.newBuilder()
             .setNodes(nodes).setDeterminizations((int) Math.min(Integer.MAX_VALUE, determinizations))
             .setRootValue(Double.isNaN(rootValue) ? 0f : (float) rootValue)
             .setBudget(budget).setSeed(seed).setSimulations(iterations)

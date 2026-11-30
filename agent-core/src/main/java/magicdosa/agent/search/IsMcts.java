@@ -12,7 +12,8 @@ import java.util.SplittableRandom;
  * the root seat's nodes are its information sets, the other seat's nodes are the other seat's information sets).
  *
  * <ul>
- *   <li>Candidates are every legal action the engine gives; the prior is uniform (phase 3 has no network).</li>
+ *   <li>Candidates are every legal action the engine gives; the prior is uniform unless the Gumbel search's policy
+ *       prior is on ({@link SearchConfig.Gumbel#policyPrior()}: the leaf network's policy head).</li>
  *   <li>Selection is UCB1 with availability counts (an action available in only some determinizations is judged by
  *       how often it was available, not by its parent's visits).</li>
  *   <li>A simulation that reaches a node the tree does not have adds it and continues with the rollout policy
@@ -52,6 +53,8 @@ public final class IsMcts {
         long visits;
         /** Gumbel: the network's value of this node for its seat (the leaf value of the walk that added it); NaN. */
         double netValue = Double.NaN;
+        /** Gumbel with the policy prior: the prior logit (log of the policy head's softmax) by action; null until known. */
+        Map<String, Double> logits;
         final Map<String, Edge> edges = new LinkedHashMap<>();
 
         Node(int seat) {
@@ -133,8 +136,10 @@ public final class IsMcts {
             out.inheritedNodes = inherited.nodes();
             simulations = Math.max(budget - root.visits, n);
         }
+        Map<String, Double> rootLogits = gumbel != null && gumbel.policyPrior() ? rootLogits(game, rootActions, arms) : null;
+        root.logits = rootLogits;
         Halving halving = gumbel == null ? null
-            : new Halving(representatives, gumbel, budget, seed, game.rootValue());
+            : new Halving(representatives, gumbel, budget, seed, game.rootValue(), rootLogits);
         for (long it = 0; it < simulations; it++) {
             String forced = null;
             if (halving != null) {
@@ -218,6 +223,91 @@ public final class IsMcts {
             withArms(steps(root, new SplittableRandom(seed ^ 0x5DEECE66DL),
                 SAMPLE_TURNS > 0 && game.rootTurn() > 0 && game.rootTurn() <= SAMPLE_TURNS
                     ? new SplittableRandom(seed ^ 0x9E3779B97F4A7C15L) : null), arms));
+    }
+
+    /** log p, with p = 0 (a float softmax underflow) kept finite. */
+    static double logOf(float p) {
+        return Math.log(Math.max(p, Float.MIN_NORMAL));
+    }
+
+    /**
+     * The root's prior logits with the policy prior: log of the network's softmax over the root's first step, an arm
+     * (identical candidates, {@link SearchGame#rootArms()}) getting the log-sum-exp of its members' logits (the arm is
+     * one move offered several times, so its prior is the members' summed probability); every member is recorded with its
+     * arm's logit. Refused when the game has no network policy for the root.
+     */
+    static Map<String, Double> rootLogits(SearchGame game, List<String> rootActions, Map<String, String> arms) {
+        float[] p = game.rootPriors();
+        if (p == null || p.length != rootActions.size()) {
+            throw new IllegalStateException("magicdosa.search.prior=policy: no network policy for the root decision"
+                + (p == null ? " (no leaf model loaded?)" : " (" + p.length + " priors for " + rootActions.size() + " actions)"));
+        }
+        Map<String, List<Double>> byArm = new LinkedHashMap<>();
+        java.util.Set<String> seen = new java.util.HashSet<>();
+        for (int i = 0; i < p.length; i++) {
+            String a = rootActions.get(i);
+            if (seen.add(a)) { // a key offered twice is one action
+                byArm.computeIfAbsent(arms.getOrDefault(a, a), x -> new ArrayList<>()).add(logOf(p[i]));
+            }
+        }
+        Map<String, Double> out = new HashMap<>();
+        for (Map.Entry<String, List<Double>> e : byArm.entrySet()) {
+            double top = Double.NEGATIVE_INFINITY;
+            for (double x : e.getValue()) {
+                top = Math.max(top, x);
+            }
+            double sum = 0;
+            for (double x : e.getValue()) {
+                sum += Math.exp(x - top);
+            }
+            out.put(e.getKey(), top + Math.log(sum));
+        }
+        for (String a : rootActions) {
+            out.put(a, out.get(arms.getOrDefault(a, a)));
+        }
+        return out;
+    }
+
+    /**
+     * Adds the network's policy over {@code actions} to a node's logits. A node keeps the logits it has: a later
+     * evaluation (another determinization offering an action the first did not) only adds the new actions, shifted by the
+     * mean difference over the actions both know so the two softmaxes share a scale.
+     */
+    static void mergeLogits(Node node, List<String> actions, float[] priors) {
+        Map<String, Double> fresh = new LinkedHashMap<>();
+        for (int i = 0; i < actions.size() && i < priors.length; i++) {
+            fresh.putIfAbsent(actions.get(i), logOf(priors[i]));
+        }
+        if (node.logits == null) {
+            node.logits = new HashMap<>(fresh);
+            return;
+        }
+        double diff = 0;
+        int shared = 0;
+        for (Map.Entry<String, Double> e : fresh.entrySet()) {
+            Double old = node.logits.get(e.getKey());
+            if (old != null) {
+                diff += old - e.getValue();
+                shared++;
+            }
+        }
+        double shift = shared == 0 ? 0 : diff / shared;
+        for (Map.Entry<String, Double> e : fresh.entrySet()) {
+            node.logits.putIfAbsent(e.getKey(), e.getValue() + shift);
+        }
+    }
+
+    /** A node's logits for {@code actions} (NaN where unknown); null without any. */
+    static double[] logitsOf(Node node, List<String> actions) {
+        if (node.logits == null) {
+            return null;
+        }
+        double[] out = new double[actions.size()];
+        for (int i = 0; i < out.length; i++) {
+            Double x = node.logits.get(actions.get(i));
+            out[i] = x == null ? Double.NaN : x;
+        }
+        return out;
     }
 
     /**
@@ -328,9 +418,13 @@ public final class IsMcts {
 
         /** The network's value of the root (NaN without a network: the visit-weighted mean stands in). */
         final double rootValue;
+        /** The root's prior logits by action with the policy prior; null: uniform (all 0). */
+        final java.util.Map<String, Double> logits;
 
-        Halving(List<String> actions, SearchConfig.Gumbel gumbel, long budget, long seed, double rootValue) {
+        Halving(List<String> actions, SearchConfig.Gumbel gumbel, long budget, long seed, double rootValue,
+                java.util.Map<String, Double> logits) {
             this.rootValue = rootValue;
+            this.logits = logits;
             this.actions = actions;
             this.gumbel = gumbel;
             this.budget = budget;
@@ -343,7 +437,7 @@ public final class IsMcts {
             this.k = Math.min(gumbel.maxK(), actions.size());
             this.rounds = k <= 1 ? 1 : 32 - Integer.numberOfLeadingZeros(k - 1); // ceil(log2 k)
             List<String> byPrior = new ArrayList<>(actions);
-            byPrior.sort(order(a -> g.get(a))); // logits are 0
+            byPrior.sort(order(a -> logits == null ? g.get(a) : g.get(a) + logits.get(a))); // uniform: logits are 0
             this.remaining = new ArrayList<>(byPrior.subList(0, k));
         }
 
@@ -355,7 +449,7 @@ public final class IsMcts {
 
         /** g + logits + sigma(q_tilde) of a root action (q_hat over all the root's children, v_mix completing). */
         double score(Node root, String a) {
-            return g.get(a) + sigmas(root).get(a);
+            return logits == null ? g.get(a) + sigmas(root).get(a) : g.get(a) + logits.get(a) + sigmas(root).get(a);
         }
 
         /** sigma(q_tilde) of every root action, from the visits now (GumbelMath, the targets.py formula). */
@@ -367,7 +461,15 @@ public final class IsMcts {
                 n[i] = edges.get(i).visits;
                 q[i] = n[i] == 0 ? Double.NaN : edges.get(i).reward / n[i];
             }
-            double[] s = GumbelMath.sigmas(null, n, q, rootValue, null, gumbel.cVisit(), gumbel.cScale(), gumbel.normalize());
+            double[] lg = null;
+            if (logits != null) {
+                lg = new double[n.length];
+                for (int i = 0; i < n.length; i++) {
+                    Double x = logits.get(edges.get(i).action);
+                    lg[i] = x == null ? Double.NaN : x;
+                }
+            }
+            double[] s = GumbelMath.sigmas(lg, n, q, rootValue, null, gumbel.cVisit(), gumbel.cScale(), gumbel.normalize());
             java.util.Map<String, Double> out = new java.util.HashMap<>();
             for (int i = 0; i < n.length; i++) {
                 out.put(edges.get(i).action, s[i]);
@@ -475,7 +577,8 @@ public final class IsMcts {
                 best = actions.indexOf(halving.best(root));
                 tie = halving.tied(root) ? SearchResult.Tie.SEED : SearchResult.Tie.NONE;
             } else {
-                double[] score = completedScores(node, v, mean, node == root ? Double.NaN : node.netValue);
+                double[] lg = logitsOf(node, actions);
+                double[] score = completedScores(lg, v, mean, node == root ? Double.NaN : node.netValue);
                 List<Integer> top = new ArrayList<>();
                 double bestScore = Double.NEGATIVE_INFINITY;
                 for (int j = 0; j < v.length; j++) {
@@ -497,7 +600,7 @@ public final class IsMcts {
                 tie = top.size() == 1 ? SearchResult.Tie.NONE : SearchResult.Tie.SEED;
             }
             first = false;
-            out.add(new SearchResult.Step(actions, v, mean, best, tie));
+            out.add(new SearchResult.Step(actions, v, mean, best, tie, logitsOf(node, actions)));
             Edge chosen = node.edges.get(actions.get(best));
             Node next = null;
             for (Node m : chosen.next.values()) {
@@ -510,14 +613,23 @@ public final class IsMcts {
         return out;
     }
 
-    /** logits + sigma(q_tilde) per action of a node (logits 0; v_mix from the node's network value completes). */
-    private double[] completedScores(Node node, long[] visits, double[] mean, double netValue) {
+    /**
+     * logits + sigma(q_tilde) per action of a node ({@code logits} null: uniform, all 0; NaN entries count 0; v_mix from
+     * the node's network value completes).
+     */
+    private double[] completedScores(double[] logits, long[] visits, double[] mean, double netValue) {
         SearchConfig.Gumbel gm = config.gumbel();
         double[] q = new double[visits.length];
         for (int j = 0; j < visits.length; j++) {
             q[j] = visits[j] > 0 ? mean[j] : Double.NaN;
         }
-        return GumbelMath.sigmas(null, visits, q, netValue, null, gm.cVisit(), gm.cScale(), gm.normalize());
+        double[] s = GumbelMath.sigmas(logits, visits, q, netValue, null, gm.cVisit(), gm.cScale(), gm.normalize());
+        if (logits != null) {
+            for (int j = 0; j < s.length; j++) {
+                s[j] += Double.isNaN(logits[j]) ? 0 : logits[j];
+            }
+        }
+        return s;
     }
 
     /**
@@ -540,7 +652,7 @@ public final class IsMcts {
             }
         }
         List<SearchResult.Step> out = new ArrayList<>(steps);
-        out.set(0, new SearchResult.Step(first.actions(), v, mean, first.chosen(), first.tie()));
+        out.set(0, new SearchResult.Step(first.actions(), v, mean, first.chosen(), first.tie(), first.logits()));
         return out;
     }
 
@@ -581,6 +693,8 @@ public final class IsMcts {
         private final String forcedRoot;
         /** The node this walk added (at most one), for its network value. */
         Node created;
+        /** The actions of the decision where {@link #created} was added, until the leaf priors fill its logits. */
+        private List<String> createdActions;
         /** Root members of an arm -> its representative: never selected at the root. */
         java.util.Map<String, String> rootArms = java.util.Map.of();
         /** Why the root decision did not match, also when the engine swallowed the exception. */
@@ -597,6 +711,16 @@ public final class IsMcts {
         @Override
         public boolean outOfTree() {
             return outOfTree;
+        }
+
+        @Override
+        public void leafPriors(float[] priors) {
+            SearchConfig.Gumbel gm = config.gumbel();
+            if (gm != null && gm.policyPrior() && created != null && createdActions != null
+                    && priors.length == createdActions.size()) {
+                mergeLogits(created, createdActions, priors);
+            }
+            createdActions = null;
         }
 
         @Override
@@ -633,6 +757,7 @@ public final class IsMcts {
                 if (node == null) {
                     // expansion: one new node per simulation, then the rollout policy plays on
                     created = new Node(d.seat(), d.continuation());
+                    createdActions = d.actions();
                     last.next.put(key, created);
                     nodes[0]++;
                     outOfTree = true;
@@ -640,7 +765,7 @@ public final class IsMcts {
                 }
             }
             int pick = node == root && forcedRoot != null ? forced(node, d.actions())
-                : config.gumbel() != null ? gumbelSelect(node, d.actions()) : select(node, d.actions());
+                : config.gumbel() != null ? gumbelSelect(node, d) : select(node, d.actions());
             path.add(node.edges.get(d.actions().get(pick)));
             pathNodes.add(node);
             return pick;
@@ -661,7 +786,8 @@ public final class IsMcts {
          * pi'(a) - N(a) / (1 + sum_b N(b)), pi' = softmax(logits + sigma(q_hat)) over them (logits 0, the node's mean value
          * completing unvisited actions); ties by the simulation's seeded random. Availability is counted as with UCB1.
          */
-        private int gumbelSelect(Node node, List<String> actions) {
+        private int gumbelSelect(Node node, SearchGame.Decision d) {
+            List<String> actions = d.actions();
             List<Integer> avail = new ArrayList<>(actions.size());
             java.util.Set<String> seen = new java.util.HashSet<>();
             for (int i = 0; i < actions.size(); i++) {
@@ -683,8 +809,19 @@ public final class IsMcts {
                 total += e.visits;
             }
             SearchConfig.Gumbel gm = config.gumbel();
+            double[] lg = null;
+            if (gm.policyPrior()) {
+                List<String> keys = new ArrayList<>(m);
+                for (int j = 0; j < m; j++) {
+                    keys.add(actions.get(avail.get(j)));
+                }
+                if ((node.logits == null || !node.logits.keySet().containsAll(keys)) && d.priors() != null) {
+                    mergeLogits(node, actions, d.priors().get()); // first visit (or a new action): one evaluation
+                }
+                lg = logitsOf(node, keys); // null: the game gives no policy for this decision, uniform here
+            }
             // v_mix from the node's network value (its visit-weighted mean without one), q_tilde over the sample's actions
-            double[] pi = GumbelMath.improvedPolicy(null, n, q, node.netValue, null, gm.cVisit(), gm.cScale(),
+            double[] pi = GumbelMath.improvedPolicy(lg, n, q, node.netValue, null, gm.cVisit(), gm.cScale(),
                 gm.normalize());
             List<Integer> top = new ArrayList<>();
             double best = Double.NEGATIVE_INFINITY;

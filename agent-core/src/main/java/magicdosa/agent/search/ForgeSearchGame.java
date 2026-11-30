@@ -232,8 +232,12 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names {
         this.horizon = c.horizon();
         this.combatLeaf = combatLeafSetting(c.horizon());
         this.leafEvaluation = c.leafEvaluation();
+        this.policyPrior = c.gumbel() != null && c.gumbel().policyPrior();
         return this;
     }
+
+    /** The search's policy prior ({@link SearchConfig.Gumbel#policyPrior()}): tree decisions carry the network's policy. */
+    private boolean policyPrior;
 
     /** A copy of the shadow at the root seat's priority decision, to start anchored searches from. */
     public static Game anchorCopy(Game shadow) {
@@ -547,7 +551,19 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names {
         return rootSeat;
     }
 
-    private Double rootValue;
+    private magicdosa.agent.model.Evaluator.Evaluation rootEvaluation;
+
+    /** The leaf network's evaluation of the root request over its first step's candidates (once per search). */
+    private magicdosa.agent.model.Evaluator.Evaluation rootEvaluation() {
+        if (rootEvaluation == null) {
+            List<Integer> candidates = new ArrayList<>();
+            for (String a : rootActions) {
+                candidates.add(rootCandidate(a));
+            }
+            rootEvaluation = leafNetwork.evaluate(root, candidates, List.of());
+        }
+        return rootEvaluation;
+    }
 
     /** The leaf network's value of the root request over its first step's candidates (once per search). */
     @Override
@@ -555,14 +571,13 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names {
         if (leafNetwork == null || playout()) {
             return Double.NaN;
         }
-        if (rootValue == null) {
-            List<Integer> candidates = new ArrayList<>();
-            for (String a : rootActions) {
-                candidates.add(rootCandidate(a));
-            }
-            rootValue = leafNetwork.evaluate(root, candidates, List.of()).value();
-        }
-        return rootValue;
+        return rootEvaluation().value();
+    }
+
+    /** The leaf network's policy over the root's first step (the same evaluation as {@link #rootValue()}). */
+    @Override
+    public float[] rootPriors() {
+        return leafNetwork == null ? null : rootEvaluation().priors();
     }
 
     @Override
@@ -1236,8 +1251,20 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names {
                     // a step's information set: the decision's plus what is chosen so far, in order-free form
                     List<Integer> sorted = new ArrayList<>(chosen);
                     sorted.sort(Integer::compare);
+                    java.util.function.Supplier<float[]> priors = null;
+                    if (policyPrior && leafNetwork != null) {
+                        // the policy prior of a tree node (the root's later steps too; the root itself uses rootPriors), evaluated
+                        // only when the search asks (a node without one yet)
+                        List<Integer> stepCandidates = new ArrayList<>(fit);
+                        if (doneAllowed) {
+                            stepCandidates.add(-1);
+                        }
+                        List<Integer> chosenNow = List.copyOf(chosen);
+                        priors = () -> leafNetwork.evaluate(CombatFeatures.attach(r, copyGame, session), stepCandidates,
+                            chosenNow).priors();
+                    }
                     pick = chooser.choose(new Decision(r.getSeat(), chosen.isEmpty() ? info : info + "|" + sorted, actions,
-                        !chosen.isEmpty()));
+                        !chosen.isEmpty(), priors));
                     treeSteps++;
                     if (DEPTH_STATS && Boolean.getBoolean("magicdosa.search.debug") && chooser.outOfTree() && !isRoot
                             && r.getSeat() == rootSeat) {
@@ -1269,8 +1296,13 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names {
                             stepCandidates.add(-1);
                         }
                         long tn = magicdosa.agent.Timing.start();
-                        double v = leafNetwork.evaluate(CombatFeatures.attach(r, copyGame, session), stepCandidates, chosen).value();
+                        magicdosa.agent.model.Evaluator.Evaluation e =
+                            leafNetwork.evaluate(CombatFeatures.attach(r, copyGame, session), stepCandidates, chosen);
+                        double v = e.value();
                         magicdosa.agent.Timing.addHistogram("search.leafNetwork", tn);
+                        if (policyPrior) {
+                            chooser.leafPriors(e.priors()); // the new node's prior, from this same evaluation
+                        }
                         leafValue = r.getSeat() == rootSeat ? v : 1 - v;
                         if (DEPTH_STATS) {
                             count("depth network: leaf seat " + (r.getSeat() == rootSeat ? "root's" : "other's") + " "

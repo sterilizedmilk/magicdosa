@@ -7,7 +7,7 @@ This file records how the code does it and what is not done yet. It changes no d
 
 | Class | What |
 | --- | --- |
-| `IsMcts` | SO-ISMCTS: one tree per decision, a new determinization per simulation, UCB1 with availability counts, uniform prior, one new node per simulation, progressive widening |
+| `IsMcts` | SO-ISMCTS: one tree per decision, a new determinization per simulation, UCB1 with availability counts, uniform prior (Gumbel: the policy head with `-Dmagicdosa.search.prior=policy`), one new node per simulation, progressive widening |
 | `SearchConfig` | budget (simulations), UCB constant, `opponentInTree` switch, widening; `-Dmagicdosa.search.*` overrides |
 | `SearchGame` | what is searched: root seat, root candidate keys, `determinize(rng)` -> a simulation that asks a `Chooser` at every decision |
 | `SearchResult` | visits per root candidate, visit ratios, chosen (most visited, first of equals), `SearchRun` for the decision step |
@@ -247,7 +247,8 @@ comparison switch `-Dmagicdosa.search.algorithm=ucb1`.
   without a network; Q_bar the prior-weighted mean Q of the visited children (uniform prior: the plain mean). Gumbel v2
   (2026-11-28): q_tilde = (q_hat - min) / (max - min + 1e-8) over the node's children, on by default
   (`-Dmagicdosa.search.gumbelNormalize`); sigma(q) = (c_visit + max_b N(b)) * c_scale * q of q_tilde
-  (`-Dmagicdosa.search.cVisit` 50, `.cScale` 0.1); logits all 0 (uniform; no policy head anywhere in the search).
+  (`-Dmagicdosa.search.cVisit` 50, `.cScale` 0.1); logits all 0 (uniform; no policy head anywhere in the search) unless
+  the policy prior is on (below, "Policy prior switch").
 - **Root:** k = min(16, actions) (`.gumbelK`) candidates by g + logits, g ~ Gumbel(0, 1) from the seed with
   `-Dmagicdosa.search.gumbelNoise=true` (self-play), else 0 (the default: evaluation and gates; ties by a per-action
   rank drawn from the seed). Budget n = actions x 12 x multiplier, as before. ceil(log2 k) rounds of
@@ -484,3 +485,34 @@ add also counted the spell once more in the copy's cast lists, giving one extra 
 
 Test: `GameCopierStackTest.copyingAPaidSpellLeavesTheOriginalAlone`, plus the flashback test. Without the fix the
 original's waiting triggers go from 0 to 1, and the copy shows 2 spells cast instead of 1.
+
+## Policy prior switch (2026-11-30 directive "preliminary gen0" item 4, `-Dmagicdosa.search.prior`)
+
+`uniform` (the default) keeps every logit 0: the search is the same as before the switch, visit for visit
+(`GumbelPriorTest.uniformSearchesAsBeforeTheSwitch` checks visit counts recorded on main 84d47bb; the sequential
+determinism harness was run again). `policy` gives the Gumbel search the leaf network's policy head as its prior, as
+Gumbel MuZero does; UCB1 refuses it, and a search with no leaf model refuses it (no silent uniform).
+
+- **Logits:** log of the policy head's softmax over the decision step's candidates (`Evaluator.Evaluation.priors`; a
+  constant shift does not change any score). A softmax underflow (p = 0) is kept finite at log(Float.MIN_NORMAL).
+- **Root:** from the same evaluation that gives the root value (`ForgeSearchGame.rootPriors`, once per search). They
+  enter the top-k pick (g + logits), every halving cut and the answer (g + logits + sigma(q_tilde)), and Q_bar in v_mix
+  (prior-weighted).
+- **Root arms:** an arm's logit is the log-sum-exp of its members' logits: the arm is one move offered several times,
+  so its prior is the members' summed probability (taking the representative's own logit would penalise a move for
+  being offered twice). Every member is recorded with its arm's logit, matching the arm's statistics.
+- **Tree nodes** (the other seat's too, and later steps of a multi-step root decision): pi' = softmax(logits +
+  sigma(q_tilde)) and the steps' answer logits + sigma(q_tilde). A node gets its logits from the leaf evaluation of the
+  walk that created it (the network values that decision anyway, `Chooser.leafPriors`); a node created where no such
+  evaluation happened (the combat leaf playing on, the horizon) asks the network once when it is first selected
+  (`Decision.priors`, lazy). A later sample offering an action the node has no logit for asks again and adds only the
+  new actions, shifted by the mean difference over the shared actions so both softmaxes share a scale (rare: the
+  actions are visible to the deciding seat, so one information set nearly always offers the same set).
+- **Records:** the steps' `Method.prior` is `PRIOR_LEARNED_HEAD` (shard column `prior`) and `CandidateStats.prior`
+  (shard column `cand_prior`) holds the logit the search used; with `uniform` both stay as before (`PRIOR_UNIFORM`,
+  unset / NaN). No proto or shard schema change: both fields existed. Python's completed-Q target
+  (`finetune.batch`) already reads `cand_prior` as its logits, so the target matches the search that made it.
+- **Cost:** one extra network evaluation per tree node at most (usually none: the creating walk's leaf evaluation is
+  reused); nothing time-dependent.
+- **When to turn it on:** only for a champion with a passing prior-health verdict (docs/league.md, "Prior health");
+  the league loop refuses `-Dmagicdosa.search.prior=policy` otherwise.

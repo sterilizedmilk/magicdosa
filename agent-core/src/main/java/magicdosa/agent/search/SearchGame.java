@@ -29,6 +29,15 @@ public interface SearchGame {
     }
 
     /**
+     * Gumbel search with the policy prior ({@link SearchConfig.Gumbel#policyPrior()}): the network's policy over the root
+     * decision's first step, parallel to {@link #rootActions()} (softmax probabilities); null when no network gives one
+     * (the search then refuses the policy prior). Read only when the policy prior is on.
+     */
+    default float[] rootPriors() {
+        return null;
+    }
+
+    /**
      * Root actions that are provably the same move as an earlier root action (the same action on objects of identical
      * content), each mapped to that earlier action (its arm's representative); empty when there are none. The search
      * spends the root's budget on representatives only and reports the arm's statistics for every member.
@@ -69,8 +78,16 @@ public interface SearchGame {
      * the same tree node; {@code actions} are its legal actions as keys stable across determinizations.
      * {@code continuation}: the next step of the decision just answered (a multi-select picks one candidate per step,
      * protocol steps[]); the root decision's steps are read back from the tree as the answer's steps.
+     * {@code priors}: the network's policy over {@code actions} (softmax probabilities, parallel to them), evaluated only
+     * when the search asks (the policy prior at a tree node that has none yet); null when the game has no network or the
+     * prior is uniform.
      */
-    record Decision(int seat, String infoKey, List<String> actions, boolean continuation) {
+    record Decision(int seat, String infoKey, List<String> actions, boolean continuation,
+                    java.util.function.Supplier<float[]> priors) {
+        public Decision(int seat, String infoKey, List<String> actions, boolean continuation) {
+            this(seat, infoKey, actions, continuation, null);
+        }
+
         public Decision(int seat, String infoKey, List<String> actions) {
             this(seat, infoKey, actions, false);
         }
@@ -90,6 +107,14 @@ public interface SearchGame {
          */
         default boolean outOfTree() {
             return false;
+        }
+
+        /**
+         * The network's policy at the decision where the walk left the tree (softmax probabilities parallel to that
+         * decision's actions), from the leaf evaluation made there anyway: the new node's prior without a second
+         * evaluation. Called only when that evaluation happened at that very decision.
+         */
+        default void leafPriors(float[] priors) {
         }
     }
 }
