@@ -212,6 +212,21 @@ User directive 2026-11-29, item 6.
 - **Trend table:** `league cycle-summary <root> <gen>` (`league-at.sh` runs it) writes `generations/<gen>/cycle.json`
   and rebuilds `<root>/cycle-trend.md`, flagging scores at or below 50%. It is recorded only and raises no alarm.
 
+## Budget randomization (self-play only)
+
+User directive 2026-11-30 "처리량" item 3 (docs/search.md, "Budget randomization"; protocol 29).
+
+- **Turning it on:** only through `league.json` `selfplay.props`, e.g. `"-Dmagicdosa.search.fullBudgetP=0.25",
+  "-Dmagicdosa.search.reducedBudgetFraction=0.25"`. The default `selfplay.props` leave it off; nothing turns it on
+  until the user decides to (self-play is on hold, 2026-11-30).
+- **Never elsewhere:** `plan` (promotion and benchmark cells), `gate-plan` and `gen0_runs` refuse a run whose
+  properties carry `search.fullBudgetP` or `search.reducedBudgetFraction` (`league.check_full_budget`: directly, for a
+  side, or inside `agentJvmArgs`). The holdout run reuses the self-play properties and drops these two
+  (`Loop.play_plan` with `reserved`): it is an evaluation set, played on the full budget like the gates.
+- **Training:** reduced-budget rows (shard search_status 4) are value samples only (docs/python-training.md), so a
+  generation trained with it on has fewer policy rows than games x decisions: about p of the searched decisions plus
+  the forced-full kill decisions.
+
 ## Gen0 acceptance
 
 User decision 2026-11-29, direction A3. Gen0 becomes the first champion only after it passes.
