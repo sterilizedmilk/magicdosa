@@ -150,7 +150,10 @@ class EncoderEightFeaturesTest {
             .addCandidates(AgentPlayerController.candidateOf(s, bolt))
             .addCandidates(AgentPlayerController.candidateOf(s, remand))
             .setObservation(s.observe(0)).build();
+        int idBefore = g.nextSpellAbilityId();
         DecisionRequest c = CombatFeatures.attach(casts, g, s);
+        assertEquals(idBefore + 1, g.nextSpellAbilityId(),
+            "the lookup's ability copies leave the game's ID counter as it was (the shadow's Forge AI plays on)");
         assertEquals(List.of(1, 2), c.getCandidateOutlooksList().stream().map(CandidateOutlook::getIndex).toList(),
             "outlooks for the casts only");
         AvailableMana afterBolt = c.getCandidateOutlooks(0).getManaAfter();

@@ -58,7 +58,10 @@ public final class CombatFeatures {
         CombatSummary s = summary(game, r.getSeat(), r.getType());
         magicdosa.protocol.v1.AvailableMana m = ManaFeatures.summary(game, r.getSeat());
         magicdosa.protocol.v1.AvailableMana om = opponentMana(game, r.getSeat());
-        List<magicdosa.protocol.v1.CandidateOutlook> outlooks = CandidateFeatures.outlooks(r, game, session);
+        // protocol 28: looking the candidates' abilities up makes ability copies, which take IDs from the game's
+        // counters; the game (the shadow, whose Forge AI may answer next) keeps its IDs
+        List<magicdosa.protocol.v1.CandidateOutlook> outlooks = magicdosa.adapter.forge.IdCounters.keeping(game,
+            () -> CandidateFeatures.outlooks(r, game, session));
         if (s == null && m == null && om == null && outlooks.isEmpty()) {
             return r;
         }

@@ -83,6 +83,14 @@ opponent's hand, was rejected: it belongs to belief, and a real hand can be shuf
   with the session that names the game's objects: the shadow's, a search copy's at leaves and boundaries), records
   them on the answer (`DecisionResponse.opponent_available_mana`, `candidate_outlooks`) and restores them on replay
   (`asEncoded`); an engine that sets them is refused; `CanonicalKey` leaves them out. Without a game: known 0.
+  The reads must leave the shadow game as it was: its Forge AI may answer next. A first version looked a candidate's
+  ability up through Forge AI's ability lists (`ComputerUtilAbility.getSpellAbilities`,
+  `getOriginalAndAltCostAbilities`), which change the card's abilities (alternative and optional cost copies, a
+  kicker spell's); the shadow's Forge AI then played differently (AllPairings 16×3 on the same seeds: 27 of 112 games
+  differed from main, against 2, the known attacker-order race, between two main runs). The lookup now reads the
+  card's own abilities only (`AgentPlayerController.withActionFor`, the activating player put back; a cast by an
+  alternative cost or a granted ability gets no mana-after), and runs inside `IdCounters.keeping`, which puts the
+  game's per-game ability ID counters (Forge bb13cb2) back in case a cost calculation makes an ability.
 - **Widths**: global 134, token 127, candidate 31. Model version stays 3: the ONNX inputs are the same tensors (widths
   travel in the shard metadata and the model's config), and an encoder-7 model is refused by the encoder version.
 

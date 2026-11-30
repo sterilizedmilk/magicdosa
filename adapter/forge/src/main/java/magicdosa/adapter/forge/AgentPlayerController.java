@@ -381,23 +381,37 @@ public class AgentPlayerController extends ObservedAiController {
 
     /**
      * protocol 28 (encoder 8): the spell or ability of {@code p} a CAST_SPELL or ACTIVATE_ABILITY candidate names, as
-     * {@link #candidateOf} names it, or null. For agent-core's derived numbers only: the game is not changed (the
-     * actions' activating player is set, as Forge's own checks do).
+     * {@link #candidateOf} names it, among its card's own abilities (every face), or null; for agent-core's derived
+     * numbers only. Read-only: Forge AI's ability lists are not used (they make alternative and optional cost copies
+     * and change the card's abilities, and the shadow game read here goes on with Forge AI deciding: AllPairings 16x3,
+     * 25 more games played differently), so a cast by an alternative cost or a granted ability is not found. The
+     * abilities' activating player is put back; {@code use} gets the ability with {@code p} activating it.
      */
-    public static SpellAbility actionFor(ForgeGameSession session, Player p, Candidate c) {
+    public static <T> T withActionFor(ForgeGameSession session, Player p, Candidate c,
+                                      java.util.function.Function<SpellAbility, T> use) {
         if (!c.hasCastSpell() && !c.hasActivateAbility()) {
             return null;
+        }
+        if (c.hasCastSpell() && c.getCastSpell().getSpell().hasCastMethod()) {
+            return null; // an alternative cost: a copy of the spell Forge would make
         }
         long id = c.hasCastSpell() ? c.getCastSpell().getCardId() : c.getActivateAbility().getSourceId();
         Card host = session.cardOf(id);
         if (host == null) {
             return null;
         }
-        List<SpellAbility> all = ComputerUtilAbility.getSpellAbilities(new CardCollection(List.of(host)), p);
-        for (SpellAbility sa : ComputerUtilAbility.getOriginalAndAltCostAbilities(all, p)) {
-            sa.setActivatingPlayer(p);
-            if (!sa.isLandAbility() && candidateOf(session, sa).equals(c)) {
-                return sa;
+        for (SpellAbility sa : host.getAllSpellAbilities()) {
+            if (sa.isLandAbility() || sa.isSpell() != c.hasCastSpell()) {
+                continue;
+            }
+            Player was = sa.getActivatingPlayer();
+            try {
+                sa.setActivatingPlayer(p);
+                if (candidateOf(session, sa).equals(c)) {
+                    return use.apply(sa);
+                }
+            } finally {
+                sa.setActivatingPlayer(was);
             }
         }
         return null;

@@ -6,7 +6,6 @@ import forge.game.card.Card;
 import forge.game.combat.Combat;
 import forge.game.combat.CombatUtil;
 import forge.game.player.Player;
-import forge.game.spellability.SpellAbility;
 import magicdosa.adapter.forge.AgentPlayerController;
 import magicdosa.adapter.forge.ForgeGameSession;
 import magicdosa.protocol.v1.AvailableMana;
@@ -75,8 +74,8 @@ public final class CandidateFeatures {
                         if (c.hasActivateAbility() && c.getActivateAbility().getManaAbility()) {
                             break;
                         }
-                        SpellAbility sa = AgentPlayerController.actionFor(session, me, c);
-                        AvailableMana after = sa == null ? null : ManaFeatures.after(me, sa);
+                        AvailableMana after = AgentPlayerController.withActionFor(session, me, c,
+                            sa -> ManaFeatures.after(me, sa));
                         if (after != null) {
                             b = CandidateOutlook.newBuilder().setManaAfter(after);
                         }
