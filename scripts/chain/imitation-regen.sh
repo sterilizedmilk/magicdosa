@@ -46,6 +46,12 @@ for i in $(seq 0 $((UNITS-1))); do
       $DECKS IzzetProwess.dck IzzetProwess.dck $MATCHES "$(cygpath -w $u)" forge-ai im$i- > $u.log 2>&1 ) &
 done
 wait
+# RandomGames saves its summary under <repo>/runs/<date>-RandomGames-<matches>/ (the same file for every unit), so a
+# unit counts as finished when its stdout has the RESULT line; that unit's summary is kept as $u/summary.txt.
+for i in $(seq 0 $((UNITS-1))); do
+  u=$OUT/logs/u$i
+  [ -f $u/summary.txt ] || ! grep -q '^RESULT ' $u.log 2>/dev/null || sed -n '/ matches=[0-9]* games=/,/^RESULT /p' $u.log > $u/summary.txt
+done
 ok=$(ls $OUT/logs/u*/summary.txt 2>/dev/null | wc -l)
 [ "$ok" -eq "$UNITS" ] || { log "imitation-regen: only $ok of $UNITS units finished; rerun to resume"; exit 1; }
 ( cd $FORGE_GUI && $JAVA -Xmx4g --add-opens=java.base/java.nio=ALL-UNNAMED -Dfile.encoding=UTF-8 -cp "$CP" magicdosa.agent.tools.ImitationShards \
