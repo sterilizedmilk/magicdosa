@@ -46,8 +46,14 @@ DEFAULT_CONFIG: Dict = {
     "promotion": {"base": "promote", "p0": 0.45, "p1": 0.55, "alpha": 0.05, "beta": 0.05, "cap_games": 800,
                   "cap_score": 0.50, "mode": "search"},
     # Fixed benchmark: every generation against the same opponents in every measured mode. Never old generations.
+    # Cell length (2026-11-30 directive "preliminary gen0" item 4, evaluation cost): light_games per cell every
+    # generation, full_games every full_every-th generation (registration order, the first generation full). A light
+    # cell whose win-rate or behaviour alarm fires is re-checked alone with full_games on a fresh seed block
+    # (league-<gen>-bench-<opponent>-<mode>-recheck) before the alarm holds the promotion; the recheck's numbers then
+    # stand for the cell. Games are the gate kinds' cap_games (about 2.4 per Bo3 match).
     "benchmark": {"kind": "bench", "opponents": ["random", "forge-ai", "champion"],
-                  "modes": ["search", "net-argmax", "net-sample", "value-greedy"]},
+                  "modes": ["search", "net-argmax", "net-sample", "value-greedy"],
+                  "light_games": 30, "full_games": 100, "full_every": 3},
     # Seed allocator: each run gets the next block of fresh seeds (match j of a run: block start + j).
     "seeds": {"base": 9_000_000, "block": 1000},
     # Alarms (user directive 2026-11-29 item 3). Any triggered alarm holds the promotion.
@@ -432,8 +438,36 @@ def cycle_opponents(lg: League, name: str) -> List[tuple]:
     return [(order[i - k], k) for k in c["back"] if i - k >= 0]
 
 
+def bench_length(lg: League, name: str) -> str:
+    """"full" for every benchmark.full_every-th generation in registration order (the first one included), else
+    "light"."""
+    every = int(lg.config["benchmark"].get("full_every") or 1)
+    i = list(lg.state["generations"]).index(name)
+    return "full" if every <= 1 or i % every == 0 else "light"
+
+
+def bench_kind(lg: League, length: str) -> tuple[str, int]:
+    """The gate kind file of a benchmark cell length (<root>/bench-<length>.json: the base kind with cap_games set)
+    and its games."""
+    b = lg.config["benchmark"]
+    games = int(b["full_games"] if length == "full" else b["light_games"])
+    f = lg.root / f"bench-{length}.json"
+    lg.root.mkdir(parents=True, exist_ok=True)
+    f.write_text(json.dumps({"base": b["kind"], "cap_games": games}, indent=1), encoding="utf-8")
+    return str(f), games
+
+
+def pending_rechecks(lg: League, name: str) -> List[str]:
+    """Benchmark cells whose light-cell alarms wait for a full-length recheck (alarms.json "rechecks")."""
+    f = lg.gen_dir(name) / "alarms.json"
+    if not f.exists():
+        return []
+    return [r["cell"] for r in json.loads(f.read_text(encoding="utf-8")).get("rechecks", [])]
+
+
 def plan(lg: League, name: str, runs: str | Path) -> List[Dict]:
-    """The promotion run and the benchmark cells of a generation, with fixed seeds. Saves the seed allocation."""
+    """The promotion run and the benchmark cells of a generation, with fixed seeds, plus the full-length rechecks of
+    light cells that raised an alarm (once planned, always listed). Saves the seed allocation."""
     lg.gen(name)
     champ = lg.state["champion"]
     out = []
@@ -447,17 +481,31 @@ def plan(lg: League, name: str, runs: str | Path) -> List[Dict]:
                     "prefix": f"lp{name}-", "label": name,
                     "notes": f"league promotion: A champion {champ} ({mode}), B {name} ({mode})",
                     "props": COMMON + side_props("A", mode, str(lg.model(champ))) + side_props("B", mode, new)})
+    length = bench_length(lg, name)
+    kind, games = bench_kind(lg, length)
+    full_kind, full_games = bench_kind(lg, "full")
+    pending = set(pending_rechecks(lg, name))
+    rechecks = []
     for opp in cfg_b["opponents"]:
         if opp == "champion" and (champ is None or champ == name):
             continue
         for mode in cfg_b["modes"]:
             r = run_name(name, f"bench-{opp}-{mode}")
             a = side_props("A", mode, str(lg.model(champ))) if opp == "champion" else side_props("A", opp, None)
-            out.append({"run": r, "dir": str(Path(runs) / r), "seed": lg.seeds_for(r), "kind": cfg_b["kind"],
-                        "prefix": f"lb{name}-", "label": name, "cell": f"{opp}/{mode}",
-                        "notes": f"league benchmark: A {opp}{' ' + champ + ' (' + mode + ')' if opp == 'champion' else ''}, "
-                                 f"B {name} ({mode})",
+            cell = f"{opp}/{mode}"
+            who = f"A {opp}{' ' + champ + ' (' + mode + ')' if opp == 'champion' else ''}, B {name} ({mode})"
+            out.append({"run": r, "dir": str(Path(runs) / r), "seed": lg.seeds_for(r), "kind": kind,
+                        "prefix": f"lb{name}-", "label": name, "cell": cell, "length": length, "games": games,
+                        "notes": f"league benchmark ({length}, {games} games): {who}",
                         "props": COMMON + a + side_props("B", mode, new)})
+            rr = r + "-recheck"
+            if length == "light" and (cell in pending or rr in lg.state.get("seed_blocks", {})):
+                rechecks.append({"run": rr, "dir": str(Path(runs) / rr), "seed": lg.seeds_for(rr), "kind": full_kind,
+                                 "prefix": f"lr{name}-", "label": name, "recheck_of": cell, "games": full_games,
+                                 "notes": f"league benchmark recheck ({full_games} games) of the light cell {cell}: "
+                                          f"{who}",
+                                 "props": COMMON + a + side_props("B", mode, new)})
+    out += rechecks
     cyc = lg.config["cycle"]
     for old, back in cycle_opponents(lg, name):
         r = run_name(name, f"cycle-{old}")
@@ -867,21 +915,32 @@ def behaviour_rows(md: str) -> Dict[str, Dict[str, float]]:
     return out
 
 
+def _cell_stats(lg: League, p: Dict, metrics: str | Path, mode: str) -> Dict:
+    results, excluded = run_results(lg, p["dir"]) if Path(p["dir"]).exists() else ([], {})
+    c = cell_score(results)
+    c["excluded"] = len(excluded)
+    c["excluded_matches"] = {str(k): v for k, v in sorted(excluded.items())}
+    c["health"] = run_health(p["dir"])
+    md = Path(metrics) / f"{p['run']}.md"
+    rows = behaviour_rows(md.read_text(encoding="utf-8")) if md.exists() else {}
+    c["behaviour"] = rows.get(f"all|{MODE_ROW[mode]}")
+    c["games_planned"] = p.get("games")
+    c["finished"] = sprt.run(results, sprt.Settings.of(p["kind"])).result != "running"
+    return c
+
+
 def bench_summary(lg: League, name: str, runs: str | Path, metrics: str | Path) -> Dict:
     out = {"generation": name, "champion_at_summary": lg.state["champion"], "cells": {}}
-    for p in plan(lg, name, runs):
+    ps = plan(lg, name, runs)
+    for p in ps:
         if "cell" not in p:
             continue
-        results, excluded = run_results(lg, p["dir"]) if Path(p["dir"]).exists() else ([], {})
-        c = cell_score(results)
-        c["excluded"] = len(excluded)
-        c["excluded_matches"] = {str(k): v for k, v in sorted(excluded.items())}
-        c["health"] = run_health(p["dir"])
-        md = Path(metrics) / f"{p['run']}.md"
-        rows = behaviour_rows(md.read_text(encoding="utf-8")) if md.exists() else {}
-        mode = p["cell"].split("/")[1]
-        c["behaviour"] = rows.get(f"all|{MODE_ROW[mode]}")
+        c = _cell_stats(lg, p, metrics, p["cell"].split("/")[1])
+        c["length"] = p.get("length", "full")
         out["cells"][p["cell"]] = c
+    for p in ps:
+        if "recheck_of" in p:
+            out["cells"][p["recheck_of"]]["recheck"] = _cell_stats(lg, p, metrics, p["recheck_of"].split("/")[1])
     (lg.gen_dir(name) / "benchmark.json").write_text(json.dumps(out, indent=1, ensure_ascii=False), encoding="utf-8")
     lg.event("benchmark", name, cells=len(out["cells"]))
     lg.save()
@@ -966,7 +1025,34 @@ def score_drop_significant(new: Dict, old: Dict, z: float = 1.96) -> bool:
     return old["score"] - new["score"] - z * se > 0
 
 
-def check_alarms(cfg: Dict, policy: Optional[Dict], bench: Optional[Dict], champ_bench: Optional[Dict]) -> List[str]:
+def effective_cell(c: Dict) -> Dict:
+    """The numbers that stand for a benchmark cell: its finished full-length recheck, else the cell itself."""
+    r = c.get("recheck")
+    return r if r and r.get("finished") else c
+
+
+def cell_alarms(a: Dict, cell: str, c: Dict, o: Dict) -> List[str]:
+    """Win-rate and behaviour alarms of one benchmark cell against the champion's same cell."""
+    out = []
+    if (min(c["matches"], o["matches"]) >= a["matchup_min_matches"]
+            and 100 * (o["score"] - c["score"]) >= a["matchup_drop_points"] and score_drop_significant(c, o)):
+        out.append(f"benchmark {cell}: match score {100 * c['score']:.1f}% vs champion {100 * o['score']:.1f}% "
+                   f"(down {a['matchup_drop_points']:g}+ points, 95% interval of the drop above zero)")
+    nb, ob = c.get("behaviour") or {}, o.get("behaviour") or {}
+    for col, lim in a["behaviour_worse"].items():
+        if col in nb and col in ob and nb[col] - ob[col] >= lim:
+            out.append(f"behaviour {cell} {col}: {nb[col]:g} vs champion {ob[col]:g} (worse by {lim:g}+ points)")
+    for col, lim in a["behaviour_either"].items():
+        if col in nb and col in ob and abs(nb[col] - ob[col]) >= lim:
+            out.append(f"behaviour {cell} {col}: {nb[col]:g} vs champion {ob[col]:g} (changed by {lim:g}+ points)")
+    return out
+
+
+def check_alarms(cfg: Dict, policy: Optional[Dict], bench: Optional[Dict], champ_bench: Optional[Dict],
+                 rechecks: Optional[List[Dict]] = None) -> List[str]:
+    """Triggered alarms. A light benchmark cell (length "light") without a finished recheck does not trigger its
+    win-rate and behaviour alarms: they go to `rechecks` ({"cell", "alarms"}) and wait for the full-length recheck,
+    whose numbers then stand for the cell (effective_cell). Run-health alarms never wait."""
     a = cfg["alarms"]
     out = []
     kls = []
@@ -984,25 +1070,21 @@ def check_alarms(cfg: Dict, policy: Optional[Dict], bench: Optional[Dict], champ
     if kls and sum(kls) / len(kls) > a["kl_max"]:
         out.append(f"policy KL vs reference: mean over {len(kls)} decision types {sum(kls) / len(kls):.3f} > {a['kl_max']}")
     for cell, c in (bench or {}).get("cells", {}).items():
-        h = c.get("health")
-        if h is not None and not h["ok"]:
-            out.append(f"run health, benchmark {cell}: {health_line(h)}")
+        for what, h in (("", c.get("health")), (" recheck", (c.get("recheck") or {}).get("health"))):
+            if h is not None and not h["ok"]:
+                out.append(f"run health, benchmark {cell}{what}: {health_line(h)}")
     if bench and champ_bench:
         for cell, c in bench["cells"].items():
             o = champ_bench["cells"].get(cell)
             if not o:
                 continue
-            if (min(c["matches"], o["matches"]) >= a["matchup_min_matches"]
-                    and 100 * (o["score"] - c["score"]) >= a["matchup_drop_points"] and score_drop_significant(c, o)):
-                out.append(f"benchmark {cell}: match score {100 * c['score']:.1f}% vs champion {100 * o['score']:.1f}% "
-                           f"(down {a['matchup_drop_points']:g}+ points, 95% interval of the drop above zero)")
-            nb, ob = c.get("behaviour") or {}, o.get("behaviour") or {}
-            for col, lim in a["behaviour_worse"].items():
-                if col in nb and col in ob and nb[col] - ob[col] >= lim:
-                    out.append(f"behaviour {cell} {col}: {nb[col]:g} vs champion {ob[col]:g} (worse by {lim:g}+ points)")
-            for col, lim in a["behaviour_either"].items():
-                if col in nb and col in ob and abs(nb[col] - ob[col]) >= lim:
-                    out.append(f"behaviour {cell} {col}: {nb[col]:g} vs champion {ob[col]:g} (changed by {lim:g}+ points)")
+            eff = effective_cell(c)
+            found = cell_alarms(a, cell, eff, effective_cell(o))
+            if found and eff is c and c.get("length") == "light":
+                if rechecks is not None:
+                    rechecks.append({"cell": cell, "alarms": found})
+                continue
+            out += [f + (" (full-length recheck)" if eff is not c else "") for f in found]
     return out
 
 
@@ -1037,10 +1119,15 @@ def alarms(lg: League, name: str, use_policy: bool = True, policy_fn=policy_outp
         notes.append("no benchmark.json: win-rate and behaviour alarms not checked")
     elif champ_bench is None:
         notes.append("champion has no benchmark.json: win-rate and behaviour alarms not checked")
+    rechecks: List[Dict] = []
+    triggered = check_alarms(lg.config, policy, bench, champ_bench, rechecks)
+    if rechecks:
+        notes.append("light benchmark cells with alarms wait for a full-length recheck (league-at.sh recheck, then "
+                     "bench-summary and alarms again): " + ", ".join(r["cell"] for r in rechecks))
     out = {"generation": name, "time": _now(), "reference": ref, "champion": champ,
-           "triggered": check_alarms(lg.config, policy, bench, champ_bench), "notes": notes, "policy": policy}
+           "triggered": triggered, "rechecks": rechecks, "notes": notes, "policy": policy}
     (lg.gen_dir(name) / "alarms.json").write_text(json.dumps(out, indent=1, ensure_ascii=False), encoding="utf-8")
-    lg.event("alarms", name, triggered=len(out["triggered"]))
+    lg.event("alarms", name, triggered=len(out["triggered"]), rechecks=len(rechecks))
     lg.save()
     return out
 
@@ -1088,6 +1175,10 @@ def promote(lg: League, name: str, results: list, accept_alarms: Optional[str] =
         g["status"] = "held"
         decision.update(outcome="held", reason=why + "; no alarms.json: run `league alarms` first")
         return _record(lg, name, decision, event="held")
+    if al and al.get("rechecks") and not accept_alarms:
+        decision.update(outcome="not decided", reason=why + "; benchmark rechecks pending (light cells with alarms): "
+                        + ", ".join(r["cell"] for r in al["rechecks"]))
+        return _record(lg, name, decision)
     if al and al["triggered"] and not accept_alarms:
         g["status"] = "held"
         decision.update(outcome="held", reason=why + "; alarms triggered: " + "; ".join(al["triggered"]))
@@ -1214,7 +1305,7 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
         out = alarms(lg, a.name, not a.no_policy)
         print(json.dumps({k: out[k] for k in ("triggered", "notes")}, indent=1, ensure_ascii=False))
     elif a.cmd == "promote":
-        p = [x for x in plan(lg, a.name, a.runs) if "cell" not in x and "cycle" not in x]
+        p = [x for x in plan(lg, a.name, a.runs) if "cell" not in x and "cycle" not in x and "recheck_of" not in x]
         if not p:
             raise SystemExit("no champion to play against (register with --bootstrap)")
         results, excluded = run_results(lg, p[0]["dir"])

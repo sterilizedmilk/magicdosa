@@ -387,6 +387,95 @@ def test_benchmark_cell_health_is_an_alarm(lg, tmp_path):
     assert out["triggered"] == ["run health, benchmark random/search: c0: RESULT FAIL"]
 
 
+def test_benchmark_cells_are_light_with_a_full_length_every_third_generation(lg, tmp_path):
+    runs = tmp_path / "runs"
+    for k in range(5, 8):
+        pt, onnx = _files(tmp_path, f"gen{k}")
+        league.register(lg, f"gen{k}", pt, onnx, "x")
+    lengths = {}
+    for g in ("gen3", "gen4", "gen5", "gen6"):  # registration order 0..3
+        cells = [p for p in league.plan(lg, g, runs) if "cell" in p]
+        assert len({(p["length"], p["kind"], p["games"]) for p in cells}) == 1
+        lengths[g] = (cells[0]["length"], cells[0]["games"], json.loads(Path(cells[0]["kind"]).read_text()))
+    assert lengths["gen3"][:2] == ("full", 100) and lengths["gen6"][:2] == ("full", 100)
+    assert lengths["gen4"][:2] == lengths["gen5"][:2] == ("light", 30)
+    assert lengths["gen4"][2] == {"base": "bench", "cap_games": 30}
+    assert lengths["gen3"][2] == {"base": "bench", "cap_games": 100}
+    from magicdosa import sprt
+    light = sprt.Settings.of(str(lg.root / "bench-light.json"))
+    assert sprt.run([(0, 2)] * 14, light).result == "running" and sprt.run([(0, 2)] * 15, light).result != "running"
+
+
+def _light_cell(score, matches, behaviour=None, recheck=None):
+    c = {"matches": matches, "score": score, "behaviour": behaviour or {}, "length": "light"}
+    if recheck:
+        c["recheck"] = recheck
+    return {"cells": {"random/search": c}}
+
+
+def test_a_light_cell_alarm_waits_for_its_recheck():
+    champ = _bench(0.80, 40, **{"③ land not played": 20.0})
+    rechecks = []
+    worse = {"③ land not played": 35.0}
+    assert league.check_alarms(CFG, None, _light_cell(0.8, 12, worse), champ, rechecks) == []
+    assert rechecks == [{"cell": "random/search", "alarms": [rechecks[0]["alarms"][0]]}]
+    assert "③ land not played" in rechecks[0]["alarms"][0]
+    # an unfinished recheck changes nothing; a finished one stands for the cell, either way
+    running = {"matches": 20, "score": 0.8, "behaviour": worse, "finished": False}
+    rechecks = []
+    assert league.check_alarms(CFG, None, _light_cell(0.8, 12, worse, running), champ, rechecks) == [] and rechecks
+    fine = {"matches": 40, "score": 0.8, "behaviour": {"③ land not played": 22.0}, "finished": True}
+    rechecks = []
+    assert league.check_alarms(CFG, None, _light_cell(0.8, 12, worse, fine), champ, rechecks) == [] and not rechecks
+    bad = {"matches": 40, "score": 0.8, "behaviour": worse, "finished": True}
+    al = league.check_alarms(CFG, None, _light_cell(0.8, 12, worse, bad), champ, [])
+    assert len(al) == 1 and al[0].endswith("(full-length recheck)")
+    # a full-length cell's alarms hold at once
+    assert league.check_alarms(CFG, None, _bench(0.8, 40, **worse), champ, rechecks := []) != [] and not rechecks
+
+
+def test_bench_recheck_end_to_end(lg, tmp_path):
+    runs, metrics = tmp_path / "runs", tmp_path / "metrics"
+    metrics.mkdir()
+    # the champion's full benchmark: wins everything
+    for p in league.plan(lg, "gen3", runs):
+        if "cell" in p:
+            _chunk(Path(p["dir"]), 0, [(0, 2)] * 50)
+    league.bench_summary(lg, "gen3", runs, metrics)
+    plan = league.plan(lg, "gen4", runs)  # gen4 is light
+    for p in plan:
+        bad = p.get("cell") == "random/search"
+        _chunk(Path(p["dir"]), 0, [(2, 0)] * 15 if bad else [(0, 2)] * 15)
+    (metrics / "league-gen4-bench-random-search.md").write_text(
+        "| matchup | mode | ③ land not played |\n| --- | --- | ---: |\n| all | search | 40.0% |\n", encoding="utf-8")
+    (metrics / "league-gen3-bench-random-search.md").write_text(
+        "| matchup | mode | ③ land not played |\n| --- | --- | ---: |\n| all | search | 20.0% |\n", encoding="utf-8")
+    league.bench_summary(lg, "gen3", runs, metrics)
+    b = league.bench_summary(lg, "gen4", runs, metrics)
+    assert b["cells"]["random/search"]["length"] == "light" and b["cells"]["random/search"]["finished"]
+    out = league.alarms(lg, "gen4", use_policy=False)
+    assert out["triggered"] == [] and [r["cell"] for r in out["rechecks"]] == ["random/search"]
+    d = league.promote(lg, "gen4", [(0, 2), (0, 2), (2, 1)] * 100)
+    assert d["outcome"] == "not decided" and "rechecks pending" in d["reason"]
+    assert lg.state["generations"]["gen4"]["status"] == "candidate"
+    # the recheck is planned: full length, a fresh seed block, listed after the cells, not a cell itself
+    plan2 = league.plan(lg, "gen4", runs)
+    rc = [p for p in plan2 if "recheck_of" in p]
+    assert len(rc) == 1 and rc[0]["recheck_of"] == "random/search" and rc[0]["games"] == 100
+    assert rc[0]["run"] == "league-gen4-bench-random-search-recheck" and rc[0]["seed"] not in [p["seed"] for p in plan]
+    assert rc[0]["kind"].endswith("bench-full.json")
+    # the recheck finds the cell fine: the alarm is gone, promotion goes ahead
+    _chunk(Path(rc[0]["dir"]), 0, [(0, 2)] * 50)
+    (metrics / "league-gen4-bench-random-search-recheck.md").write_text(
+        "| matchup | mode | ③ land not played |\n| --- | --- | ---: |\n| all | search | 21.0% |\n", encoding="utf-8")
+    b = league.bench_summary(lg, "gen4", runs, metrics)
+    assert b["cells"]["random/search"]["recheck"]["finished"]
+    out = league.alarms(lg, "gen4", use_policy=False)
+    assert out["triggered"] == [] and out["rechecks"] == []
+    assert [p["run"] for p in league.plan(lg, "gen4", runs) if "recheck_of" in p] == [rc[0]["run"]]  # still listed
+    assert league.promote(lg, "gen4", [(0, 2), (0, 2), (2, 1)] * 100)["outcome"] == "promoted"
+
+
 def test_gate_summary_passes_only_healthy_runs(lg, tmp_path):
     (lg.gen_dir("gen4") / "alarms.json").write_text(json.dumps({"triggered": [], "policy": {"1": {}}}))
     runs = tmp_path / "runs"

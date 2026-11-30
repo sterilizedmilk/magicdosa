@@ -23,6 +23,8 @@ stops starting chunks). --dry-run prints every command the remaining steps would
   benchmark-runs  league-at.sh bench: the fixed benchmark cells
   bench-summary   league bench-summary (match scores, BehaviorMetrics rows)
   alarms          league alarms again, now with the benchmark (behaviour, win rate) against the champion's
+  bench-recheck   light benchmark cells whose alarms wait for a recheck (alarms.json "rechecks"): league-at.sh
+                  recheck (full-length cells on fresh seeds), bench-summary and alarms again (skipped when none)
   promote         league promote: SPRT verdict + alarms -> promoted / rejected / held
   cycle           every cycle.every generations: league-at.sh cycle + league cycle-summary (skipped otherwise)
   report          league_report: progress.md / progress.html
@@ -48,7 +50,7 @@ from typing import Callable, Dict, List, Optional, Sequence
 from . import league
 
 STEPS = ["selfplay", "collect", "input-coverage", "train", "export", "register", "alarms-policy", "promotion-run", "benchmark-runs",
-         "bench-summary", "alarms", "promote", "cycle", "report"]
+         "bench-summary", "alarms", "bench-recheck", "promote", "cycle", "report"]
 
 DEFAULT_LOOP: Dict = {
     "build": None,  # frozen build hash under <chain_dir>/builds (freeze-build.sh); required for game steps
@@ -482,7 +484,7 @@ class Loop:
             raise StepFailed(f"league-at {only}: runs without GATE-DONE: {left}")
 
     def step_promotion_run(self) -> None:
-        self._league_runs("promote", lambda p: "cell" not in p and "cycle" not in p)
+        self._league_runs("promote", lambda p: "cell" not in p and "cycle" not in p and "recheck_of" not in p)
         self.mark("promotion-run")
 
     def step_benchmark_runs(self) -> None:
@@ -497,6 +499,21 @@ class Loop:
     def step_alarms(self) -> None:
         self._run([self.league_cmd("alarms", str(self.root), self.gen, log="alarms")], "alarms")
         self.mark("alarms")
+
+    def step_bench_recheck(self) -> None:
+        cells = [] if self.dry else league.pending_rechecks(self.lg, self.gen)
+        if self.dry:
+            print("  (benchmark rechecks if alarms.json lists any: league-at.sh recheck, bench-summary, alarms)",
+                  file=getattr(self.ex, "out", sys.stdout))
+        if cells:
+            self._league_runs("recheck", lambda p: "recheck_of" in p)
+            self.step_bench_summary()
+            self.step_alarms()
+            left = league.pending_rechecks(league.League(self.root), self.gen)
+            if left:
+                raise StepFailed(f"bench-recheck: rechecks still pending after the runs: {left}")
+        self.lg = league.League(self.root)
+        self.mark("bench-recheck", cells=cells)
 
     def recorded_promotion(self) -> Optional[str]:
         """The final outcome a previous `league promote` already applied (promoted or rejected), if any: a rerun

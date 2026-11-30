@@ -30,8 +30,9 @@ python -m magicdosa.league status <root>
 python -m magicdosa.league rollback <root> [--to gen3-d] --reason "..."
 ```
 
-`league-at.sh` plays the promotion run and the 12 benchmark cells, then runs `bench-summary`, `alarms` and `promote`.
-Each step also runs alone.
+`league-at.sh` plays the promotion run and the 12 benchmark cells, then runs `bench-summary` and `alarms`. When a
+light cell's alarm waits for a recheck, it plays the rechecks (`recheck`) and runs `bench-summary` and `alarms`
+again. Then it runs `promote`. Each step also runs alone (`promote`, `bench`, `recheck`, `cycle`).
 
 ## Promotion
 
@@ -93,9 +94,30 @@ Opponents and modes are fixed for every generation. Old generations (gen0 etc.) 
 | `net-sample` | network, `network.temperature=1` |
 | `value-greedy` | search, ucb1, 1 per candidate, widening off, tree reuse off (diag 3) |
 
-Each cell is kind `bench`: fixed length, about 40 matches (100 games), and its verdict is not used. Fresh seeds
-come from the league allocator: base 9,000,000, a block of 1000 per run, remembered in `state.json`. Run folders
-are `league-runs/league-<gen>-bench-<opponent>-<mode>`. `bench-summary` writes, for each cell, the match score with
+Each cell is fixed length on the base kind `bench`, and its verdict is not used. Fresh seeds come from the league
+allocator: base 9,000,000, a block of 1000 per run, remembered in `state.json`. Run folders are
+`league-runs/league-<gen>-bench-<opponent>-<mode>`.
+
+**Cell length** (2026-11-30 directive "preliminary gen0" item 4, evaluation cost; `league.json` `benchmark`):
+
+| setting | default | meaning |
+| --- | --- | --- |
+| `light_games` | 30 | a light cell, every generation (about 12 Bo3 matches) |
+| `full_games` | 100 | a full cell (about 40 matches) |
+| `full_every` | 3 | every 3rd generation in registration order is full, the first one included (gen0, gen3, gen6, ...) |
+
+- `plan` writes the kinds `<root>/bench-light.json` and `bench-full.json` (`bench` with `cap_games` set) and gives
+  every cell its `length` and `games`. The promotion SPRT runs every generation as before (cap 800 games).
+- **Recheck:** when a light cell's win-rate or behaviour alarm fires, it does not hold the promotion yet.
+  `alarms.json` lists the cell under `rechecks`, and `promote` answers "not decided" while any is listed. `plan`
+  then adds `league-<gen>-bench-<opponent>-<mode>-recheck`: the same cell, `full_games` games, on a fresh seed
+  block (a new sample, not the light cell's games extended). Once it finishes, its numbers stand for the cell
+  (`effective_cell`), so its alarms hold the promotion or the alarm is gone. A recheck, once planned, stays in the
+  plan. Run-health alarms never wait for a recheck.
+- **Win-rate alarm on light cells:** the alarm needs `matchup_min_matches` (30) matches in both cells. A light cell
+  of 30 games is about 12 matches, so its win-rate alarm cannot fire; only its behaviour alarms can send it to a
+  recheck. The full cells, and rechecks, reach 30+ matches. (The directive counts games; if 30 matches per light
+  cell was meant, set `light_games` to about 72, or lower `matchup_min_matches`: left to the planning chat.) `bench-summary` writes, for each cell, the match score with
 its Wilson interval, the game totals, and the `all` row of BehaviorMetrics for the side-B mode.
 
 ## Alarms
@@ -381,6 +403,8 @@ The steps run in this order:
 8. `benchmark-runs`: `league-at.sh bench`.
 9. `bench-summary`.
 10. `alarms`: now with behaviour and win rate against the champion's benchmark.
+10a. `bench-recheck`: when `alarms.json` lists `rechecks` (light cells with alarms), `league-at.sh recheck`, then
+   `bench-summary` and `alarms` again; skipped otherwise.
 11. `promote`: the SPRT verdict and alarms give promoted, rejected or held.
 12. `cycle`: when due, `league-at.sh cycle` and `cycle-summary`.
 13. `report`: `league_report`.
@@ -420,7 +444,7 @@ Still manual:
 
 ## Not decided here (defaults chosen, configurable)
 
-- Promotion cap: 800 games. Benchmark cell length: 100 games.
+- Promotion cap: 800 games. Benchmark cell length: 30 games (light), 100 games every 3rd generation and for rechecks.
 - Seed block: 9,000,000+.
 - Win-rate significance test: a Wald interval of the difference. Mean turns carries no alarm.
 - Champion-cell behaviour mixes both sides when they share a mode, because BehaviorMetrics rows are per mode, not

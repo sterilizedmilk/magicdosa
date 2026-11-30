@@ -98,6 +98,9 @@ class Fake(loop.Executor):
     def do_league_at_bench(self, j):
         return self._league_runs(j, lambda p: "cell" in p)
 
+    def do_league_at_recheck(self, j):
+        return self._league_runs(j, lambda p: "recheck_of" in p)
+
     def do_league_at_cycle(self, j):
         return self._league_runs(j, lambda p: "cycle" in p)
 
