@@ -1,5 +1,6 @@
 """League skeleton: registry, run plan, promotion, alarms and rollback on fake results."""
 import json
+import shutil
 from pathlib import Path
 
 import numpy as np
@@ -448,13 +449,70 @@ def test_gen0_acceptance_runs_and_decision(lg, tmp_path):
     for p in plan:
         _chunk(Path(p["dir"]), 0, good.get(p["accept"], [(1, 2), (2, 1)] * 40))
     fake = lambda ck, tables: {"auc": 0.80, "ece": 0.05, "bce": 0.5, "brier": 0.17}  # noqa: E731
-    a = league.gen0_acceptance(lg, "gen3", runs, value_fn=fake)
+    lg.config["alarms"]["min_rows"] = 1  # the sample shard has few rows
+    a = league.gen0_acceptance(lg, "gen3", runs, value_fn=fake, policy_fn=_peaked)
     assert a["passed"] is True and a["failed"] == []
     table = league.gen0_acceptance_table(a)
     assert "PASSED" in table and "gen0-run2 (old gen0)" in table and "proposed" in table
     bad = lambda ck, tables: {"auc": 0.70, "ece": 0.05, "bce": 0.5, "brier": 0.17}  # noqa: E731
-    a = league.gen0_acceptance(lg, "gen3", runs, value_fn=bad)
+    a = league.gen0_acceptance(lg, "gen3", runs, value_fn=bad, policy_fn=_peaked)
     assert a["passed"] is False and a["failed"] == ["holdout AUC 0.700 < 0.74"]
+
+
+def _policy_fn(probs):
+    def fn(ck, tables):
+        n = sum(t.num_rows for t in tables)
+        return np.tile(probs, (n, 1)), np.ones((n, 3), bool), np.ones(n, int)
+    return fn
+
+
+_peaked = _policy_fn([0.8, 0.15, 0.05])
+
+
+def test_prior_health_combines_the_sampling_run_and_the_entropy_check(lg, tmp_path):
+    runs = tmp_path / "runs"
+    plan = league.gen0_runs(lg, "gen3", runs)
+    (lg.root / "holdout.txt").write_text(str(SAMPLE_SHARD) + "\n")
+    lg.config["alarms"]["min_rows"] = 1
+    fake = lambda ck, tables: {"auc": 0.80, "ece": 0.05, "bce": 0.5, "brier": 0.17}  # noqa: E731
+    by = {p["accept"]: Path(p["dir"]) for p in plan}
+    # sampling run still short of its 200 games: not decided, whatever the entropy says
+    _chunk(by["sample-vs-random"], 0, [(0, 2)] * 40)
+    _chunk(by["argmax-vs-random"], 0, [(0, 2)] * 30)
+    ph = league.gen0_acceptance(lg, "gen3", runs, value_fn=fake, policy_fn=_peaked)["prior_health"]
+    assert ph["passed"] is None and any("sample-vs-random: running" in n for n in ph["notes"])
+    assert ph["report_only"]["matches"] == 30
+    assert league.prior_healthy(lg, "gen3")[0] is False
+    # sampling at 85%: passes with a peaked policy...
+    shutil.rmtree(by["sample-vs-random"])
+    _chunk(by["sample-vs-random"], 0, [(0, 2)] * 85 + [(2, 0)] * 15)
+    a = league.gen0_acceptance(lg, "gen3", runs, value_fn=fake, policy_fn=_peaked)
+    assert a["prior_health"]["passed"] is True and a["prior_health"]["entropy"]["checked_types"] == ["1"]
+    assert json.loads((lg.gen_dir("gen3") / "prior-health.json").read_text())["passed"] is True
+    assert "Prior health" in league.gen0_acceptance_table(a) and league.prior_healthy(lg, "gen3")[0]
+    # ...and fails with a flat one (entropy above 0.95 x uniform), without changing gen0's own verdict
+    a = league.gen0_acceptance(lg, "gen3", runs, value_fn=fake, policy_fn=_policy_fn([0.34, 0.33, 0.33]))
+    assert a["prior_health"]["passed"] is False and "flattened" in a["prior_health"]["failed"][0]
+    assert not league.prior_healthy(lg, "gen3")[0]
+    # a failed sampling run fails it too
+    shutil.rmtree(by["sample-vs-random"])
+    _chunk(by["sample-vs-random"], 0, [(0, 2)] * 70 + [(2, 0)] * 30)
+    ph = league.gen0_acceptance(lg, "gen3", runs, value_fn=fake, policy_fn=_peaked)["prior_health"]
+    assert ph["passed"] is False and ph["failed"][0].startswith("sample-vs-random: FAIL")
+
+
+def test_policy_prior_props_need_a_passing_prior_health(lg):
+    on = ["-Dmagicdosa.agentPolicyA=search", "-Dmagicdosa.sideA.magicdosa.search.prior=policy"]
+    league.check_prior_props(lg, "gen3", ["-Dmagicdosa.search.prior=uniform"])  # uniform needs nothing
+    with pytest.raises(SystemExit, match="no prior-health verdict"):
+        league.check_prior_props(lg, "gen3", on)
+    with pytest.raises(SystemExit, match="refused"):
+        league.check_prior_props(lg, "gen3", ["-Dmagicdosa.agentJvmArgs=-Xss4m -Dmagicdosa.search.prior=policy"])
+    (lg.gen_dir("gen3") / "prior-health.json").write_text(json.dumps({"passed": False, "failed": ["flat"]}))
+    with pytest.raises(SystemExit, match="failed: flat"):
+        league.check_prior_props(lg, "gen3", on)
+    (lg.gen_dir("gen3") / "prior-health.json").write_text(json.dumps({"passed": True, "time": "t"}))
+    league.check_prior_props(lg, "gen3", on)
 
 
 def test_gen0_sample_run_needs_80_percent_and_search_run_significance():

@@ -256,6 +256,11 @@ class Loop:
             + list(sp.get("props", []))
         if par["mode"] == "threads":
             props.append(f"-Dmagicdosa.h2hThreads={par['threads']}")
+        # the search's policy prior only for a champion whose prior-health verdict passed (docs/league.md)
+        try:
+            league.check_prior_props(self.lg, self.champion, props)
+        except SystemExit as e:
+            raise StepFailed(str(e))
         return {"games": games, "seed": seed, "units": [(f"u{i}", i * per, per) for i in range(units)],
                 "props": props, "out": str(out), "prefix": prefix}
 

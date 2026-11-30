@@ -157,6 +157,17 @@ def test_selfplay_props_and_seeds(root):
     assert job["cwd"].endswith("forge-gui") and job["argv"][-1] == "sgen1-"
 
 
+def test_selfplay_refuses_the_policy_prior_without_prior_health(root):
+    cfg = json.loads((root / "league.json").read_text())
+    cfg["selfplay"] = {"props": ["-Dmagicdosa.search.gumbelNoise=true", "-Dmagicdosa.search.prior=policy"]}
+    (root / "league.json").write_text(json.dumps(cfg))
+    with pytest.raises(loop.StepFailed, match="prior=policy refused: gen0 has no prior-health verdict"):
+        loop.Loop(root, executor=Fake()).selfplay_plan()
+    lg = league.League(root)
+    (lg.gen_dir("gen0") / "prior-health.json").write_text(json.dumps({"passed": True, "time": "t"}))
+    assert "-Dmagicdosa.search.prior=policy" in loop.Loop(root, executor=Fake()).selfplay_plan()["props"]
+
+
 def test_failure_then_resume_skips_finished_steps(root):
     f = Fake(fail={"magicdosa.finetune"})
     with pytest.raises(loop.StepFailed, match="training"):

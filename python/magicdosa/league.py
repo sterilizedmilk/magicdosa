@@ -131,6 +131,14 @@ DEFAULT_CONFIG: Dict = {
              "report_only": True},
         ],
         "paired_seeds": True,
+        # Prior health (2026-11-30 directive "preliminary gen0" item 4): the search's policy prior
+        # (-Dmagicdosa.search.prior=policy, docs/search.md) may be turned on for a generation only after this verdict
+        # passed: `sample_run` (network sampling T = 1 vs random, its kind's verdict) PASS on an accepted run AND the
+        # policy entropy per decision type on the holdout not flat (alarms.entropy_flat_ratio x the uniform entropy,
+        # types with alarms.min_rows+ rows; gen0 has no reference generation, so only the flat check applies).
+        # `report_run` (network argmax vs random) is reported only. Written to gen0-acceptance.json and
+        # generations/<name>/prior-health.json; the loop refuses the policy prior for a champion without a pass.
+        "prior_health": {"sample_run": "sample-vs-random", "report_run": "argmax-vs-random"},
         "value": {"auc_min": 0.74, "ece_max": 0.10, "status": "proposed",
                   "basis": "old gen0 (gen0-run2): AUC 0.741 on the gen3 test split, ECE 0.106 on the gen3 holdout "
                            "(30,099 rows); gen3-d: AUC 0.842, ECE 0.042. The new gen0 must not be worse than the old "
@@ -566,11 +574,78 @@ def holdout_value(checkpoint: str | Path, tables) -> Dict:
     return {**value_errors(v, y), "auc": finetune.auc(v, y)}
 
 
-def gen0_acceptance(lg: League, name: str, runs: str | Path, value_fn=holdout_value) -> Dict:
+def prior_health_verdict(cfg: Dict, rows: List[Dict], policy: Optional[Dict], notes: List[str]) -> Dict:
+    """The prior-health verdict from the acceptance runs' rows and the holdout policy entropy per decision type
+    (policy_stats without a reference). passed: True when the sampling run passed on an accepted run and at least one
+    decision type was checked with none flat; False when the sampling run failed or a type is flat; else None."""
+    ph = cfg["gen0_acceptance"]["prior_health"]
+    by = {r["accept"]: r for r in rows}
+    sample = by.get(ph["sample_run"], {})
+    report = by.get(ph["report_run"], {})
+    min_rows = cfg["alarms"]["min_rows"]
+    checked = sorted(d for d, r in (policy or {}).items() if r["rows"] >= min_rows)
+    # the flat check only: no reference generation, so check_alarms sees no entropy_ref / kl_ref_new
+    flat = check_alarms(cfg, {d: {k: v for k, v in r.items() if k in ("rows", "entropy", "uniform")}
+                              for d, r in (policy or {}).items()}, None, None)
+    failed = []
+    outcome = sample.get("outcome")
+    if outcome == "FAIL":
+        failed.append(f"{ph['sample_run']}: FAIL ({sample.get('verdict', '')})")
+    failed += flat
+    notes = list(notes)
+    if failed:
+        passed = False
+    elif outcome == "PASS" and checked:
+        passed = True
+    else:
+        passed = None
+        if outcome != "PASS":
+            notes.append(f"{ph['sample_run']}: {outcome or 'no run'}")
+        if not checked:
+            notes.append(f"policy entropy not checked: no holdout decision type with {min_rows}+ rows")
+    return {"passed": passed, "failed": failed,
+            "sample_run": {"run": ph["sample_run"], "outcome": outcome, "score": sample.get("score"),
+                           "matches": sample.get("matches")},
+            "entropy": {"flat_ratio": cfg["alarms"]["entropy_flat_ratio"], "min_rows": min_rows,
+                        "checked_types": checked, "per_type": policy},
+            "report_only": {"run": ph["report_run"], "score": report.get("score"), "matches": report.get("matches")},
+            "notes": notes}
+
+
+def prior_healthy(lg: League, name: str) -> tuple[bool, str]:
+    """Whether generation `name` may search with the policy prior: its prior-health.json passed."""
+    f = lg.gen_dir(name) / "prior-health.json"
+    if not f.exists():
+        return False, f"{name} has no prior-health verdict (league gen0-acceptance <root> {name} --summary)"
+    ph = json.loads(f.read_text(encoding="utf-8"))
+    if ph.get("passed") is not True:
+        return False, (f"{name} prior health "
+                       + ("failed: " + "; ".join(ph.get("failed") or []) if ph.get("passed") is False
+                          else "not decided: " + "; ".join(ph.get("notes") or [])))
+    return True, f"{name} prior health passed ({ph.get('time')})"
+
+
+_PRIOR_POLICY = re.compile(r"search\.prior=policy\b")
+
+
+def check_prior_props(lg: League, name: str, props: Sequence[str]) -> None:
+    """Refuses run properties that turn the search's policy prior on (-Dmagicdosa.search.prior=policy, a side's
+    -Dmagicdosa.side<X>.magicdosa.search.prior=policy, or inside agentJvmArgs) for generation `name` without a passing
+    prior-health verdict."""
+    if any(_PRIOR_POLICY.search(p) for p in props):
+        ok, why = prior_healthy(lg, name)
+        if not ok:
+            raise SystemExit(f"-Dmagicdosa.search.prior=policy refused: {why}")
+
+
+def gen0_acceptance(lg: League, name: str, runs: str | Path, value_fn=holdout_value,
+                    policy_fn=None) -> Dict:
     """Decides gen0 acceptance into generations/<name>/gen0-acceptance.json: each run's match score, Wilson interval,
     run health and (not report-only) verdict by its kind; the holdout value metrics against the floors, with the old
     gen0 and gen3-d shown beside them. passed = every decided run PASS on an accepted run, and the value within the
-    floors; anything running or unhealthy leaves it undecided (passed None)."""
+    floors; anything running or unhealthy leaves it undecided (passed None). Also writes the prior-health verdict
+    (prior_health_verdict; generations/<name>/prior-health.json), which does not change `passed`. `policy_fn`
+    (default policy_outputs) gives the holdout policy for the entropy check."""
     cfg = lg.config["gen0_acceptance"]
     rows, decided, failed = [], True, []
     for p in gen0_runs(lg, name, runs):
@@ -591,11 +666,14 @@ def gen0_acceptance(lg: League, name: str, runs: str | Path, value_fn=holdout_va
                 decided = False
         rows.append(row)
     value = None
+    policy = None
     holdout = holdout_shards(lg)
     if holdout:
         from . import shards
         tables = [shards.read_shard(q, holdout_protocols(lg)) for q in holdout]
         value = value_fn(lg.model(name, "pt"), tables)
+        p_new, mask, dtype, *rest = (policy_fn or policy_outputs)(lg.model(name, "pt"), tables)
+        policy = policy_stats(p_new, None, mask, dtype, rest[0] if rest else None)
         floors = cfg["value"]
         value["auc_ok"] = value["auc"] >= floors["auc_min"]
         value["ece_ok"] = value["ece"] <= floors["ece_max"]
@@ -606,12 +684,14 @@ def gen0_acceptance(lg: League, name: str, runs: str | Path, value_fn=holdout_va
     else:
         decided = False
     passed = False if failed else (True if decided else None)
-    out = {"generation": name, "time": _now(), "passed": passed, "failed": failed, "runs": rows, "value": value,
-           "value_floors": cfg["value"], "reference": cfg["reference"],
-           "notes": [] if holdout else ["no holdout shards: play `python -m magicdosa.loop holdout <root>` first"]}
+    notes = [] if holdout else ["no holdout shards: play `python -m magicdosa.loop holdout <root>` first"]
+    ph = {"generation": name, "time": _now(), **prior_health_verdict(lg.config, rows, policy, notes)}
+    (lg.gen_dir(name) / "prior-health.json").write_text(json.dumps(ph, indent=1, ensure_ascii=False), encoding="utf-8")
+    out = {"generation": name, "time": ph["time"], "passed": passed, "failed": failed, "runs": rows, "value": value,
+           "value_floors": cfg["value"], "reference": cfg["reference"], "prior_health": ph, "notes": notes}
     (lg.gen_dir(name) / "gen0-acceptance.json").write_text(json.dumps(out, indent=1, ensure_ascii=False),
                                                          encoding="utf-8")
-    lg.event("gen0-acceptance", name, passed=passed, failed=failed)
+    lg.event("gen0-acceptance", name, passed=passed, failed=failed, prior_health=ph["passed"])
     lg.save()
     return out
 
@@ -636,6 +716,25 @@ def gen0_acceptance_table(a: Dict) -> str:
     for k, r in a["reference"].items():
         if isinstance(r, dict):
             lines.append(f"| {k} (gen3 holdout) | {r['auc']:.3f} | {r['ece']:.3f} | {r['bce']:.3f} | {r['brier']:.3f} |")
+    ph = a.get("prior_health")
+    if ph:
+        e = ph["entropy"]
+        lines += ["", "Prior health (the search's policy prior may be turned on only after a pass): "
+                  + {True: "PASSED", False: "FAILED", None: "not decided"}[ph["passed"]]
+                  + (f" ({'; '.join(ph['failed'])})" if ph["failed"] else "")
+                  + (f" [{'; '.join(ph['notes'])}]" if ph.get("notes") else ""), "",
+                  f"Policy entropy on the holdout (flat if above {e['flat_ratio']} x uniform; types with "
+                  f"{e['min_rows']}+ rows checked)", "",
+                  "| decision type | rows | entropy | uniform | ratio | checked |",
+                  "| --- | ---: | ---: | ---: | ---: | --- |"]
+        for d, r in sorted((e["per_type"] or {}).items(), key=lambda kv: int(kv[0])):
+            ratio = r["entropy"] / r["uniform"] if r["uniform"] > 0 else float("nan")
+            lines.append(f"| {d} | {r['rows']} | {r['entropy']:.3f} | {r['uniform']:.3f} | {ratio:.2f} | "
+                         f"{'yes' if d in e['checked_types'] else 'no'} |")
+        ro = ph["report_only"]
+        if ro.get("matches"):
+            lines += ["", f"{ro['run']} (reported only): match score {100 * ro['score']:.1f}% over "
+                          f"{ro['matches']} matches"]
     return "\n".join(lines)
 
 

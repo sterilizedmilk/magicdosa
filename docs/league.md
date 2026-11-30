@@ -237,6 +237,28 @@ These floors mean "not worse than the old gen0". The summary shows the reference
 **Decision:** `passed` is true only when both decided runs pass and the value is within the floors. It is false
 when any of them fails. It stays open while a run is unfinished or unhealthy, or there is no holdout.
 
+**Prior health** (2026-11-30 directive "preliminary gen0" item 4). The search's policy prior
+(`-Dmagicdosa.search.prior=policy`, docs/search.md "Policy prior switch") is off by default. Before it is turned on
+for a generation, that generation needs a passing prior-health verdict. `gen0-acceptance --summary` writes it beside
+the acceptance, into `gen0-acceptance.json` (`prior_health`) and `generations/<name>/prior-health.json`. It does not
+change gen0's own `passed`.
+
+| part | what | counts |
+| --- | --- | --- |
+| sampling | the `sample-vs-random` run above (`gen0-sample80`, match score >= 0.80 over 200 games) | PASS on an accepted run |
+| entropy | policy entropy per decision type on the holdout (`policy_stats`, the rows the policy trains on) | flat if above `alarms.entropy_flat_ratio` (0.95) x the uniform entropy; types with `alarms.min_rows` (50)+ rows |
+| argmax | the `argmax-vs-random` run | reported only |
+
+- Gen0 has no reference generation, so only the flat check applies (no entropy-change or KL check).
+- `passed` is true when the sampling run passed and at least one decision type was checked with none flat; false when
+  the sampling run failed or a type is flat; otherwise open (run unfinished or unhealthy, no holdout, no type with
+  enough rows).
+- `loop` refuses a self-play or holdout plan whose properties turn the policy prior on (plain, a side's
+  `-Dmagicdosa.side<X>.magicdosa.search.prior=policy`, or inside `agentJvmArgs`) for a champion without a passing
+  verdict (`league.check_prior_props`). Turn it on through `league.json` `selfplay.props`.
+- The verdict belongs to one generation. A later champion has none until the same runs and the summary are made for
+  it (`gen0-acceptance <root> <name>` lists them for any generation).
+
 ## Phase-4 gates
 
 User directive 2026-11-29, item 7. `league gate-plan <root> <gen>` lists these runs. It refuses until the policy
