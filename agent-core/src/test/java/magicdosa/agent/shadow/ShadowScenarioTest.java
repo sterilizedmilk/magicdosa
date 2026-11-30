@@ -476,6 +476,11 @@ class ShadowScenarioTest {
         java.util.Collections.sort(spent);
         assertEquals(2, new java.util.HashSet<>(spent).size(), "the scenario spends R from two Mountains: " + spent);
         assertEquals(spent, recorded, "recorded payment against the units the pool spent");
+        // and no unit comes back to the pool in the cast's priority window (a unit spent in its place, then corrected)
+        for (int i = at + 1; i < ev.size() && !ev.get(i).hasPassPriority(); i++) {
+            assertTrue(!(ev.get(i).hasManaAdded() && ev.get(i).getManaAdded().getSeat() == 1),
+                "mana came back to seat 1's pool after the cast: " + com.google.protobuf.TextFormat.shortDebugString(ev.get(i)));
+        }
         clean(r);
     }
 }

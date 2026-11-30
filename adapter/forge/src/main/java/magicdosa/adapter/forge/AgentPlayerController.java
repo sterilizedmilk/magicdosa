@@ -1344,42 +1344,30 @@ public class AgentPlayerController extends ObservedAiController {
     }
 
     private void payWith(ManaCostBeingPaid toPay, SpellAbility ability, Mana mana) {
+        // ManaPool.tryPayCostWithMana, except that the chosen unit itself leaves the pool: the pool removes the first
+        // unit equal to the one given, and Mana.equals ignores the source of a basic land's mana, so with R from two
+        // Mountains it could spend the other Mountain's R while the payment recorded this one (the record named one
+        // source twice, and the other seat's shadow kept another unit than the real game; 2026-11-30, tm-12-g1)
         forge.game.mana.ManaPool pool = player.getManaPool();
-        List<Mana> before = new ArrayList<>();
-        pool.forEach(before::add);
-        if (pool.tryPayCostWithMana(ability, toPay, mana, false)) {
-            // the pool removes the first unit equal to the chosen one, and Mana.equals ignores the source of a basic
-            // land's mana: with R from two Mountains it may take the other R, while the payment records this one, so
-            // the record named one source twice and the pool kept the unit the agent chose to spend (2026-11-30,
-            // tm-12-g1). The chosen unit leaves the pool instead and the one taken goes back.
-            Mana removed = null;
-            boolean chosenLeft = false;
-            for (Mana m : pool) {
-                chosenLeft |= m == mana;
-            }
-            if (chosenLeft) {
-                for (Mana b : before) {
-                    boolean present = false;
-                    for (Mana m : pool) {
-                        present |= m == b;
-                    }
-                    if (!present) {
-                        removed = b;
-                        break;
-                    }
-                }
-            }
-            if (removed != null) {
-                for (java.util.Iterator<Mana> it = pool.iterator(); it.hasNext(); ) {
-                    if (it.next() == mana) {
-                        it.remove();
-                        break;
-                    }
-                }
-                pool.addManaNoEvent(removed);
-            }
-            ability.getPayingMana().add(mana);
+        if (!toPay.isNeeded(mana, pool)) {
+            return;
         }
+        boolean removed = false;
+        for (java.util.Iterator<Mana> it = pool.iterator(); it.hasNext(); ) {
+            if (it.next() == mana) {
+                it.remove();
+                removed = true;
+                break;
+            }
+        }
+        if (!removed) {
+            return;
+        }
+        player.updateManaForView();
+        player.getGame().fireEvent(new forge.game.event.GameEventManaPool(player, forge.game.event.EventValueChangeType.Removed,
+            java.util.EnumSet.of(forge.card.MagicColor.Color.fromByte(mana.getColor()))));
+        toPay.payMana(mana, pool);
+        ability.getPayingMana().add(mana);
     }
 
     /** Mana abilities the player can activate now (605.3a: while paying a cost during resolution). */
