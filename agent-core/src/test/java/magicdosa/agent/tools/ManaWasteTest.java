@@ -88,6 +88,9 @@ class ManaWasteTest {
         assertEquals(List.of(Step.STEP_UPKEEP, Step.STEP_DRAW), burns.stream().map(Burn::step).toList());
         assertEquals(List.of(7, 11), burns.stream().map(Burn::turn).toList());
         assertEquals(List.of("1R", "1R"), burns.stream().map(Burn::mana).toList());
+        // D45: Unholy Heat castable (cast candidate) and nothing cast later in turn 7 -> harmful;
+        // D61: Lightning Bolt castable, nothing cast later in turn 11 -> harmful
+        assertEquals(List.of(true, true), burns.stream().map(Burn::harmfulStrict).toList());
         assertTrue(burns.get(0).sources().endsWith("#198"));        // Mountain#198
         assertEquals(2, t.burned);
         assertEquals(2, t.burnedByColor[ManaWaste.COLORS.indexOf('R')]);
@@ -166,6 +169,31 @@ class ManaWasteTest {
         assertEquals(1, t.burnedByColor[ManaWaste.COLORS.indexOf('U')]);
         assertEquals(2, t.produced);            // burn rate 1/2
         assertEquals(1, t.burnedByTurn[0]);     // turn 1: bucket 1-4
+    }
+
+    /** Harmful needs a castable spell at the pass and no cast later that turn. */
+    @Test
+    void harmfulRule() {
+        Event.Builder spend = Event.newBuilder().setManaSpent(magicdosa.protocol.v1.ManaSpent.newBuilder().setSeat(0)
+            .addMana(pool("R", 1, false)));
+        Event.Builder pass = Event.newBuilder().setPassPriority(PassPriority.newBuilder().setSeat(0));
+        Event.Builder add = Event.newBuilder().setManaAdded(ManaAdded.newBuilder().setSeat(0).addMana(pool("R", 1, false)));
+        Event.Builder cast = Event.newBuilder().setCastSpell(CastSpell.newBuilder().setSeat(0).setCardId(2));
+        List<LogRecord> r = List.of(
+            priority(1, 0, true), event(1, Step.STEP_UPKEEP, add), event(1, Step.STEP_UPKEEP, pass),
+            event(1, Step.STEP_UPKEEP, spend), event(1, Step.STEP_DRAW, pass),
+            event(1, Step.STEP_MAIN1, cast),                                        // cast later: harmless
+            priority(3, 0, true), event(3, Step.STEP_UPKEEP, add), event(3, Step.STEP_UPKEEP, pass),
+            event(3, Step.STEP_UPKEEP, spend), event(3, Step.STEP_DRAW, pass),     // nothing cast: harmful (broad)
+            priority(5, 0, false), event(5, Step.STEP_UPKEEP, add), event(5, Step.STEP_UPKEEP, pass),
+            event(5, Step.STEP_UPKEEP, spend), event(5, Step.STEP_DRAW, pass));    // nothing castable: harmless
+        List<Burn> burns = new ArrayList<>();
+        Tally t = ManaWaste.seat(r, header(17), GameOver.newBuilder().setTurns(5).build(), 0, CARDS, burns);
+        assertEquals(List.of(false, true, false), burns.stream().map(Burn::harmful).toList());
+        assertEquals(List.of(false, false, false), burns.stream().map(Burn::harmfulStrict).toList()); // potential casts only
+        assertEquals(1, t.harmful);
+        assertEquals(1, t.harmfulEvents);
+        assertEquals(3, t.burnEvents);
     }
 
     /** ⑥ by lands: burns and production fall in the bucket of the seat's lands at the turn's start. */
@@ -298,9 +326,9 @@ class ManaWasteTest {
         t.burnedByColor[ManaWaste.COLORS.indexOf('R')] = 4;
         t.burnedByColor[ManaWaste.COLORS.indexOf('U')] = 2;
         assertEquals("0.100 (3.00/game; U 1.00 R 2.00)", ManaWaste.burnedCell(t, 2, 60));
-        List<Burn> burns = List.of(new Burn("g", 0, 4, 2, Step.STEP_UPKEEP, 1, "1R", "Mountain#5", "", 0),
-            new Burn("g", 0, 9, 3, Step.STEP_END, 2, "2U", "Island#6", "bolt", 1),
-            new Burn("g", 0, 8, 3, Step.STEP_MAIN1, 1, "1R", "Mountain#5", "bolt", 2));
+        List<Burn> burns = List.of(new Burn("g", 0, 4, 2, Step.STEP_UPKEEP, 1, "1R", "Mountain#5", "", 0, false, false),
+            new Burn("g", 0, 9, 3, Step.STEP_END, 2, "2U", "Island#6", "bolt", 1, true, false),
+            new Burn("g", 0, 8, 3, Step.STEP_MAIN1, 1, "1R", "Mountain#5", "bolt", 2, true, true));
         List<String> rows = ManaWaste.cases(burns, 2);
         assertEquals(4, rows.size());
         assertTrue(rows.get(2).startsWith("| 1 | g | P0 | D9 | 3 | end | 2U |"));

@@ -95,6 +95,13 @@ public final class ManaWaste {
         public final long[] producedByLands = new long[LAND_BUCKETS.length];
         public final long[] burnedByTurn = new long[TURN_BUCKETS.length];
         public final long[] producedByTurn = new long[TURN_BUCKETS.length];
+        // harmful burns (Burn.harmful / harmfulStrict): mana and events
+        public long harmful;
+        public long harmfulStrict;
+        public int harmfulEvents;
+        public int harmfulStrictEvents;
+        public int burnEvents;
+        public final long[] harmfulByLands = new long[LAND_BUCKETS.length];
 
         void add(Tally o) {
             burned += o.burned;
@@ -115,6 +122,14 @@ public final class ManaWaste {
                 burnedByLands[i] += o.burnedByLands[i];
                 producedByLands[i] += o.producedByLands[i];
             }
+            harmful += o.harmful;
+            harmfulStrict += o.harmfulStrict;
+            harmfulEvents += o.harmfulEvents;
+            harmfulStrictEvents += o.harmfulStrictEvents;
+            burnEvents += o.burnEvents;
+            for (int i = 0; i < LAND_BUCKETS.length; i++) {
+                harmfulByLands[i] += o.harmfulByLands[i];
+            }
             for (int i = 0; i < TURN_BUCKETS.length; i++) {
                 burnedByTurn[i] += o.burnedByTurn[i];
                 producedByTurn[i] += o.producedByTurn[i];
@@ -124,10 +139,22 @@ public final class ManaWaste {
 
     /**
      * One burn: mana that vanished at a step's end. {@code decisionId} is the seat's last decision before it (0 if
-     * none), {@code castable} the cast candidates plus potential casts of that decision.
+     * none), {@code castable} the cast candidates plus potential casts of that decision, {@code castOffered} whether
+     * it had a cast candidate (a spell payable from the pool that still held the lost mana), {@code castLater} whether
+     * the seat cast a spell after the loss in the same turn.
      */
     public record Burn(String gameId, int seat, long decisionId, int turn, Step step, int amount, String mana,
-                       String sources, String hand, int castable) {}
+                       String sources, String hand, int castable, boolean castOffered, boolean castLater) {
+        /** Harmful: a spell was castable (cast candidate or potential cast) and nothing was cast later that turn. */
+        public boolean harmful() {
+            return castable > 0 && !castLater;
+        }
+
+        /** Harmful, strict: a spell payable from the pool with the lost mana in it, and nothing cast later that turn. */
+        public boolean harmfulStrict() {
+            return castOffered && !castLater;
+        }
+    }
 
     /** The seat's lands on the battlefield in an observation. */
     static int lands(Observation o, int seat, BehaviorMetrics.Types cards) {
@@ -216,6 +243,18 @@ public final class ManaWaste {
             Integer lb = landBucket.get(b.turn());
             if (lb != null) {
                 t.burnedByLands[lb] += b.amount();
+            }
+            t.burnEvents++;
+            if (b.harmful()) {
+                t.harmful += b.amount();
+                t.harmfulEvents++;
+                if (lb != null) {
+                    t.harmfulByLands[lb] += b.amount();
+                }
+            }
+            if (b.harmfulStrict()) {
+                t.harmfulStrict += b.amount();
+                t.harmfulStrictEvents++;
             }
         }
         for (int turn : offered) {
@@ -319,17 +358,23 @@ public final class ManaWaste {
             DecisionRecord d = before.get(i);
             String hand = "";
             int castable = 0;
+            boolean offered = false;
+            boolean later = false;
+            for (int k = i + 1; k < es.size() && es.get(k).getTurn() == e.getTurn() && !later; k++) {
+                later = es.get(k).hasCastSpell() && es.get(k).getCastSpell().getSeat() == seat;
+            }
             if (d != null) {
                 DecisionRequest q = d.getRequest();
                 hand = q.getObservation().getObjectsList().stream()
                     .filter(o -> o.getZone() == Zone.ZONE_HAND && o.getControllerSeat() == seat)
                     .map(o -> name(o, cards)).collect(Collectors.joining(", "));
-                castable = (int) q.getCandidatesList().stream().filter(Candidate::hasCastSpell).count()
-                    + q.getObservation().getPotentialCastsCount();
+                long cast = q.getCandidatesList().stream().filter(Candidate::hasCastSpell).count();
+                offered = cast > 0;
+                castable = (int) cast + q.getObservation().getPotentialCastsCount();
             }
             out.add(new Burn(gameId, seat, d == null ? 0 : d.getRequest().getDecisionId(), e.getTurn(), e.getStep(),
                 amount, byColor.entrySet().stream().map(x -> x.getValue() + x.getKey()).collect(Collectors.joining(" ")),
-                String.join(", ", sources), hand, castable));
+                String.join(", ", sources), hand, castable, offered, later));
         }
     }
 
@@ -509,13 +554,20 @@ public final class ManaWaste {
             + String.format(Locale.ROOT, "%.3f", (double) t.burned / Math.max(1, turns)) + "; produced per turn "
             + String.format(Locale.ROOT, "%.2f", (double) t.produced / Math.max(1, turns)) + ".");
         out.add("");
-        out.add("| lands at turn start | turns | produced / turn | ⑥ burned / turn | burn rate |");
-        out.add("| --- | ---: | ---: | ---: | ---: |");
+        out.add("Harmful (a spell castable at the last decision before the loss, nothing cast later that turn): "
+            + pct(t.harmful, t.burned) + " of burned mana, " + pct(t.harmfulEvents, t.burnEvents) + " of losses, "
+            + String.format(Locale.ROOT, "%.3f", (double) t.harmful / Math.max(1, turns)) + " per turn. Strict (a cast "
+            + "candidate, payable from the pool with the lost mana): " + pct(t.harmfulStrict, t.burned) + " of burned mana, "
+            + String.format(Locale.ROOT, "%.3f", (double) t.harmfulStrict / Math.max(1, turns)) + " per turn.");
+        out.add("");
+        out.add("| lands at turn start | turns | produced / turn | ⑥ burned / turn | burn rate | harmful / turn |");
+        out.add("| --- | ---: | ---: | ---: | ---: | ---: |");
         for (int i = 0; i < LAND_BUCKETS.length; i++) {
             long n = t.turnsByLands[i];
             out.add("| " + bucketName(LAND_BUCKETS, i) + " | " + n + " | "
                 + String.format(Locale.ROOT, "%.2f | %.3f | ", (double) t.producedByLands[i] / Math.max(1, n),
-                (double) t.burnedByLands[i] / Math.max(1, n)) + pct(t.burnedByLands[i], t.producedByLands[i]) + " |");
+                (double) t.burnedByLands[i] / Math.max(1, n)) + pct(t.burnedByLands[i], t.producedByLands[i])
+                + String.format(Locale.ROOT, " | %.3f |", (double) t.harmfulByLands[i] / Math.max(1, n)));
         }
         out.add("");
         out.add("| game turn | share of burned mana | burn rate |");
