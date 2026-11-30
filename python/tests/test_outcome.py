@@ -118,3 +118,30 @@ def test_pretrain_reports_buckets_and_aux(table, tmp_path, weight):
     else:
         assert ck["config"]["aux_outcome"] and set(m["val"]["aux"]["all"]) == {"2", "4", "8"}
         assert set(m["val"]["aux"]) == {"all", "1-3", "4-6", "7+"}
+
+
+def test_holdout_value_and_trend_table(config, table, tmp_path):
+    torch = pytest.importorskip("torch")
+    from magicdosa import league, versions
+    from magicdosa.model import PlayNet
+    from conftest import SAMPLE
+    net = PlayNet(dataclasses.replace(config, aux_outcome=True))
+    ck = tmp_path / "aux.pt"
+    torch.save({"config": net.config.__dict__, "state": net.state_dict(), "model_version": versions.MODEL_VERSION,
+                "encoder_version": versions.ENCODER_VERSION, "vocab_version": versions.VOCAB_VERSION}, str(ck))
+    v = league.holdout_value(ck, [table])
+    assert set(v["by_own_turn"]) == {"1-3", "4-6", "7+"} and set(v["aux"]["all"]) == {"2", "4", "8"}
+    assert sum(b["rows"] for b in v["by_own_turn"].values()) == v["rows"]
+
+    root = tmp_path / "league"
+    root.mkdir()
+    (root / "league.json").write_text(json.dumps({"holdout": {"kind": "runs", "runs": [], "seed_range": "none",
+                                                              "source": "test"}}))
+    lg = league.init(root)
+    league.register(lg, "gen0", str(ck), str(ck), "abc", bootstrap=True)
+    assert league.value_trend(lg, "gen0") is None and not (root / "value-trend.md").exists()  # no holdout
+    (root / "holdout.txt").write_text(str(SAMPLE) + "\n")
+    out = league.value_trend(lg, "gen0")
+    assert json.loads((lg.gen_dir("gen0") / "value.json").read_text())["rows"] == out["rows"]
+    md = (root / "value-trend.md").read_text()
+    assert "OWN turns" in md and md.count("| gen0 |") == 1

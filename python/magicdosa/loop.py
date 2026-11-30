@@ -18,7 +18,8 @@ stops starting chunks). --dry-run prints every command the remaining steps would
   train           finetune --league-config (generation.*) over `league buffer`, holdout excluded, from the champion
   export          ONNX of best.pt
   register        league register (model, ONNX, split, training log, buffer runs, seeds, build)
-  alarms-policy   league alarms on the holdout (entropy, KL) before any game of the new generation
+  alarms-policy   league alarms on the holdout (entropy, KL) before any game of the new generation, then league
+                  value-trend (holdout value AUC / ECE per own-turn bucket, value-trend.md; observation only)
   promotion-run   league-at.sh promote: SPRT match against the champion (NO_DECIDE: runs only)
   benchmark-runs  league-at.sh bench: the fixed benchmark cells
   bench-summary   league bench-summary (match scores, BehaviorMetrics rows)
@@ -465,6 +466,8 @@ class Loop:
 
     def step_alarms_policy(self) -> None:
         self._run([self.league_cmd("alarms", str(self.root), self.gen, log="alarms-policy")], "alarms (policy)")
+        # holdout value accuracy per own-turn bucket into value.json / value-trend.md (observation only)
+        self._run([self.league_cmd("value-trend", str(self.root), self.gen, log="value-trend")], "value trend")
         self.mark("alarms-policy")
 
     def league_at(self, only: str) -> Dict:

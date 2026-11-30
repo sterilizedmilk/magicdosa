@@ -212,6 +212,12 @@ User directive 2026-11-29, item 6.
   the runs use kind `bench` (100 games).
 - **Trend table:** `league cycle-summary <root> <gen>` (`league-at.sh` runs it) writes `generations/<gen>/cycle.json`
   and rebuilds `<root>/cycle-trend.md`, flagging scores at or below 50%. It is recorded only and raises no alarm.
+- **Value trend table** (directive 2026-11-30, observation only): `league value-trend <root> <gen>` (the loop runs
+  it in `alarms-policy`; `gen0-acceptance --summary` writes the same for gen0) writes `generations/<gen>/value.json`
+  (`holdout_value`) and rebuilds `<root>/value-trend.md`: holdout value AUC / ECE / BCE overall and per bucket of
+  the deciding seat's **own** turns (1-3, 4-6, 7+; not game turns; rows before its first turn count in 1-3), the
+  draw rate, and the auxiliary outcome head's three-class log loss at k = 2, 4, 8 game turns when the checkpoint has
+  it (`magicdosa/outcome.py`, docs/python-training.md). No alarm rule reads it yet.
 
 ## Budget randomization (self-play only)
 
