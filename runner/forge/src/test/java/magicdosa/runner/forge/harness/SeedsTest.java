@@ -45,6 +45,30 @@ class SeedsTest {
     }
 
     @Test
+    void lanesOnThreadsRecordTheirBlocksAtOnce(@TempDir Path dir) throws Exception {
+        Path ledger = dir.resolve("seed-ledger.tsv");
+        System.setProperty("magicdosa.seedLedger", ledger.toString());
+        try {
+            java.util.concurrent.ExecutorService pool = java.util.concurrent.Executors.newFixedThreadPool(8);
+            java.util.List<java.util.concurrent.Future<?>> lanes = new java.util.ArrayList<>();
+            for (int lane = 0; lane < 8; lane++) {
+                long lo = 70_000 + lane * 10L;
+                lanes.add(pool.submit(() -> {
+                    Seeds.ledger(lo, lo + 9, "tr-@70000", "lane");
+                    return null;
+                }));
+            }
+            for (java.util.concurrent.Future<?> f : lanes) {
+                f.get(); // a lock taken twice in one JVM would throw OverlappingFileLockException here
+            }
+            pool.shutdown();
+            assertEquals(8, Files.readAllLines(ledger).size());
+        } finally {
+            System.clearProperty("magicdosa.seedLedger");
+        }
+    }
+
+    @Test
     void theLedgerRefusesOverlappingRangesOfAnotherRun(@TempDir Path dir) throws Exception {
         Path ledger = dir.resolve("seed-ledger.tsv");
         Files.writeString(ledger, "# history\n60000\t60439\thistory:gate1-gumbel-vs-greedy\treserved\n");

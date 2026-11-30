@@ -72,8 +72,10 @@ final class Seeds {
     /**
      * Records a run's key range in the ledger ({@code -Dmagicdosa.seedLedger}, none: no cross-run check) and fails when
      * it overlaps a range of another run. Ledger lines: lo, hi, identity, note (tab separated; '#' comments).
+     * Synchronized: the file lock guards other JVMs, but within one JVM a second lock on the file throws
+     * OverlappingFileLockException (HeadToHead lanes on threads record their blocks at the same time).
      */
-    static void ledger(long lo, long hi, String identity, String note) throws IOException {
+    static synchronized void ledger(long lo, long hi, String identity, String note) throws IOException {
         String file = System.getProperty("magicdosa.seedLedger", "");
         if (file.isBlank() || hi < lo) {
             return;
