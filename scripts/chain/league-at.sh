@@ -4,10 +4,12 @@
 # benchmark summary, the alarms and the promotion decision. Starts game runs: only with the coordinator's go.
 # The promotion run stops by SPRT (H0 45% / H1 55%, alpha = beta = 0.05, cap 800 games with the cap rule "match score
 # >= 50%"): its kind is <league root>/promotion-sprt.json, written by `plan` from league.json. Failed matches are
-# retried once and then excluded as in every sprt_gate_run. Benchmark cells and the cycle check (every 3rd generation,
-# against the nets 2 and 3 generations back) are fixed length (kind bench). The phase-4 gates are not played here:
+# retried once and then excluded as in every sprt_gate_run. Benchmark cells are fixed length: 30 games (light), 100 games
+# every 3rd generation (full; <league root>/bench-<light|full>.json, league.json benchmark.*). A light cell whose alarm
+# fired is re-checked alone with 100 games on fresh seeds (only=recheck, run ...-recheck) before the alarm holds the
+# promotion. The cycle check (every 3rd generation, against the nets 2 and 3 generations back) is kind bench. The phase-4 gates are not played here:
 # `league gate-plan` lists them once the policy health check passed, with the runner support they still need.
-#   league-at.sh <league root> <generation> <build hash> [only: promote|bench|cycle]
+#   league-at.sh <league root> <generation> <build hash> [only: promote|bench|recheck|cycle]
 # Build: chain/builds/<hash> (a frozen build, freeze-build.sh). Cancel: chain/GATE-STOP or <league root>/STOP (running
 # chunks finish). Environment: NO_DECIDE=1 plays the runs only (the generation loop, magicdosa.loop, runs the summaries,
 # alarms and the decision itself); LEAGUE_THREADS=N plays each chunk's N matches on N threads of one runner JVM
@@ -38,7 +40,9 @@ python -m magicdosa.league plan "$ROOT" $GEN --runs "$(cygpath -w $OUT)" | tr -d
 while IFS="$(printf '\t')" read -r dir seed kind prefix label notes props; do
   d=$(cygpath -u "$dir")
   case "$ONLY:$(basename $d)" in
-    :*|promote:*-promote|bench:*-bench-*|cycle:*-cycle-*) ;;
+    :*|promote:*-promote|recheck:*-recheck|cycle:*-cycle-*) ;;
+    bench:*-recheck) continue ;;
+    bench:*-bench-*) ;;
     *) continue ;;
   esac
   [ -f $d/GATE-DONE ] && continue
@@ -51,4 +55,11 @@ done < $OUT/$GEN-plan.tsv
   --metrics "$(cygpath -w $RUNS/metrics)" > /dev/null
 [ "$ONLY" = promote ] || python -m magicdosa.league cycle-summary "$ROOT" $GEN --runs "$(cygpath -w $OUT)" > /dev/null
 python -m magicdosa.league alarms "$ROOT" $GEN >> $C/diag.log 2>&1
+if [ "$ONLY" != promote ] && grep -q '"cell"' "$(cygpath -u "$ROOT")/generations/$GEN/alarms.json" 2>/dev/null; then
+  # light cells with alarms: their full-length rechecks (now in the plan), then the summary and the alarms again
+  NO_DECIDE=1 bash "$0" "$ROOT" $GEN $B recheck || exit 0
+  python -m magicdosa.league bench-summary "$ROOT" $GEN --runs "$(cygpath -w $OUT)" \
+    --metrics "$(cygpath -w $RUNS/metrics)" > /dev/null
+  python -m magicdosa.league alarms "$ROOT" $GEN >> $C/diag.log 2>&1
+fi
 [ "$ONLY" = bench ] || log "league-at: $GEN $(python -m magicdosa.league promote "$ROOT" $GEN --runs "$(cygpath -w $OUT)" | head -1)"

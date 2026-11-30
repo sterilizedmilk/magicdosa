@@ -30,8 +30,9 @@ python -m magicdosa.league status <root>
 python -m magicdosa.league rollback <root> [--to gen3-d] --reason "..."
 ```
 
-`league-at.sh` plays the promotion run and the 12 benchmark cells, then runs `bench-summary`, `alarms` and `promote`.
-Each step also runs alone.
+`league-at.sh` plays the promotion run and the 12 benchmark cells, then runs `bench-summary` and `alarms`. When a
+light cell's alarm waits for a recheck, it plays the rechecks (`recheck`) and runs `bench-summary` and `alarms`
+again. Then it runs `promote`. Each step also runs alone (`promote`, `bench`, `recheck`, `cycle`).
 
 ## Promotion
 
@@ -93,9 +94,30 @@ Opponents and modes are fixed for every generation. Old generations (gen0 etc.) 
 | `net-sample` | network, `network.temperature=1` |
 | `value-greedy` | search, ucb1, 1 per candidate, widening off, tree reuse off (diag 3) |
 
-Each cell is kind `bench`: fixed length, about 40 matches (100 games), and its verdict is not used. Fresh seeds
-come from the league allocator: base 9,000,000, a block of 1000 per run, remembered in `state.json`. Run folders
-are `league-runs/league-<gen>-bench-<opponent>-<mode>`. `bench-summary` writes, for each cell, the match score with
+Each cell is fixed length on the base kind `bench`, and its verdict is not used. Fresh seeds come from the league
+allocator: base 9,000,000, a block of 1000 per run, remembered in `state.json`. Run folders are
+`league-runs/league-<gen>-bench-<opponent>-<mode>`.
+
+**Cell length** (2026-11-30 directive "preliminary gen0" item 4, evaluation cost; `league.json` `benchmark`):
+
+| setting | default | meaning |
+| --- | --- | --- |
+| `light_games` | 30 | a light cell, every generation (about 12 Bo3 matches) |
+| `full_games` | 100 | a full cell (about 40 matches) |
+| `full_every` | 3 | every 3rd generation in registration order is full, the first one included (gen0, gen3, gen6, ...) |
+
+- `plan` writes the kinds `<root>/bench-light.json` and `bench-full.json` (`bench` with `cap_games` set) and gives
+  every cell its `length` and `games`. The promotion SPRT runs every generation as before (cap 800 games).
+- **Recheck:** when a light cell's win-rate or behaviour alarm fires, it does not hold the promotion yet.
+  `alarms.json` lists the cell under `rechecks`, and `promote` answers "not decided" while any is listed. `plan`
+  then adds `league-<gen>-bench-<opponent>-<mode>-recheck`: the same cell, `full_games` games, on a fresh seed
+  block (a new sample, not the light cell's games extended). Once it finishes, its numbers stand for the cell
+  (`effective_cell`), so its alarms hold the promotion or the alarm is gone. A recheck, once planned, stays in the
+  plan. Run-health alarms never wait for a recheck.
+- **Win-rate alarm on light cells:** the alarm needs `matchup_min_matches` (30) matches in both cells. A light cell
+  of 30 games is about 12 matches, so its win-rate alarm cannot fire; only its behaviour alarms can send it to a
+  recheck. The full cells, and rechecks, reach 30+ matches. (The directive counts games; if 30 matches per light
+  cell was meant, set `light_games` to about 72, or lower `matchup_min_matches`: left to the planning chat.) `bench-summary` writes, for each cell, the match score with
 its Wilson interval, the game totals, and the `all` row of BehaviorMetrics for the side-B mode.
 
 ## Alarms
@@ -132,7 +154,8 @@ definition, including its source and seed range, in `state.json`.
 
 - **Phase 4 (pre-gen0 audit B4):** `kind: runs`. After `register --bootstrap` of the new gen0, run
   `python -m magicdosa.loop holdout <root>` once. It plays a dedicated self-play run of the champion (`holdout.games`,
-  100 games) on its own league seed block (`holdout-<champion>`, in `state.json` `seed_blocks`), into
+  100 games) on the league seed block reserved for it, 9,000,000-9,000,999 (`holdout-<champion>`, in `state.json`
+  `seed_blocks`; see "Seed blocks"), into
   `<selfplay_dir>/holdout-<champion>`. That run never enters the training buffer. Its shards freeze `holdout.txt`
   and its seed range is recorded. `loop run` refuses to start a generation while `holdout.txt` has no shards
   (`loop.require_holdout`).
@@ -237,6 +260,28 @@ These floors mean "not worse than the old gen0". The summary shows the reference
 **Decision:** `passed` is true only when both decided runs pass and the value is within the floors. It is false
 when any of them fails. It stays open while a run is unfinished or unhealthy, or there is no holdout.
 
+**Prior health** (2026-11-30 directive "preliminary gen0" item 4). The search's policy prior
+(`-Dmagicdosa.search.prior=policy`, docs/search.md "Policy prior switch") is off by default. Before it is turned on
+for a generation, that generation needs a passing prior-health verdict. `gen0-acceptance --summary` writes it beside
+the acceptance, into `gen0-acceptance.json` (`prior_health`) and `generations/<name>/prior-health.json`. It does not
+change gen0's own `passed`.
+
+| part | what | counts |
+| --- | --- | --- |
+| sampling | the `sample-vs-random` run above (`gen0-sample80`, match score >= 0.80 over 200 games) | PASS on an accepted run |
+| entropy | policy entropy per decision type on the holdout (`policy_stats`, the rows the policy trains on) | flat if above `alarms.entropy_flat_ratio` (0.95) x the uniform entropy; types with `alarms.min_rows` (50)+ rows |
+| argmax | the `argmax-vs-random` run | reported only |
+
+- Gen0 has no reference generation, so only the flat check applies (no entropy-change or KL check).
+- `passed` is true when the sampling run passed and at least one decision type was checked with none flat; false when
+  the sampling run failed or a type is flat; otherwise open (run unfinished or unhealthy, no holdout, no type with
+  enough rows).
+- `loop` refuses a self-play or holdout plan whose properties turn the policy prior on (plain, a side's
+  `-Dmagicdosa.side<X>.magicdosa.search.prior=policy`, or inside `agentJvmArgs`) for a champion without a passing
+  verdict (`league.check_prior_props`). Turn it on through `league.json` `selfplay.props`.
+- The verdict belongs to one generation. A later champion has none until the same runs and the summary are made for
+  it (`gen0-acceptance <root> <name>` lists them for any generation).
+
 ## Phase-4 gates
 
 User directive 2026-11-29, item 7. `league gate-plan <root> <gen>` lists these runs. It refuses until the policy
@@ -278,6 +323,15 @@ Runner support (2026-11-29, closing the three gaps found earlier):
 - **Seed blocks:** match m of a run has the session key `seeds.base`-block start + m, so a run must stay below
   `seeds.block` (1000) matches; `loop` refuses a self-play or holdout plan that would not. Every unit passes
   `-Dmagicdosa.seedLedger` (league.json `loop.seed_ledger`), so a run that reaches another run's seeds fails.
+  League runs played by `league-at.sh` register too: `sprt_gate_run` passes the same ledger
+  (`SEED_LEDGER`, default `E:/magicdosa-runs/seed-ledger.tsv`) to every chunk.
+- **Reserved blocks** (2026-11-30 directive "preliminary gen0" item 4): `seeds.reserved` names blocks the allocator
+  never hands out, recorded in `state.json` `reserved_seed_blocks` (and a `seeds-reserved` event) when the league is
+  created. The default reserves **9,000,000-9,000,999 for the holdout run**; only `loop holdout` gets it
+  (`seeds_for(run, reserved="holdout")`), and a second run asking for it is refused. Ordinary runs start at
+  9,001,000 and skip any block overlapping a reserved one. A state whose holdout already had a block keeps that one
+  as the reserved holdout block. The seed ledger has no row for the reservation: a ledger row of another identity
+  would make the holdout run itself fail; the holdout run adds its own row when it plays.
 
 ## Progress table
 
@@ -359,6 +413,8 @@ The steps run in this order:
 8. `benchmark-runs`: `league-at.sh bench`.
 9. `bench-summary`.
 10. `alarms`: now with behaviour and win rate against the champion's benchmark.
+10a. `bench-recheck`: when `alarms.json` lists `rechecks` (light cells with alarms), `league-at.sh recheck`, then
+   `bench-summary` and `alarms` again; skipped otherwise.
 11. `promote`: the SPRT verdict and alarms give promoted, rejected or held.
 12. `cycle`: when due, `league-at.sh cycle` and `cycle-summary`.
 13. `report`: `league_report`.
@@ -398,8 +454,8 @@ Still manual:
 
 ## Not decided here (defaults chosen, configurable)
 
-- Promotion cap: 800 games. Benchmark cell length: 100 games.
-- Seed block: 9,000,000+.
+- Promotion cap: 800 games. Benchmark cell length: 30 games (light), 100 games every 3rd generation and for rechecks.
+- Seed block: 9,000,000+ (9,000,000-9,000,999 reserved for the holdout run).
 - Win-rate significance test: a Wald interval of the difference. Mean turns carries no alarm.
 - Champion-cell behaviour mixes both sides when they share a mode, because BehaviorMetrics rows are per mode, not
   per side.

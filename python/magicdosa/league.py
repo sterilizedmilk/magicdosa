@@ -46,10 +46,19 @@ DEFAULT_CONFIG: Dict = {
     "promotion": {"base": "promote", "p0": 0.45, "p1": 0.55, "alpha": 0.05, "beta": 0.05, "cap_games": 800,
                   "cap_score": 0.50, "mode": "search"},
     # Fixed benchmark: every generation against the same opponents in every measured mode. Never old generations.
+    # Cell length (2026-11-30 directive "preliminary gen0" item 4, evaluation cost): light_games per cell every
+    # generation, full_games every full_every-th generation (registration order, the first generation full). A light
+    # cell whose win-rate or behaviour alarm fires is re-checked alone with full_games on a fresh seed block
+    # (league-<gen>-bench-<opponent>-<mode>-recheck) before the alarm holds the promotion; the recheck's numbers then
+    # stand for the cell. Games are the gate kinds' cap_games (about 2.4 per Bo3 match).
     "benchmark": {"kind": "bench", "opponents": ["random", "forge-ai", "champion"],
-                  "modes": ["search", "net-argmax", "net-sample", "value-greedy"]},
-    # Seed allocator: each run gets the next block of fresh seeds (match j of a run: block start + j).
-    "seeds": {"base": 9_000_000, "block": 1000},
+                  "modes": ["search", "net-argmax", "net-sample", "value-greedy"],
+                  "light_games": 30, "full_games": 100, "full_every": 3},
+    # Seed allocator: each run gets the next block of fresh seeds (match j of a run: block start + j). `reserved`: named
+    # blocks the allocator never hands out (2026-11-30 directive "preliminary gen0" item 4): "holdout" is the dedicated
+    # holdout run's block (9,000,000-9,000,999), given only to `loop holdout`. Recorded in state.json
+    # (reserved_seed_blocks) when the league is created.
+    "seeds": {"base": 9_000_000, "block": 1000, "reserved": {"holdout": 9_000_000}},
     # Alarms (user directive 2026-11-29 item 3). Any triggered alarm holds the promotion.
     "alarms": {
         # policy entropy per decision type on the holdout: alarm if the mean is above flat_ratio x the uniform entropy
@@ -131,6 +140,14 @@ DEFAULT_CONFIG: Dict = {
              "report_only": True},
         ],
         "paired_seeds": True,
+        # Prior health (2026-11-30 directive "preliminary gen0" item 4): the search's policy prior
+        # (-Dmagicdosa.search.prior=policy, docs/search.md) may be turned on for a generation only after this verdict
+        # passed: `sample_run` (network sampling T = 1 vs random, its kind's verdict) PASS on an accepted run AND the
+        # policy entropy per decision type on the holdout not flat (alarms.entropy_flat_ratio x the uniform entropy,
+        # types with alarms.min_rows+ rows; gen0 has no reference generation, so only the flat check applies).
+        # `report_run` (network argmax vs random) is reported only. Written to gen0-acceptance.json and
+        # generations/<name>/prior-health.json; the loop refuses the policy prior for a champion without a pass.
+        "prior_health": {"sample_run": "sample-vs-random", "report_run": "argmax-vs-random"},
         "value": {"auc_min": 0.74, "ece_max": 0.10, "status": "proposed",
                   "basis": "old gen0 (gen0-run2): AUC 0.741 on the gen3 test split, ECE 0.106 on the gen3 holdout "
                            "(30,099 rows); gen3-d: AUC 0.842, ECE 0.042. The new gen0 must not be worse than the old "
@@ -177,6 +194,7 @@ class League:
         st = self.root / "state.json"
         self.state = json.loads(st.read_text(encoding="utf-8")) if st.exists() else {
             "champion": None, "generations": {}, "events": [], "next_seed": self.config["seeds"]["base"]}
+        self.reserved_blocks()
 
     # state
     def save(self) -> None:
@@ -199,12 +217,41 @@ class League:
     def model(self, name: str, kind: str = "onnx") -> Path:
         return self.gen_dir(name) / ("model.onnx" if kind == "onnx" else "model.pt")
 
-    def seeds_for(self, run: str) -> int:
-        """Seed base of a run: allocated once from the league block allocator and remembered."""
+    def reserved_blocks(self) -> Dict[str, int]:
+        """Named seed blocks the allocator never hands out (state.json reserved_seed_blocks, from league.json
+        seeds.reserved the first time). A state whose holdout already has a block (allocated before reservations)
+        keeps that one as the holdout's."""
+        r = self.state.get("reserved_seed_blocks")
+        if r is None:
+            r = {k: int(v) for k, v in (self.config["seeds"].get("reserved") or {}).items()}
+            had = sorted(v for k, v in self.state.get("seed_blocks", {}).items() if k.startswith("holdout-"))
+            if had and "holdout" in r:
+                r["holdout"] = had[0]
+            self.state["reserved_seed_blocks"] = r
+        return r
+
+    def seeds_for(self, run: str, reserved: Optional[str] = None) -> int:
+        """Seed base of a run: allocated once from the league block allocator and remembered. The allocator skips the
+        reserved blocks; `reserved` names the reserved block this run is for (the holdout run), refused when another
+        run already has it."""
         runs = self.state.setdefault("seed_blocks", {})
+        blocks = self.reserved_blocks()
+        if reserved is not None:
+            if reserved not in blocks:
+                raise SystemExit(f"no reserved seed block {reserved} (league.json seeds.reserved)")
+            base = blocks[reserved]
+            other = sorted(k for k, v in runs.items() if v == base and k != run)
+            if other:
+                raise SystemExit(f"reserved seed block {reserved} ({base}) already belongs to {', '.join(other)}")
+            runs[run] = base
+            return base
         if run not in runs:
-            runs[run] = self.state["next_seed"]
-            self.state["next_seed"] += self.config["seeds"]["block"]
+            size = self.config["seeds"]["block"]
+            nxt = self.state["next_seed"]
+            while any(r < nxt + size and nxt < r + size for r in blocks.values()):
+                nxt += size  # never a reserved block, nor one overlapping it
+            runs[run] = nxt
+            self.state["next_seed"] = nxt + size
         return runs[run]
 
     def promotion_settings(self) -> tuple[sprt.Settings, Path]:
@@ -277,6 +324,9 @@ def init(root: str | Path, holdout_from: Optional[str] = None, holdout_shards: O
         _write_holdout(lg, paths)
         lg.state["holdout"] = [{"time": _now(), "definition": h, "shards": len(paths)}]
         lg.event("holdout", None, source=h.get("source"), seed_range=h.get("seed_range"), shards=len(paths))
+    if not any(e["event"] == "seeds-reserved" for e in lg.state["events"]):
+        size = lg.config["seeds"]["block"]
+        lg.event("seeds-reserved", None, blocks={k: f"{v}-{v + size - 1}" for k, v in lg.reserved_blocks().items()})
     lg.save()
     return lg
 
@@ -424,8 +474,36 @@ def cycle_opponents(lg: League, name: str) -> List[tuple]:
     return [(order[i - k], k) for k in c["back"] if i - k >= 0]
 
 
+def bench_length(lg: League, name: str) -> str:
+    """"full" for every benchmark.full_every-th generation in registration order (the first one included), else
+    "light"."""
+    every = int(lg.config["benchmark"].get("full_every") or 1)
+    i = list(lg.state["generations"]).index(name)
+    return "full" if every <= 1 or i % every == 0 else "light"
+
+
+def bench_kind(lg: League, length: str) -> tuple[str, int]:
+    """The gate kind file of a benchmark cell length (<root>/bench-<length>.json: the base kind with cap_games set)
+    and its games."""
+    b = lg.config["benchmark"]
+    games = int(b["full_games"] if length == "full" else b["light_games"])
+    f = lg.root / f"bench-{length}.json"
+    lg.root.mkdir(parents=True, exist_ok=True)
+    f.write_text(json.dumps({"base": b["kind"], "cap_games": games}, indent=1), encoding="utf-8")
+    return str(f), games
+
+
+def pending_rechecks(lg: League, name: str) -> List[str]:
+    """Benchmark cells whose light-cell alarms wait for a full-length recheck (alarms.json "rechecks")."""
+    f = lg.gen_dir(name) / "alarms.json"
+    if not f.exists():
+        return []
+    return [r["cell"] for r in json.loads(f.read_text(encoding="utf-8")).get("rechecks", [])]
+
+
 def plan(lg: League, name: str, runs: str | Path) -> List[Dict]:
-    """The promotion run and the benchmark cells of a generation, with fixed seeds. Saves the seed allocation."""
+    """The promotion run and the benchmark cells of a generation, with fixed seeds, plus the full-length rechecks of
+    light cells that raised an alarm (once planned, always listed). Saves the seed allocation."""
     lg.gen(name)
     champ = lg.state["champion"]
     out = []
@@ -439,17 +517,31 @@ def plan(lg: League, name: str, runs: str | Path) -> List[Dict]:
                     "prefix": f"lp{name}-", "label": name,
                     "notes": f"league promotion: A champion {champ} ({mode}), B {name} ({mode})",
                     "props": COMMON + side_props("A", mode, str(lg.model(champ))) + side_props("B", mode, new)})
+    length = bench_length(lg, name)
+    kind, games = bench_kind(lg, length)
+    full_kind, full_games = bench_kind(lg, "full")
+    pending = set(pending_rechecks(lg, name))
+    rechecks = []
     for opp in cfg_b["opponents"]:
         if opp == "champion" and (champ is None or champ == name):
             continue
         for mode in cfg_b["modes"]:
             r = run_name(name, f"bench-{opp}-{mode}")
             a = side_props("A", mode, str(lg.model(champ))) if opp == "champion" else side_props("A", opp, None)
-            out.append({"run": r, "dir": str(Path(runs) / r), "seed": lg.seeds_for(r), "kind": cfg_b["kind"],
-                        "prefix": f"lb{name}-", "label": name, "cell": f"{opp}/{mode}",
-                        "notes": f"league benchmark: A {opp}{' ' + champ + ' (' + mode + ')' if opp == 'champion' else ''}, "
-                                 f"B {name} ({mode})",
+            cell = f"{opp}/{mode}"
+            who = f"A {opp}{' ' + champ + ' (' + mode + ')' if opp == 'champion' else ''}, B {name} ({mode})"
+            out.append({"run": r, "dir": str(Path(runs) / r), "seed": lg.seeds_for(r), "kind": kind,
+                        "prefix": f"lb{name}-", "label": name, "cell": cell, "length": length, "games": games,
+                        "notes": f"league benchmark ({length}, {games} games): {who}",
                         "props": COMMON + a + side_props("B", mode, new)})
+            rr = r + "-recheck"
+            if length == "light" and (cell in pending or rr in lg.state.get("seed_blocks", {})):
+                rechecks.append({"run": rr, "dir": str(Path(runs) / rr), "seed": lg.seeds_for(rr), "kind": full_kind,
+                                 "prefix": f"lr{name}-", "label": name, "recheck_of": cell, "games": full_games,
+                                 "notes": f"league benchmark recheck ({full_games} games) of the light cell {cell}: "
+                                          f"{who}",
+                                 "props": COMMON + a + side_props("B", mode, new)})
+    out += rechecks
     cyc = lg.config["cycle"]
     for old, back in cycle_opponents(lg, name):
         r = run_name(name, f"cycle-{old}")
@@ -566,11 +658,78 @@ def holdout_value(checkpoint: str | Path, tables) -> Dict:
     return {**value_errors(v, y), "auc": finetune.auc(v, y)}
 
 
-def gen0_acceptance(lg: League, name: str, runs: str | Path, value_fn=holdout_value) -> Dict:
+def prior_health_verdict(cfg: Dict, rows: List[Dict], policy: Optional[Dict], notes: List[str]) -> Dict:
+    """The prior-health verdict from the acceptance runs' rows and the holdout policy entropy per decision type
+    (policy_stats without a reference). passed: True when the sampling run passed on an accepted run and at least one
+    decision type was checked with none flat; False when the sampling run failed or a type is flat; else None."""
+    ph = cfg["gen0_acceptance"]["prior_health"]
+    by = {r["accept"]: r for r in rows}
+    sample = by.get(ph["sample_run"], {})
+    report = by.get(ph["report_run"], {})
+    min_rows = cfg["alarms"]["min_rows"]
+    checked = sorted(d for d, r in (policy or {}).items() if r["rows"] >= min_rows)
+    # the flat check only: no reference generation, so check_alarms sees no entropy_ref / kl_ref_new
+    flat = check_alarms(cfg, {d: {k: v for k, v in r.items() if k in ("rows", "entropy", "uniform")}
+                              for d, r in (policy or {}).items()}, None, None)
+    failed = []
+    outcome = sample.get("outcome")
+    if outcome == "FAIL":
+        failed.append(f"{ph['sample_run']}: FAIL ({sample.get('verdict', '')})")
+    failed += flat
+    notes = list(notes)
+    if failed:
+        passed = False
+    elif outcome == "PASS" and checked:
+        passed = True
+    else:
+        passed = None
+        if outcome != "PASS":
+            notes.append(f"{ph['sample_run']}: {outcome or 'no run'}")
+        if not checked:
+            notes.append(f"policy entropy not checked: no holdout decision type with {min_rows}+ rows")
+    return {"passed": passed, "failed": failed,
+            "sample_run": {"run": ph["sample_run"], "outcome": outcome, "score": sample.get("score"),
+                           "matches": sample.get("matches")},
+            "entropy": {"flat_ratio": cfg["alarms"]["entropy_flat_ratio"], "min_rows": min_rows,
+                        "checked_types": checked, "per_type": policy},
+            "report_only": {"run": ph["report_run"], "score": report.get("score"), "matches": report.get("matches")},
+            "notes": notes}
+
+
+def prior_healthy(lg: League, name: str) -> tuple[bool, str]:
+    """Whether generation `name` may search with the policy prior: its prior-health.json passed."""
+    f = lg.gen_dir(name) / "prior-health.json"
+    if not f.exists():
+        return False, f"{name} has no prior-health verdict (league gen0-acceptance <root> {name} --summary)"
+    ph = json.loads(f.read_text(encoding="utf-8"))
+    if ph.get("passed") is not True:
+        return False, (f"{name} prior health "
+                       + ("failed: " + "; ".join(ph.get("failed") or []) if ph.get("passed") is False
+                          else "not decided: " + "; ".join(ph.get("notes") or [])))
+    return True, f"{name} prior health passed ({ph.get('time')})"
+
+
+_PRIOR_POLICY = re.compile(r"search\.prior=policy\b")
+
+
+def check_prior_props(lg: League, name: str, props: Sequence[str]) -> None:
+    """Refuses run properties that turn the search's policy prior on (-Dmagicdosa.search.prior=policy, a side's
+    -Dmagicdosa.side<X>.magicdosa.search.prior=policy, or inside agentJvmArgs) for generation `name` without a passing
+    prior-health verdict."""
+    if any(_PRIOR_POLICY.search(p) for p in props):
+        ok, why = prior_healthy(lg, name)
+        if not ok:
+            raise SystemExit(f"-Dmagicdosa.search.prior=policy refused: {why}")
+
+
+def gen0_acceptance(lg: League, name: str, runs: str | Path, value_fn=holdout_value,
+                    policy_fn=None) -> Dict:
     """Decides gen0 acceptance into generations/<name>/gen0-acceptance.json: each run's match score, Wilson interval,
     run health and (not report-only) verdict by its kind; the holdout value metrics against the floors, with the old
     gen0 and gen3-d shown beside them. passed = every decided run PASS on an accepted run, and the value within the
-    floors; anything running or unhealthy leaves it undecided (passed None)."""
+    floors; anything running or unhealthy leaves it undecided (passed None). Also writes the prior-health verdict
+    (prior_health_verdict; generations/<name>/prior-health.json), which does not change `passed`. `policy_fn`
+    (default policy_outputs) gives the holdout policy for the entropy check."""
     cfg = lg.config["gen0_acceptance"]
     rows, decided, failed = [], True, []
     for p in gen0_runs(lg, name, runs):
@@ -591,11 +750,14 @@ def gen0_acceptance(lg: League, name: str, runs: str | Path, value_fn=holdout_va
                 decided = False
         rows.append(row)
     value = None
+    policy = None
     holdout = holdout_shards(lg)
     if holdout:
         from . import shards
         tables = [shards.read_shard(q, holdout_protocols(lg)) for q in holdout]
         value = value_fn(lg.model(name, "pt"), tables)
+        p_new, mask, dtype, *rest = (policy_fn or policy_outputs)(lg.model(name, "pt"), tables)
+        policy = policy_stats(p_new, None, mask, dtype, rest[0] if rest else None)
         floors = cfg["value"]
         value["auc_ok"] = value["auc"] >= floors["auc_min"]
         value["ece_ok"] = value["ece"] <= floors["ece_max"]
@@ -606,12 +768,14 @@ def gen0_acceptance(lg: League, name: str, runs: str | Path, value_fn=holdout_va
     else:
         decided = False
     passed = False if failed else (True if decided else None)
-    out = {"generation": name, "time": _now(), "passed": passed, "failed": failed, "runs": rows, "value": value,
-           "value_floors": cfg["value"], "reference": cfg["reference"],
-           "notes": [] if holdout else ["no holdout shards: play `python -m magicdosa.loop holdout <root>` first"]}
+    notes = [] if holdout else ["no holdout shards: play `python -m magicdosa.loop holdout <root>` first"]
+    ph = {"generation": name, "time": _now(), **prior_health_verdict(lg.config, rows, policy, notes)}
+    (lg.gen_dir(name) / "prior-health.json").write_text(json.dumps(ph, indent=1, ensure_ascii=False), encoding="utf-8")
+    out = {"generation": name, "time": ph["time"], "passed": passed, "failed": failed, "runs": rows, "value": value,
+           "value_floors": cfg["value"], "reference": cfg["reference"], "prior_health": ph, "notes": notes}
     (lg.gen_dir(name) / "gen0-acceptance.json").write_text(json.dumps(out, indent=1, ensure_ascii=False),
                                                          encoding="utf-8")
-    lg.event("gen0-acceptance", name, passed=passed, failed=failed)
+    lg.event("gen0-acceptance", name, passed=passed, failed=failed, prior_health=ph["passed"])
     lg.save()
     return out
 
@@ -636,6 +800,25 @@ def gen0_acceptance_table(a: Dict) -> str:
     for k, r in a["reference"].items():
         if isinstance(r, dict):
             lines.append(f"| {k} (gen3 holdout) | {r['auc']:.3f} | {r['ece']:.3f} | {r['bce']:.3f} | {r['brier']:.3f} |")
+    ph = a.get("prior_health")
+    if ph:
+        e = ph["entropy"]
+        lines += ["", "Prior health (the search's policy prior may be turned on only after a pass): "
+                  + {True: "PASSED", False: "FAILED", None: "not decided"}[ph["passed"]]
+                  + (f" ({'; '.join(ph['failed'])})" if ph["failed"] else "")
+                  + (f" [{'; '.join(ph['notes'])}]" if ph.get("notes") else ""), "",
+                  f"Policy entropy on the holdout (flat if above {e['flat_ratio']} x uniform; types with "
+                  f"{e['min_rows']}+ rows checked)", "",
+                  "| decision type | rows | entropy | uniform | ratio | checked |",
+                  "| --- | ---: | ---: | ---: | ---: | --- |"]
+        for d, r in sorted((e["per_type"] or {}).items(), key=lambda kv: int(kv[0])):
+            ratio = r["entropy"] / r["uniform"] if r["uniform"] > 0 else float("nan")
+            lines.append(f"| {d} | {r['rows']} | {r['entropy']:.3f} | {r['uniform']:.3f} | {ratio:.2f} | "
+                         f"{'yes' if d in e['checked_types'] else 'no'} |")
+        ro = ph["report_only"]
+        if ro.get("matches"):
+            lines += ["", f"{ro['run']} (reported only): match score {100 * ro['score']:.1f}% over "
+                          f"{ro['matches']} matches"]
     return "\n".join(lines)
 
 
@@ -768,21 +951,32 @@ def behaviour_rows(md: str) -> Dict[str, Dict[str, float]]:
     return out
 
 
+def _cell_stats(lg: League, p: Dict, metrics: str | Path, mode: str) -> Dict:
+    results, excluded = run_results(lg, p["dir"]) if Path(p["dir"]).exists() else ([], {})
+    c = cell_score(results)
+    c["excluded"] = len(excluded)
+    c["excluded_matches"] = {str(k): v for k, v in sorted(excluded.items())}
+    c["health"] = run_health(p["dir"])
+    md = Path(metrics) / f"{p['run']}.md"
+    rows = behaviour_rows(md.read_text(encoding="utf-8")) if md.exists() else {}
+    c["behaviour"] = rows.get(f"all|{MODE_ROW[mode]}")
+    c["games_planned"] = p.get("games")
+    c["finished"] = sprt.run(results, sprt.Settings.of(p["kind"])).result != "running"
+    return c
+
+
 def bench_summary(lg: League, name: str, runs: str | Path, metrics: str | Path) -> Dict:
     out = {"generation": name, "champion_at_summary": lg.state["champion"], "cells": {}}
-    for p in plan(lg, name, runs):
+    ps = plan(lg, name, runs)
+    for p in ps:
         if "cell" not in p:
             continue
-        results, excluded = run_results(lg, p["dir"]) if Path(p["dir"]).exists() else ([], {})
-        c = cell_score(results)
-        c["excluded"] = len(excluded)
-        c["excluded_matches"] = {str(k): v for k, v in sorted(excluded.items())}
-        c["health"] = run_health(p["dir"])
-        md = Path(metrics) / f"{p['run']}.md"
-        rows = behaviour_rows(md.read_text(encoding="utf-8")) if md.exists() else {}
-        mode = p["cell"].split("/")[1]
-        c["behaviour"] = rows.get(f"all|{MODE_ROW[mode]}")
+        c = _cell_stats(lg, p, metrics, p["cell"].split("/")[1])
+        c["length"] = p.get("length", "full")
         out["cells"][p["cell"]] = c
+    for p in ps:
+        if "recheck_of" in p:
+            out["cells"][p["recheck_of"]]["recheck"] = _cell_stats(lg, p, metrics, p["recheck_of"].split("/")[1])
     (lg.gen_dir(name) / "benchmark.json").write_text(json.dumps(out, indent=1, ensure_ascii=False), encoding="utf-8")
     lg.event("benchmark", name, cells=len(out["cells"]))
     lg.save()
@@ -867,7 +1061,34 @@ def score_drop_significant(new: Dict, old: Dict, z: float = 1.96) -> bool:
     return old["score"] - new["score"] - z * se > 0
 
 
-def check_alarms(cfg: Dict, policy: Optional[Dict], bench: Optional[Dict], champ_bench: Optional[Dict]) -> List[str]:
+def effective_cell(c: Dict) -> Dict:
+    """The numbers that stand for a benchmark cell: its finished full-length recheck, else the cell itself."""
+    r = c.get("recheck")
+    return r if r and r.get("finished") else c
+
+
+def cell_alarms(a: Dict, cell: str, c: Dict, o: Dict) -> List[str]:
+    """Win-rate and behaviour alarms of one benchmark cell against the champion's same cell."""
+    out = []
+    if (min(c["matches"], o["matches"]) >= a["matchup_min_matches"]
+            and 100 * (o["score"] - c["score"]) >= a["matchup_drop_points"] and score_drop_significant(c, o)):
+        out.append(f"benchmark {cell}: match score {100 * c['score']:.1f}% vs champion {100 * o['score']:.1f}% "
+                   f"(down {a['matchup_drop_points']:g}+ points, 95% interval of the drop above zero)")
+    nb, ob = c.get("behaviour") or {}, o.get("behaviour") or {}
+    for col, lim in a["behaviour_worse"].items():
+        if col in nb and col in ob and nb[col] - ob[col] >= lim:
+            out.append(f"behaviour {cell} {col}: {nb[col]:g} vs champion {ob[col]:g} (worse by {lim:g}+ points)")
+    for col, lim in a["behaviour_either"].items():
+        if col in nb and col in ob and abs(nb[col] - ob[col]) >= lim:
+            out.append(f"behaviour {cell} {col}: {nb[col]:g} vs champion {ob[col]:g} (changed by {lim:g}+ points)")
+    return out
+
+
+def check_alarms(cfg: Dict, policy: Optional[Dict], bench: Optional[Dict], champ_bench: Optional[Dict],
+                 rechecks: Optional[List[Dict]] = None) -> List[str]:
+    """Triggered alarms. A light benchmark cell (length "light") without a finished recheck does not trigger its
+    win-rate and behaviour alarms: they go to `rechecks` ({"cell", "alarms"}) and wait for the full-length recheck,
+    whose numbers then stand for the cell (effective_cell). Run-health alarms never wait."""
     a = cfg["alarms"]
     out = []
     kls = []
@@ -885,25 +1106,21 @@ def check_alarms(cfg: Dict, policy: Optional[Dict], bench: Optional[Dict], champ
     if kls and sum(kls) / len(kls) > a["kl_max"]:
         out.append(f"policy KL vs reference: mean over {len(kls)} decision types {sum(kls) / len(kls):.3f} > {a['kl_max']}")
     for cell, c in (bench or {}).get("cells", {}).items():
-        h = c.get("health")
-        if h is not None and not h["ok"]:
-            out.append(f"run health, benchmark {cell}: {health_line(h)}")
+        for what, h in (("", c.get("health")), (" recheck", (c.get("recheck") or {}).get("health"))):
+            if h is not None and not h["ok"]:
+                out.append(f"run health, benchmark {cell}{what}: {health_line(h)}")
     if bench and champ_bench:
         for cell, c in bench["cells"].items():
             o = champ_bench["cells"].get(cell)
             if not o:
                 continue
-            if (min(c["matches"], o["matches"]) >= a["matchup_min_matches"]
-                    and 100 * (o["score"] - c["score"]) >= a["matchup_drop_points"] and score_drop_significant(c, o)):
-                out.append(f"benchmark {cell}: match score {100 * c['score']:.1f}% vs champion {100 * o['score']:.1f}% "
-                           f"(down {a['matchup_drop_points']:g}+ points, 95% interval of the drop above zero)")
-            nb, ob = c.get("behaviour") or {}, o.get("behaviour") or {}
-            for col, lim in a["behaviour_worse"].items():
-                if col in nb and col in ob and nb[col] - ob[col] >= lim:
-                    out.append(f"behaviour {cell} {col}: {nb[col]:g} vs champion {ob[col]:g} (worse by {lim:g}+ points)")
-            for col, lim in a["behaviour_either"].items():
-                if col in nb and col in ob and abs(nb[col] - ob[col]) >= lim:
-                    out.append(f"behaviour {cell} {col}: {nb[col]:g} vs champion {ob[col]:g} (changed by {lim:g}+ points)")
+            eff = effective_cell(c)
+            found = cell_alarms(a, cell, eff, effective_cell(o))
+            if found and eff is c and c.get("length") == "light":
+                if rechecks is not None:
+                    rechecks.append({"cell": cell, "alarms": found})
+                continue
+            out += [f + (" (full-length recheck)" if eff is not c else "") for f in found]
     return out
 
 
@@ -938,10 +1155,15 @@ def alarms(lg: League, name: str, use_policy: bool = True, policy_fn=policy_outp
         notes.append("no benchmark.json: win-rate and behaviour alarms not checked")
     elif champ_bench is None:
         notes.append("champion has no benchmark.json: win-rate and behaviour alarms not checked")
+    rechecks: List[Dict] = []
+    triggered = check_alarms(lg.config, policy, bench, champ_bench, rechecks)
+    if rechecks:
+        notes.append("light benchmark cells with alarms wait for a full-length recheck (league-at.sh recheck, then "
+                     "bench-summary and alarms again): " + ", ".join(r["cell"] for r in rechecks))
     out = {"generation": name, "time": _now(), "reference": ref, "champion": champ,
-           "triggered": check_alarms(lg.config, policy, bench, champ_bench), "notes": notes, "policy": policy}
+           "triggered": triggered, "rechecks": rechecks, "notes": notes, "policy": policy}
     (lg.gen_dir(name) / "alarms.json").write_text(json.dumps(out, indent=1, ensure_ascii=False), encoding="utf-8")
-    lg.event("alarms", name, triggered=len(out["triggered"]))
+    lg.event("alarms", name, triggered=len(out["triggered"]), rechecks=len(rechecks))
     lg.save()
     return out
 
@@ -989,6 +1211,10 @@ def promote(lg: League, name: str, results: list, accept_alarms: Optional[str] =
         g["status"] = "held"
         decision.update(outcome="held", reason=why + "; no alarms.json: run `league alarms` first")
         return _record(lg, name, decision, event="held")
+    if al and al.get("rechecks") and not accept_alarms:
+        decision.update(outcome="not decided", reason=why + "; benchmark rechecks pending (light cells with alarms): "
+                        + ", ".join(r["cell"] for r in al["rechecks"]))
+        return _record(lg, name, decision)
     if al and al["triggered"] and not accept_alarms:
         g["status"] = "held"
         decision.update(outcome="held", reason=why + "; alarms triggered: " + "; ".join(al["triggered"]))
@@ -1115,7 +1341,7 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
         out = alarms(lg, a.name, not a.no_policy)
         print(json.dumps({k: out[k] for k in ("triggered", "notes")}, indent=1, ensure_ascii=False))
     elif a.cmd == "promote":
-        p = [x for x in plan(lg, a.name, a.runs) if "cell" not in x and "cycle" not in x]
+        p = [x for x in plan(lg, a.name, a.runs) if "cell" not in x and "cycle" not in x and "recheck_of" not in x]
         if not p:
             raise SystemExit("no champion to play against (register with --bootstrap)")
         results, excluded = run_results(lg, p[0]["dir"])

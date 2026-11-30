@@ -1,5 +1,6 @@
 """League skeleton: registry, run plan, promotion, alarms and rollback on fake results."""
 import json
+import shutil
 from pathlib import Path
 
 import numpy as np
@@ -37,7 +38,7 @@ def test_register_keeps_files_and_metadata(lg):
     assert lg.state["champion"] == "gen3" and lg.state["generations"]["gen4"]["status"] == "candidate"
     again = league.League(lg.root)  # state survives a reload
     assert again.state["champion"] == "gen3" and [e["event"] for e in again.state["events"]] == \
-        ["holdout", "registered", "bootstrap", "registered"]
+        ["holdout", "seeds-reserved", "registered", "bootstrap", "registered"]
     with pytest.raises(SystemExit):
         league.register(again, "gen4", str(d / "model.pt"), str(d / "model.onnx"), "x")
 
@@ -50,7 +51,8 @@ def test_plan_has_promotion_and_twelve_cells_with_fixed_fresh_seeds(lg, tmp_path
     assert len(cells) == 12 and "champion/net-sample" in cells and "forge-ai/search" in cells
     assert not any("gen0" in " ".join(x["props"]) for x in p)
     seeds = [x["seed"] for x in p]
-    assert seeds == sorted(set(seeds)) and seeds[0] == 9_000_000 and seeds[1] - seeds[0] == 1000
+    # 9,000,000-9,000,999 is reserved for the holdout run: the first run gets the next block
+    assert seeds == sorted(set(seeds)) and seeds[0] == 9_001_000 and seeds[1] - seeds[0] == 1000
     assert [x["seed"] for x in league.plan(league.League(lg.root), "gen4", tmp_path / "runs")] == seeds  # remembered
     champ = [x for x in p if x.get("cell") == "champion/value-greedy"][0]["props"]
     assert any(s.startswith("-Dmagicdosa.sideA.magicdosa.search.leafModel=") and "gen3" in s for s in champ)
@@ -61,6 +63,36 @@ def test_plan_has_promotion_and_twelve_cells_with_fixed_fresh_seeds(lg, tmp_path
 
 def _alarms(lg, triggered=()):
     (lg.gen_dir("gen4") / "alarms.json").write_text(json.dumps({"triggered": list(triggered)}), encoding="utf-8")
+
+
+def test_the_holdout_seed_block_is_reserved(lg, tmp_path):
+    assert lg.state["reserved_seed_blocks"] == {"holdout": 9_000_000}
+    assert [e["blocks"] for e in lg.state["events"] if e["event"] == "seeds-reserved"] == \
+        [{"holdout": "9000000-9000999"}]
+    seeds = [lg.seeds_for(f"run{k}") for k in range(5)]
+    assert 9_000_000 not in seeds and seeds[0] == 9_001_000
+    assert lg.seeds_for("holdout-gen3", reserved="holdout") == 9_000_000
+    assert lg.seeds_for("holdout-gen3", reserved="holdout") == 9_000_000  # remembered, the same run again
+    with pytest.raises(SystemExit, match="already belongs to holdout-gen3"):
+        lg.seeds_for("holdout-gen4", reserved="holdout")
+    with pytest.raises(SystemExit, match="no reserved seed block"):
+        lg.seeds_for("x", reserved="nothing")
+    lg.save()
+    again = league.League(lg.root)
+    assert again.state["reserved_seed_blocks"] == {"holdout": 9_000_000}
+    assert again.seeds_for("run9") not in (9_000_000, *seeds)
+    # a block that would overlap a reserved one (another block size) is skipped too
+    st = {"champion": None, "generations": {}, "events": [], "next_seed": 8_999_500}
+    (tmp_path / "other").mkdir()
+    (tmp_path / "other" / "state.json").write_text(json.dumps(st))
+    other = league.League(tmp_path / "other")
+    assert other.seeds_for("a") == 9_001_500  # 8,999,500 and 9,000,500 overlap the reserved block
+    # an older state whose holdout already had a block keeps it as the reserved one
+    old = {"champion": None, "generations": {}, "events": [], "next_seed": 9_003_000,
+           "seed_blocks": {"selfplay-gen1": 9_000_000, "holdout-gen0": 9_002_000}}
+    (tmp_path / "old").mkdir()
+    (tmp_path / "old" / "state.json").write_text(json.dumps(old))
+    assert league.League(tmp_path / "old").reserved_blocks() == {"holdout": 9_002_000}
 
 
 def test_promote_replaces_champion_when_sprt_accepts_h1(lg):
@@ -386,6 +418,95 @@ def test_benchmark_cell_health_is_an_alarm(lg, tmp_path):
     assert out["triggered"] == ["run health, benchmark random/search: c0: RESULT FAIL"]
 
 
+def test_benchmark_cells_are_light_with_a_full_length_every_third_generation(lg, tmp_path):
+    runs = tmp_path / "runs"
+    for k in range(5, 8):
+        pt, onnx = _files(tmp_path, f"gen{k}")
+        league.register(lg, f"gen{k}", pt, onnx, "x")
+    lengths = {}
+    for g in ("gen3", "gen4", "gen5", "gen6"):  # registration order 0..3
+        cells = [p for p in league.plan(lg, g, runs) if "cell" in p]
+        assert len({(p["length"], p["kind"], p["games"]) for p in cells}) == 1
+        lengths[g] = (cells[0]["length"], cells[0]["games"], json.loads(Path(cells[0]["kind"]).read_text()))
+    assert lengths["gen3"][:2] == ("full", 100) and lengths["gen6"][:2] == ("full", 100)
+    assert lengths["gen4"][:2] == lengths["gen5"][:2] == ("light", 30)
+    assert lengths["gen4"][2] == {"base": "bench", "cap_games": 30}
+    assert lengths["gen3"][2] == {"base": "bench", "cap_games": 100}
+    from magicdosa import sprt
+    light = sprt.Settings.of(str(lg.root / "bench-light.json"))
+    assert sprt.run([(0, 2)] * 14, light).result == "running" and sprt.run([(0, 2)] * 15, light).result != "running"
+
+
+def _light_cell(score, matches, behaviour=None, recheck=None):
+    c = {"matches": matches, "score": score, "behaviour": behaviour or {}, "length": "light"}
+    if recheck:
+        c["recheck"] = recheck
+    return {"cells": {"random/search": c}}
+
+
+def test_a_light_cell_alarm_waits_for_its_recheck():
+    champ = _bench(0.80, 40, **{"③ land not played": 20.0})
+    rechecks = []
+    worse = {"③ land not played": 35.0}
+    assert league.check_alarms(CFG, None, _light_cell(0.8, 12, worse), champ, rechecks) == []
+    assert rechecks == [{"cell": "random/search", "alarms": [rechecks[0]["alarms"][0]]}]
+    assert "③ land not played" in rechecks[0]["alarms"][0]
+    # an unfinished recheck changes nothing; a finished one stands for the cell, either way
+    running = {"matches": 20, "score": 0.8, "behaviour": worse, "finished": False}
+    rechecks = []
+    assert league.check_alarms(CFG, None, _light_cell(0.8, 12, worse, running), champ, rechecks) == [] and rechecks
+    fine = {"matches": 40, "score": 0.8, "behaviour": {"③ land not played": 22.0}, "finished": True}
+    rechecks = []
+    assert league.check_alarms(CFG, None, _light_cell(0.8, 12, worse, fine), champ, rechecks) == [] and not rechecks
+    bad = {"matches": 40, "score": 0.8, "behaviour": worse, "finished": True}
+    al = league.check_alarms(CFG, None, _light_cell(0.8, 12, worse, bad), champ, [])
+    assert len(al) == 1 and al[0].endswith("(full-length recheck)")
+    # a full-length cell's alarms hold at once
+    assert league.check_alarms(CFG, None, _bench(0.8, 40, **worse), champ, rechecks := []) != [] and not rechecks
+
+
+def test_bench_recheck_end_to_end(lg, tmp_path):
+    runs, metrics = tmp_path / "runs", tmp_path / "metrics"
+    metrics.mkdir()
+    # the champion's full benchmark: wins everything
+    for p in league.plan(lg, "gen3", runs):
+        if "cell" in p:
+            _chunk(Path(p["dir"]), 0, [(0, 2)] * 50)
+    league.bench_summary(lg, "gen3", runs, metrics)
+    plan = league.plan(lg, "gen4", runs)  # gen4 is light
+    for p in plan:
+        bad = p.get("cell") == "random/search"
+        _chunk(Path(p["dir"]), 0, [(2, 0)] * 15 if bad else [(0, 2)] * 15)
+    (metrics / "league-gen4-bench-random-search.md").write_text(
+        "| matchup | mode | ③ land not played |\n| --- | --- | ---: |\n| all | search | 40.0% |\n", encoding="utf-8")
+    (metrics / "league-gen3-bench-random-search.md").write_text(
+        "| matchup | mode | ③ land not played |\n| --- | --- | ---: |\n| all | search | 20.0% |\n", encoding="utf-8")
+    league.bench_summary(lg, "gen3", runs, metrics)
+    b = league.bench_summary(lg, "gen4", runs, metrics)
+    assert b["cells"]["random/search"]["length"] == "light" and b["cells"]["random/search"]["finished"]
+    out = league.alarms(lg, "gen4", use_policy=False)
+    assert out["triggered"] == [] and [r["cell"] for r in out["rechecks"]] == ["random/search"]
+    d = league.promote(lg, "gen4", [(0, 2), (0, 2), (2, 1)] * 100)
+    assert d["outcome"] == "not decided" and "rechecks pending" in d["reason"]
+    assert lg.state["generations"]["gen4"]["status"] == "candidate"
+    # the recheck is planned: full length, a fresh seed block, listed after the cells, not a cell itself
+    plan2 = league.plan(lg, "gen4", runs)
+    rc = [p for p in plan2 if "recheck_of" in p]
+    assert len(rc) == 1 and rc[0]["recheck_of"] == "random/search" and rc[0]["games"] == 100
+    assert rc[0]["run"] == "league-gen4-bench-random-search-recheck" and rc[0]["seed"] not in [p["seed"] for p in plan]
+    assert rc[0]["kind"].endswith("bench-full.json")
+    # the recheck finds the cell fine: the alarm is gone, promotion goes ahead
+    _chunk(Path(rc[0]["dir"]), 0, [(0, 2)] * 50)
+    (metrics / "league-gen4-bench-random-search-recheck.md").write_text(
+        "| matchup | mode | ③ land not played |\n| --- | --- | ---: |\n| all | search | 21.0% |\n", encoding="utf-8")
+    b = league.bench_summary(lg, "gen4", runs, metrics)
+    assert b["cells"]["random/search"]["recheck"]["finished"]
+    out = league.alarms(lg, "gen4", use_policy=False)
+    assert out["triggered"] == [] and out["rechecks"] == []
+    assert [p["run"] for p in league.plan(lg, "gen4", runs) if "recheck_of" in p] == [rc[0]["run"]]  # still listed
+    assert league.promote(lg, "gen4", [(0, 2), (0, 2), (2, 1)] * 100)["outcome"] == "promoted"
+
+
 def test_gate_summary_passes_only_healthy_runs(lg, tmp_path):
     (lg.gen_dir("gen4") / "alarms.json").write_text(json.dumps({"triggered": [], "policy": {"1": {}}}))
     runs = tmp_path / "runs"
@@ -448,13 +569,70 @@ def test_gen0_acceptance_runs_and_decision(lg, tmp_path):
     for p in plan:
         _chunk(Path(p["dir"]), 0, good.get(p["accept"], [(1, 2), (2, 1)] * 40))
     fake = lambda ck, tables: {"auc": 0.80, "ece": 0.05, "bce": 0.5, "brier": 0.17}  # noqa: E731
-    a = league.gen0_acceptance(lg, "gen3", runs, value_fn=fake)
+    lg.config["alarms"]["min_rows"] = 1  # the sample shard has few rows
+    a = league.gen0_acceptance(lg, "gen3", runs, value_fn=fake, policy_fn=_peaked)
     assert a["passed"] is True and a["failed"] == []
     table = league.gen0_acceptance_table(a)
     assert "PASSED" in table and "gen0-run2 (old gen0)" in table and "proposed" in table
     bad = lambda ck, tables: {"auc": 0.70, "ece": 0.05, "bce": 0.5, "brier": 0.17}  # noqa: E731
-    a = league.gen0_acceptance(lg, "gen3", runs, value_fn=bad)
+    a = league.gen0_acceptance(lg, "gen3", runs, value_fn=bad, policy_fn=_peaked)
     assert a["passed"] is False and a["failed"] == ["holdout AUC 0.700 < 0.74"]
+
+
+def _policy_fn(probs):
+    def fn(ck, tables):
+        n = sum(t.num_rows for t in tables)
+        return np.tile(probs, (n, 1)), np.ones((n, 3), bool), np.ones(n, int)
+    return fn
+
+
+_peaked = _policy_fn([0.8, 0.15, 0.05])
+
+
+def test_prior_health_combines_the_sampling_run_and_the_entropy_check(lg, tmp_path):
+    runs = tmp_path / "runs"
+    plan = league.gen0_runs(lg, "gen3", runs)
+    (lg.root / "holdout.txt").write_text(str(SAMPLE_SHARD) + "\n")
+    lg.config["alarms"]["min_rows"] = 1
+    fake = lambda ck, tables: {"auc": 0.80, "ece": 0.05, "bce": 0.5, "brier": 0.17}  # noqa: E731
+    by = {p["accept"]: Path(p["dir"]) for p in plan}
+    # sampling run still short of its 200 games: not decided, whatever the entropy says
+    _chunk(by["sample-vs-random"], 0, [(0, 2)] * 40)
+    _chunk(by["argmax-vs-random"], 0, [(0, 2)] * 30)
+    ph = league.gen0_acceptance(lg, "gen3", runs, value_fn=fake, policy_fn=_peaked)["prior_health"]
+    assert ph["passed"] is None and any("sample-vs-random: running" in n for n in ph["notes"])
+    assert ph["report_only"]["matches"] == 30
+    assert league.prior_healthy(lg, "gen3")[0] is False
+    # sampling at 85%: passes with a peaked policy...
+    shutil.rmtree(by["sample-vs-random"])
+    _chunk(by["sample-vs-random"], 0, [(0, 2)] * 85 + [(2, 0)] * 15)
+    a = league.gen0_acceptance(lg, "gen3", runs, value_fn=fake, policy_fn=_peaked)
+    assert a["prior_health"]["passed"] is True and a["prior_health"]["entropy"]["checked_types"] == ["1"]
+    assert json.loads((lg.gen_dir("gen3") / "prior-health.json").read_text())["passed"] is True
+    assert "Prior health" in league.gen0_acceptance_table(a) and league.prior_healthy(lg, "gen3")[0]
+    # ...and fails with a flat one (entropy above 0.95 x uniform), without changing gen0's own verdict
+    a = league.gen0_acceptance(lg, "gen3", runs, value_fn=fake, policy_fn=_policy_fn([0.34, 0.33, 0.33]))
+    assert a["prior_health"]["passed"] is False and "flattened" in a["prior_health"]["failed"][0]
+    assert not league.prior_healthy(lg, "gen3")[0]
+    # a failed sampling run fails it too
+    shutil.rmtree(by["sample-vs-random"])
+    _chunk(by["sample-vs-random"], 0, [(0, 2)] * 70 + [(2, 0)] * 30)
+    ph = league.gen0_acceptance(lg, "gen3", runs, value_fn=fake, policy_fn=_peaked)["prior_health"]
+    assert ph["passed"] is False and ph["failed"][0].startswith("sample-vs-random: FAIL")
+
+
+def test_policy_prior_props_need_a_passing_prior_health(lg):
+    on = ["-Dmagicdosa.agentPolicyA=search", "-Dmagicdosa.sideA.magicdosa.search.prior=policy"]
+    league.check_prior_props(lg, "gen3", ["-Dmagicdosa.search.prior=uniform"])  # uniform needs nothing
+    with pytest.raises(SystemExit, match="no prior-health verdict"):
+        league.check_prior_props(lg, "gen3", on)
+    with pytest.raises(SystemExit, match="refused"):
+        league.check_prior_props(lg, "gen3", ["-Dmagicdosa.agentJvmArgs=-Xss4m -Dmagicdosa.search.prior=policy"])
+    (lg.gen_dir("gen3") / "prior-health.json").write_text(json.dumps({"passed": False, "failed": ["flat"]}))
+    with pytest.raises(SystemExit, match="failed: flat"):
+        league.check_prior_props(lg, "gen3", on)
+    (lg.gen_dir("gen3") / "prior-health.json").write_text(json.dumps({"passed": True, "time": "t"}))
+    league.check_prior_props(lg, "gen3", on)
 
 
 def test_gen0_sample_run_needs_80_percent_and_search_run_significance():

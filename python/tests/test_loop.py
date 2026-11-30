@@ -98,6 +98,9 @@ class Fake(loop.Executor):
     def do_league_at_bench(self, j):
         return self._league_runs(j, lambda p: "cell" in p)
 
+    def do_league_at_recheck(self, j):
+        return self._league_runs(j, lambda p: "recheck_of" in p)
+
     def do_league_at_cycle(self, j):
         return self._league_runs(j, lambda p: "cycle" in p)
 
@@ -155,6 +158,17 @@ def test_selfplay_props_and_seeds(root):
     assert f"-Dmagicdosa.seedBase={plan['seed']}" in job["argv"] and "-Dmagicdosa.firstMatch=42" in job["argv"]
     assert any(a.startswith("-Dmagicdosa.seedLedger=") for a in job["argv"])  # leak audit L3
     assert job["cwd"].endswith("forge-gui") and job["argv"][-1] == "sgen1-"
+
+
+def test_selfplay_refuses_the_policy_prior_without_prior_health(root):
+    cfg = json.loads((root / "league.json").read_text())
+    cfg["selfplay"] = {"props": ["-Dmagicdosa.search.gumbelNoise=true", "-Dmagicdosa.search.prior=policy"]}
+    (root / "league.json").write_text(json.dumps(cfg))
+    with pytest.raises(loop.StepFailed, match="prior=policy refused: gen0 has no prior-health verdict"):
+        loop.Loop(root, executor=Fake()).selfplay_plan()
+    lg = league.League(root)
+    (lg.gen_dir("gen0") / "prior-health.json").write_text(json.dumps({"passed": True, "time": "t"}))
+    assert "-Dmagicdosa.search.prior=policy" in loop.Loop(root, executor=Fake()).selfplay_plan()["props"]
 
 
 def test_failure_then_resume_skips_finished_steps(root):
@@ -257,7 +271,7 @@ def test_holdout_run_on_its_own_seed_block_before_the_first_generation(root):
     train = [j for k, j in f.calls if k == "magicdosa.finetune"][0]["argv"]
     assert "--exclude" in train and str(lp.holdout_dir()) not in train  # never in the buffer
     seeds = league.League(root).state["seed_blocks"]
-    assert seeds["holdout-gen0"] != seeds["selfplay-gen1"]
+    assert seeds["holdout-gen0"] == 9_000_000 != seeds["selfplay-gen1"]  # the reserved holdout block
 
 
 def test_holdout_refuses_unreadable_shards(root):

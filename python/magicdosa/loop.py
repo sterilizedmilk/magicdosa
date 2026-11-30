@@ -23,6 +23,8 @@ stops starting chunks). --dry-run prints every command the remaining steps would
   benchmark-runs  league-at.sh bench: the fixed benchmark cells
   bench-summary   league bench-summary (match scores, BehaviorMetrics rows)
   alarms          league alarms again, now with the benchmark (behaviour, win rate) against the champion's
+  bench-recheck   light benchmark cells whose alarms wait for a recheck (alarms.json "rechecks"): league-at.sh
+                  recheck (full-length cells on fresh seeds), bench-summary and alarms again (skipped when none)
   promote         league promote: SPRT verdict + alarms -> promoted / rejected / held
   cycle           every cycle.every generations: league-at.sh cycle + league cycle-summary (skipped otherwise)
   report          league_report: progress.md / progress.html
@@ -48,7 +50,7 @@ from typing import Callable, Dict, List, Optional, Sequence
 from . import league
 
 STEPS = ["selfplay", "collect", "input-coverage", "train", "export", "register", "alarms-policy", "promotion-run", "benchmark-runs",
-         "bench-summary", "alarms", "promote", "cycle", "report"]
+         "bench-summary", "alarms", "bench-recheck", "promote", "cycle", "report"]
 
 DEFAULT_LOOP: Dict = {
     "build": None,  # frozen build hash under <chain_dir>/builds (freeze-build.sh); required for game steps
@@ -240,8 +242,9 @@ class Loop:
         return self.play_plan(self.lg.config["generation"]["games"], f"selfplay-{self.gen}", self.selfplay_dir(),
                               f"s{self.gen}-")
 
-    def play_plan(self, games: int, seed_run: str, out: Path, prefix: str) -> Dict:
-        """Champion-vs-itself HeadToHead units for `games` games on the seed block of `seed_run`."""
+    def play_plan(self, games: int, seed_run: str, out: Path, prefix: str, reserved: Optional[str] = None) -> Dict:
+        """Champion-vs-itself HeadToHead units for `games` games on the seed block of `seed_run` (the reserved block
+        `reserved` names, for the holdout run)."""
         sp = self.lg.config["selfplay"]
         par = self.cfg["parallel"]
         matches = math.ceil(games / self.cfg["games_per_match"])
@@ -250,12 +253,20 @@ class Loop:
         block = self.lg.config["seeds"]["block"]
         if matches > block:  # match m has seed key base + m: more matches than the block would reach the next run's seeds
             raise StepFailed(f"{games} games are {matches} matches, more than a seed block ({block}); raise seeds.block")
-        seed = self.lg.seeds_for(seed_run)
+        try:
+            seed = self.lg.seeds_for(seed_run, reserved)
+        except SystemExit as e:
+            raise StepFailed(str(e))
         model = str(self.lg.model(self.champion))
         props = league.COMMON + league.side_props("A", "search", model) + league.side_props("B", "search", model) \
             + list(sp.get("props", []))
         if par["mode"] == "threads":
             props.append(f"-Dmagicdosa.h2hThreads={par['threads']}")
+        # the search's policy prior only for a champion whose prior-health verdict passed (docs/league.md)
+        try:
+            league.check_prior_props(self.lg, self.champion, props)
+        except SystemExit as e:
+            raise StepFailed(str(e))
         return {"games": games, "seed": seed, "units": [(f"u{i}", i * per, per) for i in range(units)],
                 "props": props, "out": str(out), "prefix": prefix}
 
@@ -370,7 +381,7 @@ class Loop:
                              "decks or matchups)")
         games = int(self.lg.config["holdout"].get("games") or 100)
         champ = self.champion
-        plan = self.play_plan(games, f"holdout-{champ}", self.holdout_dir(), f"h{champ}-")
+        plan = self.play_plan(games, f"holdout-{champ}", self.holdout_dir(), f"h{champ}-", reserved="holdout")
         units, played = self.play(plan, "holdout")
         matches = sum(u[2] for u in units)
         seed_range = f"{plan['seed']}-{plan['seed'] + matches - 1} (match m: base + m)"
@@ -477,7 +488,7 @@ class Loop:
             raise StepFailed(f"league-at {only}: runs without GATE-DONE: {left}")
 
     def step_promotion_run(self) -> None:
-        self._league_runs("promote", lambda p: "cell" not in p and "cycle" not in p)
+        self._league_runs("promote", lambda p: "cell" not in p and "cycle" not in p and "recheck_of" not in p)
         self.mark("promotion-run")
 
     def step_benchmark_runs(self) -> None:
@@ -492,6 +503,21 @@ class Loop:
     def step_alarms(self) -> None:
         self._run([self.league_cmd("alarms", str(self.root), self.gen, log="alarms")], "alarms")
         self.mark("alarms")
+
+    def step_bench_recheck(self) -> None:
+        cells = [] if self.dry else league.pending_rechecks(self.lg, self.gen)
+        if self.dry:
+            print("  (benchmark rechecks if alarms.json lists any: league-at.sh recheck, bench-summary, alarms)",
+                  file=getattr(self.ex, "out", sys.stdout))
+        if cells:
+            self._league_runs("recheck", lambda p: "recheck_of" in p)
+            self.step_bench_summary()
+            self.step_alarms()
+            left = league.pending_rechecks(league.League(self.root), self.gen)
+            if left:
+                raise StepFailed(f"bench-recheck: rechecks still pending after the runs: {left}")
+        self.lg = league.League(self.root)
+        self.mark("bench-recheck", cells=cells)
 
     def recorded_promotion(self) -> Optional[str]:
         """The final outcome a previous `league promote` already applied (promoted or rejected), if any: a rerun
