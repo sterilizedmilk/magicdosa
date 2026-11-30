@@ -12,7 +12,7 @@ sensitivity: the direct test. For every sampled row, only the `life` feature of 
   per delta the mean and quantiles of the value change and the share of rows that move the expected way (opponent
   life down: value up; own life down: value down), and the same for d = -3 by baseline life and by turn bucket.
   Derived inputs that also read life (encoder 6+ combat summaries: damage over the defender's life, lethal flags) are
-  left as they were, so this isolates the life token itself.
+  left as they were, so this isolates the life token itself; --consistent recomputes them for the new life too.
 correlation: within-game regression of a value on opponent and own life with turn-bucket dummies (game fixed effects
   by demeaning): the value head on the original rows, and the logged search root value where the shards carry it
   (shard schema 2+, protocol 17+). Coefficients are value per life point.
@@ -92,17 +92,41 @@ class Rows:
         gnames = shards_mod.feature_names(table, "global")
         self.turn = np.rint(self.batch["global"][:, gnames.index("turn")] * scale_turn(gnames)).astype(int)
         self.inputs = shards_mod.MODEL_INPUTS
+        self.g = {n: i for i, n in enumerate(gnames)}
+
+    def derived(self, side: str, new_life: np.ndarray) -> np.ndarray | None:
+        """The global row with the combat summary's life-dependent columns (encoder 6+: damage over the defender's life,
+        lethal flags) recomputed for the defender's new life; None when the shards have no combat summary. The opponent
+        defends the seat's attack (my_atk_*, my_lethal_with_noncombat), the seat defends the opponent's (opp_atk_*)."""
+        g = self.g
+        if "combat_known" not in g:
+            return None
+        out = self.batch["global"].copy()
+        known = out[:, g["combat_known"]] > 0.5
+        life = np.maximum(1, new_life).astype(np.float32)
+        p = "my_atk_" if side == "opp" else "opp_atk_"
+        lo, hi = out[:, g[p + "min"]] * 20, out[:, g[p + "max"]] * 20
+        out[:, g[p + "min_ratio"]] = np.where(known, np.minimum(2, lo / life), out[:, g[p + "min_ratio"]])
+        out[:, g[p + "max_ratio"]] = np.where(known, np.minimum(2, hi / life), out[:, g[p + "max_ratio"]])
+        out[:, g[p + "lethal"]] = np.where(known, (np.rint(lo) >= new_life).astype(np.float32), out[:, g[p + "lethal"]])
+        if side == "opp":
+            k = g["my_lethal_with_noncombat"]
+            total = np.rint(lo + out[:, g["my_noncombat"]] * 20)
+            out[:, k] = np.where(known, (total >= new_life).astype(np.float32), out[:, k])
+        return out
 
 
 def scale_turn(gnames) -> float:
     return 40.0   # Encoder: min(40, turn) / 40 (encoder 5-8)
 
 
-def value(net, batch, inputs, feat=None) -> np.ndarray:
+def value(net, batch, inputs, feat=None, glob=None) -> np.ndarray:
     import torch
     x = {k: torch.from_numpy(np.ascontiguousarray(batch[k])) for k in inputs}
     if feat is not None:
         x["token_feat"] = torch.from_numpy(feat)
+    if glob is not None:
+        x["global"] = torch.from_numpy(glob)
     with torch.no_grad():
         out = net(x)
     return out[1].numpy().astype(np.float64)
@@ -170,6 +194,8 @@ def main(argv=None) -> None:
     p.add_argument("--games", type=int, default=120)
     p.add_argument("--rows-per-game", type=int, default=16)
     p.add_argument("--protocols", type=int, nargs="*", default=list(range(15, 30)))
+    p.add_argument("--consistent", action="store_true",
+                   help="also recompute the combat summary's life-dependent inputs (encoder 6+) for the changed life")
     p.add_argument("--out", required=True)
     a = p.parse_args(argv)
     import torch
@@ -218,7 +244,8 @@ def main(argv=None) -> None:
                     continue
                 feat = r.batch["token_feat"].copy()
                 feat[idx, tok, r.life] = new / 20.0
-                dv = (value(net, r.batch, r.inputs, feat) - v0)[m]
+                glob = r.derived(side, new) if a.consistent else None
+                dv = (value(net, r.batch, r.inputs, feat, glob) - v0)[m]
                 acc[side][d].append(dv)
                 if d == -3:
                     for life_i, turn_i, x in zip(life[m], r.turn[m], dv):
@@ -228,11 +255,12 @@ def main(argv=None) -> None:
             for g in GRID:
                 feat = r.batch["token_feat"].copy()
                 feat[idx, tok, r.life] = g / 20.0
-                grid[side][g].append((value(net, r.batch, r.inputs, feat))[keep])
+                glob = r.derived(side, np.full(len(rows), g)) if a.consistent else None
+                grid[side][g].append((value(net, r.batch, r.inputs, feat, glob))[keep])
         if gi % 20 == 0:
             print(f"{gi + 1}/{len(paths)} {path}", flush=True)
     exp = {"opp": -1, "own": 1}     # sign of dv per unit of +life: opp life up -> value down
-    out = {"checkpoint": a.checkpoint, "dropped_heads": dropped, "games": len(paths),
+    out = {"checkpoint": a.checkpoint, "consistent": a.consistent, "dropped_heads": dropped, "games": len(paths),
            "rows": int(sum(len(x) for x in base_all)), "baseline_value_mean": float(np.concatenate(base_all).mean()),
            "baseline_value_std": float(np.concatenate(base_all).std()),
            "auc_vs_result": auc(np.concatenate(base_all), np.concatenate(results)),
