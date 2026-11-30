@@ -223,6 +223,11 @@ Forge's decision methods and their handling is `docs/player-controller-methods.m
   permanent stay candidates; `MANA_WITH_SIDE_EFFECTS` lists exceptions by name, empty for the target decks). Shared
   code, so the shadow's L3 fingerprint sees the same list. Counted per game (`DecisionStats.manaOnlyFiltered`,
   `manaOnlyStopsSkipped`, AllPairings line); the runner's candidate check skips these abilities.
+- Moving mana-source choice into cost payment (user directive 2026-11-30, not implemented): survey report
+  `E:/magicdosa-runs/metrics/mana-payment-survey-1130.md` (exception list for the four decks, the places in
+  `legalActions` / `manaOnly` / `applyManaToCost` / `ManaPayments` / decision-layer mapping / search features that
+  change, payment candidate counts). No Forge change is needed; gaps are upstream candidate 24. Measuring tool:
+  agent-core test tools `ManaPaymentSurvey`.
 - Castability is a greedy check of the pool and does not run the payment on a copy; the sampled check found no
   omission so far. X and the other values announced while casting (601.2b; March of Otherworldly
   Light: the number of white cards to exile, then X) are offered only where the whole cost can still be paid with
