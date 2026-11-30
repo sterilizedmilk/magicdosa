@@ -560,3 +560,9 @@ Expected simulations per searched decision, relative to full, with the floor not
 little (they are a small share of attack declarations). Wall time falls less than the simulation count: per-decision
 costs that do not scale with the budget (anchor copy, root evaluation, decisions that are not searched, Forge AI's
 moves) stay; measured by the session measuring p and f.
+
+Offline bench (2026-11-30, `SearchReplay 12 1 40` with `-Dfollow=true`, reproducible, no leaf model, one recorded game
+`exp-encoder8/brood-branch/.../Broodscale-vs-Broodscale-m0-g1`, 37 searched roots; the determinism harness ran
+alongside, so wall times are noisy): off 1596 simulations, search thread CPU 165.8 s; p = f = 0.25: 534 simulations
+(0.335 of full; 5 of 37 roots drew full, fewer than the expected quarter), CPU 57.9 s (0.35), replay total 301 s ->
+112 s. The search's CPU scales with the simulations; self-play throughput was not measured (self-play is on hold).
