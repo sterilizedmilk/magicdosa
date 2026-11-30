@@ -446,6 +446,7 @@ public final class SelfTarget {
                 out.add("Unclassified TARGET sources: " + t.unknownCards);
             }
             out.addAll(damageQ(t.damage));
+            out.addAll(caseSearch(t.cases));
             out.add("");
             out.add("Top self-harm cases (largest Q(best opp target) − Q(chosen) first, then by turn):");
             out.add("");
@@ -522,6 +523,41 @@ public final class SelfTarget {
         out.add("Q(opp face) − Q(own face): " + quantiles(faceVsOwn) + "; Q(opp face) − Q(best opp creature): "
             + quantiles(faceVsCreature) + ".");
         return out;
+    }
+
+    /** Self-harm cases with search statistics: was the chosen own target the highest-Q and the most-visited one? */
+    static List<String> caseSearch(List<Decision> cases) {
+        int n = 0, topQ = 0, topVisits = 0, oppBetter = 0;
+        for (Decision d : cases) {
+            if (d.stats().isEmpty() || d.applied().isEmpty()) {
+                continue;
+            }
+            int c = d.applied().get(0);
+            double[] cs = d.stats().get(c);
+            if (cs == null || Double.isNaN(cs[1])) {
+                continue;
+            }
+            n++;
+            boolean q = true, v = true;
+            for (var e : d.stats().entrySet()) {
+                if (e.getKey() != c && !Double.isNaN(e.getValue()[1]) && e.getValue()[1] > cs[1] + 1e-9) {
+                    q = false;
+                }
+                if (e.getKey() != c && e.getValue()[0] > cs[0]) {
+                    v = false;
+                }
+            }
+            topQ += q ? 1 : 0;
+            topVisits += v ? 1 : 0;
+            double opp = d.bestQ(Side.OPP, null);
+            oppBetter += !Double.isNaN(opp) && opp > cs[1] + 1e-9 ? 1 : 0;
+        }
+        if (n == 0) {
+            return List.of();
+        }
+        return List.of("", "Self-harm cases with search statistics: " + n + "; the chosen own target had the highest Q in "
+            + share(topQ, n) + ", the most visits (ties count) in " + share(topVisits, n)
+            + "; some opponent-side target had a higher Q in " + share(oppBetter, n) + ".");
     }
 
     static String quantiles(List<Double> xs) {
