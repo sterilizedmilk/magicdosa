@@ -251,7 +251,7 @@ final class Scenario {
     /** Seat 0's requests in the real game, as agent-core got them. */
     final List<DecisionRequest> requests = java.util.Collections.synchronizedList(new ArrayList<>());
 
-    private final class ShadowClient implements DecisionClient {
+    private class ShadowClient implements DecisionClient {
         final LiveShadow shadow;
 
         ShadowClient(LiveShadow shadow) {
@@ -293,6 +293,56 @@ final class Scenario {
     }
 
     /**
+     * Seat 1 as an agent seat whose answers come from {@link #seat1Script} (null: Forge AI decides, an intended
+     * delegation), so the real game can choose what Forge AI would not (as an agent-core seat of a head-to-head run does);
+     * seat 0's stream and requests still go to the live shadow.
+     */
+    private final class ScriptedSeatClient extends ShadowClient implements magicdosa.adapter.forge.DelegatingClient {
+        private boolean delegate;
+
+        ScriptedSeatClient(LiveShadow shadow) {
+            super(shadow);
+        }
+
+        @Override
+        public void send(AdapterMessage m) throws Exception {
+            if (m.hasEvent() && m.getEvent().getViewerSeat() != 0 || m.hasSnapshot() && m.getSnapshot().getSeat() != 0) {
+                return; // seat 1's own stream
+            }
+            super.send(m);
+        }
+
+        @Override
+        public DecisionResponse decide(DecisionRequest r) throws Exception {
+            delegate = false;
+            if (r.getSeat() == 0) {
+                return super.decide(r);
+            }
+            DecisionResponse scripted = seat1Script.apply(r);
+            if (scripted == null) {
+                delegate = true;
+                return DecisionResponse.getDefaultInstance();
+            }
+            return scripted;
+        }
+
+        @Override
+        public boolean delegateLast() {
+            return delegate;
+        }
+
+        @Override
+        public void delegated(DecisionRequest request, List<Integer> chosen, String engineDecision, boolean substituted) {
+            // an intended delegation of seat 1
+        }
+
+        @Override
+        public void unmapped(DecisionRequest request, String engineDecision) {
+            throw new IllegalStateException("seat 1: Forge AI's answer mapped to no candidate: " + engineDecision);
+        }
+    }
+
+    /**
      * Plays the scenario through {@code turns} turns (or to the game end) and returns the shadow's result. Seeds are
      * fixed: the same scenario plays the same game.
      */
@@ -303,6 +353,8 @@ final class Scenario {
      * scripted answer is played, so a scenario reaches the root it is for whatever the search would choose.
      */
     java.util.function.Function<DecisionRequest, DecisionResponse> script;
+    /** Seat 1's scripted answers ({@link ScriptedSeatClient}); null keeps seat 1 plain Forge AI. */
+    java.util.function.Function<DecisionRequest, DecisionResponse> seat1Script;
     /** The live shadow's counts after {@link #play}. */
     LiveShadow.Stats stats;
 
@@ -336,10 +388,12 @@ final class Scenario {
                 game.AI_TIMEOUT = 600;
                 List<forge.deck.Deck> decks = new ArrayList<>();
                 built.match().getPlayers().forEach(rp -> decks.add(rp.getDeck()));
-                ForgeGameSession session = new ForgeGameSession(game, name, 1, decks, new int[2], Set.of(0),
-                    new ShadowClient(shadow), k, LogSink.DISCARD, Mode.MODE_TRAINING, name.hashCode());
+                ForgeGameSession session = new ForgeGameSession(game, name, 1, decks, new int[2],
+                    seat1Script == null ? Set.of(0) : Set.of(0, 1),
+                    seat1Script == null ? new ShadowClient(shadow) : new ScriptedSeatClient(shadow), k, LogSink.DISCARD,
+                    Mode.MODE_TRAINING, name.hashCode());
                 for (Player p : game.getRegisteredPlayers()) {
-                    if (game.getRegisteredPlayers().indexOf(p) == 0) {
+                    if (game.getRegisteredPlayers().indexOf(p) == 0 || seat1Script != null) {
                         p.dangerouslySetController(new AgentPlayerController(game, p, p.getLobbyPlayer(), session));
                     } else {
                         p.dangerouslySetController(new ObservedAiController(game, p, p.getLobbyPlayer(), session));
