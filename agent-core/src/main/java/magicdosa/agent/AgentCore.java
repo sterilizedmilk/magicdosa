@@ -119,6 +119,11 @@ public final class AgentCore {
             }
             search = search.withNetworkAlone(true);
         }
+        if (magicdosa.agent.search.BudgetRandomization.SETTING != null) {
+            // self-play only (2026-11-30 directive item 3); the league loop refuses it on gates and benchmarks
+            System.out.println("agent-core: " + magicdosa.agent.search.BudgetRandomization.SETTING.describe()
+                + " (reduced-budget decisions train the value only)");
+        }
         Agent agent = new Agent(policy, shardDir == null ? null : new magicdosa.agent.encoder.ShardWriter(
             new magicdosa.agent.encoder.Encoder(magicdosa.agent.encoder.Vocab.load()), shardDir,
             magicdosa.agent.encoder.ShardWriter.NO_MODEL, policy.modelVersion()),

@@ -1,12 +1,15 @@
 """Versions checked against agent-core. Keep in step with magicdosa.protocol.Versions and AgentCore.ENCODER_VERSION."""
 
-PROTOCOL_VERSION = 28
+PROTOCOL_VERSION = 29
+# 29 (2026-11-30, directive "처리량" item 3): SearchRun.reduced_budget, full_budget, full_budget_p,
+# reduced_budget_fraction (budget randomization, self-play only); shard schema 6. Protocol 28 shards have the same
+# tensors and are read as is (every search on its full budget).
 # 28 (2026-11-30, encoder 8): Observation.opponent_available_mana, DecisionRequest.candidate_outlooks (derived by
 # agent-core, recorded on DecisionResponse); shard tensors unchanged apart from the encoder's widths.
 # Older protocols whose shards have the same tensors, read without being asked for: 15 (protocol 16 only added
 # LEAF_EVALUATION_NETWORK, a new value of the search_leaf_evaluation column, 2026-11-28) and 16 (protocol 17 added the
 # per-candidate search statistics; read_shard fills their columns for older shards).
-COMPATIBLE_PROTOCOLS = (15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27)
+COMPATIBLE_PROTOCOLS = (15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28)
 # Shard layout (schema metadata shard_schema_version; agent-core ShardWriter.SHARD_SCHEMA_VERSION). A shard without it
 # is 1. 2 (protocol 17): search_status, search_root_value, cand_visits, cand_q, cand_prior, search_tree_reuse,
 # search_inherited_visits, kill_check (0 not checked, 1 none, 2 confirmed kill, 3 confirmed death), kill_check_approximate.
@@ -29,7 +32,10 @@ COMPATIBLE_PROTOCOLS = (15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27)
 # 1 off, 2 forge-ai, 3 random), search_root_arms, search_copy_knowledge (audit B1: the copies observed what the real game
 # does), search_leaf_model, search_leaf_model_sha256. Older shards get them as "not recorded": 0, NaN, empty (q_normalize
 # then 1 where search ran from protocol 19 on is not assumed: unknown is 0). Protocols 25 and 26 are read as is.
-SHARD_SCHEMA_VERSION = 5
+# 6 (protocol 29, 2026-11-30 directive "처리량" item 3, budget randomization): search_status 4 (search ran on a reduced
+# budget: value target only, never a policy target) and search_full_budget (the root's full budget; search_budget is the
+# budget it got). Older shards read search_full_budget = search_budget, no reduced rows.
+SHARD_SCHEMA_VERSION = 6
 # Encoder 6 (2026-11-29, protocol 21): the combat summary columns at the end of 'global' (combat_known first).
 # Encoder 7 (2026-11-29, protocol 25): decision-context token (kind 5), available-mana 'global' columns, current
 # characteristics, mode multi-hot, potential casts, token fallback key, attribute lists (attr_*). docs/encoder.md.

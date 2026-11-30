@@ -19,6 +19,10 @@ public final class SearchResult {
     public final long seed;
     /** Simulations this root got (fixed, or its actions x per candidate x multiplier). */
     public final long budget;
+    /** The full budget of this root (= {@link #budget} unless the budget randomization reduced it). */
+    public final long fullBudget;
+    /** The budget randomization in effect (null: off). */
+    public final BudgetRandomization randomization;
     /** Simulations started (= the budget). */
     public final long iterations;
     /** Simulations that were played and backed up. */
@@ -89,6 +93,8 @@ public final class SearchResult {
         this.steps = List.copyOf(steps);
         this.config = b.config;
         this.budget = b.budget;
+        this.fullBudget = b.fullBudget == 0 ? b.budget : b.fullBudget;
+        this.randomization = b.randomization;
         this.seed = b.seed;
         this.iterations = b.iterations;
         this.determinizations = b.determinizations;
@@ -199,7 +205,15 @@ public final class SearchResult {
             .setCScale(config.gumbel() == null ? 0f : (float) config.gumbel().cScale())
             .setQNormalize(config.gumbel() != null && config.gumbel().normalize())
             .setCombatLeaf(recordedCombatLeaf(config))
-            .setRootArms(ForgeSearchGame.ROOT_ARMS).setCopyKnowledge(ForgeSearchGame.INHERIT_KNOWLEDGE)).build();
+            .setRootArms(ForgeSearchGame.ROOT_ARMS).setCopyKnowledge(ForgeSearchGame.INHERIT_KNOWLEDGE)
+            .setReducedBudget(reducedBudget()).setFullBudget(fullBudget)
+            .setFullBudgetP(randomization == null ? 0f : (float) randomization.fullP())
+            .setReducedBudgetFraction(randomization == null ? 0f : (float) randomization.reducedFraction())).build();
+    }
+
+    /** Protocol 29: the budget randomization gave this root less than its full budget (a value-only decision). */
+    public boolean reducedBudget() {
+        return budget < fullBudget;
     }
 
     /** Protocol 22: the combat leaf in effect (off without a leaf network or with the leaf-playout experiment). */
@@ -227,7 +241,7 @@ public final class SearchResult {
 
     @Override
     public String toString() {
-        return "search budget=" + budget + " (" + config.describe() + ") seed=" + seed + " backedUp=" + determinizations + " noSample="
+        return "search budget=" + budget + (reducedBudget() ? " reduced of " + fullBudget : "") + " (" + config.describe() + ") seed=" + seed + " backedUp=" + determinizations + " noSample="
             + noDeterminization + " rootMismatch=" + rootMismatches + " failures=" + failures + " nodes=" + nodes
             + (inheritedVisits > 0 || inheritedNodes > 0 ? " inherited=" + inheritedVisits + "/" + inheritedNodes : "")
             + " value=" + rootValue + " visits=" + java.util.Arrays.toString(visits) + " tie=" + rootTie() + (problems.isEmpty() ? "" : " " + problems);
@@ -238,6 +252,8 @@ public final class SearchResult {
         final long seed;
         long budget, iterations, determinizations, noDeterminization, rootMismatches, failures, nodes;
         long inheritedVisits, inheritedNodes;
+        long fullBudget;
+        BudgetRandomization randomization;
         int gumbelK;
         final Map<String, Integer> problems = new TreeMap<>();
 

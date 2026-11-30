@@ -516,3 +516,53 @@ Gumbel MuZero does; UCB1 refuses it, and a search with no leaf model refuses it 
   reused); nothing time-dependent.
 - **When to turn it on:** only for a champion with a passing prior-health verdict (docs/league.md, "Prior health");
   the league loop refuses `-Dmagicdosa.search.prior=policy` otherwise.
+
+## Budget randomization (2026-11-30 directive "처리량" item 3, protocol 29, shard schema 6; self-play only)
+
+KataGo-style playout cap randomization, the first step of the planning doc "탐색 예산 배분과 속도": search games are
+slow because of the simulation count, and most self-play decisions only need to give the value head a position and
+the game a reasonable move. `BudgetRandomization` (agent-core `magicdosa.agent.search`).
+
+- **Settings:** `-Dmagicdosa.search.fullBudgetP=p` turns it on; `-Dmagicdosa.search.reducedBudgetFraction=f`
+  (default 0.25 once p is set; f alone is refused). Starting values p 0.25, f 0.25; another session measures the right
+  ones. **Off by default:** without p every decision gets the full budget and the search is the same as before
+  (`BudgetRandomizationTest.offByDefault`; the sequential determinism harness, randomization off, unchanged).
+  The league loop refuses both properties on promotion, benchmark, gate and acceptance runs and drops them from the
+  holdout run (docs/league.md); only `league.json` `selfplay.props` may carry them.
+- **Assignment:** per searched decision, full with probability p, else reduced. The draw is
+  `SplittableRandom(seed ^ salt).nextDouble() < p`, with `seed` the decision's search seed (request seed ^
+  `magicdosa.search.seedSalt`), its own salted stream, so the simulations' draws do not move. No clock, no shared
+  generator: the same seed gives the same assignment, in reproducible mode the same game.
+- **Full budget:** `SearchConfig.budgetFor(arms)` as before, arms x 12 x multiplier (arms after root-arm grouping).
+- **Reduced budget:** `min(full, max(floor, ceil(f x full)))`. The floor is what Gumbel sequential halving needs:
+  k = min(gumbelK, arms) candidates enter, R = ceil(log2 k) phases, phase r keeps m_r = ceil(k / 2^r) candidates, and
+  each gets at least one simulation per phase, so
+
+  `floor = sum_{r=0}^{R-1} ceil(k / 2^r)` (k = 1: 1; k = 16: 16 + 8 + 4 + 2 = 30; UCB1: one per arm).
+
+  `floorGivesEveryPhaseOneSimulationPerCandidate` runs `Halving` at exactly the floor for 1..40 arms and checks every
+  phase runs and simulates every remaining candidate. At 1x with f = 0.25 the floor never binds (3 x arms > floor for
+  any k); it binds for some arm counts once f is below about 0.18 (k = 9: floor 19 of a full 108).
+- **Floor rule (kill):** at the viewer's attack declaration, when the confirmed-kill checker finds that attacking with
+  everything the candidates allow kills the weakest opponent (the verdict recorded as `kill_check` KILL), the decision
+  always gets the full budget (`ShadowGame.attackKillPossible`, computed before the search; a checker failure counts
+  as a kill). No floor rule by decision type. The DEATH verdict (blocks that cannot prevent lethal) does not force it.
+- **Records:** `SearchRun.reduced_budget` (budget < full_budget), `full_budget`, `full_budget_p`,
+  `reduced_budget_fraction` (0 when off); `budget` is the budget used. Shard: `search_status` 4 (reduced budget) and
+  `search_full_budget`; `search_budget` the budget used. Live stats count `budget: full`, `budget: reduced`,
+  `budget: full (kill)`.
+- **Training:** a reduced-budget decision is a value target only: Python's `shards.policy_target_rows` (and
+  `policy_rows`) leave out search_status 4, so neither the visit-ratio nor the completed-Q target uses it
+  (docs/python-training.md).
+
+Expected simulations per searched decision, relative to full, with the floor not binding and ignoring forced kills:
+`p + (1 - p) f` = 0.25 + 0.75 x 0.25 = **0.4375** (2.3x fewer simulations). Forced-full kill decisions raise it a
+little (they are a small share of attack declarations). Wall time falls less than the simulation count: per-decision
+costs that do not scale with the budget (anchor copy, root evaluation, decisions that are not searched, Forge AI's
+moves) stay; measured by the session measuring p and f.
+
+Offline bench (2026-11-30, `SearchReplay 12 1 40` with `-Dfollow=true`, reproducible, no leaf model, one recorded game
+`exp-encoder8/brood-branch/.../Broodscale-vs-Broodscale-m0-g1`, 37 searched roots; the determinism harness ran
+alongside, so wall times are noisy): off 1596 simulations, search thread CPU 165.8 s; p = f = 0.25: 534 simulations
+(0.335 of full; 5 of 37 roots drew full, fewer than the expected quarter), CPU 57.9 s (0.35), replay total 301 s ->
+112 s. The search's CPU scales with the simulations; self-play throughput was not measured (self-play is on hold).

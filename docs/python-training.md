@@ -74,6 +74,12 @@ Row filters:
   cards (10), play/draw (11) or sideboard (12). The first three are computed from the value net, the last belongs to
   the match module (학습·평가 "결정 모듈 구조"). Delegated and fallback rows are never policy samples
   (폴백 검증 "학습 데이터").
+- reduced-budget search (shard schema 6, protocol 29; `search_status` 4, budget randomization in self-play,
+  2026-11-30 directive "처리량" item 3): never a policy sample, in either target mode (`shards.policy_target_rows`
+  and `policy_rows` leave them out; completed-Q already takes only status 1). It stays a value sample. Older shards
+  have no such rows; they read `search_full_budget` as `search_budget`. Protocol 28 shards are read without being
+  asked (the same tensors). `tests/data/sample-shard.arrow` is still a protocol 28 / schema 5 shard and goes through
+  that path; rebuild it with the next encoder change.
 - value sample: every row except sideboard rows (match result, not game result: "보상 분리"), and except draws
   (placeholder).
 

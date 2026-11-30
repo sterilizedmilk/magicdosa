@@ -320,3 +320,17 @@ def test_champion_change_mid_generation_is_refused(root, tmp_path):
     lg.save()
     with pytest.raises(loop.StepFailed, match="started with champion gen0, the league's champion is now other"):
         loop.Loop(root, executor=Fake()).run()
+
+
+def test_selfplay_may_randomize_the_budget_but_the_holdout_never(root):
+    # 2026-11-30 directive "처리량" item 3: league.json selfplay.props may turn the budget randomization on; the holdout
+    # (an evaluation set) drops it
+    cfg = json.loads((root / "league.json").read_text())
+    on = ["-Dmagicdosa.search.fullBudgetP=0.25", "-Dmagicdosa.search.reducedBudgetFraction=0.25"]
+    cfg["selfplay"] = {"props": ["-Dmagicdosa.search.gumbelNoise=true"] + on}
+    (root / "league.json").write_text(json.dumps(cfg))
+    lp = loop.Loop(root, executor=Fake())
+    assert set(on) <= set(lp.selfplay_plan()["props"])
+    holdout = lp.play_plan(10, "holdout-gen0", lp.holdout_dir(), "hgen0-", reserved="holdout")
+    assert not league.budget_random_props(holdout["props"])
+    assert "-Dmagicdosa.search.gumbelNoise=true" in holdout["props"]

@@ -58,8 +58,10 @@ def read_shard(path: Path | str, protocols: Optional[Sequence[int]] = None) -> p
 
 
 # search_status values (agent-core ShardWriter.STATUS_*): no search decision on the step, search ran (every step of a
-# multi-step search), skipped for a cause (search_skip_reason), aborted by the wall-clock safety net (shadow stopped).
-STATUS_NONE, STATUS_COMPLETED, STATUS_SKIPPED, STATUS_ABORTED = 0, 1, 2, 3
+# multi-step search), skipped for a cause (search_skip_reason), aborted by the wall-clock safety net (shadow stopped),
+# and (shard schema 6, protocol 29) search ran on a reduced budget: budget randomization in self-play, a value target
+# only, never a policy target (policy_target_rows).
+STATUS_NONE, STATUS_COMPLETED, STATUS_SKIPPED, STATUS_ABORTED, STATUS_REDUCED_BUDGET = 0, 1, 2, 3, 4
 # kill_check values (protocol KillCheckOutcome), from the deciding seat's view: not checked, checked with no confirmed
 # kill or death, attacking with everything is a confirmed kill, the attack is lethal whatever is blocked
 KILL_CHECK_NOT_CHECKED, KILL_CHECK_NONE, KILL_CHECK_KILL, KILL_CHECK_DEATH = 0, 1, 2, 3
@@ -111,7 +113,20 @@ def with_schema2_columns(table: pa.Table) -> pa.Table:
     for name in ("search_leaf_model", "search_leaf_model_sha256"):
         if name not in table.column_names:
             table = table.append_column(pa.field(name, pa.string(), nullable=False), pa.array([""] * n, type=pa.string()))
+    # shard schema 6 (protocol 29): before budget randomization every search got its full budget
+    if "search_full_budget" not in table.column_names:
+        full = (table.column("search_budget").to_numpy().astype(np.int64) if "search_budget" in table.column_names
+                else np.zeros(n, dtype=np.int64))
+        table = table.append_column(pa.field("search_full_budget", pa.int64(), nullable=False), pa.array(full))
     return table
+
+
+def reduced_budget_rows(table: pa.Table) -> np.ndarray:
+    """Rows whose search ran on a reduced budget (search_status 4, budget randomization in self-play, protocol 29):
+    value targets only. Older shards have none."""
+    if "search_status" not in table.column_names:
+        return np.zeros(table.num_rows, bool)
+    return table.column("search_status").to_numpy() == STATUS_REDUCED_BUDGET
 
 
 # shard schema 5 integer columns (search settings that change the targets; agent-core ShardWriter)
@@ -128,7 +143,7 @@ def policy_rows(table: pa.Table) -> np.ndarray:
     decider = table.column("decider").to_numpy()
     prior = table.column("prior").to_numpy()
     searched = table.column("search_ran").to_numpy(zero_copy_only=False)
-    return (decider == DECIDER_MODEL) & ((prior != PRIOR_UNIFORM) | searched)
+    return (decider == DECIDER_MODEL) & ((prior != PRIOR_UNIFORM) | searched) & ~reduced_budget_rows(table)
 
 
 def list_lengths(table: pa.Table, name: str) -> np.ndarray:
@@ -243,11 +258,13 @@ def read_shards(paths: Sequence[Path | str]) -> pa.Table:
 
 def policy_target_rows(table: pa.Table) -> np.ndarray:
     """Rows with an ExIt policy target: decided by the model, with search visit ratios, of a decision type the play
-    module's policy learns. Delegated or fallback rows are never policy samples (design: 폴백 검증 "학습 데이터")."""
+    module's policy learns. Delegated or fallback rows are never policy samples (design: 폴백 검증 "학습 데이터"), and
+    neither are reduced-budget searches (budget randomization, 2026-11-30 directive "처리량" item 3: value only)."""
     decider = table.column("decider").to_numpy()
     has_visits = list_lengths(table, "visit_ratio") > 0
     dtype = table.column("decision_type").to_numpy()
-    return (decider == DECIDER_MODEL) & has_visits & ~np.isin(dtype, NOT_PLAY_POLICY)
+    return ((decider == DECIDER_MODEL) & has_visits & ~np.isin(dtype, NOT_PLAY_POLICY)
+            & ~reduced_budget_rows(table))
 
 
 DECIDER_UNINTENDED_FALLBACK = 3
