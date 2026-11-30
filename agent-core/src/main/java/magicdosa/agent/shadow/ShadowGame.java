@@ -318,6 +318,37 @@ public final class ShadowGame {
     }
 
     /**
+     * Budget randomization's floor rule (2026-11-30 directive "처리量" item 3): at the viewer's attack declaration, whether
+     * attacking with everything the candidates allow at the weakest opponent is a confirmed kill, the same verdict
+     * {@link #judgeCombat} records as {@code kill_check} KILL. Any other decision type: false. A checker failure counts
+     * as a kill (the full budget is the safe side).
+     */
+    private boolean attackKillPossible(DecisionRequest real) {
+        if (real.getType() != magicdosa.protocol.v1.DecisionType.DECISION_TYPE_DECLARE_ATTACKERS) {
+            return false;
+        }
+        try {
+            int actingSeat = real.hasActingSeat() ? real.getActingSeat() : real.getSeat();
+            Player me = game.getRegisteredPlayers().get(actingSeat);
+            Player opp = me.getWeakestOpponent();
+            List<forge.game.card.Card> possible = new ArrayList<>();
+            for (int i = 0; i < real.getCandidatesCount(); i++) {
+                var c = real.getCandidates(i);
+                if (!c.hasAttack() || !c.getAttack().getDefender().hasPlayerSeat()) {
+                    continue;
+                }
+                forge.game.card.Card a = session.cardOf(c.getAttack().getAttackerId());
+                if (a != null && !possible.contains(a)) {
+                    possible.add(a);
+                }
+            }
+            return magicdosa.agent.search.KillCheck.evaluate(possible, opp).lethal(opp.getLife());
+        } catch (RuntimeException e) {
+            return true;
+        }
+    }
+
+    /**
      * Measurement only ({@code -Dmagicdosa.killVerify=true}): the checker's least damage, with the blocks it found, dealt
      * by Forge on a copy (KillCheckCopy); counted as agreeing or differing, exact and approximate cases apart, so the
      * checker's own error rate can be read from replays of existing logs.
@@ -504,7 +535,13 @@ public final class ShadowGame {
                 inherited = magicdosa.agent.search.TreeReuse.inherit(reusePrev, found, g);
             }
         }
-        magicdosa.agent.search.SearchResult r = mcts.search(g, real.getSeed() ^ SEED_SALT, inherited);
+        // budget randomization (self-play only, off by default): a confirmed kill on the table always gets the full budget
+        boolean forceFull = magicdosa.agent.search.BudgetRandomization.SETTING != null && attackKillPossible(real);
+        magicdosa.agent.search.SearchResult r = mcts.search(g, real.getSeed() ^ SEED_SALT, inherited, forceFull);
+        if (r.randomization != null) {
+            live.searched(null, Map.of(forceFull ? "budget: full (kill)" : r.reducedBudget() ? "budget: reduced"
+                : "budget: full", 1));
+        }
         justSearched = mcts;
         justSearchedGame = g;
         long debugMs = (System.nanoTime() - debugStart) / 1_000_000;
