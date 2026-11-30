@@ -279,11 +279,22 @@ final class GameFacts {
     }
 
     /**
-     * Cards that just went into a library and that {@code seat} saw before: it knows where they are, from the end they
-     * were put at; several put on the bottom in an order it did not choose are a group.
+     * Cards that just went into a library ({@code all}, found together) of which {@code seat} saw {@code cards}
+     * before: it knows where those are, from the end they were put at. Several put on the bottom together in an order
+     * it did not choose are a group, the unseen ones counted: where a seen one landed among them is the outcome of an
+     * order the seat did not see (a random order, or another player's choice).
      */
-    void movedIntoLibrary(int seat, List<Card> cards) {
+    void movedIntoLibrary(int seat, List<Card> cards, List<Card> all) {
         Set<Card> ordered = orderedBySeat.getOrDefault(seat, Set.of());
+        List<Card> bottomAll = new ArrayList<>();
+        for (Card c : all) {
+            List<Card> lib = libraryOf(c);
+            int idx = lib.indexOf(c);
+            if (idx >= 0 && idx >= (lib.size() + 1) / 2) {
+                bottomAll.add(c);
+            }
+        }
+        boolean bottomExact = bottomAll.size() <= 1 || ordered.containsAll(bottomAll);
         List<Card> bottomUnordered = new ArrayList<>();
         for (Card c : cards) {
             List<Card> lib = libraryOf(c);
@@ -292,7 +303,7 @@ final class GameFacts {
                 continue;
             }
             boolean top = idx < (lib.size() + 1) / 2;
-            if (top || ordered.contains(c) || cards.size() == 1) {
+            if (top || bottomExact) {
                 known(seat).put(c, new Known(top ? Anchor.TOP : Anchor.BOTTOM, 0, 0));
             } else {
                 bottomUnordered.add(c);
@@ -300,7 +311,7 @@ final class GameFacts {
         }
         if (!bottomUnordered.isEmpty()) {
             int g = groups.merge(seat, 1, Integer::sum);
-            bottomUnordered.forEach(c -> known(seat).put(c, new Known(Anchor.GROUP, g, bottomUnordered.size())));
+            bottomUnordered.forEach(c -> known(seat).put(c, new Known(Anchor.GROUP, g, bottomAll.size())));
         }
         if (orderedBySeat.containsKey(seat)) {
             orderedBySeat.get(seat).removeAll(cards);
@@ -308,27 +319,33 @@ final class GameFacts {
     }
 
     /**
-     * Cards moved inside their library: {@code top} to the top, {@code bottom} to the bottom (in the order moved), and
-     * {@code lost} somewhere the seat does not know. Several moved to one end in an order the seat did not choose: on
-     * the bottom a group, on top unknown.
+     * Cards moved inside their library together: {@code topAll} to the top and {@code bottomAll} to the bottom (in the
+     * order moved), of which the seat saw {@code seen}, and {@code lost} somewhere the seat does not know. Several
+     * moved to one end in an order the seat did not choose, the unseen ones counted (a dig's rest put on the bottom in
+     * a random order): on the bottom a group, on top unknown. Before, only the seen ones were counted, so a seen card
+     * moved with an unseen one got an exact place from the random order's outcome, which the shadow cannot repeat.
      */
-    void movedWithinLibrary(int seat, List<Card> top, List<Card> bottom, List<Card> lost) {
+    void movedWithinLibrary(int seat, List<Card> topAll, List<Card> bottomAll, Set<Card> seen, List<Card> lost) {
         Set<Card> ordered = orderedBySeat.getOrDefault(seat, Set.of());
         lost.forEach(c -> known(seat).remove(c));
-        if (top.size() == 1 || ordered.containsAll(top)) {
+        List<Card> top = topAll.stream().filter(seen::contains).toList();
+        List<Card> bottom = bottomAll.stream().filter(seen::contains).toList();
+        topAll.stream().filter(c -> !seen.contains(c)).forEach(c -> known(seat).remove(c));
+        bottomAll.stream().filter(c -> !seen.contains(c)).forEach(c -> known(seat).remove(c));
+        if (topAll.size() == 1 || ordered.containsAll(topAll)) {
             top.forEach(c -> known(seat).put(c, new Known(Anchor.TOP, 0, 0)));
         } else {
             top.forEach(c -> known(seat).remove(c));
         }
-        if (bottom.size() == 1 || ordered.containsAll(bottom)) {
+        if (bottomAll.size() == 1 || ordered.containsAll(bottomAll)) {
             bottom.forEach(c -> known(seat).put(c, new Known(Anchor.BOTTOM, 0, 0)));
         } else if (!bottom.isEmpty()) {
             int g = groups.merge(seat, 1, Integer::sum);
-            bottom.forEach(c -> known(seat).put(c, new Known(Anchor.GROUP, g, bottom.size())));
+            bottom.forEach(c -> known(seat).put(c, new Known(Anchor.GROUP, g, bottomAll.size())));
         }
         if (orderedBySeat.containsKey(seat)) {
-            orderedBySeat.get(seat).removeAll(top);
-            orderedBySeat.get(seat).removeAll(bottom);
+            orderedBySeat.get(seat).removeAll(topAll);
+            orderedBySeat.get(seat).removeAll(bottomAll);
         }
     }
 

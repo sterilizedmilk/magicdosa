@@ -836,15 +836,19 @@ public final class ForgeGameSession {
             List<Card> top = new ArrayList<>();
             List<Card> bottom = new ArrayList<>();
             List<Card> lost = new ArrayList<>();
+            Set<Card> seenCards = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
             for (Map.Entry<Card, Integer> m : moved) {
                 Card c = m.getKey();
                 if (c.getZone() == null || !c.getZone().is(ZoneType.Library)) {
                     continue; // left the library since
                 }
-                boolean seen = visibleIds.get(viewer).contains(ids.idOf(c)) || visible(c, v);
-                (!seen || m.getValue() == 0 ? lost : m.getValue() > 0 ? top : bottom).add(c);
+                if (visibleIds.get(viewer).contains(ids.idOf(c)) || visible(c, v)) {
+                    seenCards.add(c);
+                }
+                // every card moved to an end counts for that end's group, seen or not
+                (m.getValue() == 0 ? lost : m.getValue() > 0 ? top : bottom).add(c);
             }
-            facts.movedWithinLibrary(viewer, top, bottom, lost);
+            facts.movedWithinLibrary(viewer, top, bottom, seenCards, lost);
         }
     }
 
@@ -1460,13 +1464,17 @@ public final class ForgeGameSession {
         // E3: a seat that saw a card before it went into a library knows where it is
         for (int viewer : agentSeats) {
             List<Card> into = new ArrayList<>();
+            List<Card> intoAll = new ArrayList<>();
             for (EntityIds.Move m : moves) {
-                if (m.to() == ZoneType.Library && m.prevId() != 0 && visibleIds.get(viewer).contains(m.prevId())) {
-                    into.add(m.card());
+                if (m.to() == ZoneType.Library) {
+                    intoAll.add(m.card());
+                    if (m.prevId() != 0 && visibleIds.get(viewer).contains(m.prevId())) {
+                        into.add(m.card());
+                    }
                 }
             }
             if (!into.isEmpty()) {
-                facts.movedIntoLibrary(viewer, into);
+                facts.movedIntoLibrary(viewer, into, intoAll);
             }
         }
         facts.prune();
@@ -2595,6 +2603,12 @@ public final class ForgeGameSession {
             syncZones();
         } catch (RuntimeException e) {
             failed = e; // agent-core gone: the moves are logged, the result still is
+        }
+        if (log != LogSink.DISCARD && failed == null) {
+            // the hidden state at the end: verification 1 takes a library order a scry or surveil left from the next
+            // hidden-state record, and after the last decision of ours there was none (the other seat's Preordain in
+            // the turn it won: the shadow drew another card and played on past the end)
+            recordPrivileged(0);
         }
         GameOver over = outcome().toBuilder().addAllPrivileged(privileged).build();
         log.write(LogRecord.newBuilder().setGameOver(over).build());
