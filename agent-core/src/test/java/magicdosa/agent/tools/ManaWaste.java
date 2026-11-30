@@ -47,6 +47,22 @@ import java.util.stream.Collectors;
  */
 public final class ManaWaste {
     static final String COLORS = "WUBRGC";
+    /** Land-count buckets (lower bounds): 0-1, 2-3, 4-5, 6+. */
+    static final int[] LAND_BUCKETS = {0, 2, 4, 6};
+    /** Game-turn buckets (lower bounds): 1-4, 5-8, 9-12, 13-16, 17+. */
+    static final int[] TURN_BUCKETS = {1, 5, 9, 13, 17};
+
+    static int bucket(int[] lower, int v) {
+        int b = 0;
+        while (b + 1 < lower.length && v >= lower[b + 1]) {
+            b++;
+        }
+        return b;
+    }
+
+    static String bucketName(int[] lower, int b) {
+        return b + 1 < lower.length ? lower[b] + "-" + (lower[b + 1] - 1) : lower[b] + "+";
+    }
 
     /** One card face from the card scripts: type line, Forge mana cost ("1 R", "no cost"), flash. */
     public record Face(String types, String manaCost, boolean flash) {
@@ -71,6 +87,14 @@ public final class ManaWaste {
         public int leftHeld;             // (a)
         public int leftUnused;           // (b)
         public int leftNoInstant;        // (c)
+        // ⑥ breakdowns (2026-11-30 follow-up): mana produced (ManaAdded into the seat's pool), and per game turn by the
+        // seat's lands on the battlefield at that turn's start (LAND_BUCKETS) and by turn number (TURN_BUCKETS)
+        public long produced;
+        public final long[] turnsByLands = new long[LAND_BUCKETS.length];
+        public final long[] burnedByLands = new long[LAND_BUCKETS.length];
+        public final long[] producedByLands = new long[LAND_BUCKETS.length];
+        public final long[] burnedByTurn = new long[TURN_BUCKETS.length];
+        public final long[] producedByTurn = new long[TURN_BUCKETS.length];
 
         void add(Tally o) {
             burned += o.burned;
@@ -85,6 +109,16 @@ public final class ManaWaste {
             leftHeld += o.leftHeld;
             leftUnused += o.leftUnused;
             leftNoInstant += o.leftNoInstant;
+            produced += o.produced;
+            for (int i = 0; i < LAND_BUCKETS.length; i++) {
+                turnsByLands[i] += o.turnsByLands[i];
+                burnedByLands[i] += o.burnedByLands[i];
+                producedByLands[i] += o.producedByLands[i];
+            }
+            for (int i = 0; i < TURN_BUCKETS.length; i++) {
+                burnedByTurn[i] += o.burnedByTurn[i];
+                producedByTurn[i] += o.producedByTurn[i];
+            }
         }
     }
 
@@ -94,6 +128,17 @@ public final class ManaWaste {
      */
     public record Burn(String gameId, int seat, long decisionId, int turn, Step step, int amount, String mana,
                        String sources, String hand, int castable) {}
+
+    /** The seat's lands on the battlefield in an observation. */
+    static int lands(Observation o, int seat, BehaviorMetrics.Types cards) {
+        int n = 0;
+        for (GameObject g : o.getObjectsList()) {
+            if (g.getZone() == Zone.ZONE_BATTLEFIELD && g.getControllerSeat() == seat && isLand(g, cards)) {
+                n++;
+            }
+        }
+        return n;
+    }
 
     private ManaWaste() {}
 
@@ -144,7 +189,35 @@ public final class ManaWaste {
                 }
             }
         }
+        int first = burns.size();
         burns(events, before, seat, h.getGameId(), oracle, cards, t, burns);
+        Map<Integer, Integer> landBucket = new HashMap<>();     // turn -> land bucket at its start
+        for (int turn = 1; turn <= over.getTurns(); turn++) {
+            Observation o = snapshots.get(turn);
+            if (o != null) {
+                int b = bucket(LAND_BUCKETS, lands(o, seat, cards));
+                landBucket.put(turn, b);
+                t.turnsByLands[b]++;
+            }
+        }
+        for (Event e : events) {
+            if (e.hasManaAdded() && e.getManaAdded().getSeat() == seat) {
+                int n = e.getManaAdded().getManaList().stream().mapToInt(PoolMana::getAmount).sum();
+                t.produced += n;
+                t.producedByTurn[bucket(TURN_BUCKETS, e.getTurn())] += n;
+                Integer b = landBucket.get(e.getTurn());
+                if (b != null) {
+                    t.producedByLands[b] += n;
+                }
+            }
+        }
+        for (Burn b : burns.subList(first, burns.size())) {
+            t.burnedByTurn[bucket(TURN_BUCKETS, b.turn())] += b.amount();
+            Integer lb = landBucket.get(b.turn());
+            if (lb != null) {
+                t.burnedByLands[lb] += b.amount();
+            }
+        }
         for (int turn : offered) {
             Observation end = snapshots.get(turn + 1);
             if (turn == over.getTurns() || end == null) {
@@ -418,6 +491,40 @@ public final class ManaWaste {
         return String.format(Locale.ROOT, "%.1f%% (b %.1f%%, c %.1f%%, a %.1f%% of %d turns; %.2f lands)",
             100.0 * (t.leftUnused + t.leftNoInstant) / n, 100.0 * t.leftUnused / n, 100.0 * t.leftNoInstant / n,
             100.0 * t.leftHeld / n, t.leftTurns, t.leftLands / n);
+    }
+
+    static String pct(long k, long n) {
+        return n == 0 ? "-" : String.format(Locale.ROOT, "%.1f%% (%d/%d)", 100.0 * k / n, k, n);
+    }
+
+    /**
+     * The ⑥ follow-up breakdown of one seat mode (2026-11-30): burn rate (burned / produced), and ⑥ per turn and burn
+     * rate by the seat's lands at the turn's start and by turn number. Observation only.
+     */
+    static List<String> harm(String mode, Tally t, int games, long turns, List<Burn> burns) {
+        List<String> out = new ArrayList<>();
+        out.add("### mode " + mode + " (" + games + " seats, " + turns + " game turns)");
+        out.add("");
+        out.add("Burn rate (burned / produced): " + pct(t.burned, t.produced) + "; ⑥ per turn "
+            + String.format(Locale.ROOT, "%.3f", (double) t.burned / Math.max(1, turns)) + "; produced per turn "
+            + String.format(Locale.ROOT, "%.2f", (double) t.produced / Math.max(1, turns)) + ".");
+        out.add("");
+        out.add("| lands at turn start | turns | produced / turn | ⑥ burned / turn | burn rate |");
+        out.add("| --- | ---: | ---: | ---: | ---: |");
+        for (int i = 0; i < LAND_BUCKETS.length; i++) {
+            long n = t.turnsByLands[i];
+            out.add("| " + bucketName(LAND_BUCKETS, i) + " | " + n + " | "
+                + String.format(Locale.ROOT, "%.2f | %.3f | ", (double) t.producedByLands[i] / Math.max(1, n),
+                (double) t.burnedByLands[i] / Math.max(1, n)) + pct(t.burnedByLands[i], t.producedByLands[i]) + " |");
+        }
+        out.add("");
+        out.add("| game turn | share of burned mana | burn rate |");
+        out.add("| --- | ---: | ---: |");
+        for (int i = 0; i < TURN_BUCKETS.length; i++) {
+            out.add("| " + bucketName(TURN_BUCKETS, i) + " | " + pct(t.burnedByTurn[i], t.burned) + " | "
+                + pct(t.burnedByTurn[i], t.producedByTurn[i]) + " |");
+        }
+        return out;
     }
 
     /** Markdown list of the largest burns: most mana first, then most castable spells offered. */

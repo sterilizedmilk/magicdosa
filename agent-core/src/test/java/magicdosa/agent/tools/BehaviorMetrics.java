@@ -398,6 +398,7 @@ public final class BehaviorMetrics {
         Path cards = Path.of("res/cardsfolder");
         Path out = null;
         Path casesOut = null;
+        Path harmOut = null;
         int top = 10;
         List<Path> inputs = new ArrayList<>();
         for (int i = 0; i < args.length; i++) {
@@ -406,13 +407,14 @@ public final class BehaviorMetrics {
                 case "--cards" -> cards = Path.of(args[++i]);
                 case "--out" -> out = Path.of(args[++i]);
                 case "--cases" -> casesOut = Path.of(args[++i]);
+                case "--harm" -> harmOut = Path.of(args[++i]);
                 case "--top" -> top = Integer.parseInt(args[++i]);
                 default -> inputs.add(Path.of(args[i]));
             }
         }
         if (inputs.isEmpty() || !Files.isDirectory(cards)) {
             System.err.println("usage: BehaviorMetrics --label NAME [--cards res/cardsfolder] [--out table.md]"
-                + " [--cases burns.md [--top N]] <log dir or file>...");
+                + " [--cases burns.md [--top N]] [--harm harm.md] <log dir or file>...");
             System.exit(2);
         }
         Types types = new CardScripts(cards);
@@ -453,6 +455,20 @@ public final class BehaviorMetrics {
             Files.createDirectories(out.toAbsolutePath().getParent());
             Files.write(out, lines, StandardCharsets.UTF_8);
             lines.forEach(System.out::println);
+        }
+        if (harmOut != null) {
+            List<String> c = new ArrayList<>();
+            c.add("## " + label + ": mana burned (⑥) breakdown");
+            c.add("");
+            c.add("Definitions: docs/behavior-metrics.md (⑥ breakdown). Observation only.");
+            for (var e : all.entrySet()) {
+                String mode = e.getKey().split("\t")[1];
+                c.add("");
+                c.addAll(ManaWaste.harm(mode, e.getValue().mana, e.getValue().games, e.getValue().turns,
+                    burns.getOrDefault(mode, List.of())));
+            }
+            Files.createDirectories(harmOut.toAbsolutePath().getParent());
+            Files.write(harmOut, c, StandardCharsets.UTF_8);
         }
         if (casesOut != null) {
             List<String> c = new ArrayList<>();

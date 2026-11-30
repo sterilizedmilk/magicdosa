@@ -164,6 +164,31 @@ class ManaWasteTest {
         Tally t = ManaWaste.seat(r, header(17), GameOver.newBuilder().setTurns(1).build(), 0, CARDS, burns);
         assertEquals(1, t.burned);
         assertEquals(1, t.burnedByColor[ManaWaste.COLORS.indexOf('U')]);
+        assertEquals(2, t.produced);            // burn rate 1/2
+        assertEquals(1, t.burnedByTurn[0]);     // turn 1: bucket 1-4
+    }
+
+    /** ⑥ by lands: burns and production fall in the bucket of the seat's lands at the turn's start. */
+    @Test
+    void burnsByLandCount() {
+        Event.Builder spend = Event.newBuilder().setManaSpent(magicdosa.protocol.v1.ManaSpent.newBuilder().setSeat(0)
+            .addMana(pool("R", 1, false)));
+        Event.Builder pass = Event.newBuilder().setPassPriority(PassPriority.newBuilder().setSeat(0));
+        Event.Builder add = Event.newBuilder().setManaAdded(ManaAdded.newBuilder().setSeat(0).addMana(pool("R", 1, false)));
+        List<LogRecord> r = List.of(
+            snapshot(1, 0, obj(1, Zone.ZONE_BATTLEFIELD, "land", false)),
+            snapshot(2, 1, obj(1, Zone.ZONE_BATTLEFIELD, "land", false), obj(2, Zone.ZONE_BATTLEFIELD, "land", false),
+                obj(3, Zone.ZONE_BATTLEFIELD, "land", false), obj(4, Zone.ZONE_HAND, "land", false)),
+            event(2, Step.STEP_UPKEEP, add), event(2, Step.STEP_UPKEEP, pass), event(2, Step.STEP_UPKEEP, spend),
+            event(2, Step.STEP_DRAW, pass));
+        Tally t = ManaWaste.seat(r, header(17), GameOver.newBuilder().setTurns(2).build(), 0, CARDS, new ArrayList<>());
+        assertEquals(1, t.turnsByLands[0]);     // turn 1: one land
+        assertEquals(1, t.turnsByLands[1]);     // turn 2: three lands (the one in hand not counted)
+        assertEquals(1, t.burnedByLands[1]);
+        assertEquals(1, t.producedByLands[1]);
+        assertEquals("2-3", ManaWaste.bucketName(ManaWaste.LAND_BUCKETS, 1));
+        assertEquals("6+", ManaWaste.bucketName(ManaWaste.LAND_BUCKETS, 3));
+        assertEquals(4, ManaWaste.bucket(ManaWaste.TURN_BUCKETS, 30));
     }
 
     /** ⑧: own turns with a castable spell offered, judged at the next turn-start snapshot. */
