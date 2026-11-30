@@ -39,7 +39,8 @@ public final class CopyCheck {
             for (String a : decks) {
                 for (String b : decks) {
                     String name = a.replace(".dck", "") + "-vs-" + b.replace(".dck", "");
-                    RandomGames.Summary s = RandomGames.run(deckDir, a, b, matches, null, agent, keys, name + "-m");
+                    RandomGames.Summary s = RandomGames.run(deckDir, a, b, RandomGames.FIRST_MATCH, matches, null, agent, keys,
+                        name + "-m", RandomGames.seating(), AllPairings.pairingBase(deckDir, name, RandomGames.SEED_BASE));
                     pass &= s.pass();
                     total.add(s.stats());
                     String line = String.format("%-40s %s  games=%d copies=%d failed=%d", name, s.pass() ? "PASS" : "FAIL",

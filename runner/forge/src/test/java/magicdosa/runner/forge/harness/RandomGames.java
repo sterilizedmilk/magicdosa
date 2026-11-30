@@ -90,7 +90,7 @@ public final class RandomGames {
      * First match seed (default 1000): a pairing split over several workers gives each part its own range
      * ({@code -Dmagicdosa.seedBase}).
      */
-    private static final long SEED_BASE = Long.getLong("magicdosa.seedBase", 1000);
+    static final long SEED_BASE = Long.getLong("magicdosa.seedBase", 1000);
     /**
      * Index of the first match (default 0): {@code -Dmagicdosa.firstMatch=4} with one match plays match 4 of a run
      * again (its ID and seed), to regenerate one game of an earlier run.
@@ -118,18 +118,23 @@ public final class RandomGames {
         };
     }
 
-    /** Seed of match m. */
+    /** Deal seed of match m ({@link Seeds#deal}). */
     static long seedOf(long base, int m, boolean paired) {
-        return base + (paired ? m / 2 : m);
+        return Seeds.deal(base, m, paired);
     }
 
     /** {@code matchPrefix} keeps match and game IDs unique when one agent-core serves several runs (shard file names). */
     static Summary run(String deckDir, String deck0Name, String deck1Name, int matches, Path logDir, AgentConnection agent,
                        CardKeys keys, String matchPrefix) throws Exception {
+        return run(deckDir, deck0Name, deck1Name, matches, logDir, agent, keys, matchPrefix, seating());
+    }
+
+    /** The seating of a RandomGames run: {@code -Dmagicdosa.agentSeats} and {@code -Dmagicdosa.flatMonteCarlo}. */
+    static Seating seating() {
         Set<Integer> seats = agentSeats(System.getProperty("magicdosa.agentSeats", "0"));
         // -Dmagicdosa.flatMonteCarlo=true: the Forge AI in seat 1 plays with Flat Monte Carlo
         Set<Integer> flat = Boolean.getBoolean("magicdosa.flatMonteCarlo") ? Set.of(1) : Set.of();
-        return run(deckDir, deck0Name, deck1Name, matches, logDir, agent, keys, matchPrefix, new Seating() {
+        return new Seating() {
             @Override
             public Set<Integer> seats(int match) {
                 return seats;
@@ -139,7 +144,7 @@ public final class RandomGames {
             public Set<Integer> flatMonteCarloSeats(int match) {
                 return flat;
             }
-        });
+        };
     }
 
     /** What agent-core a run talks to: one agent-core, or one per seat ({@link HeadToHead}). */
@@ -177,6 +182,14 @@ public final class RandomGames {
     /** Plays matches {@code firstMatch} to {@code firstMatch + matches - 1} (HeadToHead lanes give each its own block). */
     static Summary run(String deckDir, String deck0Name, String deck1Name, int firstMatch, int matches, Path logDir,
                        Agents agent, CardKeys keys, String matchPrefix, Seating seating) throws Exception {
+        return run(deckDir, deck0Name, deck1Name, firstMatch, matches, logDir, agent, keys, matchPrefix, seating, SEED_BASE);
+    }
+
+    /** Plays the matches on seed base {@code seedBase} ({@link Seeds}: AllPairings gives each pairing its own block). */
+    static Summary run(String deckDir, String deck0Name, String deck1Name, int firstMatch, int matches, Path logDir,
+                       Agents agent, CardKeys keys, String matchPrefix, Seating seating, long seedBase) throws Exception {
+        Seeds.ledger(Seeds.sessionKey(seedBase, firstMatch), Seeds.sessionKey(seedBase, firstMatch + matches - 1),
+            matchPrefix + "@" + seedBase, deck0Name + " vs " + deck1Name + (logDir == null ? "" : " " + logDir));
         Deck deck0 = DeckFiles.load(new File(deckDir, deck0Name));
         Deck deck1 = DeckFiles.load(new File(deckDir, deck1Name));
         ForgeMatchRunner runner = new ForgeMatchRunner(agent.client(), keys, Mode.MODE_TRAINING, ForgeMatchRunner.ENGINE,
@@ -195,11 +208,12 @@ public final class RandomGames {
         long start = System.nanoTime();
         Set<Integer> retried = new java.util.HashSet<>();
         for (int m = firstMatch; m < firstMatch + matches; m++) {
+            Seeds.claim(Seeds.sessionKey(seedBase, m), matchPrefix + m); // a collision fails the run, not the match
             try {
                 seating.beforeMatch(m);
                 runner.flatMonteCarloSeats(seating.flatMonteCarloSeats(m));
                 ForgeMatchRunner.Result r = runner.playMatch(matchPrefix + m, deck0, deck1, seating.seats(m),
-                    seedOf(SEED_BASE, m, PAIRED_SEEDS), logDir);
+                    seedOf(seedBase, m, PAIRED_SEEDS), Seeds.sessionKey(seedBase, m), logDir);
                 seating.afterMatch(m, r);
                 total.add(r.stats());
                 gameWins[0] += r.gamesWon()[0];
@@ -244,7 +258,7 @@ public final class RandomGames {
         out.add("Forge AI profile: " + magicdosa.adapter.forge.ForgeAiProfile.NAME + ", "
             + magicdosa.adapter.forge.ForgeAiProfile.describe() + " (every Forge AI of this runner JVM; agent-core gets "
             + "-Dmagicdosa.forgeAi.* too)");
-        out.add("seeds: base " + SEED_BASE + (PAIRED_SEEDS ? ", paired (match m: base + m / 2)" : " (match m: base + m)"));
+        out.add(Seeds.describe(seedBase, firstMatch, matches, PAIRED_SEEDS));
         if (runner.flatMonteCarloSettings() != null) {
             out.add("Flat Monte Carlo Forge AI settings: " + runner.flatMonteCarloSettings());
             out.add("Flat Monte Carlo stats (this JVM): " + forge.ai.simulation.FlatMonteCarloStats.summary().replace('\n', ' '));
