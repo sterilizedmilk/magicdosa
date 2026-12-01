@@ -39,10 +39,18 @@ public final class SearchReplay {
             int cap = Integer.parseInt(args[2]);
             long t0 = System.nanoTime();
             long gc0 = gcMillis();
+            long cpu0 = ((com.sun.management.OperatingSystemMXBean) java.lang.management.ManagementFactory.getOperatingSystemMXBean()).getProcessCpuTime();
+            long threads0 = java.lang.management.ManagementFactory.getThreadMXBean().getTotalStartedThreadCount();
             for (int i = 3; i < args.length; i++) {
                 replay(Path.of(args[i]), keys, config, cap);
             }
             System.out.printf("total %.1f s, gc %d ms%n", (System.nanoTime() - t0) / 1e9, gcMillis() - gc0);
+            // measurement only: CPU of the whole process (Forge AI's eval threads and pools included) and threads started
+            var os = (com.sun.management.OperatingSystemMXBean) java.lang.management.ManagementFactory.getOperatingSystemMXBean();
+            var th = java.lang.management.ManagementFactory.getThreadMXBean();
+            System.out.printf("process cpu %.1f s (since start, %.1f s in the replays), threads started %d (%d in the replays)%n",
+                os.getProcessCpuTime() / 1e9, (os.getProcessCpuTime() - cpu0) / 1e9, th.getTotalStartedThreadCount(),
+                th.getTotalStartedThreadCount() - threads0);
             System.out.println(LiveShadow.totals());
             System.out.println(Timing.line());
             System.out.println(magicdosa.agent.search.SearchDepth.line());
