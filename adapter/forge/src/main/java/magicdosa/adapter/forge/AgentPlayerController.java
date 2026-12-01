@@ -109,12 +109,15 @@ public class AgentPlayerController extends ObservedAiController {
     /** While set, cost-change callbacks (delve) answer without asking: castability checks assume the largest reduction. */
     private boolean checkingCosts;
 
-    /** Runs a castability check with cost callbacks answered without asking (the observation's potential casts). */
+    /**
+     * Runs a castability check with cost callbacks answered without asking and without reporting a choice (the
+     * observation's potential casts: built while a request is being made, so nothing may reach the event stream).
+     */
     <T> T checkingCosts(java.util.function.Supplier<T> check) {
         boolean was = checkingCosts;
         checkingCosts = true;
         try {
-            return check.get();
+            return weighing(check);
         } finally {
             checkingCosts = was;
         }

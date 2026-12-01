@@ -176,7 +176,7 @@ public class ObservedAiController extends PlayerControllerAi {
      */
     protected int answering;
 
-    private <T> T weighing(java.util.function.Supplier<T> s) {
+    protected <T> T weighing(java.util.function.Supplier<T> s) {
         boolean before = weighing;
         weighing = true;
         try {
