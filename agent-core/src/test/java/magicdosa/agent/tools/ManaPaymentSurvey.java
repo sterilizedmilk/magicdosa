@@ -647,7 +647,8 @@ public final class ManaPaymentSurvey {
                     out.add(new Opt(ANY, 1, true, "Springleaf Drum(tap creature)"));
                 }
             }
-            case "Sink into Stupor" -> out.add(new Opt(bits("U"), 1, false, "")); // back face Soporific Springs
+            // back face Soporific Springs: named by the face since protocol 25, by the card before
+            case "Sink into Stupor", "Soporific Springs" -> out.add(new Opt(bits("U"), 1, false, ""));
             default -> {
                 int m = 0;
                 if (types != null && types.contains("Land")) {
@@ -1078,8 +1079,9 @@ public final class ManaPaymentSurvey {
                     }
                     boolean[] approx = {false};
                     int total = paid;
-                    if (xAnnounced != null && costs != null) {
-                        // the cost with the announced X (convoke pays part of it by tapping creatures, not with mana)
+                    if (convoke && xAnnounced != null && costs != null) {
+                        // the cost with the announced X (convoke pays part of it by tapping creatures, not with mana;
+                        // other spells use the mana paid: March of Otherworldly Light pays part of X by exiling cards)
                         final long xv = xAnnounced;
                         total = costs.stream().filter(ScriptCost::hasX).findFirst()
                             .map(c -> c.minTotal() + (int) xv).orElse(paid);
