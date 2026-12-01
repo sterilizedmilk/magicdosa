@@ -196,8 +196,8 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names {
      * inside combat (declare attackers through combat damage, {@link #inCombat}) from being valued there: the copy plays
      * on with a fast policy (Forge AI on the decision layer, the uniform random policy from each request's seed, or, as a
      * measurement switch, {@code policy}: the leaf network's policy head) until combat damage is over, and the network then values the first request asked after it (a
-     * game that ends meanwhile is valued exactly: 1 / 0). Types the search always delegates (damage assignment, trigger
-     * order, mana payment) stay Forge AI's, and the rest of a multi-step selection the walk left part-way (an attack
+     * game that ends meanwhile is valued exactly: 1 / 0). Mana payment stays Forge AI's (damage assignment and trigger
+     * order are the fast policy's since P3, {@link #TREE_ORDER_AND_DAMAGE}), and the rest of a multi-step selection the walk left part-way (an attack
      * declaration) is finished at random, as in a rollout. {@code off} (a switch) values the tree exit wherever it is.
      * Read when a search starts.
      */
@@ -278,10 +278,22 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names {
     /** Per seat, the cards that left the library since the anchor and that the root seat knows now (drawn, milled, fetched). */
     private final Map<Integer, Set<Integer>> knownLeft = new HashMap<>();
 
-    static final Set<DecisionType> DELEGATED = Set.of(DecisionType.DECISION_TYPE_MANA_PAYMENT,
-        DecisionType.DECISION_TYPE_DAMAGE_ASSIGNMENT, DecisionType.DECISION_TYPE_TRIGGER_ORDER,
-        DecisionType.DECISION_TYPE_MULLIGAN, DecisionType.DECISION_TYPE_BOTTOM_CARDS,
-        DecisionType.DECISION_TYPE_PLAY_OR_DRAW, DecisionType.DECISION_TYPE_SIDEBOARD);
+    /**
+     * Whether trigger order and combat damage division are tree decisions inside a simulation (2026-12-01 directive,
+     * delegation removal P3; default on). Off (property {@code magicdosa.search.treeOrderAndDamage=false}) leaves them
+     * to the copy's Forge AI as before, for comparison.
+     */
+    static final boolean TREE_ORDER_AND_DAMAGE =
+        Boolean.parseBoolean(System.getProperty("magicdosa.search.treeOrderAndDamage", "true"));
+
+    static final Set<DecisionType> DELEGATED = TREE_ORDER_AND_DAMAGE
+        ? Set.of(DecisionType.DECISION_TYPE_MANA_PAYMENT,
+            DecisionType.DECISION_TYPE_MULLIGAN, DecisionType.DECISION_TYPE_BOTTOM_CARDS,
+            DecisionType.DECISION_TYPE_PLAY_OR_DRAW, DecisionType.DECISION_TYPE_SIDEBOARD)
+        : Set.of(DecisionType.DECISION_TYPE_MANA_PAYMENT,
+            DecisionType.DECISION_TYPE_DAMAGE_ASSIGNMENT, DecisionType.DECISION_TYPE_TRIGGER_ORDER,
+            DecisionType.DECISION_TYPE_MULLIGAN, DecisionType.DECISION_TYPE_BOTTOM_CARDS,
+            DecisionType.DECISION_TYPE_PLAY_OR_DRAW, DecisionType.DECISION_TYPE_SIDEBOARD);
 
     /** Scale of the score difference in the leaf value's logistic (property magicdosa.search.evalScale). */
     static final double EVAL_SCALE = Double.parseDouble(System.getProperty("magicdosa.search.evalScale", "400"));
@@ -1268,6 +1280,10 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names {
                 delegate = true;
                 delegatedAt = magicdosa.agent.Timing.start();
                 return out.build();
+            }
+            if (!isRoot && (r.getType() == DecisionType.DECISION_TYPE_TRIGGER_ORDER
+                    || r.getType() == DecisionType.DECISION_TYPE_DAMAGE_ASSIGNMENT)) {
+                count("asked " + r.getType().name().replace("DECISION_TYPE_", "")); // P3: no longer delegated here
             }
             SelectionConstraints c = r.getConstraints();
             if (!isRoot && combatPlayout) {

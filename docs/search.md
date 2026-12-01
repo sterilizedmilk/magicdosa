@@ -70,7 +70,10 @@ This file records how the code does it and what is not done yet. It changes no d
     choice is mapped onto the layer's candidates (mana made as priority actions). A multi-select that leaves the
     tree after its first step is finished at random.
   - In both, the decisions of the loop step in which the walk left the tree still go through the layer (delegated);
-    always delegated in the tree (item 2): mana payment, damage assignment, trigger order, pre-game decisions.
+    always delegated in the tree (item 2): mana payment and pre-game decisions. Damage assignment and trigger order
+    are tree decisions since 2026-12-01 (delegation removal P3; `-Dmagicdosa.search.treeOrderAndDamage=false` delegates
+    them as before; counted "asked TRIGGER_ORDER" / "asked DAMAGE_ASSIGNMENT"). An ordered selection's step key keeps
+    the chosen order (it was sorted, so every order of the same cards shared one node).
 - Optional leaf network (`-Dmagicdosa.search.leafModel`, off by default; docs/inference.md): a simulation stops at the
   expanded node and the network values it instead of the rollout and Forge's evaluator. Since protocol 16
   (2026-11-28 user decision, one evaluator for every leaf) the network also values a walk that reaches the horizon
@@ -145,7 +148,7 @@ This file records how the code does it and what is not done yet. It changes no d
   shadow has them (counted "replay: library shuffled before the root"). `SearchReplay` of tr-5-g3: decisions 117 and
   118 backed up 36 / 36 and 24 / 24 (were 0 / 36, 0 / 24). Test: `SearchScenarioTest.aScryAfterAFetchShuffleIsSearchedWithTheCardsItShows`.
 - Scry, surveil and "top X" choices are tree steps like other multi-selects; the >24-combination rule (one card at a
-  time) holds because every multi-select is stepped one card at a time; trigger order stays delegated.
+  time) holds because every multi-select is stepped one card at a time; trigger order is stepped the same way (P3).
 - The root seat's library is dealt anew apart from cards Forge shows it; positions the shadow session knows (after
   a scry) are not used yet.
 - A copy shares the shadow's lobby players (mind control inside a simulation would bind to the shadow session).
@@ -355,9 +358,10 @@ Default `forge-ai` since the user's 2026-11-29 decision after the measurement be
 
 With a leaf network, a simulation that leaves the tree between declare attackers and combat damage is not valued
 where it leaves. The copy plays on with a fast policy (`forge-ai`: Forge AI on the decision layer, `random`: the
-uniform random policy; never the policy head) until combat damage is over. The network then values the first request
-after combat; a game that ends meanwhile gets its exact result. Types the search always delegates (damage assignment,
-trigger order, mana payment) stay with Forge AI, and the rest of an attack declaration the walk left part-way is
+uniform random policy; `policy`, a measurement switch since 2026-12-01: the leaf network's policy head) until combat
+damage is over. The network then values the first request
+after combat; a game that ends meanwhile gets its exact result. Mana payment stays with Forge AI (damage assignment and
+trigger order are answered by the fast policy since P3), and the rest of an attack declaration the walk left part-way is
 finished at random, as in a rollout. The plain Forge AI rollout swap and `session.quiet()` are skipped while the
 combat playout runs. Protocol 21 records the setting in effect as `SearchRun.combat_leaf` (OFF without a leaf model).
 

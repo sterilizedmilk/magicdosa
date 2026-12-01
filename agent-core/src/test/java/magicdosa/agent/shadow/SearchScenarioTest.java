@@ -68,6 +68,38 @@ class SearchScenarioTest {
     }
 
     /**
+     * 2026-12-01 directive (delegation removal P3): inside a simulation the order of simultaneous triggers is the
+     * search's, not the copy's Forge AI's. A spell cast with two Monastery Swiftspears out triggers prowess twice.
+     */
+    @Test
+    void triggerOrderInsideASimulationIsTheSearchs() throws Exception {
+        Scenario s = new Scenario("search-trigger-order", 5, 0);
+        s.seat(0).deck("Mountain", 30).deck("Lightning Bolt", 26).deck("Monastery Swiftspear", 4)
+            .library("Mountain", "Lightning Bolt", "Mountain", "Mountain")
+            .hand("Lightning Bolt", "Lightning Bolt", "Mountain")
+            .battlefield("Mountain", "Mountain", "Monastery Swiftspear", "Monastery Swiftspear");
+        s.seat(1).deck("Forest", 60)
+            .library("Forest", "Forest", "Forest", "Forest")
+            .hand("Forest")
+            .battlefield("Forest", "Forest");
+        s.search = SearchConfig.of(12);
+        // with a leaf network (every real run) a walk ends at its tree exit: no rollout hands the order to Forge AI
+        magicdosa.agent.model.LeafNetwork.use(new FlatNetwork(), "flat");
+        try {
+            ShadowGame.Result r = s.play(1);
+            LiveShadow.Stats st = s.stats;
+            String why = st.line();
+            System.out.println("trigger order scenario: " + why);
+            assertTrue(st.search.getOrDefault("asked TRIGGER_ORDER", 0) > 0, why);
+            assertEquals(0, st.search.getOrDefault("delegated TRIGGER_ORDER", 0), why);
+            assertEquals(0, st.search.getOrDefault("rollout TRIGGER_ORDER", 0), why);
+            assertEquals(r.decisions, r.decisionsMatched, why);
+        } finally {
+            magicdosa.agent.model.LeafNetwork.use(null, "");
+        }
+    }
+
+    /**
      * 2026-11-29 audit B1: a search copy observes what the real game does at the root. Both seats took mulligans and
      * seat 0 has seen one card in the other seat's hand; without the shadow session's knowledge a copy showed no
      * mulligans and that card hidden.
