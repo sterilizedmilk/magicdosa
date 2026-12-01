@@ -83,6 +83,16 @@ def _now() -> str:
     return _dt.datetime.now().isoformat(timespec="seconds")
 
 
+def heap_mb(xmx: str) -> int:
+    """A -Xmx size ("4g", "2048m") in MB."""
+    unit = xmx[-1].lower()
+    if unit == "g":
+        return int(xmx[:-1]) * 1024
+    if unit == "m":
+        return int(xmx[:-1])
+    raise ValueError(f"heap size {xmx!r}: expected <n>g or <n>m")
+
+
 class StepFailed(RuntimeError):
     pass
 
@@ -275,11 +285,14 @@ class Loop:
                 "props": props, "out": str(out), "prefix": prefix}
 
     def agent_gc_args(self) -> str:
-        """agent-core's GC threads. Processes mode runs many agent-cores at once: two each. Threads mode runs two
-        agent-cores with a dozen games each: a young pause stops all of a JVM's games while about half the cores stand
-        idle, so the pause gets six threads (metrics/search-copy-perf-1201.md)."""
-        gc = 6 if self.cfg["parallel"]["mode"] == "threads" else 2
-        return f"-XX:ParallelGCThreads={gc} -XX:ConcGCThreads=1"
+        """agent-core's GC. Processes mode runs many small agent-cores at once: G1 with two threads each. Threads mode
+        runs two agent-cores with a dozen games each on a machine near full CPU: Parallel GC with four threads and a
+        young generation of 5/8 of the heap did the same games 17% faster than G1 with two (less GC CPU, no G1 barriers;
+        metrics/search-copy-perf-1201.md)."""
+        if self.cfg["parallel"]["mode"] != "threads":
+            return "-XX:ParallelGCThreads=2 -XX:ConcGCThreads=1"
+        young = heap_mb(self.cfg["agent_xmx"]) * 5 // 8
+        return f"-XX:+UseParallelGC -XX:ParallelGCThreads=4 -Xmn{young}m"
 
     def unit_job(self, name: str, first: int, matches: int, plan: Dict) -> Dict:
         out = Path(plan.get("out") or self.selfplay_dir()) / name
