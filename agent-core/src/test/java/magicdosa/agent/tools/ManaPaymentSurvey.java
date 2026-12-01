@@ -954,6 +954,16 @@ public final class ManaPaymentSurvey {
 
     /** The payments of one game, both agent seats. */
     static List<Payment> game(List<LogRecord> records, String dataset, Scripts scripts) {
+        return game(records, dataset, scripts, null);
+    }
+
+    /** What one measured payment was computed from: its sources and cost (for other tools on the same reading). */
+    interface PaymentSink {
+        void accept(Payment payment, List<Group> groups, Cost cost, String card);
+    }
+
+    /** As {@link #game(List, String, Scripts)}; {@code sink}, when given, also gets each payment's sources and cost. */
+    static List<Payment> game(List<LogRecord> records, String dataset, Scripts scripts, PaymentSink sink) {
         List<Payment> out = new ArrayList<>();
         LogHeader h = records.stream().filter(LogRecord::hasHeader).map(LogRecord::getHeader).findFirst().orElse(null);
         if (h == null) {
@@ -1114,9 +1124,13 @@ public final class ManaPaymentSurvey {
                     }
                     Path3 a = stepwise(groups, cost);
                     boolean exc = groups.stream().anyMatch(g -> g.opts().stream().anyMatch(Opt::exception));
-                    out.add(new Payment(dataset, decks.getOrDefault(seat, "?"), h.getGameId(), e.getTurn(), what,
-                        cost.text(), cost.total(), describe(groups), w.merged(), w.strict(), w.raw(), w.physical(),
-                        a.steps(), a.asked(), a.candidates(), approx[0], exc));
+                    Payment measured = new Payment(dataset, decks.getOrDefault(seat, "?"), h.getGameId(), e.getTurn(),
+                        what, cost.text(), cost.total(), describe(groups), w.merged(), w.strict(), w.raw(), w.physical(),
+                        a.steps(), a.asked(), a.candidates(), approx[0], exc);
+                    out.add(measured);
+                    if (sink != null) {
+                        sink.accept(measured, groups, cost, cardName);
+                    }
                 }
             }
         }
