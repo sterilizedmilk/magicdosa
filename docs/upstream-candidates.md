@@ -296,9 +296,10 @@ Root-cause analysis of every entry (Forge file:line, minimal repro, scope, fix o
   copies (`markAsSimulationCopy` games have no UI); the items of 15.
 - **Copy cost note (2026-12-01, copy-cost study, `E:/magicdosa-runs/metrics/copy-cost-study-1201.md`):** with the
   network leaf a copy is about 21 ms and 5.9 MB, 80-88% of it `CardFactory.getCard` re-reading every card's script
-  (library 44-49%, sideboard 18-22% of the copy). Our side now leaves unreachable sideboards out and clones cards from
-  per-thread prototypes (`SideboardReach`, `CardPrototypes`). The prototype clone has to work around Forge's copy
-  path, which upstream could offer directly as a **card clone API** (a fresh, game-bound copy of a card as
+  (library 44-49%, sideboard 18-22% of the copy). Our side now leaves unreachable sideboards out (`SideboardReach`,
+  copy -19%). Cloning cards from per-thread prototypes (`CardPrototypes`, off) gives the same searches but made a copy
+  22% slower: it has to work around Forge's copy path, and `copyFrom` costs about what the script read does. Upstream
+  could offer a cheap **card clone API** (a fresh, game-bound copy of a card as
   `getCard` would build it, without reading the script):
   - `CardState.copyFrom(source, lki=false)` leaves traits pointing to the source's card state (`copyHelper` sets
     `cardState`), resets `mapParams` to `originalMapParams` (parameters added after parsing, e.g. a keyword
