@@ -294,6 +294,21 @@ Root-cause analysis of every entry (Forge file:line, minimal repro, scope, fix o
 - **Fix upstream:** a pooled or same-thread evaluation for Forge AI's priority decision when no time limit applies;
   LKI copies made only for the cards an effect reads (or copy-on-write); a way to turn off view upkeep for simulation
   copies (`markAsSimulationCopy` games have no UI); the items of 15.
+- **Copy cost note (2026-12-01, copy-cost study, `E:/magicdosa-runs/metrics/copy-cost-study-1201.md`):** with the
+  network leaf a copy is about 21 ms and 5.9 MB, 80-88% of it `CardFactory.getCard` re-reading every card's script
+  (library 44-49%, sideboard 18-22% of the copy). Our side now leaves unreachable sideboards out and clones cards from
+  per-thread prototypes (`SideboardReach`, `CardPrototypes`). The prototype clone has to work around Forge's copy
+  path, which upstream could offer directly as a **card clone API** (a fresh, game-bound copy of a card as
+  `getCard` would build it, without reading the script):
+  - `CardState.copyFrom(source, lki=false)` leaves traits pointing to the source's card state (`copyHelper` sets
+    `cardState`), resets `mapParams` to `originalMapParams` (parameters added after parsing, e.g. a keyword
+    ability's, are lost), shares the final `SpellAbility.pipsToReduce` list with the source, shares lazy static and
+    replacement effect views, and skips abilities built while the card was made (a land's `landAbility` and
+    `landManaAbilities`, `permanentAbility`, saga/adventure rules effects).
+  - ability IDs come out in another order than `getCard`'s (copy order instead of parse order), and the four per-game
+    ability counters have no public read or advance.
+  A public clone (or read/advance for the counters) would let Forge's own `GameCopier`/`GameSimulator` copy without
+  re-parsing too. Note only; no patch.
 
 ## 18. No public way to score a board without GameStateEvaluator's combat simulation (2026-11-26)
 
