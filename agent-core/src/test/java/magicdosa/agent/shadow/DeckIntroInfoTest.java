@@ -401,4 +401,75 @@ class DeckIntroInfoTest {
             .noneMatch(k -> k.contains("{U}") || k.contains("Island")), "Steam Vents' mana abilities: " + manaKeys);
         clean(result);
     }
+
+    /**
+     * Ajani, Nacatl Pariah transforms by leaving and coming back (exile, then the battlefield transformed): rule 400.7
+     * makes each a new object, so each move issues a new ID with prev_id, and the returned object shows face 2 (Ajani,
+     * Nacatl Avenger, a planeswalker) with its current characteristics.
+     */
+    @Test
+    void ajaniTransformsAsANewObject() throws Exception {
+        Scenario s = new Scenario("intro-ajani-0", 5, 0);
+        s.seat(0).deck("Mountain", 50).deck("Lightning Bolt", 4).deck("Ajani, Nacatl Pariah", 3)
+            .deck("Kaheera, the Orphanguard", 3)
+            .library("Mountain", "Mountain", "Mountain")
+            .hand("Lightning Bolt")
+            .battlefield("Ajani, Nacatl Pariah", "Kaheera, the Orphanguard", "Mountain");
+        s.seat(1).deck("Plains", 60).library("Plains", "Plains", "Plains").hand("Plains");
+        boolean[] cast = {false};
+        s.search = magicdosa.agent.search.SearchConfig.of(2); // the scripted answers are played (Scenario.script)
+        s.script = r -> {
+            switch (r.getType()) {
+                case DECISION_TYPE_PRIORITY -> {
+                    if (!cast[0] && myMain1(r)) {
+                        int c = castOf(r, "Lightning Bolt");
+                        if (c >= 0) {
+                            cast[0] = true;
+                            return pick(r, c);
+                        }
+                        int m = manaOf(r, "Mountain");
+                        if (m >= 0) {
+                            return pick(r, m);
+                        }
+                    }
+                    return pick(r, pass(r));
+                }
+                case DECISION_TYPE_TARGET -> {
+                    int t = find(r, c -> c.hasTarget() && isCard(r, c.getTarget().getEntityId(), "Kaheera, the Orphanguard"));
+                    return t < 0 ? null : pick(r, t);
+                }
+                case DECISION_TYPE_CHOOSE_OPTION -> {
+                    // Ajani's "you may exile": take the yes
+                    int yes = find(r, c -> c.hasOption() && c.getOption().getLabel().toLowerCase().matches(".*(yes|true|accept).*"));
+                    return yes < 0 ? null : pick(r, yes);
+                }
+                default -> {
+                    return null;
+                }
+            }
+        };
+        ShadowGame.Result result = s.play(2);
+        assertTrue(cast[0], "Lightning Bolt not cast; requests: " + prompts(s));
+        String ajani = oracle("Ajani, Nacatl Pariah");
+        List<Event> moves = s.events.stream().filter(e -> e.hasZoneMove() && e.getZoneMove().getOracleId().equals(ajani)).toList();
+        Event toExile = moves.stream().filter(e -> e.getZoneMove().getFrom() == Zone.ZONE_BATTLEFIELD
+            && e.getZoneMove().getTo() == Zone.ZONE_EXILE).findFirst()
+            .orElseThrow(() -> new AssertionError("Ajani never left the battlefield; moves: " + moves + "; requests: " + prompts(s)));
+        Event back = moves.stream().filter(e -> e.getZoneMove().getFrom() == Zone.ZONE_EXILE
+            && e.getZoneMove().getTo() == Zone.ZONE_BATTLEFIELD).findFirst()
+            .orElseThrow(() -> new AssertionError("Ajani did not return; moves: " + moves));
+        assertEquals(toExile.getZoneMove().getId(), back.getZoneMove().getPrevId(), "the return's prev_id is the exiled object");
+        assertTrue(toExile.getZoneMove().getId() != toExile.getZoneMove().getPrevId()
+            && back.getZoneMove().getId() != back.getZoneMove().getPrevId(), "each move issues a new ID");
+        assertEquals(2, back.getZoneMove().getFace(), "the returned Ajani's face");
+        long id = back.getZoneMove().getId();
+        DecisionRequest after = s.requests.stream().filter(q -> object(q, id) != null).findFirst()
+            .orElseThrow(() -> new AssertionError("no request with the transformed Ajani"));
+        GameObject g = object(after, id);
+        assertEquals(2, g.getFace());
+        assertEquals(ajani, g.getOracleId(), "one oracle_id for both faces");
+        assertTrue(g.getCharacteristics().getTypesList().contains("Planeswalker"), "types: " + g.getCharacteristics().getTypesList());
+        assertTrue(g.getCountersList().stream().anyMatch(c -> c.getKind().equals("loyalty")), "loyalty: " + g.getCountersList());
+        clean(result);
+    }
 }
