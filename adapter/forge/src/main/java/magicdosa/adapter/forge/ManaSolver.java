@@ -1,0 +1,198 @@
+package magicdosa.adapter.forge;
+
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+
+/**
+ * Exact "can these sources still pay this cost" check for mana payment A′ (2026-12-01 directive; docs/mana-payment.md).
+ * A pure model, without Forge objects: a cost is a list of {@link Need}s (one per mana symbol), the sources are kinds
+ * with a count and the ways one of them can be used ({@link Option}). The search pays the most restrictive symbol first
+ * and tries every kind of unit that pays it (identical sources are one branch), so it is complete for the symbol types
+ * the decks use: coloured, hybrid, generic, colourless ({C}), Phyrexian (colour or 2 life) and 2/colour (colour or two
+ * generic). Snow and leftover X are not modelled (the adapter treats them as generic and X as 0).
+ *
+ * <p>Colour bits follow Forge's ManaAtom: W 1, U 2, B 4, R 8, G 16, C 32.
+ */
+public final class ManaSolver {
+    public static final int W = 1, U = 2, B = 4, R = 8, G = 16, C = 32, ANY = 63;
+
+    /** One mana symbol to pay: the colours that pay it; Phyrexian also with 2 life; 2/colour also with two generic. */
+    public record Need(int colors, boolean phyrexian, boolean or2Generic) implements Comparable<Need> {
+        public static Need generic() {
+            return new Need(ANY, false, false);
+        }
+
+        /** Most restrictive first: fewest paying colours, then the ones without an alternative payment. */
+        @Override
+        public int compareTo(Need o) {
+            int a = Integer.bitCount(colors) + (phyrexian || or2Generic ? 6 : 0);
+            int b = Integer.bitCount(o.colors) + (o.phyrexian || o.or2Generic ? 6 : 0);
+            if (a != b) {
+                return Integer.compare(a, b);
+            }
+            int k = Integer.compare(colors, o.colors);
+            if (k != 0) {
+                return k;
+            }
+            return Boolean.compare(phyrexian, o.phyrexian) != 0 ? Boolean.compare(phyrexian, o.phyrexian)
+                : Boolean.compare(or2Generic, o.or2Generic);
+        }
+    }
+
+    /**
+     * One way to use a source: it adds {@code amount} mana, each unit one of {@code colors} (a fixed single colour, a
+     * choice of colours, any colour), and costs {@code life} life. Units not spent float (they may pay other symbols).
+     */
+    public record Option(int colors, int amount, int life) {}
+
+    /** {@code count} interchangeable sources, each used at most once, by one of its options. */
+    public record Kind(List<Option> options, int count) {}
+
+    private final List<Kind> kinds;
+    private final Set<String> failed = new HashSet<>();
+    private int steps;
+    /** Search steps over all calls of this solver (a measure; the search is small for real boards). */
+    public int steps() {
+        return steps;
+    }
+
+    private ManaSolver(List<Kind> kinds) {
+        this.kinds = kinds;
+    }
+
+    /**
+     * Whether {@code needs} can be paid with the {@code pool} units (colour masks, one unit each: a pool unit has one
+     * colour, so one bit), the sources and at most {@code life} life.
+     */
+    public static boolean payable(List<Need> needs, List<Integer> pool, List<Kind> sources, int life) {
+        return new ManaSolver(merged(sources)).solve(needs, pool, life);
+    }
+
+    /** As {@link #payable}, reusing this solver's memo (the same sources); for repeated checks on one board. */
+    public static ManaSolver of(List<Kind> sources) {
+        return new ManaSolver(merged(sources));
+    }
+
+    public boolean solve(List<Need> needs, List<Integer> pool, int life) {
+        int[] counts = new int[kinds.size()];
+        for (int i = 0; i < counts.length; i++) {
+            counts[i] = kinds.get(i).count();
+        }
+        List<Need> sorted = new ArrayList<>(needs);
+        sorted.sort(null);
+        int[] free = new int[64];
+        for (int m : pool) {
+            free[m & ANY]++;
+        }
+        return dfs(sorted, counts, free, life);
+    }
+
+    /** Kinds with the same options are one kind (the search does not tell them apart). */
+    private static List<Kind> merged(List<Kind> sources) {
+        Map<List<Option>, Integer> by = new LinkedHashMap<>();
+        for (Kind k : sources) {
+            if (k.count() > 0 && !k.options().isEmpty()) {
+                by.merge(List.copyOf(k.options()), k.count(), Integer::sum);
+            }
+        }
+        List<Kind> out = new ArrayList<>();
+        by.forEach((o, n) -> out.add(new Kind(o, n)));
+        return out;
+    }
+
+    private boolean dfs(List<Need> needs, int[] counts, int[] free, int life) {
+        steps++;
+        if (needs.isEmpty()) {
+            return true;
+        }
+        // not enough mana and life left for the symbols at all: stop early
+        int units = 0;
+        for (int f : free) {
+            units += f;
+        }
+        for (int i = 0; i < counts.length; i++) {
+            int most = 0;
+            for (Option o : kinds.get(i).options()) {
+                most = Math.max(most, o.amount());
+            }
+            units += counts[i] * most;
+        }
+        int lifeSymbols = 0;
+        for (Need n : needs) {
+            if (n.phyrexian()) {
+                lifeSymbols++;
+            }
+        }
+        if (units + Math.min(lifeSymbols, life / 2) < needs.size()) {
+            return false;
+        }
+        String key = key(needs, counts, free, life);
+        if (failed.contains(key)) {
+            return false;
+        }
+        Need n = needs.get(0);
+        List<Need> rest = needs.subList(1, needs.size());
+        // floating units first (no source spent)
+        for (int m = 1; m < 64; m++) {
+            if (free[m] > 0 && (m & n.colors()) != 0) {
+                free[m]--;
+                boolean ok = dfs(rest, counts, free, life);
+                free[m]++;
+                if (ok) {
+                    return true;
+                }
+            }
+        }
+        for (int i = 0; i < counts.length; i++) {
+            if (counts[i] == 0) {
+                continue;
+            }
+            for (Option o : kinds.get(i).options()) {
+                if ((o.colors() & n.colors()) == 0 || o.life() > life) {
+                    continue;
+                }
+                counts[i]--;
+                free[o.colors() & ANY] += o.amount() - 1;
+                boolean ok = dfs(rest, counts, free, life - o.life());
+                free[o.colors() & ANY] -= o.amount() - 1;
+                counts[i]++;
+                if (ok) {
+                    return true;
+                }
+            }
+        }
+        if (n.phyrexian() && life >= 2 && dfs(rest, counts, free, life - 2)) {
+            return true;
+        }
+        if (n.or2Generic()) {
+            List<Need> two = new ArrayList<>(rest);
+            two.add(Need.generic());
+            two.add(Need.generic());
+            two.sort(null);
+            if (dfs(two, counts, free, life)) {
+                return true;
+            }
+        }
+        failed.add(key);
+        return false;
+    }
+
+    private static String key(List<Need> needs, int[] counts, int[] free, int life) {
+        StringBuilder b = new StringBuilder();
+        for (Need n : needs) {
+            b.append(n.colors()).append(n.phyrexian() ? 'p' : '.').append(n.or2Generic() ? 'o' : '.').append(',');
+        }
+        b.append('|').append(Arrays.toString(counts)).append('|');
+        for (int m = 0; m < 64; m++) {
+            if (free[m] > 0) {
+                b.append(m).append(':').append(free[m]).append(',');
+            }
+        }
+        return b.append('|').append(life).toString();
+    }
+}
