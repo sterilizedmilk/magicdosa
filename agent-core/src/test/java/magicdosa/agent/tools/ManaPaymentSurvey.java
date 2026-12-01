@@ -755,11 +755,24 @@ public final class ManaPaymentSurvey {
                     if (Files.exists(p)) {
                         return Files.readAllLines(p, StandardCharsets.UTF_8);
                     }
-                    try (Stream<Path> files = Files.list(sub)) {
-                        for (Path f : (Iterable<Path>) files::iterator) {
-                            List<String> ls = Files.readAllLines(f, StandardCharsets.UTF_8);
-                            if (!ls.isEmpty() && ls.stream().anyMatch(x -> x.equals("Name:" + n))) {
-                                return ls;
+                    if (Files.isDirectory(sub)) {
+                        try (Stream<Path> files = Files.list(sub)) {
+                            for (Path f : (Iterable<Path>) files::iterator) {
+                                List<String> ls = Files.readAllLines(f, StandardCharsets.UTF_8);
+                                if (!ls.isEmpty() && ls.stream().anyMatch(x -> x.equals("Name:" + n))) {
+                                    return ls;
+                                }
+                            }
+                        }
+                    }
+                    Path tokens = dir.resolveSibling("tokenscripts"); // tokens (Food Token) by their Name line
+                    if (n.endsWith(" Token") && Files.isDirectory(tokens)) {
+                        try (Stream<Path> files = Files.list(tokens)) {
+                            for (Path f : (Iterable<Path>) files::iterator) {
+                                List<String> ls = Files.readAllLines(f, StandardCharsets.UTF_8);
+                                if (ls.stream().anyMatch(x -> x.equals("Name:" + n))) {
+                                    return ls;
+                                }
                             }
                         }
                     }
@@ -1031,13 +1044,14 @@ public final class ManaPaymentSurvey {
                         payment = a.getPaymentList();
                         AbilityKey k = a.getAbility();
                         GameObject src = seen.get(a.getSourceId());
-                        String name = src == null ? null : scripts.name(src.getOracleId());
-                        if (k.hasKeyword() && !k.getKeyword().getParamsList().isEmpty()
-                                && k.getKeyword().getParams(0).startsWith("{")) {
-                            costs = List.of(new ScriptCost(braces(k.getKeyword().getParams(0)), false));
+                        String name = src == null ? null : nameOf(src, scripts); // tokens: by their name
+                        String kwCost = !k.hasKeyword() ? null : k.getKeyword().getParamsList().stream()
+                            .filter(x -> x.startsWith("{")).findFirst().orElse(null); // typecycling: [Swamp, {1}]
+                        if (kwCost != null) {
+                            costs = List.of(new ScriptCost(braces(kwCost), false));
                             what = (name == null ? "?" : name) + " [" + k.getKeyword().getName() + "]";
                         } else {
-                            if (k.hasPrinted()) {
+                            if (k.hasPrinted() && scripts.name(k.getPrinted().getOracleId()) != null) {
                                 name = scripts.name(k.getPrinted().getOracleId());
                             }
                             if (name != null) {
@@ -1202,6 +1216,14 @@ public final class ManaPaymentSurvey {
                 putBack.add(id); // a sacrificed Eldrazi Spawn / Scion: put back
                 mine.putIfAbsent(id, seen.get(id));
             }
+        }
+        // a Gilded Goose put back sacrificed a Food for that mana: the Food is back too
+        int foodsBack = (int) putBack.stream().filter(id -> mine.containsKey(id)
+            && "Gilded Goose".equals(nameOf(mine.get(id), scripts))).count();
+        if (foodsBack > 0) {
+            ctx = new Ctx(ctx.landTypes(), ctx.landsPlayed(), ctx.creatureSpell(), ctx.colorlessEldrazi(),
+                ctx.untappedCreature(), ctx.whiteOrBlueSource(), ctx.legendarySpell(), ctx.convoke(), foods + foodsBack);
+            foods += foodsBack;
         }
         List<PoolMana> fixed = new ArrayList<>();
         if (me != null) {
