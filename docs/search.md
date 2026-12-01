@@ -26,6 +26,12 @@ This file records how the code does it and what is not done yet. It changes no d
   - **Attack and block declarations:** the shadow waits inside the step's turn-based action, which a copy cannot
     resume; the copy goes back to the step before with first priority on the other seat and none given, and Forge's
     loop starts the declaration step again (`PhaseState.rewindToDeclaration`; the combat is copied).
+  - **Discard to hand size (2026-12-01 directive, delegation removal P2):** a turn-based action at the start of the
+    cleanup step with no priority decision before it in that step, so no anchor; it was handed to the shadow's Forge
+    AI (3.7 per game in the 12-01 Izzet self-play). `ForgeSearchGame.cleanupDiscard` tells it from the request (a card
+    choice in the cleanup step, no source, empty stack, the active seat); the copy goes back to the end of the end
+    step with priority passed and none given (`PhaseState.rewindToCleanup`), and Forge's loop starts the cleanup step
+    again, whose first action is the discard (before damage wears off and "until end of turn" effects end).
   - **Inside an action** (targets, modes / X / costs, card choices such as scry, surveil, top X): at each viewer
     priority decision the shadow is copied once (the anchor, `search.anchorCopy` in the timing). A simulation copies
     the anchor and replays the viewer's recorded answers since then by candidate index; the other seat may only pass

@@ -512,7 +512,8 @@ public final class ShadowGame {
             decks.add(rp.getDeck());
         }
         magicdosa.agent.search.ForgeSearchGame.Anchor anchor = null;
-        if (magicdosa.agent.search.ForgeSearchGame.INNER_ROOTS.contains(real.getType())) {
+        if (magicdosa.agent.search.ForgeSearchGame.INNER_ROOTS.contains(real.getType())
+                && !magicdosa.agent.search.ForgeSearchGame.rootWithoutAnchor(real)) {
             List<magicdosa.protocol.v1.DecisionRecord> replay = new ArrayList<>();
             for (int i = anchorAt; i < rec.decisions.size(); i++) {
                 replay.add(rec.decisions.get(i).record());
@@ -2659,7 +2660,8 @@ public final class ShadowGame {
                     live.searched(null, java.util.Map.of("delegated: stack holds what a copy cannot", 1));
                 }
                 if (stage != 3 && live.search() != null && GameCopier.stackCopyable(game)
-                        && magicdosa.agent.search.ForgeSearchGame.INNER_ROOTS.contains(real.getType()) && !anchorValid()) {
+                        && magicdosa.agent.search.ForgeSearchGame.INNER_ROOTS.contains(real.getType()) && !anchorValid()
+                        && !magicdosa.agent.search.ForgeSearchGame.rootWithoutAnchor(real)) {
                     // inside an action whose priority decision the viewer was not asked in this step: no anchor to search
                     // from; the shadow's Forge AI answers (an intended delegation), counted
                     live.searched(null, java.util.Map.of("delegated: no anchor in this step: " + real.getType().name()
@@ -2682,7 +2684,7 @@ public final class ShadowGame {
                     live.answer(resp, "pregame value");
                 } else if (stage != 3) {
                     if (live.search() == null || !GameCopier.stackCopyable(game)
-                            || !(magicdosa.agent.search.ForgeSearchGame.ROOTS.contains(real.getType())
+                            || !(magicdosa.agent.search.ForgeSearchGame.rootWithoutAnchor(real)
                                 || magicdosa.agent.search.ForgeSearchGame.INNER_ROOTS.contains(real.getType()) && anchorValid())) {
                         // live, tracking: the shadow game's Forge AI answers (the decision layer maps its answer back);
                         // with search, the roots search does not take yet (inside an action) are delegated the same way

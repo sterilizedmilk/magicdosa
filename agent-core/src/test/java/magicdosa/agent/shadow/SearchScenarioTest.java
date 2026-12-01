@@ -40,6 +40,34 @@ class SearchScenarioTest {
     }
 
     /**
+     * 2026-12-01 directive (delegation removal P2): the discard to hand size in the cleanup step is searched at the root
+     * (the copy goes back to the end of the end step), no longer handed to the shadow's Forge AI for want of an anchor.
+     * Seat 0 holds 10 cards, draws one and can play one land and one creature: it discards at least two.
+     */
+    @Test
+    void theCleanupDiscardIsSearchedAtTheRoot() throws Exception {
+        Scenario s = new Scenario("search-cleanup-discard", 5, 0);
+        s.seat(0).deck("Mountain", 30).deck("Monastery Swiftspear", 30)
+            .library("Mountain", "Monastery Swiftspear", "Mountain", "Mountain")
+            .hand("Mountain", "Mountain", "Mountain", "Mountain", "Monastery Swiftspear", "Monastery Swiftspear",
+                "Monastery Swiftspear", "Monastery Swiftspear", "Monastery Swiftspear", "Monastery Swiftspear");
+        s.seat(1).deck("Forest", 60)
+            .library("Forest", "Forest", "Forest", "Forest")
+            .hand("Forest")
+            .battlefield("Forest");
+        s.search = SearchConfig.of(6);
+        ShadowGame.Result r = s.play(1);
+        LiveShadow.Stats st = s.stats;
+        String why = st.line() + " delegated " + st.delegatedByMethod + " samples: " + r.samples;
+        System.out.println("cleanup discard scenario: " + why);
+        assertTrue(st.search.getOrDefault("root CHOOSE_CARDS", 0) > 0, why);
+        assertTrue(st.search.keySet().stream().noneMatch(k -> k.startsWith("delegated: no anchor")), why);
+        assertTrue(st.delegatedByMethod.keySet().stream().noneMatch(k -> k.contains("chooseCardsToDiscardToMaximumHandSize")), why);
+        assertTrue(st.backedUp * 2 > st.simulations, why);
+        assertEquals(r.decisions, r.decisionsMatched, why);
+    }
+
+    /**
      * 2026-11-29 audit B1: a search copy observes what the real game does at the root. Both seats took mulligans and
      * seat 0 has seen one card in the other seat's hand; without the shadow session's knowledge a copy showed no
      * mulligans and that card hidden.

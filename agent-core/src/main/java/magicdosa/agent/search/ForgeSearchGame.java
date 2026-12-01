@@ -121,6 +121,23 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names {
         DecisionType.DECISION_TYPE_CHOOSE_OPTION, DecisionType.DECISION_TYPE_CHOOSE_CARDS);
 
     /**
+     * The active seat's discard to hand size in the cleanup step (2026-12-01 directive, delegation removal P2): a
+     * turn-based action no priority decision precedes in its step, so no anchor exists; searched at the root like a
+     * combat declaration, the copy going back to the end of the end step ({@link PhaseState#rewindToCleanup}). Told
+     * from the request alone: a card choice in the cleanup step with no source, the stack empty, by the active seat.
+     */
+    public static boolean cleanupDiscard(DecisionRequest r) {
+        magicdosa.protocol.v1.GameGlobal g = r.getObservation().getGame();
+        return r.getType() == DecisionType.DECISION_TYPE_CHOOSE_CARDS && g.getStep() == magicdosa.protocol.v1.Step.STEP_CLEANUP
+            && r.getContext().getSourceId() == 0 && r.getObservation().getStackCount() == 0 && r.getSeat() == g.getActiveSeat();
+    }
+
+    /** A root searched without an anchor: {@link #ROOTS} and the {@link #cleanupDiscard}. */
+    public static boolean rootWithoutAnchor(DecisionRequest r) {
+        return ROOTS.contains(r.getType()) || cleanupDiscard(r);
+    }
+
+    /**
      * The root seat's last priority point: a copy of the shadow made there and the root seat's decisions answered
      * since (that priority decision first), as the real game recorded them.
      */
@@ -450,10 +467,10 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names {
     /** {@code anchor}: required for {@link #INNER_ROOTS}, ignored otherwise. */
     public ForgeSearchGame(Game shadow, ForgeGameSession shadowSession, DecisionRequest root, CardKeys keys, List<Deck> decks,
                            int[] gamesWon, String matchId, int gameNumber, Anchor anchor) {
-        if (!ROOTS.contains(root.getType()) && !(INNER_ROOTS.contains(root.getType()) && anchor != null)) {
+        if (!rootWithoutAnchor(root) && !(INNER_ROOTS.contains(root.getType()) && anchor != null)) {
             throw new IllegalArgumentException("not a search root: " + root.getType() + (anchor == null ? " (no anchor)" : ""));
         }
-        this.anchor = ROOTS.contains(root.getType()) ? null : anchor;
+        this.anchor = rootWithoutAnchor(root) ? null : anchor;
         Player viewerNow = shadow.getRegisteredPlayers().get(root.getSeat());
         for (Player p : shadow.getRegisteredPlayers()) {
             for (ZoneType z : List.of(ZoneType.Hand, ZoneType.Library)) {
@@ -645,6 +662,8 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names {
         if (root.getType() == DecisionType.DECISION_TYPE_DECLARE_ATTACKERS
                 || root.getType() == DecisionType.DECISION_TYPE_DECLARE_BLOCKERS) {
             PhaseState.rewindToDeclaration(copy);
+        } else if (cleanupDiscard(root)) {
+            PhaseState.rewindToCleanup(copy);
         }
         deal(source, copier, rng);
         magicdosa.agent.Timing.add("search.copy", t0);
@@ -1601,6 +1620,28 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names {
                 ? forge.game.phase.PhaseType.COMBAT_BEGIN : forge.game.phase.PhaseType.COMBAT_DECLARE_ATTACKERS;
             Player active = ph.getPlayerTurn();
             ph.devModeSet(before, active, false, ph.getTurn());
+            try {
+                PRIORITY.set(ph, active);
+                FIRST.set(ph, active.getWeakestOpponent());
+                GIVE.setBoolean(ph, false);
+            } catch (IllegalAccessException e) {
+                throw new IllegalStateException(e);
+            }
+        }
+
+        /**
+         * The cleanup discard root ({@link #cleanupDiscard}): the shadow waits inside the cleanup step's first turn-based
+         * action (discard to hand size, CR 514.1), before damage wears off and "until end of turn" effects end. The copy
+         * goes back to the end step with priority passed and none given, so Forge's loop ends it at once (its end
+         * handling only empties mana pools, already empty) and starts the cleanup step again, which asks the discard.
+         */
+        static void rewindToCleanup(Game copy) {
+            PhaseHandler ph = copy.getPhaseHandler();
+            if (ph.getPhase() != forge.game.phase.PhaseType.CLEANUP) {
+                throw new IllegalStateException("cleanup discard root outside the cleanup step: " + ph.getPhase());
+            }
+            Player active = ph.getPlayerTurn();
+            ph.devModeSet(forge.game.phase.PhaseType.END_OF_TURN, active, false, ph.getTurn());
             try {
                 PRIORITY.set(ph, active);
                 FIRST.set(ph, active.getWeakestOpponent());
