@@ -18,3 +18,11 @@ echo "$COMMIT $(git log -1 --format=%cI) frozen $(date '+%F %T') from $REPO" > $
 rm -rf $D && mv $D.tmp $D
 echo "$COMMIT" > $C/builds/current.txt.tmp && mv $C/builds/current.txt.tmp $C/builds/current.txt
 echo "frozen $D; current build $COMMIT"
+# speed regression bench on the frozen build (docs/speed-regress.md): in the background, after the machine lock
+# (perf/LOCK-RULES.md) is free; SPEED_REGRESS=0 skips it. The row and its comparison go to perf/speed-regress.tsv and
+# perf/runs/<commit>-bench.out.
+if [ "${SPEED_REGRESS:-1}" = 1 ]; then
+  mkdir -p /e/magicdosa-runs/perf/runs
+  nohup bash $REPO/scripts/perf/speed-regress.sh --wait $D $COMMIT > /e/magicdosa-runs/perf/runs/$COMMIT-bench.out 2>&1 &
+  echo "speed regression bench queued for $COMMIT: /e/magicdosa-runs/perf/runs/$COMMIT-bench.out"
+fi
