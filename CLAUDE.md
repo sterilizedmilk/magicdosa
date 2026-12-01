@@ -43,7 +43,7 @@ MTG(모던, 고정 덱 1~4개, 사이드보드 포함 Bo3) 강화학습 AI. Forg
 | `runner/forge/` | 학습·게이트용 실제 Forge 게임 실행(매치, gRPC 클라이언트, 게임 로그, 후보·복사 점검, 하네스) (`adapter/`·`runner/`에는 pom 없음) |
 | `python/magicdosa` | 학습, 평가, ONNX 내보내기 (`python/`을 별도 프로젝트로 연다) |
 | `forge/` | Forge git 서브모듈 (고정 커밋) |
-| `decks/` | 테스트 덱 |
+| `decks/` | 학습 덱 네 개(12-01): 이젯 프로우스, 아조리우스 컨트롤, 요그모스, 라크도스 미드레인지. 학습에서 뺀 덱은 `decks/retired/` |
 
 Java 패키지: `magicdosa.protocol`, `magicdosa.agent`, `magicdosa.adapter.forge`, `magicdosa.runner.forge`.
 groupId `magicdosa`, Java 17, Maven.
@@ -53,12 +53,12 @@ groupId `magicdosa`, Java 17, Maven.
 ```powershell
 .\scripts\install-forge.ps1          # Forge 서브모듈을 로컬 Maven에 설치 (서브모듈 커밋이 바뀔 때마다)
 mvn install                          # 전체 빌드 (첫 빌드에서 의존성 조회 실패가 캐시됐으면 -U)
-mvn -pl agent-core exec:exec         # 재현 하네스 (기본: decks/ IzzetProwess vs EsperBlink, 40매치 순차 2회 + 8스레드 처리량)
+mvn -pl agent-core exec:exec         # 재현 하네스 (기본: decks/ IzzetProwess vs retired/EsperBlink, 40매치 순차 2회 + 8스레드 처리량)
 mvn -pl agent-core exec:exec "-Dexec.mainClass=magicdosa.agent.bench.ShadowBench" "-Dexec.args=<절대경로 decks> 200"
 mvn -pl agent-core exec:exec "-Dexec.mainClass=magicdosa.agent.AgentCore" "-Dexec.args=--port 50051"   # agent-core gRPC 서버 (1단계: 랜덤 정책)
 mvn -pl runner/forge exec:exec   # 1단계 게이트: 랜덤 정책 vs Forge AI (기본 20매치, agent-core를 별도 JVM으로 띄움, 비의도 폴백 0이면 PASS)
-mvn -pl runner/forge exec:exec "-Dexec.mainClass=magicdosa.runner.forge.harness.AdapterDeterminism" "-Dexec.args=<절대경로 decks> IzzetProwess.dck EsperBlink.dck 20"
-mvn -pl runner/forge exec:exec "-Dexec.mainClass=magicdosa.runner.forge.harness.LogReplay" "-Dexec.args=<절대경로 decks> IzzetProwess.dck EsperBlink.dck 10 <절대경로 빈 로그 폴더>"
+mvn -pl runner/forge exec:exec "-Dexec.mainClass=magicdosa.runner.forge.harness.AdapterDeterminism" "-Dexec.args=<절대경로 decks> IzzetProwess.dck retired/EsperBlink.dck 20"
+mvn -pl runner/forge exec:exec "-Dexec.mainClass=magicdosa.runner.forge.harness.LogReplay" "-Dexec.args=<절대경로 decks> IzzetProwess.dck retired/EsperBlink.dck 10 <절대경로 빈 로그 폴더>"
 mvn -pl runner/forge exec:exec "-Djvm.args=-Xmx1g -Dmagicdosa.agentXmx=1g" "-Dexec.mainClass=magicdosa.runner.forge.harness.AllPairings" "-Dexec.args=<절대경로 decks> 60 <절대경로 빈 로그 폴더> --workers 8 --worker-xmx 2g"   # 16조합 게이트. 조합마다 워커 JVM 하나(동시 8개), 워커마다 agent-core JVM 하나
 mvn -pl agent-core exec:exec "-Djvm.args=-Xmx1g" "-Dexec.mainClass=magicdosa.agent.shadow.ShadowCheck" "-Dexec.args=<절대경로 게이트 로그 폴더> --workers 8 --worker-xmx 2g"   # 그림자 검증 ①. 로그 폴더(조합)마다 JVM 하나
 cd python; pip install -e ".[dev]"
@@ -161,7 +161,7 @@ https://claude.ai/artifact/X9GiZ2yndHnp2bYKHTea1i
 - 게이트는 SPRT로 멈춘다(매치 단위, H0 .50 / H1 .60, α=β=.05, 상한 800판; `scripts/chain/sprt-gate.sh`). 새 게이트는
   안 쓴 시드 범위를 쓴다.
 
-- **덱 (2026-12-01 정정):** 브루드스케일: 2026-11-30 모던 금지(Basking Broodscale, Malevolent Rumble), 교체 예정(교체 덱은 2차 점검 즈음 정함). 그때까지 조사·측정 대상은 이젯 프로우스, 에스퍼 블링크, 아조리우스 컨트롤 세 덱이다. 브루드스케일 전용 작업은 멈추고, 이미 만든 파일은 지우지 않는다.
+- **덱 (2026-12-01 확정):** 학습 덱은 이젯 프로우스(어그로), 아조리우스 컨트롤(컨트롤), 요그모스(콤보, Samwise Gamgee 콤보), 라크도스 미드레인지 네 개다. 에스퍼 블링크와 브루드스케일은 학습에서 빠져 `decks/retired/`로 옮겼다(사유는 그 폴더의 README). 회귀 기준선(재현 하네스 등)은 연속성을 위해 `retired/EsperBlink.dck`를 계속 쓴다. 학습 일정은 그대로다(0세대는 이젯 미러).
 
 **다음: 4단계.** 아직 시작하지 않았다. 방침은 기획 대화에서 정한다. 기획에 올릴 미결 사항: 확정 킬을 끝내지 않는 문제
 (전투를 끝까지 둔 뒤 리프 평가, 빨리 이기기 할인, 킬 판정기를 종결로 쓰기 중 무엇을 할지; 로그 검토

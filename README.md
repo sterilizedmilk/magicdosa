@@ -13,7 +13,7 @@ trained on Forge and meant to play through any engine that speaks its protocol.
 | `adapter/forge/` | Forge <-> protocol translation library (used by runner/forge and agent-core) |
 | `runner/forge/` | real Forge games for training and gates |
 | `python/magicdosa` | training, evaluation, ONNX export (a separate project: open `python/` on its own) |
-| `decks/` | test decks: IzzetProwess, EsperBlink, AzoriousControl, Broodscale (브루드스케일: 2026-11-30 모던 금지, 교체 예정) |
+| `decks/` | the four training decks (2026-12-01): IzzetProwess, AzoriousControl, Yawgmoth, RakdosMidrange; decks out of training in `decks/retired/` (EsperBlink, Broodscale) |
 | `forge/` | Forge as a git submodule, pinned to the commit everything is built against |
 | `scripts/` | setup scripts |
 
@@ -29,7 +29,7 @@ cd magicdosa
 # 2. Build magicdosa (from the repository root)
 mvn -U install   # -U the first time, if an earlier failed lookup was cached
 
-# 3. Reproduction harness (default args: decks/ IzzetProwess.dck EsperBlink.dck 40 matches 8 threads seed 5000)
+# 3. Reproduction harness (default args: decks/ IzzetProwess.dck retired/EsperBlink.dck 40 matches 8 threads seed 5000)
 mvn -pl agent-core exec:exec
 #    other runs: "-Dexec.args=<absolute deckDir> deckA deckB nMatches threads baseSeed"
 #    other entry points: "-Dexec.mainClass=magicdosa.agent.bench.ShadowBench" "-Dexec.args=<absolute deckDir> 200"
