@@ -225,6 +225,11 @@ class SearchScenarioTest {
         assertTrue(off.keySet().stream().noneMatch(k -> k.startsWith("combat leaf")), off.toString());
         java.util.Map<String, Integer> random = killWithLeaf("search-combat-leaf-2", "random");
         assertTrue(random.getOrDefault("combat leaf: game over", 0) > 0, random.toString());
+        // the measurement switch of 2026-12-01 (delegation removal S2): the policy head plays combat out, no Forge AI
+        java.util.Map<String, Integer> policy = killWithLeaf("search-combat-leaf-4", "policy");
+        assertTrue(policy.getOrDefault("combat leaf: game over", 0) > 0, policy.toString());
+        assertTrue(policy.keySet().stream().anyMatch(k -> k.startsWith("playout policy")), policy.toString());
+        assertTrue(policy.keySet().stream().noneMatch(k -> k.startsWith("rollout PRIORITY")), policy.toString());
         // the default since the user's 2026-11-29 decision: forge-ai, under the default horizon too
         java.util.Map<String, Integer> unset = killWithLeaf("search-combat-leaf-3", null,
             magicdosa.protocol.v1.SearchHorizon.SEARCH_HORIZON_NEXT_TURN);

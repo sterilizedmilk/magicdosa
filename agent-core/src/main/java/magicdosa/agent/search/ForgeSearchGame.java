@@ -177,8 +177,8 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names {
      * 2026-11-29 decision after the measurement in docs/search.md): with a network leaf, the combat leaf ({@code
      * -Dmagicdosa.search.combatLeaf=forge-ai}, the default, or {@code random}) keeps a simulation that leaves the tree
      * inside combat (declare attackers through combat damage, {@link #inCombat}) from being valued there: the copy plays
-     * on with a fast policy (Forge AI on the decision layer, or the uniform random policy from each request's seed; never
-     * the policy head) until combat damage is over, and the network then values the first request asked after it (a
+     * on with a fast policy (Forge AI on the decision layer, the uniform random policy from each request's seed, or, as a
+     * measurement switch, {@code policy}: the leaf network's policy head) until combat damage is over, and the network then values the first request asked after it (a
      * game that ends meanwhile is valued exactly: 1 / 0). Types the search always delegates (damage assignment, trigger
      * order, mana payment) stay Forge AI's, and the rest of a multi-step selection the walk left part-way (an attack
      * declaration) is finished at random, as in a rollout. {@code off} (a switch) values the tree exit wherever it is.
@@ -194,7 +194,10 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names {
             case "off", "", "false" -> "off";
             case "forge-ai", "true" -> "forge-ai";
             case "random" -> "random";
-            default -> throw new IllegalArgumentException("magicdosa.search.combatLeaf: off, forge-ai or random, not " + v);
+            // 2026-12-01 (delegation removal S2): the leaf network's policy head answers both seats until combat damage
+            // is over; a measurement switch, not a default (the default is the user's decision)
+            case "policy" -> "policy";
+            default -> throw new IllegalArgumentException("magicdosa.search.combatLeaf: off, forge-ai, random or policy, not " + v);
         };
     }
 
