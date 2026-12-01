@@ -542,6 +542,10 @@ public class GameCopier {
                 }
                 continue;
             }
+            if (zone == ZoneType.Sideboard) {
+                copySideboards(newGame, aiPlayer);
+                continue;
+            }
             for (Card card : origGame.getCardsIn(zone)) {
                 addCard(newGame, zone, card, aiPlayer);
             }
@@ -609,6 +613,72 @@ public class GameCopier {
         lt = CopyCost.t(); lb = CopyCost.b();
         copyLeftThisTurn(newGame, aiPlayer);
         CopyCost.add("c02.leftThisTurn", lt, lb);
+    }
+
+    /**
+     * Leaves the sideboards out of the copy when nothing in the game can reach them ({@link SideboardReach}; copy-cost
+     * study 2026-12-01, item 1): a third of the cards a copy builds, and nothing the copy plays reads them. The ability ID
+     * counters still move on by what the sideboard cards would have taken, so every later ID equals a full copy's. A
+     * card's take is learned the first time a full copy builds it ({@link #SIDEBOARD_IDS}); until every sideboard card's
+     * take is known, the sideboards are copied. Off with {@code -Dmagicdosa.copy.skipSideboard=false}.
+     */
+    static volatile boolean SKIP_SIDEBOARD = !"false".equals(System.getProperty("magicdosa.copy.skipSideboard"));
+    /** IDs (per {@link AbilityIdCounters} kind) one card of this script takes when a copy builds it. */
+    private static final Map<forge.item.IPaperCard, int[]> SIDEBOARD_IDS = new java.util.concurrent.ConcurrentHashMap<>();
+    /** Copies that left the sideboards out / copied them (diagnostics). */
+    static final java.util.concurrent.atomic.LongAdder SIDEBOARD_SKIPPED = new java.util.concurrent.atomic.LongAdder(),
+        SIDEBOARD_COPIED = new java.util.concurrent.atomic.LongAdder();
+
+    private void copySideboards(Game newGame, Player aiPlayer) {
+        final List<Card> side = new ArrayList<>(origGame.getCardsIn(ZoneType.Sideboard));
+        if (side.isEmpty()) {
+            return;
+        }
+        int[] skip = SKIP_SIDEBOARD ? sideboardTake(side) : null;
+        if (skip != null && !SideboardReach.anyIn(origGame) && !leftToSideboard()) {
+            AbilityIdCounters.advance(newGame, skip);
+            SIDEBOARD_SKIPPED.increment();
+            return;
+        }
+        SIDEBOARD_COPIED.increment();
+        for (Card card : side) {
+            int[] before = AbilityIdCounters.read(newGame);
+            addCard(newGame, ZoneType.Sideboard, card, aiPlayer);
+            if (card.getPaperCard() != null && !card.isToken()) {
+                SIDEBOARD_IDS.putIfAbsent(card.getPaperCard(), AbilityIdCounters.delta(before, AbilityIdCounters.read(newGame)));
+            }
+        }
+    }
+
+    /** What the sideboard cards together take, or null if a card's take is not known yet (or it is no plain card). */
+    private static int[] sideboardTake(List<Card> side) {
+        int[] sum = new int[AbilityIdCounters.KINDS];
+        for (Card c : side) {
+            if (c.getPaperCard() == null || c.isToken() || c.isImmutable()) {
+                return null;
+            }
+            int[] d = SIDEBOARD_IDS.get(c.getPaperCard());
+            if (d == null) {
+                return null;
+            }
+            for (int k = 0; k < sum.length; k++) {
+                sum[k] += d[k];
+            }
+        }
+        return sum;
+    }
+
+    /** A card that left the battlefield or a graveyard this turn and is in a sideboard now: its history needs the card. */
+    private boolean leftToSideboard() {
+        for (List<Card> l : List.of(origGame.getLeftBattlefieldThisTurn(), origGame.getLeftGraveyardThisTurn())) {
+            for (Card lki : l) {
+                Card now = origGame.findById(lki.getId());
+                if (now != null && now.isInZone(ZoneType.Sideboard)) {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
     /** Measurement only ({@link CopyCost}): the zone whose cards are being copied. */

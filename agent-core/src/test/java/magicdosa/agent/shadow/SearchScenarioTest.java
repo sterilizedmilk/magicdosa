@@ -395,4 +395,54 @@ class SearchScenarioTest {
         }
         assertEquals(lines[0], lines[1]);
     }
+
+    /** {@link #burn} with sideboards (Izzet's and a green one); {@code companion}: seat 1 has Kaheera there. */
+    private static Scenario burnWithSideboards(String name, boolean companion) {
+        Scenario s = burn(name);
+        s.seat(0).sideboard("Murktide Regent", 1).sideboard("Consign to Memory", 4).sideboard("Spell Pierce", 2)
+            .sideboard("Tormod's Crypt", 2).sideboard("Brazen Borrower", 1).sideboard("Unholy Heat", 2);
+        s.seat(1).sideboard("Force of Vigor", 2).sideboard("Endurance", 1).sideboard("High Noon", 2);
+        if (companion) {
+            s.seat(1).sideboard("Kaheera, the Orphanguard", 1);
+        }
+        return s;
+    }
+
+    /**
+     * Copy-cost item 1: a search copy leaves the sideboards out when nothing can reach them, and searches exactly as
+     * a copy with them (same answers, visits and values); with a companion in a sideboard every copy keeps them.
+     */
+    @Test
+    void searchCopiesWithoutSideboardsSearchAsCopiesWithThem() throws Exception {
+        boolean skip = GameCopier.SKIP_SIDEBOARD;
+        try {
+            String[] digest = new String[2];
+            long[] skipped = new long[2];
+            for (int i = 0; i < 2; i++) {
+                GameCopier.SKIP_SIDEBOARD = i == 1;
+                long before = GameCopier.SIDEBOARD_SKIPPED.sum();
+                Scenario s = burnWithSideboards("search-sideboard", false);
+                s.search = SearchConfig.of(6);
+                ShadowGame.Result r = s.play(2);
+                assertEquals(r.decisions, r.decisionsMatched, s.stats.line());
+                digest[i] = s.searchDigest();
+                skipped[i] = GameCopier.SIDEBOARD_SKIPPED.sum() - before;
+            }
+            System.out.println("sideboard skip: skipped copies " + skipped[1] + ", searches "
+                + digest[0].lines().count());
+            assertTrue(digest[0].lines().count() > 0);
+            assertEquals(0, skipped[0]);
+            assertTrue(skipped[1] > 0, "no copy left the sideboards out");
+            assertEquals(digest[0], digest[1]);
+
+            GameCopier.SKIP_SIDEBOARD = true;
+            long before = GameCopier.SIDEBOARD_SKIPPED.sum();
+            Scenario s = burnWithSideboards("search-sideboard-companion", true);
+            s.search = SearchConfig.of(4);
+            s.play(1);
+            assertEquals(before, GameCopier.SIDEBOARD_SKIPPED.sum(), "a companion's sideboard was left out");
+        } finally {
+            GameCopier.SKIP_SIDEBOARD = skip;
+        }
+    }
 }
