@@ -545,10 +545,18 @@ public final class ManaPaymentSurvey {
     /**
      * What a seat controls and what it pays for, for conditions: Verges (a Plains, an Island, a Swamp), River of Tears
      * (a land played), Eldrazi Temple's {C}{C} (a colourless Eldrazi spell or ability of one), Cavern of Souls (a
-     * creature spell), Springleaf Drum (an untapped creature), Mystic Gate's filter (another source of W or U).
+     * creature spell), Springleaf Drum (an untapped creature), Mystic Gate's filter (another source of W or U),
+     * Delighted Halfling's any colour (a legendary spell), convoke (the spell has it: each untapped creature pays {1} or
+     * one mana of its colour), Gilded Goose (a Food to sacrifice).
      */
     record Ctx(java.util.Set<String> landTypes, int landsPlayed, boolean creatureSpell, boolean colorlessEldrazi,
-               boolean untappedCreature, boolean whiteOrBlueSource) {}
+               boolean untappedCreature, boolean whiteOrBlueSource, boolean legendarySpell, boolean convoke, int foods) {
+        Ctx(java.util.Set<String> landTypes, int landsPlayed, boolean creatureSpell, boolean colorlessEldrazi,
+            boolean untappedCreature, boolean whiteOrBlueSource) {
+            this(landTypes, landsPlayed, creatureSpell, colorlessEldrazi, untappedCreature, whiteOrBlueSource, false, false,
+                0);
+        }
+    }
 
     /**
      * The options of one battlefield object for this payment, or null when it is not a mana source (by the Forge card
@@ -568,7 +576,34 @@ public final class ManaPaymentSurvey {
         if (tapped) {
             return null;
         }
+        boolean creature = types != null && Arrays.asList(types.split(" ")).contains("Creature");
+        if (creature && ctx.convoke()) {
+            // convoke (702.51): tapping the creature pays {1} or one mana of its colour; summoning sickness does not
+            // matter. Not a mana ability; the tapped creature cannot attack or block, so it is never merged with a land
+            int m = 0;
+            for (String c : g.getCharacteristics().getColorsList()) {
+                m |= bits(c);
+            }
+            out.add(new Opt(m == 0 ? C : m, 1, true, "convoke:" + shortName(name)));
+        }
+        if (creature && g.getSummoningSick()) {
+            return out.isEmpty() ? null : out; // {T} mana abilities of a creature need it to be free of summoning sickness
+        }
         switch (name) {
+            case "City of Brass" -> out.add(new Opt(ANY, 1, true, "City of Brass(damage)"));
+            case "Blackcleave Cliffs" -> out.add(new Opt(bits("BR"), 1, false, ""));
+            case "Gilded Goose" -> {
+                if (ctx.foods() > 0) {
+                    out.add(new Opt(ANY, 1, true, "Gilded Goose(sac Food)"));
+                }
+            }
+            case "Delighted Halfling" -> {
+                out.add(new Opt(C, 1, false, ""));
+                if (ctx.legendarySpell()) {
+                    // any colour, only for a legendary spell, which then can't be countered: a change to the spell
+                    out.add(new Opt(ANY, 1, true, "Halfling(legendary, uncounterable)"));
+                }
+            }
             case "Fiery Islet" -> out.add(new Opt(bits("UR"), 1, true, "Fiery Islet(life)"));
             case "Bleachbone Verge" -> out.add(new Opt(bits("B") | (ctx.landTypes().contains("Plains")
                 || ctx.landTypes().contains("Swamp") ? bits("W") : 0), 1, false, ""));
@@ -961,6 +996,9 @@ public final class ManaPaymentSurvey {
                     List<ScriptCost> costs = null;
                     long usedSource = 0;
                     boolean creature = false;
+                    boolean legendary = false;
+                    boolean convoke = false;
+                    Long xAnnounced = null;
                     if (e.hasCastSpell() && e.getCastSpell().getSeat() == seat) {
                         var c = e.getCastSpell();
                         payment = c.getPaymentList();
@@ -983,6 +1021,9 @@ public final class ManaPaymentSurvey {
                             }
                             String t = scripts.types(name, face);
                             creature = t != null && t.contains("Creature");
+                            legendary = t != null && t.contains("Legendary");
+                            convoke = scripts.face(name, face).contains("K:Convoke");
+                            xAnnounced = c.hasX() ? c.getX() : null;
                         }
                     } else if (e.hasActivateAbility() && e.getActivateAbility().getSeat() == seat) {
                         var a = e.getActivateAbility();
@@ -1027,7 +1068,7 @@ public final class ManaPaymentSurvey {
                             }
                         }
                     }
-                    if (paid == 0) {
+                    if (paid == 0 && !convoke) {
                         skip("no mana paid", what);
                         continue;
                     }
@@ -1036,7 +1077,14 @@ public final class ManaPaymentSurvey {
                         continue;
                     }
                     boolean[] approx = {false};
-                    Cost cost = cost(costs == null ? List.of() : costs, paid, paidColors, approx);
+                    int total = paid;
+                    if (xAnnounced != null && costs != null) {
+                        // the cost with the announced X (convoke pays part of it by tapping creatures, not with mana)
+                        final long xv = xAnnounced;
+                        total = costs.stream().filter(ScriptCost::hasX).findFirst()
+                            .map(c -> c.minTotal() + (int) xv).orElse(paid);
+                    }
+                    Cost cost = cost(costs == null ? List.of() : costs, total, paidColors, approx);
                     if (cost == null) {
                         skip("no mana cost in the script", what);
                         continue;
@@ -1048,8 +1096,8 @@ public final class ManaPaymentSurvey {
                         usedSource = 0;
                     }
                     String cardName = what.replaceAll(" \\(.*|\\s\\[.*", "");
-                    List<Group> groups = groups(last, seat, scripts, scripts.colorlessEldrazi(cardName), creature, seen,
-                        labyrinth, usedSource, tappedForIt, approx);
+                    List<Group> groups = groups(last, seat, scripts, scripts.colorlessEldrazi(cardName), creature, legendary,
+                        convoke, seen, labyrinth, usedSource, tappedForIt, approx);
                     Ways w = enumerate(groups, cost);
                     if (w.raw() == 0) {
                         // the sources read from the observation do not pay it (e.g. mana from a source that left)
@@ -1088,10 +1136,11 @@ public final class ManaPaymentSurvey {
      * mana (tapped for this cast in advance, put back), plus pool mana of no such source.
      */
     static List<Group> groups(Observation o, int seat, Scripts scripts, boolean colorlessEldrazi, boolean creatureSpell,
-                              Map<Long, GameObject> seen, Map<Long, Integer> labyrinth, long usedSource,
+                              boolean legendarySpell, boolean convoke, Map<Long, GameObject> seen, Map<Long, Integer> labyrinth, long usedSource,
                               java.util.Set<Long> tappedForIt, boolean[] approx) {
         java.util.Set<String> landTypes = new java.util.HashSet<>();
         boolean untappedCreature = false;
+        int foods = 0;
         Map<Long, GameObject> mine = new LinkedHashMap<>();
         for (GameObject g : o.getObjectsList()) {
             if (g.getZone() == Zone.ZONE_BATTLEFIELD && g.getControllerSeat() == seat) {
@@ -1103,6 +1152,9 @@ public final class ManaPaymentSurvey {
                     }
                     if (t.contains("Creature") && !g.getTapped()) {
                         untappedCreature = true;
+                    }
+                    if (Arrays.asList(t.split(" ")).contains("Food")) {
+                        foods++;
                     }
                 }
             }
@@ -1123,7 +1175,8 @@ public final class ManaPaymentSurvey {
             }
         }
         Ctx ctx = new Ctx(landTypes, me == null ? 0 : me.getLandsPlayedThisTurn(), creatureSpell, colorlessEldrazi,
-            untappedCreature, wu);
+            untappedCreature, wu, legendarySpell, convoke, foods);
+        int geese = 0; // Gilded Geese past the number of Foods have nothing to sacrifice
         Map<String, Group> byLabel = new TreeMap<>();
         Map<String, Map<String, Integer>> names = new TreeMap<>();
         // put back: the sources whose mana abilities the seat used in this step since its last cast (including one
@@ -1162,7 +1215,12 @@ public final class ManaPaymentSurvey {
             }
             GameObject view = putBack.contains(g.getId()) ? g.toBuilder().setTapped(false).build() : g;
             String name = nameOf(g, scripts);
-            List<Opt> opts = options(name, typesOf(g, scripts), view, ctx, labyrinth);
+            Ctx own = ctx;
+            if ("Gilded Goose".equals(name) && !view.getTapped() && !view.getSummoningSick() && ++geese > foods) {
+                own = new Ctx(ctx.landTypes(), ctx.landsPlayed(), ctx.creatureSpell(), ctx.colorlessEldrazi(),
+                    ctx.untappedCreature(), ctx.whiteOrBlueSource(), ctx.legendarySpell(), ctx.convoke(), 0);
+            }
+            List<Opt> opts = options(name, typesOf(g, scripts), view, own, labyrinth);
             if (opts == null) {
                 continue;
             }

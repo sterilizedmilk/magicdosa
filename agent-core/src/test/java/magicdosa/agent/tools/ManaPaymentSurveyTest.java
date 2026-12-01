@@ -2,14 +2,21 @@ package magicdosa.agent.tools;
 
 import magicdosa.agent.tools.ManaPaymentSurvey.Cost;
 import magicdosa.agent.tools.ManaPaymentSurvey.Group;
+import magicdosa.agent.tools.ManaPaymentSurvey.Ctx;
 import magicdosa.agent.tools.ManaPaymentSurvey.Opt;
+import magicdosa.protocol.v1.Characteristics;
+import magicdosa.protocol.v1.GameObject;
 import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 
 import static magicdosa.agent.tools.ManaPaymentSurvey.bits;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class ManaPaymentSurveyTest {
     private static Group group(String label, int n, Opt... opts) {
@@ -96,5 +103,68 @@ class ManaPaymentSurveyTest {
         Cost k = ManaPaymentSurvey.cost(List.of(new ManaPaymentSurvey.ScriptCost(List.of("W"), false),
             new ManaPaymentSurvey.ScriptCost(List.of("W", "W"), false)), 2, List.of("W", "W"), approx);
         assertEquals(2, k.specific().size());
+    }
+
+    private static GameObject obj(boolean sick, String... colors) {
+        return GameObject.newBuilder().setId(1).setSummoningSick(sick)
+            .setCharacteristics(Characteristics.newBuilder().addAllColors(List.of(colors))).build();
+    }
+
+    private static Ctx ctx(boolean legendary, boolean convoke, int foods) {
+        return new Ctx(Set.of(), 0, false, false, false, false, legendary, convoke, foods);
+    }
+
+    @Test
+    void cityOfBrassIsAnExceptionAndNotMergedWithAMountain() {
+        List<Opt> city = ManaPaymentSurvey.options("City of Brass", "Land", obj(false), ctx(false, false, 0), Map.of());
+        assertEquals(1, city.size());
+        assertTrue(city.get(0).exception());
+        List<Group> g = List.of(new Group("City", city, List.of(1L)), group("Mountain", 1, plain("R")));
+        assertEquals(2, ManaPaymentSurvey.enumerate(g, cost(0, "R")).merged());
+    }
+
+    @Test
+    void gildedGooseNeedsAFoodAndNoSummoningSickness() {
+        String types = "Creature Bird";
+        assertNull(ManaPaymentSurvey.options("Gilded Goose", types, obj(false, "G"), ctx(false, false, 0), Map.of()));
+        assertNull(ManaPaymentSurvey.options("Gilded Goose", types, obj(true, "G"), ctx(false, false, 1), Map.of()));
+        List<Opt> goose = ManaPaymentSurvey.options("Gilded Goose", types, obj(false, "G"), ctx(false, false, 1), Map.of());
+        assertEquals(ManaPaymentSurvey.ANY, goose.get(0).mask());
+        assertTrue(goose.get(0).exception());
+    }
+
+    @Test
+    void delightedHalflingMakesAnyColourOnlyForALegendarySpell() {
+        String types = "Creature Halfling Citizen";
+        assertEquals(1, ManaPaymentSurvey.options("Delighted Halfling", types, obj(false, "G"), ctx(false, false, 0),
+            Map.of()).size());
+        List<Opt> legendary = ManaPaymentSurvey.options("Delighted Halfling", types, obj(false, "G"), ctx(true, false, 0),
+            Map.of());
+        assertEquals(2, legendary.size());
+        assertTrue(legendary.get(1).exception());
+    }
+
+    @Test
+    void aSummoningSickDryadArborMakesNoMana() {
+        String types = "Land Creature Forest Dryad";
+        assertNull(ManaPaymentSurvey.options("Dryad Arbor", types, obj(true, "G"), ctx(false, false, 0), Map.of()));
+        assertEquals(bits("G"), ManaPaymentSurvey.options("Dryad Arbor", types, obj(false, "G"), ctx(false, false, 0),
+            Map.of()).get(0).mask());
+    }
+
+    @Test
+    void convokeTapsCreaturesEvenSummoningSickOnes() {
+        // Chord of Calling, X = 1: {1}{G}{G}{G} from two Forests and two summoning-sick green creatures
+        List<Opt> wolf = ManaPaymentSurvey.options("Young Wolf", "Creature Wolf", obj(true, "G"), ctx(false, true, 0),
+            Map.of());
+        assertEquals(1, wolf.size());
+        assertTrue(wolf.get(0).exception());
+        List<Opt> seer = ManaPaymentSurvey.options("Viscera Seer", "Creature Vampire Wizard", obj(false, "B"),
+            ctx(false, true, 0), Map.of());
+        List<Group> g = List.of(group("Forest", 2, plain("G")), new Group("Young Wolf", wolf, List.of(1L, 2L)),
+            new Group("Viscera Seer", seer, List.of(3L)));
+        var w = ManaPaymentSurvey.enumerate(g, cost(1, "G", "G", "G"));
+        // FF+W+W (the Seer stays), FF+W+Seer, F+WW+Seer
+        assertEquals(3, w.merged());
     }
 }
