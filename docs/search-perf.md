@@ -186,7 +186,9 @@ Per game, the leaf value's cost varies most: Forge's evaluator took 49.0 ms per 
 `w10-g1` (it copies the game and plays the coming combat once per seat; big boards are expensive); with the horizon
 at the next turn the leaf is the other seat's turn start and costs 25-44 ms; the static score costs 0.4-0.7 ms. With
 the network leaf the copy (14-21 ms) becomes the largest part. The network run's process CPU is three times its
-thread CPU with almost no rollouts; not explained yet.
+thread CPU with almost no rollouts; not explained yet. (2026-12-01: in the gen0 self-play profile the gap is the 12 games'
+shadow threads per agent-core, plus GC 0.28 cores; Forge AI's evaluation threads are under 1% of the samples,
+`E:/magicdosa-runs/metrics/perf-baseline-1201.md`.)
 
 Reading: at 1x, the seed alone changes 27% of the answers, so the shorter horizon and the static score change no
 more answers than a reseed does, and agree with the 4x answers as often as the default (10-12 of 62 differ, small
