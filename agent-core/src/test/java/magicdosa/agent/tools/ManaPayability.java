@@ -363,7 +363,7 @@ public final class ManaPayability {
         int steps;            // (state, candidate) pairs offered
         int maxCandidates;
         int deadM;            // proposal: kind offered, colour from the matching, Forge placement -> unpayable
-        int deadNaive;        // a kind a placement-blind check offers whose every colour leaves Forge's cost unpayable
+        int deadNaive;        // a kind the matching alone offers whose every colour leaves Forge's cost unpayable
         int mPlacedElsewhere; // Forge put the matching's colour on another symbol than the matching meant (no harm)
         int ties;             // Forge's pick tied between two different symbols
         int stuck;            // unpaid state with no candidate at all
@@ -433,9 +433,9 @@ public final class ManaPayability {
                     good.add(after);
                 }
             }
-            boolean naive = naiveOffered(srcs, l2, opt, fed, life);
+            int[] m = matchingColours(srcs, l2, opt, fed, life); // null: the matching cannot use this kind
             if (good.isEmpty()) {
-                if (naive) {
+                if (m != null) {
                     w.deadNaive++;
                     w.note("naive " + e.getKey() + " on " + cost + " srcs " + describe(srcs, left));
                 }
@@ -450,7 +450,6 @@ public final class ManaPayability {
                 continue;
             }
             w.steps++;
-            int[] m = matchingColours(srcs, l2, opt, fed, life);
             Cost afterM = m == null ? null : placeAll(fed, m);
             if (m != null) {
                 for (int c : m) {
@@ -546,15 +545,6 @@ public final class ManaPayability {
             }
         }
         return c;
-    }
-
-    /** A placement-blind check: the option's units, as free units of their whole mask, and the rest pay the cost. */
-    private static boolean naiveOffered(List<Src> srcs, int[] l2, Opt opt, Cost fed, int life) {
-        List<Integer> extra = new ArrayList<>();
-        for (int a = 0; a < opt.amount(); a++) {
-            extra.add(opt.mask());
-        }
-        return payable(srcs, l2, extra, fed, life);
     }
 
     /**
