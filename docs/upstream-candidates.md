@@ -430,6 +430,8 @@ Root-cause analysis of every entry (Forge file:line, minimal repro, scope, fix o
     "known cause (candidate 23)". `-DdumpDir` on the determinism harness still writes both logs.
 - **Fix upstream:** let the tasks only decide the defender, then add the forced attackers on the calling thread in
   the order of `this.attackers`.
+- **2026-12-01:** Forge AI's time-limit threads are section 25. Running the forced-attacker check on the calling thread
+  (the unmerged patch there) removes this race; not adopted (2026-12-02), so the known-cause classification stays.
 
 ## 24. Paying with a mana source mid-payment is GUI code; no exact "can pay from available sources" check (2026-11-30)
 
@@ -450,3 +452,35 @@ Root-cause analysis of every entry (Forge file:line, minimal repro, scope, fix o
 - **Fix upstream:** move the source-payment sequence from `InputPayMana` into forge-game (e.g. a `ManaPool` or
   `PlaySpellAbility` helper the GUI input calls), and offer an exact `canPay(cost, player, sources)` that does not
   read AI state.
+
+## 25. Forge AI starts a thread per priority decision and a thread pool per attack (2026-12-01)
+
+- **Where:** `AiController.chooseSpellAbilitiesToPlayFromList` wraps the spell evaluation in a `FutureTask` and starts
+  a new "Game AI Eval" thread for it on every priority decision; the caller then waits for it (`future.get` with the
+  remaining AI deadline). `AiAttackController` (forced attackers, section 23) makes `newFixedThreadPool(
+  availableProcessors())` for every attack declaration and waits in `invokeAll`. In both the caller only waits, so the
+  threads do not add parallelism; they exist to enforce the AI time limit (`Thread.stop` as the last resort).
+- **Evidence:** gen0 self-play profile (`E:/magicdosa-runs/metrics/perf-baseline-1201.md`, one runner JVM with 12 games,
+  two agent-cores): per agent-core 16-21 "Game AI Eval" threads and about 2 pools of 12 threads per second (25,046 and
+  2,713 thread starts in 20 minutes), but under 1% of CPU samples. Measured before and after (same seeds, same
+  machine, `E:/magicdosa-runs/metrics/forge-perf-1201.md`): agent-core CPU 5.26/4.72 cores before and 5.19/4.75
+  after, 465 and 482 games/h (within noise); no thread starts left.
+- **Why it matters upstream:** thread churn for headless simulation and AI-vs-AI harnesses with many games per JVM, and
+  the forced-attacker order then depends on thread timing (section 23), so seeded AI games are not reproducible.
+- **Our side (not adopted, user decision 2026-12-02: no throughput gain, not worth another local Forge patch):**
+  branch `claude/forge-perf` (f113816, kept unmerged) and the local Forge commit `7cd51ce` add
+  `-Dforge.ai.evalOnCaller` (off by default, today's behaviour): the evaluation runs on the calling thread, stops itself at the shared deadline or on an interrupt
+  (`AITimeoutTracker.check`), and a result that arrives after the deadline is dropped as the timed-out wait dropped
+  it; the forced attackers are checked one after another in the attackers' order until the time `invokeAll` would
+  wait. There, `GameCreation` turns it on. Same-seed reproducible games are identical with it on and off (self-play
+  20 of 20; Forge AI vs Forge AI 46 of 46 against one run, the other run's 2 differences are this section's race).
+- **Pitch upstream:** a PR adding the option, default off so desktop behaviour is unchanged; on, it removes a thread
+  start per AI decision and a pool per attack, and makes the attack order deterministic (fixes section 23 for that
+  mode). The one behaviour difference with it on: an evaluation stuck in code without `AITimeoutTracker.check()` holds
+  the caller past the deadline, where the default abandons it and stops the thread (Java 17 `Thread.stop`; it already
+  cannot stop it on Java 20+). A smaller variant for upstream: run the forced-attacker tasks on the caller always
+  (they are short and already deadline-armed), which fixes section 23 without an option.
+- **Side effect worth keeping in mind:** with the option on, the forced attackers are checked in the attackers' order,
+  so section 23's race is gone (determinism harness 8-thread pass 40 of 40, `knownCause=0`). If that race ever
+  matters, this (or the smaller variant) is the fix.
+- **Status:** documented idea; not used here and not submitted upstream.
