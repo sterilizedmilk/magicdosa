@@ -22,9 +22,18 @@ public final class ManaSolver {
     public static final int W = 1, U = 2, B = 4, R = 8, G = 16, C = 32, ANY = 63;
 
     /** One mana symbol to pay: the colours that pay it; Phyrexian also with 2 life; 2/colour also with two generic. */
-    public record Need(int colors, boolean phyrexian, boolean or2Generic) implements Comparable<Need> {
+    public record Need(int colors, boolean phyrexian, boolean or2Generic, int release) implements Comparable<Need> {
+        public Need(int colors, boolean phyrexian, boolean or2Generic) {
+            this(colors, phyrexian, or2Generic, 0);
+        }
+
         public static Need generic() {
             return new Need(ANY, false, false);
+        }
+
+        /** Not a symbol: once reached, a filter's {@code amount} units of {@code colors} float (its own cost is paid). */
+        static Need release(int colors, int amount) {
+            return new Need(colors, false, false, amount);
         }
 
         /** Most restrictive first: fewest paying colours, then the ones without an alternative payment. */
@@ -47,8 +56,13 @@ public final class ManaSolver {
     /**
      * One way to use a source: it adds {@code amount} mana, each unit one of {@code colors} (a fixed single colour, a
      * choice of colours, any colour), and costs {@code life} life. Units not spent float (they may pay other symbols).
+     * {@code input}: mana the source itself costs (a filter: Mystic Gate's {W/U}), paid from the other sources.
      */
-    public record Option(int colors, int amount, int life) {}
+    public record Option(int colors, int amount, int life, List<Need> input) {
+        public Option(int colors, int amount, int life) {
+            this(colors, amount, life, List.of());
+        }
+    }
 
     /** {@code count} interchangeable sources, each used at most once, by one of its options. */
     public record Kind(List<Option> options, int count) {}
@@ -110,15 +124,33 @@ public final class ManaSolver {
         if (needs.isEmpty()) {
             return true;
         }
+        Need head = needs.get(0);
+        if (head.release() > 0) {
+            // a filter's own cost is paid: what it makes floats now
+            List<Need> rest = new ArrayList<>(needs.subList(1, needs.size()));
+            rest.sort(null);
+            free[head.colors() & ANY] += head.release();
+            boolean ok = dfs(rest, counts, free, life);
+            free[head.colors() & ANY] -= head.release();
+            return ok;
+        }
         // not enough mana and life left for the symbols at all: stop early
         int units = 0;
         for (int f : free) {
             units += f;
         }
+        int symbols = 0;
+        for (Need x : needs) {
+            if (x.release() > 0) {
+                units += x.release();
+            } else {
+                symbols++;
+            }
+        }
         for (int i = 0; i < counts.length; i++) {
             int most = 0;
             for (Option o : kinds.get(i).options()) {
-                most = Math.max(most, o.amount());
+                most = Math.max(most, o.amount() - o.input().size());
             }
             units += counts[i] * most;
         }
@@ -128,7 +160,7 @@ public final class ManaSolver {
                 lifeSymbols++;
             }
         }
-        if (units + Math.min(lifeSymbols, life / 2) < needs.size()) {
+        if (units + Math.min(lifeSymbols, life / 2) < symbols) {
             return false;
         }
         String key = key(needs, counts, free, life);
@@ -157,9 +189,20 @@ public final class ManaSolver {
                     continue;
                 }
                 counts[i]--;
-                free[o.colors() & ANY] += o.amount() - 1;
-                boolean ok = dfs(rest, counts, free, life - o.life());
-                free[o.colors() & ANY] -= o.amount() - 1;
+                boolean ok;
+                if (o.input().isEmpty()) {
+                    free[o.colors() & ANY] += o.amount() - 1;
+                    ok = dfs(rest, counts, free, life - o.life());
+                    free[o.colors() & ANY] -= o.amount() - 1;
+                } else {
+                    // a filter: its own cost is paid first from the other resources, then what it makes floats (one of
+                    // it pays this symbol); the release marker keeps that order
+                    List<Need> more = new ArrayList<>(o.input());
+                    more.sort(null);
+                    more.add(Need.release(o.colors(), o.amount()));
+                    more.addAll(needs);
+                    ok = dfs(more, counts, free, life - o.life());
+                }
                 counts[i]++;
                 if (ok) {
                     return true;
@@ -185,7 +228,7 @@ public final class ManaSolver {
     private static String key(List<Need> needs, int[] counts, int[] free, int life) {
         StringBuilder b = new StringBuilder();
         for (Need n : needs) {
-            b.append(n.colors()).append(n.phyrexian() ? 'p' : '.').append(n.or2Generic() ? 'o' : '.').append(',');
+            b.append(n.colors()).append(n.phyrexian() ? 'p' : '.').append(n.or2Generic() ? 'o' : '.').append(n.release()).append(',');
         }
         b.append('|').append(Arrays.toString(counts)).append('|');
         for (int m = 0; m < 64; m++) {

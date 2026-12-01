@@ -89,6 +89,20 @@ class ManaSolverTest {
     }
 
     @Test
+    void aFilterNeedsAnotherSourceForItsOwnCost() {
+        // Mystic Gate: {W/U}, {T}: add two of W/U (planning decision 3)
+        Kind gate = new Kind(List.of(new Option(W | U, 2, 0, List.of(color(W | U)))), 1);
+        // {W}{W} with the Gate and a Plains: the Plains pays the Gate, the Gate makes W W
+        assertTrue(ManaSolver.payable(List.of(color(W), color(W)), List.of(), List.of(gate, land(W, 1)), 0));
+        // the Gate alone cannot pay its own cost
+        assertFalse(ManaSolver.payable(List.of(color(W)), List.of(), List.of(gate), 0));
+        // a Mountain cannot pay {W/U}
+        assertFalse(ManaSolver.payable(List.of(color(W)), List.of(), List.of(gate, land(R, 1)), 0));
+        // {2}{W}{U} with the Gate and Plains + Island: four units from three sources
+        assertTrue(ManaSolver.payable(generic(1, color(W), color(U)), List.of(), List.of(gate, land(W, 1), land(U, 1)), 0));
+    }
+
+    @Test
     void aCardWithTwoAbilitiesIsUsedOnce() {
         // a card with {T}: Add {B} or {G} (two options) cannot pay both {B} and {G}
         Kind talisman = new Kind(List.of(new Option(B, 1, 0), new Option(G, 1, 0)), 1);
