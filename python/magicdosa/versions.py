@@ -53,7 +53,8 @@ ENCODER_VERSION = 9
 # 5 (2026-11-30): keyword: strings for Forge's internal keywords too (Chapter, etbCounter, ETBReplacement,
 # MayEffectFromOpeningHand, rule sentences): every name the card scripts can give (adapter KeywordNames).
 # 6 (2026-11-30): Forge 2.0.17 (pin bb13cb2): keyword:prismatic and 21 new creature type words.
-VOCAB_VERSION = 6
+# 7 (2026-12-01): the four-deck lineup (Yawgmoth, Rakdos Midrange): their cards, ability keys, tokens and strings.
+VOCAB_VERSION = 7
 # Play-network structure (inputs, layers, heads, outputs). Raise it whenever a checkpoint of the old structure can no
 # longer be loaded or the ONNX contract changes. 1: generation-0 placeholder network (2026-11-26).
 # 2 (2026-11-29, planning issue 4): one shared candidate-scoring head given the decision type, instead of 15 heads.

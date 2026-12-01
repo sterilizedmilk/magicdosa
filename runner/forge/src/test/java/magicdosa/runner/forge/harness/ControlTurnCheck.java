@@ -33,7 +33,7 @@ import java.util.zip.GZIPInputStream;
  * game must finish, and there must be no unintended fallback, protocol error or log problem.
  *
  * <pre>mvn -pl runner/forge exec:exec "-Dexec.mainClass=magicdosa.runner.forge.harness.ControlTurnCheck"
- *     "-Dexec.args=&lt;abs decks dir&gt; Broodscale.dck EsperBlink.dck 10 &lt;abs empty log dir&gt; [spawn|local|host:port]"</pre>
+ *     "-Dexec.args=&lt;abs decks dir&gt; AzoriousControl.dck retired/EsperBlink.dck 10 &lt;abs empty log dir&gt; [spawn|local|host:port]"</pre>
  */
 public final class ControlTurnCheck {
     private ControlTurnCheck() {}

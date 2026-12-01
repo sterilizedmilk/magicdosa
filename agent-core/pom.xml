@@ -18,7 +18,7 @@
     <test.heap>1g</test.heap>
     <decks.dir>${project.basedir}/../decks</decks.dir>
     <!-- paths in exec.args must be absolute: the JVM runs in forge-gui -->
-    <exec.args>${decks.dir} IzzetProwess.dck EsperBlink.dck 40 8 5000</exec.args>
+    <exec.args>${decks.dir} IzzetProwess.dck retired/EsperBlink.dck 40 8 5000</exec.args>
     <jvm.args>-Xmx3g -Dfile.encoding=UTF-8</jvm.args>
   </properties>
   <dependencies>

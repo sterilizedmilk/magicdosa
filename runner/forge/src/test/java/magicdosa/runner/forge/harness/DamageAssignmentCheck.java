@@ -28,7 +28,7 @@ import java.util.Set;
  * DAMAGE_ASSIGNMENT requests, and no unintended fallback, protocol error or log problem.
  *
  * <pre>mvn -pl runner/forge exec:exec "-Dexec.mainClass=magicdosa.runner.forge.harness.DamageAssignmentCheck"
- *     "-Dexec.args=&lt;abs decks dir&gt; Broodscale.dck EsperBlink.dck 20 &lt;abs empty log dir&gt; [spawn|local|host:port]"</pre>
+ *     "-Dexec.args=&lt;abs decks dir&gt; AzoriousControl.dck retired/EsperBlink.dck 20 &lt;abs empty log dir&gt; [spawn|local|host:port]"</pre>
  */
 public final class DamageAssignmentCheck {
     private DamageAssignmentCheck() {}

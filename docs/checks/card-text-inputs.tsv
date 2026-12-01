@@ -2,7 +2,7 @@
 # card's oracle text (reminder text removed) that holds a marker (CardTextCheck.MARKERS: "this turn", "entered",
 # "attacked", "blocked", "dealt damage", "died", "left the battlefield", "lost life", "phase", "counter", "revealed",
 # "chapter", "instead", "each turn", ...) must match one of these patterns; the check reports sentences that match
-# none and patterns whose status is "unpaired". Edit this file when decks or cards change. Checked 2026-11-29.
+# none and patterns whose status is "unpaired". Edit this file when decks or cards change. Checked 2026-11-29, 2026-12-01 (four-deck lineup).
 # kind: input (an observation field / encoder column), rule (the card's own rule, applied by the engine at once; the
 #   card embedding carries it), unpaired (state the inputs do not have).
 # regex (case-insensitive)	kind	input or reason
@@ -34,3 +34,9 @@ prevent	unpaired	a prevention effect: check that it appears as an Effect of kind
 rather than pay this spell's mana cost	rule	an alternative cost: the cast candidates carry the cast method
 each spell that would cost less than three mana	rule	Trinisphere's static cost rule, applied by the engine (cost candidates)
 can't enter the battlefield	rule	intrinsic replacement: Grafdigger's Cage's static (a can't-happen replacement); not an Effect (Q5)
+-1/-1 counters? on	input	GameObject.counters (counter: attributes)
+would enter and it wasn't cast, exile it instead|would be put into a graveyard, exile it instead	rule	a replacement static of a permanent on the battlefield (Containment Priest, Sanctifier en-Vec): the engine applies it; not an Effect (Q5), the card names it
+there is an additional combat phase	unpaired	an added combat phase is not announced before it starts (no field lists the extra phases the turn will have; the step shows it once it begins)
+power is equal to the number of card types	input	GameObject.power/toughness (current, after the characteristic-defining static); graveyard object tokens with their type: attributes
+with four or more card types among them	rule	escape: the cast candidate carries the cast method and is offered only when the cost can be paid; the exiled cards are a cost choice (cost:CostExile, an intended delegation)
+can't be blocked except by (two|three) or more	input	SelectionConstraints.pair_limits.min_if_any on the attacker in DECLARE_BLOCKERS (the constraint is deferred in the encoder, 2026-11-29)
