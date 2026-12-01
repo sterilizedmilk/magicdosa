@@ -237,9 +237,9 @@ message OptionCandidate {
 // adapter activates the first): lands without other abilities by the colours they can make and the amount, other
 // sources (creatures, lands with other abilities) only with the same name, and a mana ability that changes something
 // besides the mana (an exception: Fiery Islet's life) only with the same name and ability, never with ordinary
-// sources. `produced` is the mana this step adds: the colour is the one that pays the most restrictive symbol the
-// rest can still be paid after; for a spell whose effect counts the colours spent (converge, "was spent to cast"),
-// each usable colour is its own candidate.
+// sources. `produced` is the mana this step adds; its colour is assigned by the adapter so that the rest can still be
+// paid (provisional rule, planning decision 2 open: docs/mana-payment.md "Colour"); for a spell whose effect counts
+// the colours spent (converge, "was spent to cast"), each usable colour is its own candidate.
 message ManaSourceCandidate {
   repeated uint64 source_ids = 1;
   AbilityKey ability = 2;

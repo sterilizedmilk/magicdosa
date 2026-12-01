@@ -1386,39 +1386,9 @@ public class AgentPlayerController extends ObservedAiController {
         for (List<ManaSources.Source> kind : kinds.values()) {
             ManaSources.Source u = kind.get(0);
             List<ManaSources.Use> rest = ManaSources.without(uses, u.card);
-            List<int[]> usable = new ArrayList<>(); // {color, pays a coloured symbol, scarcity}
-            for (int c : ManaSources.colorsOf(u.colors)) {
-                ManaSources.Use by = u.useFor(c);
-                if (by.life > budget || !toPay.isAnyPartPayableWith((byte) c, pool)) {
-                    continue;
-                }
-                ManaCostBeingPaid after = afterUnits(toPay, c, by.amount);
-                List<Integer> extra = new ArrayList<>();
-                int spent = spentUnits(toPay, c, by.amount);
-                for (int k = spent; k < by.amount; k++) {
-                    extra.add(c);
-                }
-                if (ManaSources.payable(player, after, ability, List.of(), extra, rest, budget - by.life)) {
-                    int scarce = 0;
-                    for (ManaSources.Use o : rest) {
-                        if ((o.colors & c) != 0) {
-                            scarce++;
-                        }
-                    }
-                    usable.add(new int[] {c, toPay.needsColor((byte) c, pool) ? 1 : 0, scarce});
-                }
-            }
-            if (usable.isEmpty()) {
-                continue;
-            }
-            if (!tracks) {
-                // the colour that pays a coloured symbol, made by the fewest other sources (the rest stays most open)
-                usable.sort((a, b) -> a[1] != b[1] ? Integer.compare(b[1], a[1]) : Integer.compare(a[2], b[2]));
-                usable = List.of(usable.get(0));
-            }
-            for (int[] c : usable) {
-                ManaCostBeingPaid after = afterUnits(toPay, c[0], u.useFor(c[0]).amount);
-                out.add(new PayOption(null, kind, c[0], false, after.isPaid() ? "" : after.toString()));
+            for (int c : paymentColors(u, toPay, ability, rest, budget, tracks)) {
+                ManaCostBeingPaid after = afterUnits(toPay, c, u.useFor(c).amount);
+                out.add(new PayOption(null, kind, c, false, after.isPaid() ? "" : after.toString()));
             }
         }
         if (toPay.containsPhyrexianMana() && budget >= 2) {
@@ -1427,6 +1397,46 @@ public class AgentPlayerController extends ObservedAiController {
                 out.add(new PayOption(null, null, 0, true, after.isPaid() ? "" : after.toString()));
             }
         }
+        return out;
+    }
+
+    /**
+     * The colour seam of mana payment A′ (docs/mana-payment.md "Colour"; decision 2 is still open in planning, so every
+     * colour rule lives here and nowhere else): the colours a source kind is offered with in this step, each leaving a
+     * rest the other sources can still pay. Empty: the kind is not offered. Now: one colour (it pays a coloured symbol,
+     * then the one the fewest other sources make), or every usable colour for a spell whose effect counts the colours
+     * spent ({@code tracksManaSpent}).
+     */
+    private List<Integer> paymentColors(ManaSources.Source u, ManaCostBeingPaid toPay, SpellAbility ability,
+                                        List<ManaSources.Use> rest, int budget, boolean tracks) {
+        ManaPool pool = player.getManaPool();
+        List<int[]> usable = new ArrayList<>(); // {color, pays a coloured symbol, scarcity}
+        for (int c : ManaSources.colorsOf(u.colors)) {
+            ManaSources.Use by = u.useFor(c);
+            if (by.life > budget || !toPay.isAnyPartPayableWith((byte) c, pool)) {
+                continue;
+            }
+            ManaCostBeingPaid after = afterUnits(toPay, c, by.amount);
+            List<Integer> extra = new ArrayList<>();
+            for (int k = spentUnits(toPay, c, by.amount); k < by.amount; k++) {
+                extra.add(c);
+            }
+            if (ManaSources.payable(player, after, ability, List.of(), extra, rest, budget - by.life)) {
+                int scarce = 0;
+                for (ManaSources.Use o : rest) {
+                    if ((o.colors & c) != 0) {
+                        scarce++;
+                    }
+                }
+                usable.add(new int[] {c, toPay.needsColor((byte) c, pool) ? 1 : 0, scarce});
+            }
+        }
+        if (!tracks && usable.size() > 1) {
+            usable.sort((a, b) -> a[1] != b[1] ? Integer.compare(b[1], a[1]) : Integer.compare(a[2], b[2]));
+            usable = List.of(usable.get(0));
+        }
+        List<Integer> out = new ArrayList<>();
+        usable.forEach(c -> out.add(c[0]));
         return out;
     }
 

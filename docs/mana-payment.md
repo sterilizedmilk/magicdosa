@@ -53,7 +53,9 @@ source (a dual land has one ability per colour); each exception ability is a sou
 
 `source_ids` lists every source of the kind in entity ID order; the first is activated.
 
-**Colour.** A source that can make several colours is one candidate. The colour is chosen so that the rest stays
+**Colour (provisional: decision 2 is open in planning, 2026-12-01; a separate colour-check session reports on it).**
+Every colour rule is in one function, `AgentPlayerController.paymentColors` (the seam): given a source kind and the
+step, it returns the colours the kind is offered with. Today: a source that can make several colours is one candidate. The colour is chosen so that the rest stays
 payable: one that pays a coloured symbol first, then the one the fewest other sources make (the rest stays most open);
 other payments stay reachable in another order (pay with the Island first, then the dual for the other colour). For a
 spell whose effect counts the colours spent (`SpellAbility.tracksManaSpent()`: converge — Prismatic Ending — and "was
@@ -122,20 +124,25 @@ the kind holding the first planned source not used yet, then Phyrexian life, els
   widths come from the encoder's lists, as for encoder 7 and 8).
 - **Shard schema 7**: column `payment_format` (1 on MANA_PAYMENT rows of the A′ form).
 
-## Extension points (not implemented; the four-deck survey attaches here)
+## Extension points (not implemented; four-deck survey `mana-payment-survey-1201.md` §5 E1–E10)
 
-- **Convoke / improvise** (Chord of Calling): creatures tapped for a cost are chosen in Forge's cost adjustment before
-  `applyManaToCost`; to make them A′ steps they would become another source kind ("tap a creature for its colour"),
-  and the checker would get them as options. `ManaSources.uses` is the place.
-- **Spend-restricted mana** (Delighted Halfling, Eldrazi Temple, Cavern of Souls): a source whose mana the paid-for spell
-  may not spend is left out (`meetsManaRestrictions`), and restrictions are part of the kind key. Restrictions that add
-  an effect (Cavern of Souls: "can't be countered", Halfling) are not marked as exceptions yet.
-- **Mana abilities that sacrifice or deal damage** (City of Brass, Gilded Goose's Food, Eldrazi Spawn): they are not
-  mana-only, so they stay priority candidates and are exception kinds of their own in a payment. Their other costs
-  (which Food) are asked by the cost decision as usual. Not verified on the new decks; two sources consuming the same
-  Food are not modelled by the checker.
-- **Alternative costs that choose cards** (escape, casualty): chosen before the payment as today; the checker does not
-  model a card that is both a cost and a mana source.
+Seams: `ManaSources.uses` / `ManaSources.sources` (what a source is and what it costs), `AgentPlayerController.kindKey`
+(which sources merge), `paymentColors` (colours), `ManaSolver.Option` (what one use of a source gives the checker).
+Planning decides the §6 points (Halfling's any colour, convoke grouping, a mana-0 payment against Vexing Bauble);
+nothing here decides them.
+
+| # | extension | state in this implementation | where it attaches |
+| ---: | --- | --- | --- |
+| E1 | convoke (Chord of Calling) | out of scope; Forge's cost adjustment taps the creatures before `applyManaToCost` (delegated as today) | a creature-tap source kind in `ManaSources.uses`, an option per colour in `ManaSolver`; grouping is §6 point 2 |
+| E2 | spend-restricted, uncounterable mana (Delighted Halfling's any colour) | restricted mana is offered only where `meetsManaRestrictions` holds and restrictions are in the kind key; the ability is still mana-only (not an exception) | §6 point 1 decides exception or not: `manaOnly` / `ManaSources.Use.exception` |
+| E3 | sacrifice mana abilities (Gilded Goose's Food) | not mana-only, so a priority action and an exception kind of its own (same name merged); which Food is the cost decision's; two sources sharing one Food are not modelled | `ManaSolver.Option` would need a shared resource |
+| E4 | damage mana abilities (City of Brass) | not mana-only (tap trigger): priority action and exception kind (same name merged) | — |
+| E5 | life mana abilities (Fiery Islet) | done (exception kind, `ManaSourceCandidate.life`) | — |
+| E6 | summoning-sick sources (Dryad Arbor, mana creatures) | left out by Forge's `canPlay` | — |
+| E7 | Blood Moon | sources are read from the current abilities (a nonbasic land makes {R} only) | — |
+| E8 | effects that depend on the mana spent (converge; Vexing Bauble's mana 0) | converge: per-colour candidates (`paymentColors`, provisional); mana 0 not shown | §6 point 3 |
+| E9 | filter (Mystic Gate) | priority action, not a payment source (point 3 below) | `ManaSources.filter` |
+| E10 | alternative costs choosing cards (collect evidence, escape, evoke) | outside the payment (cost decisions); unchanged | `AgentCostDecision` |
 
 ## Limits
 
