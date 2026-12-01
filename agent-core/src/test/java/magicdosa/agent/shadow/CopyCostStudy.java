@@ -32,6 +32,7 @@ import java.util.TreeMap;
  *       after a small change (each player draws a card, permanents tap), the per-simulation cost of rewinding one copy
  *       instead of making a new one.</li>
  * </ul>
+ * Without {@code -Dmagicdosa.copyCost=true} it is {@link SearchReplay} with the copy counters printed at the end.
  * Arguments are {@link SearchReplay}'s. {@code -DcopyStudy.every=N} measures every N-th new source game (default 1, 0 for
  * none), {@code -DcopyStudy.warm=N} resets the counts after the first N copies (default 300).
  */
@@ -48,15 +49,19 @@ public final class CopyCostStudy {
         (com.sun.management.ThreadMXBean) java.lang.management.ManagementFactory.getThreadMXBean();
 
     public static void main(String[] args) throws Exception {
-        if (!CopyCost.ON) {
-            throw new IllegalStateException("run with -Dmagicdosa.copyCost=true");
+        if (CopyCost.ON) {
+            CopyCost.sourceHook = CopyCostStudy::onCopy;
         }
-        CopyCost.sourceHook = CopyCostStudy::onCopy;
         Runtime.getRuntime().addShutdownHook(new Thread(CopyCostStudy::report));
         SearchReplay.main(args);
     }
 
     private static void report() {
+        System.out.println("sideboards: skipped " + GameCopier.SIDEBOARD_SKIPPED.sum() + " copied " + GameCopier.SIDEBOARD_COPIED.sum()
+            + "; " + CardPrototypes.line());
+        if (!CopyCost.ON) {
+            return;
+        }
         System.out.println(CopyCost.report());
         System.out.println("study: sources seen " + sources + ", copies seen " + copiesSeen + ", prototypes " + PROTOTYPES.size());
         if (!OBJECTS.isEmpty()) {
