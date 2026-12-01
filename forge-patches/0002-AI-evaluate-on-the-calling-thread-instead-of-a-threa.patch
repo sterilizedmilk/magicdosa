@@ -1,0 +1,135 @@
+From 7cd51cee07b8f23233307613bee62714467ec48b Mon Sep 17 00:00:00 2001
+From: sterilizedmilk <28434608+sterilizedmilk@users.noreply.github.com>
+Date: Tue, 1 Dec 2026 22:38:00 +0900
+Subject: [PATCH] AI: evaluate on the calling thread instead of a thread per
+ decision
+
+AiController.chooseSpellAbilitiesToPlayFromList started a new "Game AI Eval" thread for every priority decision, and
+AiAttackController made a pool of availableProcessors() threads for every attack declaration's forced attackers. The
+caller only waits for that work, so it now runs on the calling thread: the eval stops itself at the shared deadline
+(AITimeoutTracker.check) and a result past the deadline is dropped as the timed-out wait dropped it; the forced
+attackers are checked one after another in the attackers' order until invokeAll's wait would have ended.
+
+This removes the thread churn when many games share a JVM (a pool of 12 threads per attack with 12 games, one thread
+per AI priority decision), and the forced attackers enter combat in a fixed order instead of thread completion order.
+Off by default (today's behaviour); -Dforge.ai.evalOnCaller=true turns it on. With it on, an evaluation stuck in code
+without AITimeoutTracker.check() holds the caller past the deadline instead of being abandoned and stopped.
+---
+ .../java/forge/ai/AiAttackController.java     | 46 +++++++++++++------
+ .../src/main/java/forge/ai/AiController.java  | 27 +++++++++++
+ 2 files changed, 59 insertions(+), 14 deletions(-)
+
+diff --git a/forge-ai/src/main/java/forge/ai/AiAttackController.java b/forge-ai/src/main/java/forge/ai/AiAttackController.java
+index 7ba0c17f2fa..a88d285a88f 100644
+--- a/forge-ai/src/main/java/forge/ai/AiAttackController.java
++++ b/forge-ai/src/main/java/forge/ai/AiAttackController.java
+@@ -1117,13 +1117,6 @@ public class AiAttackController {
+             // nextTurn is now only used by effect from Oracle en-Vec, which can skip check must attack,
+             // because creatures not chosen can't attack.
+             if (!nextTurn) {
+-                ExecutorService executor = Executors.newFixedThreadPool(
+-                    Runtime.getRuntime().availableProcessors(), r -> {
+-                        Thread t = Executors.defaultThreadFactory().newThread(r);
+-                        t.setDaemon(true);
+-                        return t;
+-                    }
+-                );
+                 List<Callable<Integer>> tasks = new ArrayList<>();
+                 final long deadline = AITimeoutTracker.deadlineNanos(id, timeoutNanos);
+                 final AtomicBoolean combatClosed = new AtomicBoolean(false);
+@@ -1194,15 +1187,40 @@ public class AiAttackController {
+                     }));
+                 }
+ 
+-                try {
+-                    executor.invokeAll(tasks, Math.max(1L, AITimeoutTracker.remainingNanos(id, timeoutNanos)), TimeUnit.NANOSECONDS);
+-                } catch (InterruptedException e) {
+-                    Thread.currentThread().interrupt();
+-                } finally {
++                if (AiController.EVAL_ON_CALLER) {
++                    // one after another on this thread, in the attackers' order, until the time invokeAll would wait
++                    final long waitUntil = System.nanoTime() + Math.max(1L, AITimeoutTracker.remainingNanos(id, timeoutNanos));
++                    for (final Callable<Integer> task : tasks) {
++                        if (System.nanoTime() - waitUntil >= 0 || Thread.currentThread().isInterrupted()) {
++                            break; // invokeAll cancels the tasks that have not finished by then (or returns on an interrupt)
++                        }
++                        try {
++                            task.call();
++                        } catch (Exception e) {
++                            // invokeAll keeps a task's exception in its future, which nobody reads
++                        }
++                    }
+                     synchronized (combat) {
+-                        combatClosed.set(true); // late workers must not add attackers after we move on
++                        combatClosed.set(true);
++                    }
++                } else {
++                    ExecutorService executor = Executors.newFixedThreadPool(
++                        Runtime.getRuntime().availableProcessors(), r -> {
++                            Thread t = Executors.defaultThreadFactory().newThread(r);
++                            t.setDaemon(true);
++                            return t;
++                        }
++                    );
++                    try {
++                        executor.invokeAll(tasks, Math.max(1L, AITimeoutTracker.remainingNanos(id, timeoutNanos)), TimeUnit.NANOSECONDS);
++                    } catch (InterruptedException e) {
++                        Thread.currentThread().interrupt();
++                    } finally {
++                        synchronized (combat) {
++                            combatClosed.set(true); // late workers must not add attackers after we move on
++                        }
++                        executor.shutdownNow();
+                     }
+-                    executor.shutdownNow();
+                 }
+ 
+                 if (attackersLeft.isEmpty()) {
+diff --git a/forge-ai/src/main/java/forge/ai/AiController.java b/forge-ai/src/main/java/forge/ai/AiController.java
+index 38ea2927abc..b90a50a409c 100644
+--- a/forge-ai/src/main/java/forge/ai/AiController.java
++++ b/forge-ai/src/main/java/forge/ai/AiController.java
+@@ -3310,6 +3310,16 @@ public class AiController {
+ 
+     private static final AtomicBoolean sortFallbackReported = new AtomicBoolean();
+ 
++    /**
++     * Whether Forge AI evaluates on the thread that asks (the spell choice of each priority decision, the forced attackers
++     * of each attack) instead of starting a thread, or a pool of availableProcessors() threads, for each decision.
++     * The caller only waits for those threads, so this changes where the work runs, not what is decided; it saves the
++     * thread churn when many games share a JVM (headless simulation, AI vs AI harnesses). Off by default
++     * (-Dforge.ai.evalOnCaller=true turns it on): with it on, an evaluation stuck in code without AITimeoutTracker.check()
++     * holds the caller past the deadline, where the default's waiting caller gives up and stops the eval thread.
++     */
++    static final boolean EVAL_ON_CALLER = Boolean.getBoolean("forge.ai.evalOnCaller");
++
+     /** The spell ability evaluator contradicted itself and a stable fallback sort was used instead; report it once per run. */
+     private static void reportSortFallback(final List<SpellAbility> all) {
+         if (!sortFallbackReported.compareAndSet(false, true)) {
+@@ -3451,6 +3461,23 @@ public class AiController {
+                 AITimeoutTracker.disarm(evalLimit); // matters as soon as this runs on a pooled thread
+             }
+         });
++        if (EVAL_ON_CALLER) {
++            // the evaluation runs on this thread, which waits for it anyway: no thread is started per decision. The eval
++            // aborts itself at the shared deadline or on an interrupt (AITimeoutTracker.check), and then nothing is
++            // played, as below when the wait times out or is interrupted (that also clears the interrupt)
++            try {
++                future.run();
++                if (Thread.interrupted() || System.nanoTime() - deadlineNanos >= 0) {
++                    return Collections.emptyList();
++                }
++                return future.get();
++            } catch (InterruptedException | ExecutionException e) {
++                e.printStackTrace();
++                return Collections.emptyList();
++            } finally {
++                AITimeoutTracker.end(aiId);
++            }
++        }
+         Thread t = new Thread(future, "Game AI Eval");
+         t.setDaemon(true);
+         t.start();
+-- 
+2.43.0.windows.1
+
