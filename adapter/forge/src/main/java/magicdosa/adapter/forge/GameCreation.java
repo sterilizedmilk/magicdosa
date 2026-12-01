@@ -18,6 +18,32 @@ import java.util.List;
 public final class GameCreation {
     private static final Object LOCK = new Object();
 
+    /**
+     * Forge AI evaluates on the thread that asks instead of a new thread per priority decision and a pool per attack
+     * (forge-patches/0002, Forge's {@code forge.ai.evalOnCaller}, off by default in Forge): many games share our JVMs,
+     * and the threads only add churn (docs/upstream-candidates.md 25). Set before any game exists, so before Forge AI's
+     * classes read it; {@code -Dforge.ai.evalOnCaller=false} keeps Forge's threads.
+     */
+    static final boolean EVAL_ON_CALLER;
+
+    static {
+        if (System.getProperty("forge.ai.evalOnCaller") == null) {
+            System.setProperty("forge.ai.evalOnCaller", "true");
+        }
+        EVAL_ON_CALLER = Boolean.getBoolean("forge.ai.evalOnCaller");
+        boolean forge;
+        try {
+            java.lang.reflect.Field f = Class.forName("forge.ai.AiController").getDeclaredField("EVAL_ON_CALLER");
+            f.setAccessible(true);
+            forge = f.getBoolean(null);
+        } catch (ReflectiveOperationException e) {
+            throw new IllegalStateException("Forge without forge-patches/0002 (no AiController.EVAL_ON_CALLER)", e);
+        }
+        if (forge != EVAL_ON_CALLER) {
+            throw new IllegalStateException("Forge AI read forge.ai.evalOnCaller before GameCreation set it: " + forge);
+        }
+    }
+
     private GameCreation() {}
 
     /** The next game of {@code match} ({@link Match#createGame()} under the lock). */
