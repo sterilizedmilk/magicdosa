@@ -1,0 +1,91 @@
+# Speed regression bench (2026-12-01)
+
+A standing measurement of search speed per build (decision record 12-01, "처리 성능 개선 방향" ③). It searches the
+same frozen root set with the same fixed leaf model on every build and records the time per decision and per
+simulation, CPU, copy and observation cost in `E:/magicdosa-runs/perf/speed-regress.tsv`. A build 10% or more slower
+than the baseline row on any headline number is reported, and the cause is found at that step. Measurement only:
+nothing goes to training or the league.
+
+## Pieces
+
+| Piece | Where |
+| --- | --- |
+| Root set `roots-v1` | `E:/magicdosa-runs/perf/roots-v1/`: two logs of the 12-01 throughput correctness run (`rp-1-g1`, `rp-2-g1`: Izzet mirror, gen0 self-play settings, reproducible mode, e89ecbf, protocol 29); seat 0's 153 decisions. `SHA256SUMS` is checked before each run |
+| Leaf model | g1k-off (pre-gen0 imitation, encoder 8, 128x3), fixed. `perf/leaf/g1k-off-v<vocab>.onnx` per vocabulary version, all the same weights |
+| Bench | `scripts/perf/speed-regress.sh [--wait] [--baseline] [--note t] <classes root> <label>` |
+| Row and comparison | `scripts/perf/speed_regress.py` (any python 3; `--compare <tsv>` repeats the last comparison) |
+| Leaf for a new vocabulary | `scripts/perf/bench_leaf.py` (training venv) |
+| Hook | `scripts/chain/freeze-build.sh` queues the bench on each frozen build (`SPEED_REGRESS=0` skips) |
+
+## What a run does
+
+`SearchReplay 12 1 0 roots-v1/*.pb.gz` (agent-core test sources) with `-Dfollow=true`: the shadow follows each root
+log, searches seat 0's every decision, then plays the recorded answer, so every build searches the same 153 roots
+whatever it answers. Fixed settings:
+- Gumbel x1, 12 per candidate.
+- Gumbel noise off, no budget randomization.
+- Reproducible mode, the bench leaf, `-Xmx2g`, 2 GC threads, one JVM.
+
+The 12-01 directive asked for the gen0 setup; noise and budget randomization are left out on purpose. Both are random
+per search, and the bench compares the same searches across builds. The budget randomization's effect on cost is a
+mix of full and quarter budgets, already measured in `metrics/selfplay-throughput-1201.md`.
+
+The run takes the machine lock (`E:/magicdosa-runs/perf/lock`, `perf/LOCK-RULES.md`) and gives it back at the end.
+With `--wait` it waits for a held lock; without it, it exits 3. A run takes about 5-10 minutes (measured: see the
+first rows).
+
+## Columns (lower is better for the times)
+
+| Column | What |
+| --- | --- |
+| `ms_per_decision` | `search.decision` wall time per search (headline) |
+| `ms_per_sim` | the same divided by simulations: copy, play and evaluation, all in (headline) |
+| `play_ms_per_sim` | `search.simulation` (the walk and the rollout) per simulation |
+| `thread_cpu_ms_per_sim`, `process_cpu_ms_per_sim` | CPU from the search debug lines, summed over searches, per simulation. Process CPU adds Forge AI's evaluation threads, GC and JIT (headline, both) |
+| `copy_ms_per_sim` | `search.copy` (the determinized copy) per simulation (headline) |
+| `leaf_ms_per_sim` | network leaf and boundary values per simulation |
+| `observation_ms`, `observations_per_sim` | time per observation build (`ForgeGameSession.observation`, all sessions, `-Dmagicdosa.timing=true`) and builds per simulation (headline). Builds before this bench have no counter: blank |
+| `search_digest` | hash of every search's printed result (visits, root value, answer) without times and seeds. Equal digests: the build computes the same searches. A different digest means the build changed what is searched, so its times measure other work. Look at the change before calling it slower |
+| `forge_jar` | first 10 hex of the Forge `forge-game` jar's SHA-256 from the shared Maven repository: Forge changes show here |
+| `other_jobs` | other java/python processes when the run started (the lock does not stop runs already going). Wall times suffer first; CPU per simulation much less |
+| `vocab`, `roots`, `log`, `note` | the leaf's vocabulary, the root set, the run output, free text |
+
+## Baseline and comparisons
+
+- `--baseline` marks a row as the baseline; each later row is compared with the newest baseline row of the same root
+  set.
+- A new baseline is set when a slowdown is accepted on purpose (for example, a feature that costs time and was
+  decided), or when the root set changes. Say why in `--note`.
+- The comparison prints each headline number with its change, whether the searches are the same (digest), and whether
+  the Forge jar differs. It ends with `REGRESSION: ...` when any headline number is 10% or more slower.
+
+## When it runs
+
+- **Every frozen build:** `freeze-build.sh` queues it in the background with `--wait` (output
+  `perf/runs/<commit>-bench.out`). Encoder and protocol version changes come with a merge, so they are covered.
+- **By hand, for a branch:** compile it (no `mvn install`: compile only, see CLAUDE.md), then
+  `scripts/perf/speed-regress.sh --wait <checkout root> <label>`. The checkout root works as a classes root.
+
+## A new vocabulary version
+
+The build refuses a model of another vocabulary version. The vocabulary is append-only, so
+`scripts/perf/bench_leaf.py` grows the frozen checkpoint's embedding tables to the current `vocab.tsv`, with new rows
+zero; the roots never index them. It then exports with the current versions. The bench script says so when the leaf
+for a build's vocabulary is missing:
+
+```
+cd python
+.venv-train/Scripts/python ../scripts/perf/bench_leaf.py E:/magicdosa-runs/perf/leaf/g1k-off-best.pt <any shard of the same encoder> E:/magicdosa-runs/perf/leaf/g1k-off-v<N>.onnx g1k-off-bench-v<N>
+```
+
+Check (done for v6 to v7): the old and new ONNX give the same outputs on a shard batch (max abs difference 0).
+
+A new **encoder** version needs another fixed model, since its inputs change. Make one and start a new baseline.
+
+## Limits
+
+- One JVM, one search at a time. Thread-mode contention and agent-core's gRPC are not in it
+  (`metrics/selfplay-throughput-1201.md` measures those).
+- The roots are Izzet mirror only. Other decks' costs differ (`metrics/deck-decisions-1201.md`).
+- A root log of an older protocol may stop replaying on a much newer build. Then make `roots-v2` from a new
+  reproducible run and start a new baseline.

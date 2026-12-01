@@ -1,0 +1,73 @@
+"""Fixed leaf model of the speed regression bench under the current vocabulary (measurement only, never for play).
+
+The bench must run the same network weights on every build. A build refuses a model of another vocabulary version, and
+the vocabulary is append-only (old indices keep their rows; only the embedding tables grow). So this takes the bench's
+frozen checkpoint, grows its card / ability / string tables to the current vocab.tsv (new rows zero: the bench's Izzet
+mirror roots never index them) and exports it with the current versions.py. The example batch the export traces
+comes from a shard of an older vocabulary: its indices are valid in the newer one (append-only), so only that check
+is skipped while reading it.
+
+usage (python/ as the working directory, the training venv):
+  python ../scripts/perf/bench_leaf.py <checkpoint.pt> <any encoder-same shard.arrow> <out.onnx> <model name>
+"""
+import sys
+from pathlib import Path
+
+import torch
+
+sys.path.insert(0, str(Path.cwd()))
+from magicdosa import export, shards, versions  # noqa: E402
+from magicdosa.model import ModelConfig, PlayNet  # noqa: E402
+
+GROWN = {"encoder.card.weight": "card", "encoder.key.weight": "ability", "encoder.attr.weight": "string"}
+
+
+def grow(ck: dict, vocab: dict) -> dict:
+    cfg = ck["config"]
+    headroom = cfg.get("vocab_headroom", 64)
+    sd = ck["state"]
+    for key, kind in GROWN.items():
+        need = vocab[kind] + headroom
+        t = sd[key]
+        if need > t.shape[0]:
+            sd[key] = torch.cat([t, torch.zeros(need - t.shape[0], t.shape[1])])
+    t = sd["cand_string.weight"]
+    need = max(vocab["string"], vocab["card"]) + headroom
+    if need > t.shape[0]:
+        sd["cand_string.weight"] = torch.cat([t, torch.zeros(need - t.shape[0], t.shape[1])])
+    for kind, n in vocab.items():
+        if n < cfg["vocab"].get(kind, 0):
+            raise ValueError(f"vocab {kind} shrank: {cfg['vocab'][kind]} -> {n} (the vocabulary is append-only)")
+    cfg["vocab"] = dict(vocab)
+    cfg.pop("aux_outcome", None)  # training-only head; its weights are not exported
+    ck["vocab_version"] = versions.VOCAB_VERSION
+    return ck
+
+
+def read_example(path: str):
+    real = versions.VOCAB_VERSION
+    meta = shards.metadata(shards.ipc.open_file(shards.pa.BufferReader(open(path, "rb").read())).read_all())
+    versions.VOCAB_VERSION = int(meta.get("vocab_version", real))  # only the vocabulary check is relaxed
+    try:
+        return shards.read_shard(path)
+    finally:
+        versions.VOCAB_VERSION = real
+
+
+def main(argv):
+    checkpoint, shard, out, name = argv
+    vocab = shards.vocab_sizes(Path.cwd().parent / "agent-core/src/main/resources/magicdosa/agent/encoder/vocab.tsv")
+    ck = grow(torch.load(checkpoint, map_location="cpu", weights_only=False), vocab)
+    table = read_example(shard)
+    names = {g: shards.feature_names(table, g) for g in ("global", "token", "candidate")}
+    from magicdosa.finetune import check_checkpoint
+    check_checkpoint(ck, checkpoint, names)
+    net = PlayNet(ModelConfig(**ck["config"]))
+    net.load_state_dict({k: v for k, v in ck["state"].items() if not k.startswith("outcome.")})
+    example = shards.training_batch(table, range(min(4, table.num_rows)))["inputs"]
+    print(export.export_onnx(net, example, out, name, names))
+    print(f"vocab {versions.VOCAB_VERSION}: {vocab}")
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])
