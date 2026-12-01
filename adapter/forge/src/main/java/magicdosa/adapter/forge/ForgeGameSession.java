@@ -319,7 +319,16 @@ public final class ForgeGameSession {
      */
     public void attachToCopy() {
         game.subscribeToEvents(this);
+        copyOnly = true;
     }
+
+    /**
+     * {@link #attachToCopy()}: a search copy's log, snapshots and game end are thrown away, so a request records no hidden
+     * state ({@link #recordPrivileged}: its {@link #visible} checks, the only state it touches, were made just before by
+     * {@link #syncZones()} for the same seats and cards) and a turn-start snapshot builds no observation (it only takes in
+     * the library moves the observation would). A shuffle still records hidden state.
+     */
+    private boolean copyOnly;
 
     /**
      * Search copy (2026-11-29 audit B1): this session's seats know what they know in {@code from}, the session of the
@@ -1886,6 +1895,11 @@ public final class ForgeGameSession {
         if (quiet) {
             return;
         }
+        if (copyOnly) {
+            // a search copy's snapshots go nowhere: only the library moves the observation would take in are taken in
+            movedWithinLibraries();
+            return;
+        }
         for (int viewer : agentSeats) {
             TurnStartSnapshot s = TurnStartSnapshot.newBuilder().setGameId(gameId).setSeat(viewer)
                 .setSeq(seq.get(viewer)).setObservation(observation(viewer)).build();
@@ -2344,7 +2358,7 @@ public final class ForgeGameSession {
             requestBuilder.setBundle(StepBundle.newBuilder().setId(bundle.id).setStep(++bundle.steps));
         }
         DecisionRequest request = requestBuilder.build();
-        if (!quiet) {
+        if (!quiet && !copyOnly) {
             recordPrivileged(decisionId, seat);
         }
         if (type == DecisionType.DECISION_TYPE_PRIORITY) {
