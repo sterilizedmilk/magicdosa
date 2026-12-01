@@ -87,8 +87,10 @@ message Rejection {
 
 // How many candidates to pick and whether order matters (design: "선택 제약(최소·최대 개수, 순서 여부)").
 // Single choice: min = max = 1. Multi-selects are answered one step at a time with an explicit "done" (Q9).
-// MANA_PAYMENT asks for one payment step per request (min = max = 1): which pool mana pays next, or, for a cost paid
-// while an ability resolves (605.3a), which mana ability to activate; DecisionContext.mana_cost is what is left.
+// MANA_PAYMENT asks for one payment step per request (min = max = 1; mana payment A′, protocol 30): which pool mana,
+// which kind of mana source (ManaSourceCandidate) or Phyrexian life pays next; while an ability resolves (605.3a) also
+// pass (stop: the cost is not paid). Every candidate leaves a cost the remaining sources can still pay; a step with one
+// candidate is not asked. DecisionContext.mana_cost is what is left, Candidate.cost_after what each candidate leaves.
 // Q18: a multi-choice whose candidates change with earlier picks is one request per step, grouped by `bundle`.
 //
 // Pair selections (attackers, blockers) also carry the rules that make a combination legal, which single candidates
@@ -136,6 +138,9 @@ message DecisionContext {
   // protocol 25: what an announced number is (CHOOSE_OPTION "announceRequirements"): "x" for X, else the card's own
   // name for the number in lower case (March of Otherworldly Light's "exiled"); empty otherwise
   string choice_kind = 12;
+  // protocol 30 (mana payment A′): MANA_PAYMENT, the sources whose mana this payment has spent so far (pool mana's
+  // source included), in payment order without repeats
+  repeated uint64 paid_source_ids = 13;
 }
 
 // One step of dividing a source's combat damage (DAMAGE_ASSIGNMENT; source_id is the damage source).
@@ -178,6 +183,9 @@ message Candidate {
   // protocol 25: with triggered_ability_id (TRIGGER_ORDER), what the trigger is: its source object and ability key
   // (the trigger is not on the stack yet, so its ID names no object of the observation)
   TriggerSource trigger_source = 19;
+  // protocol 30 (mana payment A′): with pool_mana, mana_source or pay_life (MANA_PAYMENT), the cost still to pay after
+  // this step, printed like DecisionContext.mana_cost ("" when it pays the rest)
+  string cost_after = 20;
 }
 
 message TriggerSource {
@@ -224,13 +232,19 @@ message OptionCandidate {
   repeated string optional_costs = 9;
 }
 
-// MANA_PAYMENT: one mana source that can contribute to the remaining cost (Q6). A mana ability that chooses a color
-// gives one candidate per color. Fully identical sources (same card, same state, e.g. several basic Mountains) are
-// one candidate listing all of them; the adapter taps the first unused one.
+// MANA_PAYMENT: one kind of mana source that pays part of the remaining cost (Q6; mana payment A′, protocol 30). Sources
+// that leave the same state once used are one candidate listing all of them (source_ids in entity ID order; the
+// adapter activates the first): lands without other abilities by the colours they can make and the amount, other
+// sources (creatures, lands with other abilities) only with the same name, and a mana ability that changes something
+// besides the mana (an exception: Fiery Islet's life) only with the same name and ability, never with ordinary
+// sources. `produced` is the mana this step adds: the colour is the one that pays the most restrictive symbol the
+// rest can still be paid after; for a spell whose effect counts the colours spent (converge, "was spent to cast"),
+// each usable colour is its own candidate.
 message ManaSourceCandidate {
   repeated uint64 source_ids = 1;
   AbilityKey ability = 2;
   repeated ManaUnit produced = 3;
+  uint32 life = 4;                  // protocol 30: life the source's ability costs (Fiery Islet: 1)
 }
 
 // Between games: bring `in` from the sideboard and take `out` from the current deck (2026-11-06: sideboarding is

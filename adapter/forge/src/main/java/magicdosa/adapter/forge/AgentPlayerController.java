@@ -159,9 +159,10 @@ public class AgentPlayerController extends ObservedAiController {
     // ---- priority (design: ?ㅺ퀎 寃??2, Q14) ----
 
     /**
-     * Legal priority actions now: land plays, mana abilities, and spells and abilities whose costs the pool and
-     * the non-mana costs can pay (mana is made in advance, 2026-11-06). Spells that more mana would pay for are kept
-     * for the observation (potential casts, approximate).
+     * Legal priority actions now: land plays, spells and abilities whose costs the pool, the mana sources the payment
+     * may activate and the non-mana costs can pay (mana payment A′, 2026-12-01: {@link ManaSources}), and the mana
+     * abilities that are not mana-only. Spells Forge AI's estimate would pay for but the exact check does not are kept
+     * for the observation (potential casts).
      */
     private List<SpellAbility> legalActions() {
         Game game = player.getGame();
@@ -199,14 +200,13 @@ public class AgentPlayerController extends ObservedAiController {
             checkingCosts = false;
         }
         out = withoutRepeats(out);
-        if (potential.isEmpty()) {
-            // 3단계 기획 쟁점 3 (2026-11-16): nothing more mana could pay for, so mana that does nothing else is never
-            // better than passing (it empties at the end of the step and only the sources stay tapped)
-            int before = out.size();
-            out.removeIf(AgentPlayerController::manaOnly);
-            if (out.size() < before) {
-                session.stats().manaOnlyFiltered(out.isEmpty());
-            }
+        // mana payment A′ (2026-12-01 directive; decision 11-30 "마나 능력을 우선권 후보에서 빼고 지불로 옮김"): mana that does
+        // nothing else is made while paying (601.2g), never as a priority action. Mana abilities that change something
+        // else (Fiery Islet's life) or cost mana (a filter: Mystic Gate) stay priority actions.
+        int before = out.size();
+        out.removeIf(AgentPlayerController::manaOnly);
+        if (out.size() < before) {
+            session.stats().manaOnlyFiltered(out.isEmpty());
         }
         if (decider == player) {
             session.potentialCasts(player, potential);
@@ -256,12 +256,18 @@ public class AgentPlayerController extends ObservedAiController {
 
     /**
      * A mana ability that does nothing but make mana: its only cost is tapping its source ({T}), it has no further
-     * effect, and its source has no trigger on being tapped. Any other cost (mana, as a filter land's; sacrifice, life,
+     * effect (sub-abilities that make mana only are allowed), and its source has no trigger on being tapped. Any other cost (mana, as a filter land's; sacrifice, life,
      * tapping other permanents, counters) or effect (painlands) keeps it a candidate.
      */
     public static boolean manaOnly(SpellAbility sa) {
-        if (!sa.isManaAbility() || sa.getSubAbility() != null) {
+        if (!sa.isManaAbility()) {
             return false;
+        }
+        // a sub-ability that only makes mana too (River of Tears' {B}, Gemstone Caverns: survey 11-30) keeps it mana-only
+        for (SpellAbility sub = sa.getSubAbility(); sub != null; sub = sub.getSubAbility()) {
+            if (sub.getApi() != forge.game.ability.ApiType.Mana || sub.getManaPart() == null) {
+                return false;
+            }
         }
         Card host = sa.getHostCard();
         if (MANA_WITH_SIDE_EFFECTS.contains(host.getName())) {
@@ -1231,10 +1237,19 @@ public class AgentPlayerController extends ObservedAiController {
         }
     }
 
+    /** One step of a payment (mana payment A′): pool mana, a kind of mana source with the colour it makes, or 2 life. */
+    private record PayOption(List<Mana> pool, List<ManaSources.Source> sources, int color, boolean life, String costAfter) {
+        ManaSources.Source first() {
+            return sources.get(0);
+        }
+    }
+
     /**
-     * Pays {@code toPay} one step at a time (Q6). While casting, only pool mana and Phyrexian life can pay; a step with
-     * one possible outcome is made without asking. A cost paid while something resolves (605.3a: "unless its
-     * controller pays", ward) may also activate mana abilities, and may stop: the cost is then not paid.
+     * Pays {@code toPay} one step at a time (Q6; mana payment A′, 2026-12-01 directive, docs/mana-payment.md). Each step
+     * offers the pool mana, the kinds of mana source and Phyrexian life that leave a cost the rest can still pay
+     * ({@link ManaSources}); a source is activated while paying (601.2g) and its mana pays at once. A step with one
+     * candidate is made without asking. A cost paid while something resolves (605.3a: "unless its controller pays",
+     * ward) may also stop: the cost is then not paid and what was spent is refunded.
      */
     @Override
     public boolean applyManaToCost(ManaCostBeingPaid toPay, SpellAbility ability, String prompt,
@@ -1245,90 +1260,73 @@ public class AgentPlayerController extends ObservedAiController {
         int lifeToPay = 0;
         ForgeGameSession.Bundle bundle = new ForgeGameSession.Bundle();
         boolean completed = false;
+        List<Card> forgeAiPlan = null;
+        List<Long> paidSources = new ArrayList<>();
+        int refusals = 0;
         try {
             while (!toPay.isPaid()) {
-                ManaPool pool = player.getManaPool();
-                int budget = ManaPayments.lifeBudget(player, ability, effect) - lifeToPay;
-                List<List<Mana>> payable = new ArrayList<>();
-                for (List<Mana> g : ManaPayments.groups(ManaPayments.usable(player, toPay, ability)).values()) {
-                    ManaCostBeingPaid after = new ManaCostBeingPaid(toPay);
-                    if (after.payMana(g.get(0), pool)
-                            && (effect || ManaPayments.payable(player, after, ability, List.of(g.get(0)), budget))) {
-                        payable.add(g);
-                    }
-                }
-                List<List<Mana>> groups = sameCandidateGroups(payable);
-                boolean life = false;
-                if (toPay.containsPhyrexianMana() && budget >= 2) {
-                    ManaCostBeingPaid after = new ManaCostBeingPaid(toPay);
-                    life = after.payPhyrexian() && (effect || ManaPayments.payable(player, after, ability, List.of(), budget - 2));
-                }
-                List<SpellAbility> sources = effect ? manaAbilitiesNow() : List.of();
-                if (groups.isEmpty() && !life && sources.isEmpty()) {
+                int budget = ManaSources.lifeBudget(player, ability, effect) - lifeToPay;
+                List<PayOption> options = payOptions(toPay, ability, budget);
+                if (options.isEmpty()) {
                     if (!effect) {
                         StringBuilder why = new StringBuilder();
-                        for (Mana m : pool) {
-                            why.append(" ").append(ObservationBuilder.colorLetter(m.getColor())).append(":")
-                                .append(m.meetsManaRestrictions(ability) ? "r" : "R")
-                                .append(ability.allowsPayingWithShard(m.getSourceCard(), m.getColor()) ? "s" : "S")
-                                .append(toPay.isNeeded(m, pool) ? "n" : "N");
+                        for (Mana m : player.getManaPool()) {
+                            why.append(" ").append(ObservationBuilder.colorLetter(m.getColor()));
                         }
-                        session.stats().note("pool cannot pay " + toPay + " for " + ability.getHostCard().getName() + " (" + ability.getClass().getSimpleName() + ")" + why);
+                        session.stats().note("cannot pay " + toPay + " for " + ability.getHostCard().getName() + " ("
+                            + ability.getClass().getSimpleName() + "), pool" + why);
                     }
                     // during resolution nothing left can pay: the cost is not paid (the bundle ends by its rule); while
-                    // casting the feasibility checks rule this out, so a bundle ending here was cut short
+                    // casting the castability check rules this out, so a bundle ending here was cut short
                     completed = effect;
                     return false;
                 }
-                if (!effect && !life && groups.size() == 1) {
-                    payWith(toPay, ability, groups.get(0).get(0)); // one possible outcome
-                    continue;
-                }
-                List<Candidate> candidates = new ArrayList<>();
-                for (List<Mana> g : groups) {
-                    candidates.add(Candidate.newBuilder().setPoolMana(observations().poolMana(g.get(0)).toBuilder()
-                        .setAmount(g.size())).build());
-                }
-                if (life) {
-                    candidates.add(Candidate.newBuilder().setPayLife(true).build());
-                }
-                for (SpellAbility s : sources) {
-                    ManaSourceCandidate.Builder ms = ManaSourceCandidate.newBuilder().addSourceIds(session.ids().idOf(s.getHostCard()));
-                    AbilityKey k = session.keys().abilityKey(s);
-                    if (k != null) {
-                        ms.setAbility(k);
+                PayOption pick;
+                if (!effect && options.size() == 1) {
+                    pick = options.get(0); // one possible step: not asked
+                } else {
+                    List<Candidate> candidates = new ArrayList<>();
+                    for (PayOption o : options) {
+                        candidates.add(payCandidate(o));
                     }
-                    candidates.add(Candidate.newBuilder().setManaSource(ms).build());
+                    if (effect) {
+                        candidates.add(pass()); // stop: the cost is not paid
+                    }
+                    if (forgeAiPlan == null) {
+                        forgeAiPlan = forgeAiPaymentPlan(toPay, ability, effect);
+                    }
+                    List<Card> plan = forgeAiPlan;
+                    List<Integer> chosen = decide(DecisionType.DECISION_TYPE_MANA_PAYMENT, "applyManaToCost", candidates, ONE,
+                        context(ability).setManaCost(toPay.toString()).addAllPaidSourceIds(paidSources)
+                            .setEnginePrompt(prompt == null ? "" : prompt).build(),
+                        bundle, () -> List.of(forgeAiPaymentStep(toPay, options, plan)));
+                    if (chosen == null) {
+                        return ComputerUtilMana.payManaCost(toPay, ability, player, effect);
+                    }
+                    if (chosen.get(0) >= options.size()) {
+                        completed = true;
+                        return false; // stopped paying
+                    }
+                    pick = options.get(chosen.get(0));
                 }
-                if (effect) {
-                    candidates.add(pass()); // stop: the cost is not paid
-                }
-                List<Integer> chosen = decide(DecisionType.DECISION_TYPE_MANA_PAYMENT, "applyManaToCost", candidates, ONE,
-                    context(ability).setManaCost(toPay.toString()).setEnginePrompt(prompt == null ? "" : prompt).build(),
-                    bundle,
-            () -> List.of(forgePoolPick(toPay, groups, candidates.size())));
-                if (chosen == null) {
-                    return ComputerUtilMana.payManaCost(toPay, ability, player, effect);
-                }
-                int i = chosen.get(0);
-                if (i < groups.size()) {
-                    payWith(toPay, ability, groups.get(i).get(0));
-                } else if (life && i == groups.size()) {
+                if (pick.life()) {
                     toPay.payPhyrexian();
                     ability.setSpendPhyrexianMana(true);
                     lifeToPay += 2;
-                } else if (i < groups.size() + (life ? 1 : 0) + sources.size()) {
-                    SpellAbility source = sources.get(i - groups.size() - (life ? 1 : 0));
-                    if (PlaySpellAbility.playSpellAbility(this, player, source)) {
-                        session.manaAbilityActivated(player, source);
-                        // a source activated to pay: one of the payment's mana abilities, as Forge's own payment
-                        // input records it (InputPayMana: payManaFromAbility), so that a payment that is not made
-                        // undoes it (untapped, its mana gone) instead of leaving the mana in the pool
-                        ability.getPayingManaAbilities().add(source);
-                    }
+                } else if (pick.pool() != null) {
+                    Mana m = pick.pool().get(0);
+                    payWith(toPay, ability, m);
+                    noteSource(paidSources, m.getSourceCard());
+                } else if (activateWhilePaying(toPay, ability, pick.first(), pick.color())) {
+                    noteSource(paidSources, pick.first().card);
                 } else {
-                    completed = true;
-                    return false; // stopped paying
+                    // Forge refused the activation the check allowed: counted as a refusal (target 0), asked again
+                    session.stats().rejected("applyManaToCost", DecisionType.DECISION_TYPE_MANA_PAYMENT,
+                        DecisionStats.RejectionKind.MISSING_CONSTRAINT);
+                    session.stats().note("mana payment: source activation refused: " + pick.first().card.getName());
+                    if (++refusals >= MAX_REJECTIONS) {
+                        return ComputerUtilMana.payManaCost(toPay, ability, player, effect);
+                    }
                 }
             }
             if (lifeToPay > 0) {
@@ -1341,6 +1339,250 @@ public class AgentPlayerController extends ObservedAiController {
             ability.setManaCostBeingPaid(null);
             player.popPaidForSA();
         }
+    }
+
+    private void noteSource(List<Long> paid, Card source) {
+        long id = source == null ? 0 : session.ids().idOf(source);
+        if (id != 0 && !paid.contains(id)) {
+            paid.add(id);
+        }
+    }
+
+    /**
+     * The steps that leave a payable rest: pool mana groups (as the seat tells them apart), each kind of mana source
+     * (docs/mana-payment.md: sources that leave the same state are one kind; exceptions never merge with ordinary
+     * sources), and Phyrexian life.
+     */
+    private List<PayOption> payOptions(ManaCostBeingPaid toPay, SpellAbility ability, int budget) {
+        ManaPool pool = player.getManaPool();
+        List<ManaSources.Use> uses;
+        checkingCosts = true;
+        try {
+            uses = ManaSources.uses(player, ability);
+        } finally {
+            checkingCosts = false;
+        }
+        List<PayOption> out = new ArrayList<>();
+        List<List<Mana>> payable = new ArrayList<>();
+        for (List<Mana> g : ManaPayments.groups(ManaPayments.usable(player, toPay, ability)).values()) {
+            ManaCostBeingPaid after = new ManaCostBeingPaid(toPay);
+            if (after.payMana(g.get(0), pool)
+                    && ManaSources.payable(player, after, ability, List.of(g.get(0)), List.of(), uses, budget)) {
+                payable.add(g);
+            }
+        }
+        for (List<Mana> g : sameCandidateGroups(payable)) {
+            ManaCostBeingPaid after = new ManaCostBeingPaid(toPay);
+            after.payMana(g.get(0), pool);
+            out.add(new PayOption(g, null, 0, false, after.isPaid() ? "" : after.toString()));
+        }
+        boolean tracks = ability.tracksManaSpent();
+        Map<String, List<ManaSources.Source>> kinds = new java.util.LinkedHashMap<>();
+        List<ManaSources.Source> sorted = ManaSources.sources(uses);
+        sorted.sort(java.util.Comparator.comparingLong(u -> session.ids().idOf(u.card)));
+        for (ManaSources.Source u : sorted) {
+            kinds.computeIfAbsent(kindKey(u), k -> new ArrayList<>()).add(u);
+        }
+        for (List<ManaSources.Source> kind : kinds.values()) {
+            ManaSources.Source u = kind.get(0);
+            List<ManaSources.Use> rest = ManaSources.without(uses, u.card);
+            List<int[]> usable = new ArrayList<>(); // {color, pays a coloured symbol, scarcity}
+            for (int c : ManaSources.colorsOf(u.colors)) {
+                ManaSources.Use by = u.useFor(c);
+                if (by.life > budget || !toPay.isAnyPartPayableWith((byte) c, pool)) {
+                    continue;
+                }
+                ManaCostBeingPaid after = afterUnits(toPay, c, by.amount);
+                List<Integer> extra = new ArrayList<>();
+                int spent = spentUnits(toPay, c, by.amount);
+                for (int k = spent; k < by.amount; k++) {
+                    extra.add(c);
+                }
+                if (ManaSources.payable(player, after, ability, List.of(), extra, rest, budget - by.life)) {
+                    int scarce = 0;
+                    for (ManaSources.Use o : rest) {
+                        if ((o.colors & c) != 0) {
+                            scarce++;
+                        }
+                    }
+                    usable.add(new int[] {c, toPay.needsColor((byte) c, pool) ? 1 : 0, scarce});
+                }
+            }
+            if (usable.isEmpty()) {
+                continue;
+            }
+            if (!tracks) {
+                // the colour that pays a coloured symbol, made by the fewest other sources (the rest stays most open)
+                usable.sort((a, b) -> a[1] != b[1] ? Integer.compare(b[1], a[1]) : Integer.compare(a[2], b[2]));
+                usable = List.of(usable.get(0));
+            }
+            for (int[] c : usable) {
+                ManaCostBeingPaid after = afterUnits(toPay, c[0], u.useFor(c[0]).amount);
+                out.add(new PayOption(null, kind, c[0], false, after.isPaid() ? "" : after.toString()));
+            }
+        }
+        if (toPay.containsPhyrexianMana() && budget >= 2) {
+            ManaCostBeingPaid after = new ManaCostBeingPaid(toPay);
+            if (after.payPhyrexian() && ManaSources.payable(player, after, ability, List.of(), List.of(), uses, budget - 2)) {
+                out.add(new PayOption(null, null, 0, true, after.isPaid() ? "" : after.toString()));
+            }
+        }
+        return out;
+    }
+
+    /** {@code toPay} after {@code amount} units of {@code color} pay what they can (Forge's shard order). */
+    private ManaCostBeingPaid afterUnits(ManaCostBeingPaid toPay, int color, int amount) {
+        ManaCostBeingPaid after = new ManaCostBeingPaid(toPay);
+        String letter = ManaSources.letter(color);
+        for (int k = 0; k < amount && !after.isPaid() && after.isAnyPartPayableWith((byte) color, player.getManaPool()); k++) {
+            after.ai_payMana(letter, player.getManaPool());
+        }
+        return after;
+    }
+
+    /** How many of {@code amount} units of {@code color} the cost takes. */
+    private int spentUnits(ManaCostBeingPaid toPay, int color, int amount) {
+        ManaCostBeingPaid after = new ManaCostBeingPaid(toPay);
+        int n = 0;
+        while (n < amount && !after.isPaid() && after.isAnyPartPayableWith((byte) color, player.getManaPool())
+                && after.ai_payMana(ManaSources.letter(color), player.getManaPool())) {
+            n++;
+        }
+        return n;
+    }
+
+    /**
+     * The A′ kind of a source (docs/mana-payment.md): an exception (a mana ability that changes something else) by card
+     * name and ability; a creature or a source with other abilities (tapping it changes what it can still do) by card
+     * name; any other land by the colours it makes, the amount and its restrictions.
+     */
+    private String kindKey(ManaSources.Source u) {
+        String made = u.colors + "x" + u.amount + "l" + u.life + "a" + u.uses.size();
+        if (u.exception) {
+            AbilityKey k = session.keys().abilityKey(u.uses.get(0).ability);
+            return "exception|" + u.card.getName() + "|" + (k == null ? "" : com.google.protobuf.TextFormat.shortDebugString(k)) + "|" + made;
+        }
+        boolean plain = u.card.isLand() && !u.card.isCreature();
+        if (plain) {
+            for (SpellAbility other : u.card.getSpellAbilities()) {
+                if (!other.isManaAbility() && !other.isLandAbility() && other.isAbility()) {
+                    plain = false;
+                }
+            }
+        }
+        StringBuilder restriction = new StringBuilder();
+        for (ManaSources.Use a : u.uses) {
+            restriction.append(a.ability.getManaPart() == null ? "" : a.ability.getManaPart().getManaRestrictions()).append(';');
+        }
+        return (plain ? "land" : "named|" + u.card.getName()) + "|" + made + "|" + restriction;
+    }
+
+    private Candidate payCandidate(PayOption o) {
+        Candidate.Builder c = Candidate.newBuilder();
+        if (o.life()) {
+            c.setPayLife(true);
+        } else if (o.pool() != null) {
+            c.setPoolMana(observations().poolMana(o.pool().get(0)).toBuilder().setAmount(o.pool().size()));
+        } else {
+            ManaSourceCandidate.Builder ms = ManaSourceCandidate.newBuilder();
+            for (ManaSources.Source u : o.sources()) {
+                ms.addSourceIds(session.ids().idOf(u.card));
+            }
+            ManaSources.Use by = o.first().useFor(o.color());
+            AbilityKey k = session.keys().abilityKey(by.ability);
+            if (k != null) {
+                ms.setAbility(k);
+            }
+            ms.addProduced(ManaUnit.newBuilder().setColor(ManaSources.letter(o.color())).setAmount(by.amount));
+            ms.setLife(by.life);
+            c.setManaSource(ms);
+        }
+        return c.setCostAfter(o.costAfter()).build();
+    }
+
+    /** While a source is activated inside a payment: the colour it makes (its colour choice is not asked). */
+    private int paymentColor;
+
+    /**
+     * Activates {@code u} for the payment with {@code color} chosen (as Forge's own payment input does: express choice,
+     * play, then pay with what it made) and pays with its mana; the activation is one of the payment's mana abilities, so
+     * a payment that is not made undoes it.
+     */
+    private boolean activateWhilePaying(ManaCostBeingPaid toPay, SpellAbility ability, ManaSources.Source u, int color) {
+        SpellAbility ma = u.useFor(color).ability;
+        ma.setActivatingPlayer(player);
+        ma.setManaExpressChoice(forge.card.ColorSet.fromMask(color & 31));
+        paymentColor = color;
+        boolean played;
+        try {
+            played = PlaySpellAbility.playSpellAbility(this, player, ma);
+        } finally {
+            paymentColor = 0;
+        }
+        if (!played) {
+            return false;
+        }
+        ability.getPayingManaAbilities().add(ma);
+        for (forge.game.spellability.AbilityManaPart mp : ma.getAllManaParts()) {
+            for (Mana m : new ArrayList<>(mp.getLastManaProduced())) {
+                if (!toPay.isPaid() && mp.meetsManaRestrictions(ability) && ability.allowsPayingWithShard(m.getSourceCard(), m.getColor())) {
+                    payWith(toPay, ability, m);
+                }
+            }
+        }
+        return true;
+    }
+
+    /**
+     * Forge AI's own sources for this payment (its payment plan, as it would tap them), for the delegated answer and
+     * the imitation label (docs/mana-payment.md "모방 라벨"). Empty when it has none.
+     */
+    private List<Card> forgeAiPaymentPlan(ManaCostBeingPaid toPay, SpellAbility ability, boolean effect) {
+        try {
+            CardCollection plan = ComputerUtilMana.getManaSourcesToPayCost(new ManaCostBeingPaid(toPay), ability, player, effect);
+            return plan == null ? List.of() : new ArrayList<>(plan);
+        } catch (RuntimeException e) {
+            session.stats().note("mana payment: Forge AI's payment plan failed: " + e.getClass().getSimpleName());
+            return List.of();
+        }
+    }
+
+    /**
+     * Forge AI's step (the delegated answer and the imitation label): pool mana first, as Forge AI's payment spends the
+     * pool before it taps (the most demanding symbol first); then the kind holding the first source of its plan not
+     * used yet; then Phyrexian life where Forge AI pays life (no planned source left); else the first kind (counted).
+     */
+    private int forgeAiPaymentStep(ManaCostBeingPaid toPay, List<PayOption> options, List<Card> plan) {
+        List<List<Mana>> pools = new ArrayList<>();
+        List<Integer> poolAt = new ArrayList<>();
+        for (int i = 0; i < options.size(); i++) {
+            if (options.get(i).pool() != null) {
+                pools.add(options.get(i).pool());
+                poolAt.add(i);
+            }
+        }
+        if (!pools.isEmpty()) {
+            int g = forgePoolPick(toPay, pools, pools.size());
+            return poolAt.get(Math.max(0, g));
+        }
+        for (Card planned : plan) {
+            if (planned.isTapped()) {
+                continue;
+            }
+            for (int i = 0; i < options.size(); i++) {
+                PayOption o = options.get(i);
+                if (o.sources() != null && o.sources().stream().anyMatch(u -> u.card.getId() == planned.getId())) {
+                    return i;
+                }
+            }
+        }
+        for (int i = 0; i < options.size(); i++) {
+            if (options.get(i).life()) {
+                return i;
+            }
+        }
+        session.stats().note("mana payment (Forge AI): no planned source offered, first kind taken");
+        return 0;
     }
 
     private void payWith(ManaCostBeingPaid toPay, SpellAbility ability, Mana mana) {
@@ -1368,25 +1610,6 @@ public class AgentPlayerController extends ObservedAiController {
             java.util.EnumSet.of(forge.card.MagicColor.Color.fromByte(mana.getColor()))));
         toPay.payMana(mana, pool);
         ability.getPayingMana().add(mana);
-    }
-
-    /** Mana abilities the player can activate now (605.3a: while paying a cost during resolution). */
-    private List<SpellAbility> manaAbilitiesNow() {
-        List<SpellAbility> out = new ArrayList<>();
-        checkingCosts = true;
-        try {
-            for (Card c : player.getCardsIn(ZoneType.Battlefield)) {
-                for (SpellAbility sa : c.getManaAbilities()) {
-                    sa.setActivatingPlayer(player);
-                    if (sa.canPlay() && ManaPayments.payableNow(player, sa)) {
-                        out.add(sa);
-                    }
-                }
-            }
-        } finally {
-            checkingCosts = false;
-        }
-        return out;
     }
 
     private ObservationBuilder observations() {
@@ -1439,9 +1662,9 @@ public class AgentPlayerController extends ObservedAiController {
     }
 
     /**
-     * The fewest graveyard cards to exile for delve so that the pool pays the rest of the cost: the smallest n for which
-     * the spell's colored shards plus {@code genericAmount - n} generic can be paid with pool mana (restrictions and
-     * Phyrexian life as the payment checks them). Counting the pool's total mana against the generic part alone
+     * The fewest graveyard cards to exile for delve so that the rest of the cost can be paid: the smallest n for which
+     * the spell's colored shards plus {@code genericAmount - n} generic can be paid with pool mana and the mana sources
+     * the payment may activate (mana payment A′; restrictions and Phyrexian life as the payment checks them). Counting the pool's total mana against the generic part alone
      * offered too few (diag-gen2c n0 d3u0-33-g2 D71-D76: Murktide Regent {5}{U}{U}, pool R U U, offered 2..5 where only
      * 4 or 5 can be paid, refused three times and an unintended fallback). {@code max} when nothing smaller pays (the
      * castability check assumed the largest reduction).
@@ -1458,11 +1681,10 @@ public class AgentPlayerController extends ObservedAiController {
         } else if (genericAmount < now) {
             base.decreaseGenericMana(now - genericAmount);
         }
-        int life = ManaPayments.lifeBudget(player, sa, false);
         for (int n = 0; n < max; n++) {
             ManaCostBeingPaid rest = new ManaCostBeingPaid(base);
             rest.decreaseGenericMana(n);
-            if (ManaPayments.payable(player, rest, sa, List.of(), life)) {
+            if (ManaPayments.payableWithSources(player, rest, sa)) {
                 return n;
             }
         }
@@ -1632,7 +1854,7 @@ public class AgentPlayerController extends ObservedAiController {
         return ability.getRootAbility().getApi() == forge.game.ability.ApiType.Charm ? b.clearModes() : b;
     }
 
-    /** The whole cost with the values announced now: non-mana parts payable, the adjusted mana cost from the pool. */
+    /** The whole cost with the values announced now: non-mana parts payable, the adjusted mana cost by pool and sources. */
     private boolean costPayable(SpellAbility ability) {
         Cost cost = ability.getPayCosts();
         if (cost == null) {
@@ -1652,7 +1874,7 @@ public class AgentPlayerController extends ObservedAiController {
             m.setXManaCostPaid(x == null ? 0 : x, ability.getXColor());
         }
         forge.game.cost.CostAdjustment.adjust(m, ability, player, null, true, false);
-        return ManaPayments.payable(player, m, ability, List.of(), ManaPayments.lifeBudget(player, ability, false));
+        return ManaPayments.payableWithSources(player, m, ability);
     }
 
     @Override
@@ -1839,6 +2061,9 @@ public class AgentPlayerController extends ObservedAiController {
 
     @Override
     protected byte answerChooseColor(String message, SpellAbility sa, ColorSet colors) {
+        if (paymentColor != 0 && sa != null && sa.isManaAbility() && colors.hasAnyColor((byte) paymentColor)) {
+            return (byte) paymentColor; // a source activated while paying makes the colour the payment step chose
+        }
         List<Byte> options = new ArrayList<>();
         for (byte c : MagicColor.WUBRG) {
             if (colors.hasAnyColor(c)) {
@@ -1873,6 +2098,9 @@ public class AgentPlayerController extends ObservedAiController {
 
     @Override
     public Map<Byte, Integer> specifyManaCombo(SpellAbility sa, ColorSet colorSet, int manaAmount, boolean different) {
+        if (paymentColor != 0 && !different && colorSet.hasAnyColor((byte) paymentColor)) {
+            return Map.of((byte) paymentColor, manaAmount); // made while paying: the colour the payment step chose
+        }
         List<Byte> colors = new ArrayList<>();
         for (byte c : MagicColor.WUBRG) {
             if (colorSet.hasAnyColor(c)) {
@@ -2522,16 +2750,15 @@ public class AgentPlayerController extends ObservedAiController {
 
     @Override
     protected int answerChooseNumberForKeywordCost(SpellAbility sa, Cost cost, KeywordInterface keyword, String prompt, int max) {
-        // replicate and the like: only as many times as the pool can pay on top of the spell
+        // replicate and the like: only as many times as the pool and the sources can pay on top of the spell
         int payable = 0;
         if (cost != null && cost.getTotalMana() != null && sa.getPayCosts() != null) {
             checkingCosts = true;
             try {
                 ManaCostBeingPaid m = new ManaCostBeingPaid(sa.getPayCosts().getTotalMana());
-                int life = ManaPayments.lifeBudget(player, sa, false);
                 while (payable < max) {
                     m.addManaCost(cost.getTotalMana());
-                    if (!ManaPayments.payable(player, m, sa, List.of(), life)) {
+                    if (!ManaPayments.payableWithSources(player, m, sa)) {
                         break;
                     }
                     payable++;
