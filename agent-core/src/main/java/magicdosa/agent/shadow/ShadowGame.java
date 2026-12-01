@@ -516,6 +516,13 @@ public final class ShadowGame {
         for (int i = 0; i < b.getStepsCount(); i++) {
             b.setSteps(i, b.getSteps(i).toBuilder().setMethod(b.getSteps(i).getMethod().toBuilder().setSkipped(why)));
         }
+        DecisionResponse follow = FOLLOW;
+        if (follow != null && follow.getDecisionId() == real.getDecisionId()) {
+            // measurement only (SearchReplay -Dfollow): the policy head answered, the shadow plays the recorded answer
+            live.searched(null, java.util.Map.of("policy head: " + (b.getChosenList().equals(follow.getChosenList())
+                ? "same as the log" : "differs from the log"), 1));
+            return follow;
+        }
         return b.build();
     }
 
