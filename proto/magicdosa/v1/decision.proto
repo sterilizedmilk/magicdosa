@@ -141,6 +141,11 @@ message DecisionContext {
   // protocol 30 (mana payment A′): MANA_PAYMENT, the sources whose mana this payment has spent so far (pool mana's
   // source included), in payment order without repeats
   repeated uint64 paid_source_ids = 13;
+  // protocol 30 (planning N3, general payment context): MANA_PAYMENT, what this payment has spent so far: mana units,
+  // life (Phyrexian symbols and source costs) and creatures tapped for convoke (0 until convoke is a payment step)
+  uint32 paid_mana_units = 14;
+  uint32 paid_life = 15;
+  uint32 paid_convoke = 16;
 }
 
 // One step of dividing a source's combat damage (DAMAGE_ASSIGNMENT; source_id is the damage source).
@@ -186,6 +191,8 @@ message Candidate {
   // protocol 30 (mana payment A′): with pool_mana, mana_source or pay_life (MANA_PAYMENT), the cost still to pay after
   // this step, printed like DecisionContext.mana_cost ("" when it pays the rest)
   string cost_after = 20;
+  // protocol 30 (planning N3): with pool_mana, mana_source or pay_life, whether this step spends mana (pay_life: false)
+  bool spends_mana = 21;
 }
 
 message TriggerSource {

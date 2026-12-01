@@ -69,6 +69,60 @@ class ManaPaymentScenarioTest {
         assertTrue(sourceCandidates > 0, "no mana source candidate");
     }
 
+    /**
+     * Planning decision 3: Mystic Gate is no priority candidate; in a payment it is one source kind, and its own {W/U} is
+     * asked next (a nested payment). Prismatic Ending (converge) gets a candidate per colour. The shadow matches.
+     */
+    @Test
+    void mysticGateIsAPaymentSource() throws Exception {
+        int gateOffered = 0;
+        for (String name : new String[] {"gate-a", "gate-b", "gate-c", "gate-d"}) {
+            Scenario s = new Scenario(name, 5, 0);
+            s.seat(0).deck("Plains", 20).deck("Island", 20).deck("Mystic Gate", 4).deck("Supreme Verdict", 4)
+                .deck("Prismatic Ending", 4).deck("Hallowed Fountain", 4)
+                .library("Plains", "Island", "Supreme Verdict", "Plains", "Island")
+                .hand("Supreme Verdict", "Prismatic Ending", "Prismatic Ending")
+                .battlefield("Mystic Gate", "Plains", "Island", "Hallowed Fountain");
+            s.seat(1).deck("Mountain", 20).deck("Monastery Swiftspear", 4).deck("Lightning Bolt", 4)
+                .library("Mountain", "Lightning Bolt", "Mountain", "Mountain").hand("Mountain")
+                .battlefield("Monastery Swiftspear", "Mountain");
+            // seat 0 casts what it can and pays with the Gate where offered (other decisions: random)
+            s.search = magicdosa.agent.search.SearchConfig.of(2);
+            s.script = q -> {
+                for (int i = 0; i < q.getCandidatesCount(); i++) {
+                    Candidate c = q.getCandidates(i);
+                    boolean pick = q.getType() == DecisionType.DECISION_TYPE_PRIORITY && c.hasCastSpell()
+                        || q.getType() == DecisionType.DECISION_TYPE_MANA_PAYMENT && c.hasManaSource()
+                        && c.getManaSource().getSourceIdsList().stream().anyMatch(id -> nameOf(q, id).equals("Mystic Gate"));
+                    if (pick) {
+                        return magicdosa.protocol.v1.DecisionResponse.newBuilder().setGameId(q.getGameId())
+                            .setDecisionId(q.getDecisionId()).addChosen(i).build();
+                    }
+                }
+                return null;
+            };
+            ShadowGame.Result r = s.play(3);
+            String why = s.name + " samples: " + r.samples;
+            assertEquals(r.decisions, r.decisionsMatched, why);
+            synchronized (s.requests) {
+                for (DecisionRequest q : s.requests) {
+                    for (Candidate c : q.getCandidatesList()) {
+                        if (q.getType() == DecisionType.DECISION_TYPE_PRIORITY && c.hasActivateAbility()) {
+                            assertTrue(!nameOf(q, c.getActivateAbility().getSourceId()).equals("Mystic Gate"),
+                                s.name + ": Mystic Gate offered as a priority action");
+                        }
+                        if (q.getType() == DecisionType.DECISION_TYPE_MANA_PAYMENT && c.hasManaSource()
+                                && c.getManaSource().getSourceIdsList().stream().anyMatch(id -> nameOf(q, id).equals("Mystic Gate"))) {
+                            gateOffered++;
+                        }
+                    }
+                }
+            }
+        }
+        System.out.println("mysticGateIsAPaymentSource: Gate offered in " + gateOffered + " payment candidates");
+        assertTrue(gateOffered > 0, "Mystic Gate was never a payment candidate");
+    }
+
     private static String nameOf(DecisionRequest q, long id) {
         for (var g : q.getObservation().getObjectsList()) {
             if (g.getId() == id) {

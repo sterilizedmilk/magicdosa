@@ -21,9 +21,10 @@ import java.util.Map;
  * The mana sources a payment may use and the exact payability check over them (mana payment A′, 2026-12-01 directive;
  * docs/mana-payment.md). Read-only: nothing here activates an ability or changes the pool.
  *
- * <p>A payment source is a mana ability on the battlefield that can be activated now, makes mana the paid-for spell or
- * ability may spend, and has no mana cost of its own. Mana abilities with a mana cost (filters: Mystic Gate) are not
- * payment sources: they stay priority actions, and a cost they help pay is paid from the pool they filled. A source the
+ * <p>A payment source is a mana ability on the battlefield that can be activated now and makes mana the paid-for spell
+ * or ability may spend. A filter (a mana cost of its own and nothing else: Mystic Gate, planning decision 3) is a
+ * source whose own cost the other sources pay; a mana ability with a mana cost and another change stays a priority
+ * action only. A source the
  * paid-for action taps or sacrifices as a cost (Monumental Henge's own {T}) is left out. Extension points, not
  * implemented (docs/mana-payment.md "확장 지점"): convoke and improvise (creatures tapped for a cost: Forge's cost
  * adjustment before the payment), a source competing with another cost of the action (tapping an untapped creature),
@@ -45,18 +46,21 @@ public final class ManaSources {
         public final int life;
         /** Not mana-only (the ability changes something besides the mana: Fiery Islet's life). */
         public final boolean exception;
+        /** The mana the ability itself costs (a filter, Mystic Gate's {W/U}: paid from the other sources); empty if none. */
+        public final List<ManaSolver.Need> input;
 
-        Use(Card card, SpellAbility ability, int colors, int amount, int life, boolean exception) {
+        Use(Card card, SpellAbility ability, int colors, int amount, int life, boolean exception, List<ManaSolver.Need> input) {
             this.card = card;
             this.ability = ability;
             this.colors = colors;
             this.amount = amount;
             this.life = life;
             this.exception = exception;
+            this.input = input;
         }
 
         ManaSolver.Option option() {
-            return new ManaSolver.Option(colors, amount, life);
+            return new ManaSolver.Option(colors, amount, life, input);
         }
     }
 
@@ -84,15 +88,32 @@ public final class ManaSources {
         return out;
     }
 
-    /** Whether {@code ma} has a mana cost of its own (a filter: Mystic Gate). Such abilities are not payment sources. */
+    /** Whether {@code ma} has a mana cost of its own (a filter: Mystic Gate). */
     public static boolean filter(SpellAbility ma) {
         return ma.getPayCosts() != null && ma.getPayCosts().hasManaCost();
     }
 
+    /**
+     * A filter that does nothing but turn mana into other mana (planning decision 3, 12-01: Mystic Gate): costs {T} and
+     * mana only, no other effect, no tap trigger. Not a priority action; a payment source whose own mana cost is asked
+     * next in the payment.
+     */
+    public static boolean filterOnly(SpellAbility ma) {
+        if (!ma.isManaAbility() || !filter(ma)) {
+            return false;
+        }
+        for (CostPart part : ma.getPayCosts().getCostParts()) {
+            if (!(part instanceof forge.game.cost.CostTap || part instanceof forge.game.cost.CostPartMana)) {
+                return false;
+            }
+        }
+        return AgentPlayerController.onlyMana(ma);
+    }
+
     private static Use use(Player p, Card c, SpellAbility ma, SpellAbility paidFor) {
         ma.setActivatingPlayer(p);
-        if (filter(ma) || !ma.canPlay()) {
-            return null;
+        if (filter(ma) && !filterOnly(ma) || !ma.canPlay()) {
+            return null; // a filter with another change or cost stays a priority action only
         }
         int colors = 0;
         for (int i = 0; i < TYPES.length; i++) {
@@ -112,7 +133,12 @@ public final class ManaSources {
                 }
             }
         }
-        return new Use(c, ma, colors, amount, life, !AgentPlayerController.manaOnly(ma));
+        List<ManaSolver.Need> input = List.of();
+        if (filter(ma)) {
+            forge.game.cost.CostPartMana part = ma.getPayCosts().getCostMana();
+            input = part == null ? List.of() : needs(new ManaCostBeingPaid(part.getManaCostFor(ma)), p.getManaPool());
+        }
+        return new Use(c, ma, colors, amount, life, !AgentPlayerController.manaOnly(ma) && !filterOnly(ma), input);
     }
 
     /** Whether some part of the mana ability makes {@code letter} now that {@code paidFor} may spend. */
@@ -254,12 +280,44 @@ public final class ManaSources {
      */
     public static boolean payable(Player p, ManaCostBeingPaid cost, SpellAbility sa, List<Mana> spent, List<Integer> extra,
                                   List<Use> uses, int life) {
-        if (cost.isPaid()) {
+        return payable(p, cost, List.of(), sa, spent, extra, uses, life);
+    }
+
+    /** As above, with {@code more} symbols to pay too (a filter's own cost). */
+    public static boolean payable(Player p, ManaCostBeingPaid cost, List<ManaSolver.Need> more, SpellAbility sa,
+                                  List<Mana> spent, List<Integer> extra, List<Use> uses, int life) {
+        if (cost.isPaid() && more.isEmpty()) {
             return true;
         }
         List<Integer> pool = poolUnits(p, sa, spent);
         pool.addAll(extra);
-        return ManaSolver.payable(needs(cost, p.getManaPool()), pool, kinds(uses), life);
+        List<ManaSolver.Need> needs = new ArrayList<>(needs(cost, p.getManaPool()));
+        needs.addAll(more);
+        return ManaSolver.payable(needs, pool, kinds(uses), life);
+    }
+
+    /**
+     * What the seat sees of a source's state (planning decision 4, 12-01: same-name sources merge only when the
+     * observation cannot tell them apart): tapped, summoning sickness, counters, attachments, damage marked, face down,
+     * token, and a creature's power and toughness.
+     */
+    public static String observedState(Card c) {
+        StringBuilder b = new StringBuilder();
+        b.append(c.isTapped() ? 'T' : '-').append(c.isSick() ? 'S' : '-').append(c.isFaceDown() ? 'F' : '-')
+            .append(c.isToken() ? 'K' : '-').append('|');
+        java.util.TreeMap<String, String> counters = new java.util.TreeMap<>();
+        for (var e : c.getCounters().entrySet()) {
+            counters.put(String.valueOf(e.getElement()), String.valueOf(e.getCount()));
+        }
+        b.append(counters).append('|').append(c.getDamage()).append('|');
+        List<String> attached = new ArrayList<>();
+        c.getAttachedCards().forEach(a -> attached.add(a.getName()));
+        java.util.Collections.sort(attached);
+        b.append(attached);
+        if (c.isCreature()) {
+            b.append('|').append(c.getNetPower()).append('/').append(c.getNetToughness());
+        }
+        return b.toString();
     }
 
     /** The uses without the card {@code card} (it is spent). */

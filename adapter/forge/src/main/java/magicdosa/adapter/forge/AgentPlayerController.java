@@ -161,15 +161,14 @@ public class AgentPlayerController extends ObservedAiController {
     /**
      * Legal priority actions now: land plays, spells and abilities whose costs the pool, the mana sources the payment
      * may activate and the non-mana costs can pay (mana payment A′, 2026-12-01: {@link ManaSources}), and the mana
-     * abilities that are not mana-only. Spells Forge AI's estimate would pay for but the exact check does not are kept
-     * for the observation (potential casts).
+     * abilities that are not mana-only. (Potential casts are built with the observation since protocol 30, planning
+     * decision 7.)
      */
     private List<SpellAbility> legalActions() {
         Game game = player.getGame();
         CardCollection cards = ComputerUtilAbility.getAvailableCards(game, player);
         List<SpellAbility> all = ComputerUtilAbility.getSpellAbilities(cards, player);
         List<SpellAbility> out = new ArrayList<>();
-        List<PotentialCast> potential = new ArrayList<>();
         List<SpellAbility> considered = new ArrayList<>();
         checkingCosts = true;
         try {
@@ -190,10 +189,6 @@ public class AgentPlayerController extends ObservedAiController {
                 considered.add(sa);
                 if (ManaPayments.payableNow(player, sa)) {
                     out.add(sa);
-                } else if (!sa.isManaAbility() && !(session.isQuiet() && !potential.isEmpty()) && payableWithMoreMana(sa)) {
-                    // a quiet session (a search rollout) builds no observation: only whether there is a potential
-                    // cast is read (the mana-only filter), so the check stops at the first
-                    potential.add(potentialCast(sa));
                 }
             }
         } finally {
@@ -204,16 +199,30 @@ public class AgentPlayerController extends ObservedAiController {
         // nothing else is made while paying (601.2g), never as a priority action. Mana abilities that change something
         // else (Fiery Islet's life) or cost mana (a filter: Mystic Gate) stay priority actions.
         int before = out.size();
-        out.removeIf(AgentPlayerController::manaOnly);
+        out.removeIf(sa -> manaOnly(sa) || ManaSources.filterOnly(sa)); // filters too (planning decision 3, 12-01)
         if (out.size() < before) {
             session.stats().manaOnlyFiltered(out.isEmpty());
         }
-        if (decider == player) {
-            session.potentialCasts(player, potential);
+        if (!out.isEmpty() && out.stream().allMatch(SpellAbility::isManaAbility) && exceptionStopSkipped(out)) {
+            session.stats().note("priority: stop with only exception mana abilities skipped (decision 6)");
+            out = new ArrayList<>();
         }
         priorityAsks++;
         session.priorityCheck().check(player, priorityAsks, out, considered, session.stats());
         return out;
+    }
+
+    /**
+     * Planning decision 6 (12-01): a stop whose only actions are exception mana abilities (besides pass) is skipped when
+     * the stack is empty and nothing public reacts to their side effects ({@link SideEffectReactions}).
+     */
+    private boolean exceptionStopSkipped(List<SpellAbility> manaAbilities) {
+        if (!player.getGame().getStack().isEmpty()) {
+            return false;
+        }
+        Set<SideEffectReactions.Effect> effects = java.util.EnumSet.noneOf(SideEffectReactions.Effect.class);
+        manaAbilities.forEach(ma -> effects.addAll(SideEffectReactions.effects(ma)));
+        return SideEffectReactions.reactors(player, effects).isEmpty();
     }
 
     /**
@@ -263,11 +272,8 @@ public class AgentPlayerController extends ObservedAiController {
         if (!sa.isManaAbility()) {
             return false;
         }
-        // a sub-ability that only makes mana too (River of Tears' {B}, Gemstone Caverns: survey 11-30) keeps it mana-only
-        for (SpellAbility sub = sa.getSubAbility(); sub != null; sub = sub.getSubAbility()) {
-            if (sub.getApi() != forge.game.ability.ApiType.Mana || sub.getManaPart() == null) {
-                return false;
-            }
+        if (!onlyMana(sa)) {
+            return false;
         }
         Card host = sa.getHostCard();
         if (MANA_WITH_SIDE_EFFECTS.contains(host.getName())) {
@@ -280,6 +286,24 @@ public class AgentPlayerController extends ObservedAiController {
                     return false;
                 }
             }
+        }
+        return true;
+    }
+
+    /**
+     * Whether the mana ability's effect is mana only: its sub-abilities only make mana too (River of Tears' {B},
+     * Gemstone Caverns: survey 11-30), it is not listed in {@link #MANA_WITH_SIDE_EFFECTS} and its source has no
+     * trigger on being tapped. Costs are not looked at.
+     */
+    public static boolean onlyMana(SpellAbility sa) {
+        for (SpellAbility sub = sa.getSubAbility(); sub != null; sub = sub.getSubAbility()) {
+            if (sub.getApi() != forge.game.ability.ApiType.Mana || sub.getManaPart() == null) {
+                return false;
+            }
+        }
+        Card host = sa.getHostCard();
+        if (MANA_WITH_SIDE_EFFECTS.contains(host.getName())) {
+            return false;
         }
         for (forge.game.trigger.Trigger t : host.getTriggers()) {
             forge.game.trigger.TriggerType mode = t.getMode();
@@ -1249,7 +1273,7 @@ public class AgentPlayerController extends ObservedAiController {
      * offers the pool mana, the kinds of mana source and Phyrexian life that leave a cost the rest can still pay
      * ({@link ManaSources}); a source is activated while paying (601.2g) and its mana pays at once. A step with one
      * candidate is made without asking. A cost paid while something resolves (605.3a: "unless its controller pays",
-     * ward) may also stop: the cost is then not paid and what was spent is refunded.
+     * ward) is first asked "pay or not" (CHOOSE_OPTION, planning decision 8), then paid with the same steps.
      */
     @Override
     public boolean applyManaToCost(ManaCostBeingPaid toPay, SpellAbility ability, String prompt,
@@ -1262,8 +1286,29 @@ public class AgentPlayerController extends ObservedAiController {
         boolean completed = false;
         List<Card> forgeAiPlan = null;
         List<Long> paidSources = new ArrayList<>();
+        int lifePaidBySources = 0;
         int refusals = 0;
         try {
+            if (effect && !toPay.isPaid()) {
+                // 605.3a (planning decision 8, 12-01): "pay or not" is its own decision, asked only when the cost can be
+                // paid; the sources are then chosen with the same steps as while casting
+                int budget = ManaSources.lifeBudget(player, ability, true);
+                if (payOptions(toPay, ability, budget).isEmpty()) {
+                    completed = true;
+                    return false; // nothing can pay it: not paid, nothing asked
+                }
+                List<Integer> pay = decide(DecisionType.DECISION_TYPE_CHOOSE_OPTION, "payOrNot",
+                    List.of(option(0, "do not pay"), option(1, "pay")), ONE,
+                    context(ability).setManaCost(toPay.toString()).setEnginePrompt(prompt == null ? "pay" : prompt).build(),
+                    () -> List.of(1) /* Forge AI pays a cost it can pay (ComputerUtilMana.payManaCost while resolving) */);
+                if (pay == null) {
+                    return ComputerUtilMana.payManaCost(toPay, ability, player, effect);
+                }
+                if (pay.get(0) == 0) {
+                    completed = true;
+                    return false;
+                }
+            }
             while (!toPay.isPaid()) {
                 int budget = ManaSources.lifeBudget(player, ability, effect) - lifeToPay;
                 List<PayOption> options = payOptions(toPay, ability, budget);
@@ -1282,15 +1327,12 @@ public class AgentPlayerController extends ObservedAiController {
                     return false;
                 }
                 PayOption pick;
-                if (!effect && options.size() == 1) {
+                if (options.size() == 1) {
                     pick = options.get(0); // one possible step: not asked
                 } else {
                     List<Candidate> candidates = new ArrayList<>();
                     for (PayOption o : options) {
                         candidates.add(payCandidate(o));
-                    }
-                    if (effect) {
-                        candidates.add(pass()); // stop: the cost is not paid
                     }
                     if (forgeAiPlan == null) {
                         forgeAiPlan = forgeAiPaymentPlan(toPay, ability, effect);
@@ -1298,14 +1340,11 @@ public class AgentPlayerController extends ObservedAiController {
                     List<Card> plan = forgeAiPlan;
                     List<Integer> chosen = decide(DecisionType.DECISION_TYPE_MANA_PAYMENT, "applyManaToCost", candidates, ONE,
                         context(ability).setManaCost(toPay.toString()).addAllPaidSourceIds(paidSources)
+                            .setPaidManaUnits(ability.getPayingMana().size()).setPaidLife(lifeToPay + lifePaidBySources)
                             .setEnginePrompt(prompt == null ? "" : prompt).build(),
                         bundle, () -> List.of(forgeAiPaymentStep(toPay, options, plan)));
                     if (chosen == null) {
                         return ComputerUtilMana.payManaCost(toPay, ability, player, effect);
-                    }
-                    if (chosen.get(0) >= options.size()) {
-                        completed = true;
-                        return false; // stopped paying
                     }
                     pick = options.get(chosen.get(0));
                 }
@@ -1319,6 +1358,7 @@ public class AgentPlayerController extends ObservedAiController {
                     noteSource(paidSources, m.getSourceCard());
                 } else if (activateWhilePaying(toPay, ability, pick.first(), pick.color())) {
                     noteSource(paidSources, pick.first().card);
+                    lifePaidBySources += pick.first().useFor(pick.color()).life;
                 } else {
                     // Forge refused the activation the check allowed: counted as a refusal (target 0), asked again
                     session.stats().rejected("applyManaToCost", DecisionType.DECISION_TYPE_MANA_PAYMENT,
@@ -1421,7 +1461,7 @@ public class AgentPlayerController extends ObservedAiController {
             for (int k = spentUnits(toPay, c, by.amount); k < by.amount; k++) {
                 extra.add(c);
             }
-            if (ManaSources.payable(player, after, ability, List.of(), extra, rest, budget - by.life)) {
+            if (ManaSources.payable(player, after, by.input, ability, List.of(), extra, rest, budget - by.life)) {
                 int scarce = 0;
                 for (ManaSources.Use o : rest) {
                     if ((o.colors & c) != 0) {
@@ -1464,10 +1504,13 @@ public class AgentPlayerController extends ObservedAiController {
     /**
      * The A′ kind of a source (docs/mana-payment.md): an exception (a mana ability that changes something else) by card
      * name and ability; a creature or a source with other abilities (tapping it changes what it can still do) by card
-     * name; any other land by the colours it makes, the amount and its restrictions.
+     * name; any other land by the colours it makes, the amount and its restrictions; always with the same observed
+     * state (planning decision 4: sources the observation can tell apart are not merged).
      */
     private String kindKey(ManaSources.Source u) {
-        String made = u.colors + "x" + u.amount + "l" + u.life + "a" + u.uses.size();
+        // what it makes, its life and its own mana cost (a filter), and what the seat sees of it (planning decision 4)
+        String made = u.colors + "x" + u.amount + "l" + u.life + "a" + u.uses.size() + "i" + u.uses.get(0).input
+            + "|" + ManaSources.observedState(u.card);
         if (u.exception) {
             AbilityKey k = session.keys().abilityKey(u.uses.get(0).ability);
             return "exception|" + u.card.getName() + "|" + (k == null ? "" : com.google.protobuf.TextFormat.shortDebugString(k)) + "|" + made;
@@ -1507,7 +1550,7 @@ public class AgentPlayerController extends ObservedAiController {
             ms.setLife(by.life);
             c.setManaSource(ms);
         }
-        return c.setCostAfter(o.costAfter()).build();
+        return c.setCostAfter(o.costAfter()).setSpendsMana(!o.life()).build();
     }
 
     /** While a source is activated inside a payment: the colour it makes (its colour choice is not asked). */
@@ -1522,12 +1565,13 @@ public class AgentPlayerController extends ObservedAiController {
         SpellAbility ma = u.useFor(color).ability;
         ma.setActivatingPlayer(player);
         ma.setManaExpressChoice(forge.card.ColorSet.fromMask(color & 31));
+        int outer = paymentColor; // a filter's own cost is paid inside this activation (a nested payment)
         paymentColor = color;
         boolean played;
         try {
             played = PlaySpellAbility.playSpellAbility(this, player, ma);
         } finally {
-            paymentColor = 0;
+            paymentColor = outer;
         }
         if (!played) {
             return false;
