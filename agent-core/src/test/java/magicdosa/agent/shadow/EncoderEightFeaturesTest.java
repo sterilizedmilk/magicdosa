@@ -162,7 +162,9 @@ class EncoderEightFeaturesTest {
         assertFalse(afterBolt.getApproximate(), "the red mana was the only choice");
         AvailableMana afterRemand = c.getCandidateOutlooks(1).getManaAfter();
         assertEquals(4, afterRemand.getTotal(), "Remand {1}{U} leaves two pool mana and the lands");
-        assertTrue(afterRemand.getApproximate(), "the generic mana could be R or U");
+        // protocol 30 (mana payment A′): each entry at its best over the payments, exact
+        assertEquals(Map.of("R", 3, "U", 2), singles(afterRemand), "paid U U: R R and the Mountain; paid R U: U and the Island");
+        assertFalse(afterRemand.getApproximate(), "every entry is exact (the payment is not fixed by the cast)");
 
         // plumbing: recorded on the answer and restored from the logged pair
         DecisionResponse resp = CombatFeatures.record(c, DecisionResponse.getDefaultInstance());

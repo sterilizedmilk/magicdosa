@@ -56,7 +56,7 @@ public final class ShardWriter {
     private static final ArrowType F32 = new ArrowType.FloatingPoint(FloatingPointPrecision.SINGLE);
 
     private static final List<String> INT_COLS = List.of("game_number", "seat", "acting_seat", "decision_type", "step",
-        "steps", "bundle_step", "decider", "prior", "search_skip_reason", "search_rollout", "search_horizon", "search_leaf_evaluation", "search_status", "search_tree_reuse", "kill_check", "kill_check_approximate", "search_algorithm", "search_gumbel_noise", "not_teacher_choice",
+        "steps", "bundle_step", "decider", "prior", "search_skip_reason", "search_rollout", "search_horizon", "search_leaf_evaluation", "search_status", "search_tree_reuse", "kill_check", "kill_check_approximate", "search_algorithm", "search_gumbel_noise", "not_teacher_choice", "payment_format",
         "search_gumbel_k", "search_q_normalize", "search_combat_leaf", "search_root_arms", "search_copy_knowledge", "chosen",
         "end_reason", "turns", "oov");
     private static final List<String> FLOAT_COLS = List.of("search_c_visit", "search_c_scale");
@@ -81,8 +81,10 @@ public final class ShardWriter {
      * search_copy_knowledge, search_leaf_model, search_leaf_model_sha256 (0, NaN or empty without search).
      * 6 (protocol 29, 2026-11-30 directive "처리량" item 3, budget randomization): search_status 4 (reduced budget) and
      * search_full_budget (the root's full budget; search_budget is the budget it got, 0 without search).
+     * 7 (protocol 30, mana payment A′, docs/mana-payment.md): payment_format (1: a MANA_PAYMENT step of the A′ form, the
+     * kinds of mana source asked while paying; 0 otherwise). Older shards read 0.
      */
-    public static final int SHARD_SCHEMA_VERSION = 6;
+    public static final int SHARD_SCHEMA_VERSION = 7;
 
     /** {@code search_status}: no search decision on this step (another decider, or no method recorded). */
     public static final int STATUS_NONE = 0;
@@ -295,6 +297,8 @@ public final class ShardWriter {
         r.put("search_algorithm", step.getMethod().hasRan() ? step.getMethod().getRan().getAlgorithmValue() : 0);
         r.put("search_gumbel_noise", step.getMethod().hasRan() && step.getMethod().getRan().getGumbelNoise() ? 1 : 0);
         r.put("not_teacher_choice", step.getSubstituted() ? 1 : 0); // audit S4: not the teacher's own answer
+        // shard schema 7: a payment step of mana payment A′ (protocol 30)
+        r.put("payment_format", q.getType() == magicdosa.protocol.v1.DecisionType.DECISION_TYPE_MANA_PAYMENT ? 1 : 0);
         // shard schema 5: the settings that change the targets (completed-Q constants, combat leaf, arms, copy knowledge)
         magicdosa.protocol.v1.SearchRun run = step.getMethod().hasRan() ? step.getMethod().getRan() : null;
         r.put("search_gumbel_k", run == null ? 0 : run.getGumbelK());
