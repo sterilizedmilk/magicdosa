@@ -1487,11 +1487,13 @@ public final class ForgeGameSession {
         }
         facts.prune();
         tapBaseline();
-        // reveals: objects whose identity the viewer sees now and did not see before
+        // reveals: objects whose identity the viewer sees now and did not see before (nothing below moves a card: one
+        // list of the game's cards serves every viewer and revealFacts)
+        List<Card> all = EntityIds.allCards(game);
         for (int viewer : agentSeats) {
             Player v = player(viewer);
             Set<Long> seen = visibleIds.get(viewer);
-            for (Card c : EntityIds.allCards(game)) {
+            for (Card c : all) {
                 long id = ids.idOf(c);
                 if (!visible(c, v) || seen.contains(id)) {
                     continue;
@@ -1515,7 +1517,7 @@ public final class ForgeGameSession {
                 });
             }
         }
-        revealFacts();
+        revealFacts(all);
         syncFacts();
         pollTriggers();
     }
@@ -1524,14 +1526,17 @@ public final class ForgeGameSession {
      * Q10: when a seat starts seeing a hidden object (Thoughtseize looking at a hand), every stream hears of it; streams
      * of seats that do not see it get the fact without the identity.
      */
-    private void revealFacts() {
-        for (Card c : EntityIds.allCards(game)) {
+    private void revealFacts(List<Card> all) {
+        for (Card c : all) {
             long id = ids.idOf(c);
             if (id == 0 || c.getZone() == null) {
                 continue;
             }
-            Set<Integer> now = new java.util.TreeSet<>(seatsSeeing(c));
             Set<Integer> before = seers.get(id);
+            if (before != null && !seenByAnotherSeat(c, before)) {
+                continue; // nothing new: the union below would be {@code before} and nothing is told (no set built)
+            }
+            Set<Integer> now = new java.util.TreeSet<>(seatsSeeing(c));
             if (before != null) {
                 now.addAll(before); // who has seen an object only grows (showTo adds seats Forge does not track)
             }
@@ -1847,6 +1852,21 @@ public final class ForgeGameSession {
             return RevealReason.REVEAL_REASON_LOOKED_AT;
         }
         return RevealReason.REVEAL_REASON_LEFT_LIBRARY;
+    }
+
+    /**
+     * Whether a seat outside {@code seats} sees {@code c} now: {@link #seatsSeeing} without its list. Asks every seat, as
+     * {@link #seatsSeeing} does: {@link #visible} may drop a stale look (which a second call then reads the same way).
+     */
+    private boolean seenByAnotherSeat(Card c, Set<Integer> seats) {
+        List<Player> players = game.getRegisteredPlayers();
+        boolean another = false;
+        for (int s = 0; s < players.size(); s++) {
+            if (visible(c, players.get(s)) && !seats.contains(s)) {
+                another = true;
+            }
+        }
+        return another;
     }
 
     private List<Integer> seatsSeeing(Card c) {
