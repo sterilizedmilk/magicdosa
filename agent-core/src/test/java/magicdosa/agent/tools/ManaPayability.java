@@ -419,12 +419,11 @@ public final class ManaPayability {
         }
         w.states++;
         List<Object[]> next = new ArrayList<>(); // {left, cost, life}
-        for (Map.Entry<String, int[]> e : kinds(srcs, left).entrySet()) {
-            int g = e.getValue()[0];
-            Opt opt = srcs.get(g).opts().get(e.getValue()[1]);
-            int[] l2 = left.clone();
-            l2[g]--;
-            Cost fed = opt.feed() != 0 ? cost.add(new Sym(Kind.HYBRID, opt.feed())) : cost;
+        for (Object[] v : variants(srcs, left)) {
+            String label = (String) v[0];
+            Opt opt = (Opt) v[1];
+            int[] l2 = (int[]) v[2];
+            Cost fed = cost;
             List<int[]> combos = colourCombos(opt);
             List<Cost> good = new ArrayList<>();
             for (int[] combo : combos) {
@@ -437,7 +436,7 @@ public final class ManaPayability {
             if (good.isEmpty()) {
                 if (m != null) {
                     w.deadNaive++;
-                    w.note("naive " + e.getKey() + " on " + cost + " srcs " + describe(srcs, left));
+                    w.note("naive " + label + " on " + cost + " srcs " + describe(srcs, left));
                 }
                 continue;
             }
@@ -460,7 +459,7 @@ public final class ManaPayability {
             }
             if (afterM == null || afterM.equals(fed) || !payable(srcs, l2, List.of(), afterM, life)) {
                 w.deadM++;
-                w.note("deadM " + e.getKey() + " colours " + (m == null ? "none" : maskNames(m)) + " on " + cost
+                w.note("deadM " + label + " colours " + (m == null ? "none" : maskNames(m)) + " on " + cost
                     + " srcs " + describe(srcs, left));
                 next.add(new Object[] {l2, good.get(0), life}); // carry on along a colour that works
             } else {
@@ -495,6 +494,35 @@ public final class ManaPayability {
         for (Object[] n : next) {
             walk(srcs, (int[]) n[0], (Cost) n[1], (Integer) n[2], bySpentColour, w, seen);
         }
+    }
+
+    /**
+     * The candidates of one A′ step before the cost check: {label, option, sources left after it}. A filter's own cost
+     * (Mystic Gate's {W/U}) is a nested payment made before the filter makes mana, so it is not a symbol of the outer
+     * cost: each kind that can pay it is a separate variant (the nested question), and the filter's units then go on
+     * the outer cost.
+     */
+    static List<Object[]> variants(List<Src> srcs, int[] left) {
+        List<Object[]> out = new ArrayList<>();
+        for (Map.Entry<String, int[]> e : kinds(srcs, left).entrySet()) {
+            int g = e.getValue()[0];
+            Opt opt = srcs.get(g).opts().get(e.getValue()[1]);
+            int[] l2 = left.clone();
+            l2[g]--;
+            if (opt.feed() == 0) {
+                out.add(new Object[] {e.getKey(), opt, l2});
+                continue;
+            }
+            for (Map.Entry<String, int[]> p : kinds(srcs, l2).entrySet()) {
+                Opt payer = srcs.get(p.getValue()[0]).opts().get(p.getValue()[1]);
+                if ((payer.mask() & opt.feed()) != 0 && payer.feed() == 0) {
+                    int[] l3 = l2.clone();
+                    l3[p.getValue()[0]]--;
+                    out.add(new Object[] {e.getKey() + "<-" + p.getKey(), opt, l3});
+                }
+            }
+        }
+        return out;
     }
 
     /** Distinct option types among the sources left; the group with the fewest options stands for each. */

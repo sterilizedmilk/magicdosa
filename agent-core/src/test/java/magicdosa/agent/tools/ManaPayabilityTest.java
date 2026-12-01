@@ -124,6 +124,20 @@ class ManaPayabilityTest {
     }
 
     @Test
+    void filterFeedIsANestedPaymentNotAnOuterSymbol() {
+        // fin4 AzoriousControl-vs-Broodscale-m39-g1 t8: Kaheera {1}{W/G}{W/G} with Mystic Gate and two Islands. An Island
+        // pays the Gate's own {W/U}; the Gate's {W}{W} go on the two {W/G}; the other Island pays {1}
+        Cost cost = parse("1 GW GW", 0);
+        Opt filter = new Opt(bits("WU"), 2, bits("WU"));
+        List<Src> srcs = List.of(src("Mystic Gate", 1, COLORLESS, filter), src("Island", 2, U));
+        assertTrue(payable(srcs, cost, 0));
+        Walk w = walk(srcs, cost, 0);
+        assertEquals(0, w.stuck);
+        assertEquals(0, w.deadM);
+        assertEquals(0, w.deadNaive);
+    }
+
+    @Test
     void phyrexianMutagenicGrowthAndSurgicalExtraction() {
         Cost growth = parse("GP", 0);
         List<Src> izzet = List.of(src("Steam Vents", 1, UR));
