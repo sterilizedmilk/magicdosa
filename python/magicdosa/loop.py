@@ -274,10 +274,17 @@ class Loop:
         return {"games": games, "seed": seed, "units": [(f"u{i}", i * per, per) for i in range(units)],
                 "props": props, "out": str(out), "prefix": prefix}
 
+    def agent_gc_args(self) -> str:
+        """agent-core's GC threads. Processes mode runs many agent-cores at once: two each. Threads mode runs two
+        agent-cores with a dozen games each: a young pause stops all of a JVM's games while about half the cores stand
+        idle, so the pause gets six threads (metrics/search-copy-perf-1201.md)."""
+        gc = 6 if self.cfg["parallel"]["mode"] == "threads" else 2
+        return f"-XX:ParallelGCThreads={gc} -XX:ConcGCThreads=1"
+
     def unit_job(self, name: str, first: int, matches: int, plan: Dict) -> Dict:
         out = Path(plan.get("out") or self.selfplay_dir()) / name
         java = [self.cfg["java"], f"-Xmx{self.cfg['runner_xmx']}", "-XX:ParallelGCThreads=2", "-Dfile.encoding=UTF-8",
-                "-Dmagicdosa.agentJvmArgs=-XX:ParallelGCThreads=2 -XX:ConcGCThreads=1",
+                f"-Dmagicdosa.agentJvmArgs={self.agent_gc_args()}",
                 f"-Dmagicdosa.agentXmx={self.cfg['agent_xmx']}", "-Dmagicdosa.timing=true",
                 f"-Dmagicdosa.seedLedger={self.cfg['seed_ledger']}",
                 f"-Dmagicdosa.seedBase={plan['seed']}", f"-Dmagicdosa.firstMatch={first}", *plan["props"],
