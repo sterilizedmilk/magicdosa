@@ -30,8 +30,10 @@ The 12-01 directive asked for the gen0 setup; noise and budget randomization are
 per search, and the bench compares the same searches across builds. The budget randomization's effect on cost is a
 mix of full and quarter budgets, already measured in `metrics/selfplay-throughput-1201.md`.
 
-The run takes the machine lock (`E:/magicdosa-runs/perf/lock`, `perf/LOCK-RULES.md`) and gives it back at the end.
-With `--wait` it waits for a held lock; without it, it exits 3. A run takes about 5-10 minutes (measured: see the
+The run takes the machine lock (`E:/magicdosa-runs/perf/lock`, `perf/LOCK-RULES.md`) itself, also when the
+freeze-build hook starts it: it loops on the atomic `mkdir` (never "check, then start"), writes `owner.txt` ("timed:
+speed-regress <label>", who started it, the expected end) and removes the lock at the end. With `--wait` it waits for a
+held lock; without it, it exits 3. A run takes about 5-10 minutes (measured: see the
 first rows).
 
 ## Columns (lower is better for the times)

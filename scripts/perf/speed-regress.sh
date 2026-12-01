@@ -36,13 +36,14 @@ if [ ! -f "$MODEL" ]; then
 fi
 (cd "$ROOTS" && sha256sum -c --quiet SHA256SUMS) || { echo "root set $ROOTS changed (SHA256SUMS)"; exit 2; }
 
-# the machine lock (perf/LOCK-RULES.md): mkdir is atomic
+# the machine lock (perf/LOCK-RULES.md): loop on the atomic mkdir (never check, then start); held for the whole run,
+# also when the freeze-build hook starts it
 until mkdir "$P/lock" 2>/dev/null; do
   [ $WAIT = 1 ] || { echo "locked: $(cat "$P/lock/owner.txt" 2>/dev/null)"; exit 3; }
   sleep 60
 done
 trap 'rm -rf "$P/lock"' EXIT
-echo "speed-regress $LABEL ($(basename "$B")): searching $ROOTS, started $(date '+%F %T'), expected end $(date -d '+12 min' '+%T')" > "$P/lock/owner.txt"
+echo "timed: speed-regress $LABEL (${SPEED_REGRESS_BY:-by hand}, $(basename "$B")): searching $ROOTS, started $(date '+%F %T'), expected end $(date -d '+12 min' '+%T')" > "$P/lock/owner.txt"
 
 # other heavy jobs at the start (recorded in the row; the bench does not wait for them)
 OTHERS=$(powershell -NoProfile -Command "@(Get-CimInstance Win32_Process | Where-Object { (\$_.Name -eq 'java.exe' -or \$_.Name -eq 'python.exe') -and \$_.CommandLine -notlike '*SearchReplay*' -and \$_.CommandLine -notlike '*jetbrains*' -and \$_.CommandLine -notlike '*IntelliJ*' }).Count" | tr -dc 0-9)
