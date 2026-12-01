@@ -8,7 +8,7 @@ only in agent-core; Python reads the shards and batches them without computing f
 
 | Where | Role |
 | --- | --- |
-| `agent-core/.../encoder/Vocab` | Vocabulary (E1): `vocab.tsv` in agent-core's resources, `kind<TAB>value`, indices in file order per kind from 3; 0 padding, 1 hidden card, 2 not in the vocabulary (counted). `#version` header = vocabulary version, separate from the encoder version (3 since 2026-11-10: ward and the adventure rule key from the 2026-11-08 run, the Eldrazi Scion token ability from the 2026-11-10 run; 4 since 2026-11-29: `keyword:`, `counter:` and `type:` strings for every Forge keyword, counter kind and type word, for encoder 7's attributes; 5 since 2026-11-30: `keyword:` strings for Forge's internal keywords too, i.e. every name the card scripts can give (`adapter/.../KeywordNames`: a non-enum keyword is named by its text before the first colon, e.g. `chapter`, `etbcounter`, `etbreplacement`, `mayeffectfromopeninghand`, rule sentences; taken from every script's `K:` lines and keyword-granting parameters; `KeywordVocabTest` fails on any such name, or any keyword of the decks' cards, missing from the vocabulary; 6 since 2026-11-30: the names Forge 2.0.17 (pin bb13cb2) adds, `keyword:prismatic` and 21 creature type words) |
+| `agent-core/.../encoder/Vocab` | Vocabulary (E1): `vocab.tsv` in agent-core's resources, `kind<TAB>value`, indices in file order per kind from 3; 0 padding, 1 hidden card, 2 not in the vocabulary (counted). `#version` header = vocabulary version, separate from the encoder version (3 since 2026-11-10: ward and the adventure rule key from the 2026-11-08 run, the Eldrazi Scion token ability from the 2026-11-10 run; 4 since 2026-11-29: `keyword:`, `counter:` and `type:` strings for every Forge keyword, counter kind and type word, for encoder 7's attributes; 5 since 2026-11-30: `keyword:` strings for Forge's internal keywords too, i.e. every name the card scripts can give (`adapter/.../KeywordNames`: a non-enum keyword is named by its text before the first colon, e.g. `chapter`, `etbcounter`, `etbreplacement`, `mayeffectfromopeninghand`, rule sentences; taken from every script's `K:` lines and keyword-granting parameters; `KeywordVocabTest` fails on any such name, or any keyword of the decks' cards, missing from the vocabulary; 6 since 2026-11-30: the names Forge 2.0.17 (pin bb13cb2) adds, `keyword:prismatic` and 21 creature type words; 7 since 2026-12-01: the four-deck lineup's cards (Yawgmoth, Rakdos Midrange), their ability keys, tokens and strings, from the decks and the logs of AllPairings 16x5 random (`E:/magicdosa-runs/deck-intro-1201/ap-random`) and test-runner's `checks/deck-decisions-1201`, appended: earlier indices unchanged, but the embedding tables grow, so a vocabulary 6 model or shard is refused by the version check) |
 | `agent-core/.../encoder/Encoder` | One decision request as tensors: global vector, tokens (players, objects, stack items, effects, the decision context), token attributes, relations, deck tokens, candidates |
 | `agent-core/.../encoder/InputCoverage` (test sources) | Which request fields reach the encoder; run once per generation (section "Input coverage") |
 | `agent-core/.../encoder/ShardWriter` | One Arrow IPC file per game (`<game_id>.arrow`), one row per decision step, written when GameOver arrives |
@@ -148,7 +148,7 @@ decisions did not see what they were for.
 
 - **Player state** (protocol 25, directive "input enrichment addendum"; the adapter fills optional engine fields from
   Forge): `land_plays_left` ((max plays − lands played) / 3, `land_plays_known`) and `land_plays_unlimited`
-  (`PlayerState.max_land_plays_this_turn`, `land_plays_unlimited`); the two this-turn conditions the four decks (브루드스케일: 2026-11-30 모던 금지, 교체 예정) check
+  (`PlayerState.max_land_plays_this_turn`, `land_plays_unlimited`); the two this-turn conditions the four decks of the 11-29 lineup (now `decks/retired/` for two of them) check
   that were not inputs yet: `cards_drawn` (/5, Narset, Parter of Veils) and `left_battlefield` (Fatal Push's Revolt),
   each with a `_known` column. Lands played (River of Tears) and spells cast (Cori-Steel Cutter, High Noon) were
   inputs already. No general event history.
@@ -177,7 +177,7 @@ decisions did not see what they were for.
   applies to the card itself show in its current P/T and keywords. Not covered, listed: a non-keyword ability granted
   to a card (Forge's changed card traits, e.g. a granted trigger) and a replacement Forge adds to the card itself
   (`LeaveBattlefield` on a pumped or flickered card): neither is an Effect nor an input (granted abilities deferred).
-- **Replacement and prevention effects** in the four decks (브루드스케일: 2026-11-30 모던 금지, 교체 예정) (2026-11-29 check): no card creates a shield (an Effect of
+- **Replacement and prevention effects** in the four decks of the 11-29 lineup (2026-11-29 check; Esper Blink and Broodscale are now in `decks/retired/`): no card creates a shield (an Effect of
   kind SHIELD). The replacements there are static abilities of permanents (shock and tap lands' entering tapped,
   Monumental Henge, Shifting Woodland, Theorist's Sanctum, Murktide Regent's counters, Quantum Riddler's draw,
   Grafdigger's Cage, Supreme Verdict's "can't be countered"): they are named by the object and its ability key, not
@@ -307,7 +307,7 @@ mvn -pl runner/forge exec:exec "-Dexec.mainClass=magicdosa.runner.forge.tools.Vo
 # input coverage, once per generation (unread request fields; logs of that generation)
 mvn -pl agent-core exec:exec "-Djvm.args=-Xmx1g" "-Dexec.mainClass=magicdosa.agent.encoder.InputCoverage" "-Dexec.args=<abs log dir>..."
 # RandomGames with shards (fails on a vocabulary miss)
-mvn -pl runner/forge exec:exec "-Djvm.args=-Xmx3g -Dmagicdosa.shards=<abs dir>" "-Dexec.args=<abs decks> IzzetProwess.dck EsperBlink.dck 20 -"
+mvn -pl runner/forge exec:exec "-Djvm.args=-Xmx3g -Dmagicdosa.shards=<abs dir>" "-Dexec.args=<abs decks> IzzetProwess.dck retired/EsperBlink.dck 20 -"
 cd python; pytest tests
 ```
 

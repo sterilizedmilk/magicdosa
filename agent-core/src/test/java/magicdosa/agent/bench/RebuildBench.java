@@ -14,7 +14,7 @@ public final class RebuildBench {
         forge.gui.GuiBase.setInterface(new forge.GuiDesktop());
         forge.model.FModel.initialize(null, null);
         Deck a = DeckFiles.load(new File(args[0], "IzzetProwess.dck"));
-        Deck b = DeckFiles.load(new File(args[0], "EsperBlink.dck"));
+        Deck b = DeckFiles.load(new File(args[0], "retired/EsperBlink.dck"));
         int n = Integer.parseInt(args[1]);
         Thread t = new Thread(() -> {
             for (int i = 0; i < 50; i++) ShadowBench.board(a, b);

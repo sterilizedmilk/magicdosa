@@ -38,7 +38,7 @@ public final class ShadowBench {
         GuiBase.setInterface(new GuiDesktop());
         FModel.initialize(null, null);
         Deck deckA = DeckFiles.load(new File(args[0], "IzzetProwess.dck"));
-        Deck deckB = DeckFiles.load(new File(args[0], "EsperBlink.dck"));
+        Deck deckB = DeckFiles.load(new File(args[0], "retired/EsperBlink.dck"));
         int rollouts = args.length > 1 ? Integer.parseInt(args[1]) : 200;
         Thread t = new Thread(() -> {
             try { run(deckA, deckB, rollouts); } catch (Throwable e) { e.printStackTrace(System.out); }

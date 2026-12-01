@@ -25,7 +25,7 @@ import java.util.stream.Stream;
  * 2026-11-30); {@code different} counts only differences of unknown cause. Main program in the test sources:
  *
  * <pre>mvn -pl runner/forge exec:exec "-Dexec.mainClass=magicdosa.runner.forge.harness.AdapterDeterminism"
- *     "-Dexec.args=&lt;abs decks dir&gt; IzzetProwess.dck EsperBlink.dck 20 [spawn|local|host:port]"</pre>
+ *     "-Dexec.args=&lt;abs decks dir&gt; IzzetProwess.dck retired/EsperBlink.dck 20 [spawn|local|host:port]"</pre>
  *
  * By default each run starts its own agent-core JVM, so the check covers the decision path across two JVMs.
  */

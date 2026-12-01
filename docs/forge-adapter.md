@@ -224,7 +224,7 @@ Forge's decision methods and their handling is `docs/player-controller-methods.m
   code, so the shadow's L3 fingerprint sees the same list. Counted per game (`DecisionStats.manaOnlyFiltered`,
   `manaOnlyStopsSkipped`, AllPairings line); the runner's candidate check skips these abilities.
 - Moving mana-source choice into cost payment (user directive 2026-11-30, not implemented): survey report
-  `E:/magicdosa-runs/metrics/mana-payment-survey-1130.md` (exception list for the three decks; 브루드스케일: 2026-11-30 모던 금지, 교체 예정, in an appendix; the places in
+  `E:/magicdosa-runs/metrics/mana-payment-survey-1130.md` (exception list for the three decks; Broodscale, retired to `decks/retired/`, in an appendix; the places in
   `legalActions` / `manaOnly` / `applyManaToCost` / `ManaPayments` / decision-layer mapping / search features that
   change, payment candidate counts). No Forge change is needed; gaps are upstream candidate 24. Measuring tool:
   agent-core test tools `ManaPaymentSurvey`.
@@ -313,7 +313,7 @@ Forge's decision methods and their handling is `docs/player-controller-methods.m
   for objects that seat looked at before; the identity still goes only to streams of seats that saw the card. Which
   objects a dig took is public, and a look repeated at a card seen before shows where it is now. Outside libraries a
   look is still told once per object.
-- Tokens (Q3): every token the four decks (브루드스케일: 2026-11-30 모던 금지, 교체 예정) make maps to a Scryfall token oracle_id (the table builder now also knows
+- Tokens (Q3): every token the four decks of the 11-29 lineup (Esper Blink and Broodscale now in `decks/retired/`) make maps to a Scryfall token oracle_id (the table builder now also knows
   Empower's Jace token). A token that does not gets `token_fallback` (the ability that made it + its place in that
   ability's token list) and is listed by RandomGames instead of counting as unmapped.
 - Hello carries match_id and game number (checked).

@@ -32,7 +32,7 @@ import java.util.TreeSet;
  * {@code runs/<date>-RandomGames-<matches>/summary.txt} next to the decks directory. Main program in the test sources,
  * so mvn install does not run it:
  *
- * <pre>mvn -pl runner/forge exec:exec "-Dexec.args=&lt;abs decks dir&gt; IzzetProwess.dck EsperBlink.dck 20 &lt;abs log dir or -&gt; [spawn]"</pre>
+ * <pre>mvn -pl runner/forge exec:exec "-Dexec.args=&lt;abs decks dir&gt; IzzetProwess.dck retired/EsperBlink.dck 20 &lt;abs log dir or -&gt; [spawn]"</pre>
  */
 public final class RandomGames {
     private RandomGames() {}

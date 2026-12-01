@@ -26,7 +26,7 @@ import java.util.stream.Stream;
  * Main program in the test sources:
  *
  * <pre>mvn -pl runner/forge exec:exec "-Dexec.mainClass=magicdosa.runner.forge.harness.LogReplay"
- *     "-Dexec.args=&lt;abs decks dir&gt; IzzetProwess.dck EsperBlink.dck 10 &lt;abs empty log dir&gt; [spawn|local|host:port]"</pre>
+ *     "-Dexec.args=&lt;abs decks dir&gt; IzzetProwess.dck retired/EsperBlink.dck 10 &lt;abs empty log dir&gt; [spawn|local|host:port]"</pre>
  *
  * The original matches go to agent-core (by default a separate JVM); the replays need only the logs.
  */

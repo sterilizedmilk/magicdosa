@@ -23,7 +23,7 @@ public final class RolloutProfile {
         forge.gui.GuiBase.setInterface(new forge.GuiDesktop());
         forge.model.FModel.initialize(null, null);
         Deck deckA = DeckFiles.load(new File(args[0], "IzzetProwess.dck"));
-        Deck deckB = DeckFiles.load(new File(args[0], "EsperBlink.dck"));
+        Deck deckB = DeckFiles.load(new File(args[0], "retired/EsperBlink.dck"));
         int n = Integer.parseInt(args[1]);
         Thread t = new Thread(() -> {
             try { run(deckA, deckB, n); } catch (Throwable e) { e.printStackTrace(System.out); }
