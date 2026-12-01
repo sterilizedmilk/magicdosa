@@ -97,8 +97,7 @@ public final class ManaSolver {
         for (int i = 0; i < counts.length; i++) {
             counts[i] = kinds.get(i).count();
         }
-        List<Need> sorted = new ArrayList<>(needs);
-        sorted.sort(null);
+        List<Need> sorted = phased(needs);
         int[] free = new int[64];
         for (int m : pool) {
             free[m & ANY]++;
@@ -127,8 +126,7 @@ public final class ManaSolver {
         Need head = needs.get(0);
         if (head.release() > 0) {
             // a filter's own cost is paid: what it makes floats now
-            List<Need> rest = new ArrayList<>(needs.subList(1, needs.size()));
-            rest.sort(null);
+            List<Need> rest = phased(needs.subList(1, needs.size()));
             free[head.colors() & ANY] += head.release();
             boolean ok = dfs(rest, counts, free, life);
             free[head.colors() & ANY] -= head.release();
@@ -197,8 +195,7 @@ public final class ManaSolver {
                 } else {
                     // a filter: its own cost is paid first from the other resources, then what it makes floats (one of
                     // it pays this symbol); the release marker keeps that order
-                    List<Need> more = new ArrayList<>(o.input());
-                    more.sort(null);
+                    List<Need> more = phased(o.input());
                     more.add(Need.release(o.colors(), o.amount()));
                     more.addAll(needs);
                     ok = dfs(more, counts, free, life - o.life());
@@ -213,16 +210,42 @@ public final class ManaSolver {
             return true;
         }
         if (n.or2Generic()) {
-            List<Need> two = new ArrayList<>(rest);
-            two.add(Need.generic());
-            two.add(Need.generic());
-            two.sort(null);
+            List<Need> two = new ArrayList<>(List.of(Need.generic(), Need.generic()));
+            two.addAll(rest);
+            two = phased(two);
             if (dfs(two, counts, free, life)) {
                 return true;
             }
         }
         failed.add(key);
         return false;
+    }
+
+    /**
+     * The needs with each phase sorted most restrictive first; release markers stay where they are and end a phase (what
+     * a phase pays must be paid before the units the marker releases float: a filter's own cost, a nested payment).
+     */
+    public static List<Need> phased(List<Need> needs) {
+        List<Need> out = new ArrayList<>(needs.size());
+        List<Need> phase = new ArrayList<>();
+        for (Need n : needs) {
+            if (n.release() > 0) {
+                phase.sort(null);
+                out.addAll(phase);
+                phase.clear();
+                out.add(n);
+            } else {
+                phase.add(n);
+            }
+        }
+        phase.sort(null);
+        out.addAll(phase);
+        return out;
+    }
+
+    /** A marker: {@code amount} units of {@code colors} float from here on. */
+    public static Need released(int colors, int amount) {
+        return Need.release(colors, amount);
     }
 
     private static String key(List<Need> needs, int[] counts, int[] free, int life) {

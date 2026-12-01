@@ -283,6 +283,34 @@ public final class ManaSources {
         return payable(p, cost, List.of(), sa, spent, extra, uses, life);
     }
 
+    /**
+     * Later phases of a payment check (decision 2, point 3): what a nested payment's outer payments still need once it is
+     * made. {@code release}: the units that float before {@code needs} (a filter's spare units), each a colour bit.
+     */
+    public record Phase(List<Integer> release, List<ManaSolver.Need> needs) {}
+
+    /**
+     * Whether {@code head} can be paid first and then each of {@code later} in order, with the pool (less
+     * {@code spent}), the {@code extra} floating units, the {@code uses} and {@code life} life. The units a phase releases
+     * pay only the phases after it, so a filter never pays its own cost.
+     */
+    public static boolean payablePhased(Player p, List<ManaSolver.Need> head, SpellAbility sa, List<Mana> spent,
+                                        List<Integer> extra, List<Use> uses, int life, List<Phase> later) {
+        List<ManaSolver.Need> needs = new ArrayList<>(head);
+        for (Phase ph : later) {
+            for (int c : ph.release()) {
+                needs.add(ManaSolver.released(c, 1));
+            }
+            needs.addAll(ManaSolver.phased(ph.needs()));
+        }
+        if (needs.stream().noneMatch(n -> n.release() == 0)) {
+            return true;
+        }
+        List<Integer> pool = poolUnits(p, sa, spent);
+        pool.addAll(extra);
+        return ManaSolver.of(kinds(uses)).solve(needs, pool, life);
+    }
+
     /** As above, with {@code more} symbols to pay too (a filter's own cost). */
     public static boolean payable(Player p, ManaCostBeingPaid cost, List<ManaSolver.Need> more, SpellAbility sa,
                                   List<Mana> spent, List<Integer> extra, List<Use> uses, int life) {

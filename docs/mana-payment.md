@@ -53,9 +53,9 @@ source (a dual land has one ability per colour); each exception ability is a sou
 
 `source_ids` lists every source of the kind in entity ID order; the first is activated.
 
-**Colour (planning decision 2, final once the colour-check report confirms it).**
-Every colour rule is in one function, `AgentPlayerController.paymentColors` (the seam): given a source kind and the
-step, it returns the colours the kind is offered with. Today: a source that can make several colours is one candidate. The colour is chosen so that the rest stays
+**Colour (planning decision 2, settled 12-01; see the decisions below).** Every colour rule is in one function,
+`AgentPlayerController.paymentColors`: given a source kind and the step, it returns the colour of each unit, one list
+per candidate. A source that can make several colours is one candidate unless decision 2 splits it. The colour is chosen so that the rest stays
 payable: one that pays a coloured symbol first, then the one the fewest other sources make (the rest stays most open);
 other payments stay reachable in another order (pay with the Island first, then the dual for the other colour). For a
 spell whose effect counts the colours spent (`SpellAbility.tracksManaSpent()`: converge — Prismatic Ending — and "was
@@ -81,17 +81,24 @@ Staging: stage 1 (this work, before gen0) is the A′ scope the Izzet mirror nee
 training: N1–N3, convoke, card choices for costs, E1–E10) only has seams here.
 
 1. **A′ only** (user, 12-01).
-2. **Spent colour** (final once the colour-check report confirms it): candidates are only the kinds after which the
-   rest can be paid in full (`ManaSolver`); a multicolour source's colour is assigned automatically so the payment
-   completes ({U}{R} with Steam Vents + Mountain: Steam Vents makes {U}); only for `tracksManaSpent()` spells (converge:
-   Prismatic Ending) a kind is split into kind × colour. All of it sits in `AgentPlayerController.paymentColors`. The
-   assignment checks each colour with the solver (an exact matching of symbols to sources) and keeps the one that pays
-   a coloured symbol and that the fewest other sources make.
+2. **Spent colour** (settled 12-01, after the colour-check report): all of it in `AgentPlayerController.paymentColors`.
+   (1) "The rest can still be paid in full" is judged on the cost Forge leaves after placing the units: a copy of the
+   `ManaCostBeingPaid` is paid with Forge's own placement (`ai_payMana`, the same shard priority as `payMana`), then the
+   solver checks the rest. (2) A source's colour is assigned automatically among the colours that pass (one that pays a
+   coloured symbol, then the one the fewest other sources make): {U}{R} with Steam Vents + Mountain gives Steam Vents
+   {U}. (3) A filter's own cost is a nested payment judged together with the outer remaining cost: the solver pays the
+   filter's input from the other resources first, then its spare units float for the outer rest (release markers,
+   `ManaSources.payablePhased`); inside the nested payment the outer payments' needs are later phases and the filters
+   being activated are no sources (no self-payment, no loop between two Gates). (4) A source that makes two or more
+   units and leaves one over (Mystic Gate paying one symbol) is offered once per colour combination that passes
+   (option (a): Preordain with Gate + Plains offers the Gate as UU and as WU); when every unit is spent one combination is
+   chosen automatically (most coloured symbols paid). (5) For `tracksManaSpent()` spells (converge) every passing
+   colour or combination is its own candidate.
 3. **Filter lands (Mystic Gate)**: not priority candidates (`ManaSources.filterOnly`: costs {T} and mana only, mana
    effect only). In a payment the Gate is one source kind; its own {W/U} is the next question (a nested payment of the
    Gate's ability: the same steps, skipped when one kind can pay it). The checker models the filter's input
-   (`ManaSolver.Option.input`: the input is paid from the other resources before the filter's units float). The two
-   units it makes take the colour `paymentColors` chose (decision 2's seam; a W+U split for {W}{U} is not offered yet).
+   (`ManaSolver.Option.input`: the input is paid from the other resources before the filter's units float). The colours
+   of its two units follow decision 2 (combinations; `specifyManaCombo` answers with the chosen one).
    A filter with any other cost or effect stays a priority action only.
 4. **Same-name sources**: merged only when the name (or, for plain lands, the colours) and everything the observation
    shows are equal: tapped, summoning sickness, face down, token, counters, attachments, damage marked, a creature's
@@ -159,7 +166,7 @@ nothing here decides them.
 | E5 | life mana abilities (Fiery Islet) | done (exception kind, `ManaSourceCandidate.life`) | — |
 | E6 | summoning-sick sources (Dryad Arbor, mana creatures) | left out by Forge's `canPlay` | — |
 | E7 | Blood Moon | sources are read from the current abilities (a nonbasic land makes {R} only) | — |
-| E8 | effects that depend on the mana spent (converge; Vexing Bauble's mana 0) | converge: per-colour candidates (`paymentColors`, provisional); mana 0 not shown | §6 point 3 |
+| E8 | effects that depend on the mana spent (converge; Vexing Bauble's mana 0) | converge: per-colour candidates (`paymentColors`, decision 2); mana 0 not shown | §6 point 3 |
 | E9 | filter (Mystic Gate) | done: payment source, its own cost asked next (decision 3) | `ManaSources.filterOnly`, `ManaSolver.Option.input` |
 | E10 | alternative costs choosing cards (collect evidence, escape, evoke) | outside the payment (cost decisions); unchanged | `AgentCostDecision` |
 

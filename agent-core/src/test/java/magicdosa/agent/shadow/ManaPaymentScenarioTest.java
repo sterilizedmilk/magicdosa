@@ -123,6 +123,55 @@ class ManaPaymentScenarioTest {
         assertTrue(gateOffered > 0, "Mystic Gate was never a payment candidate");
     }
 
+    /**
+     * Planning decision 2, option (a): a source making two units of which one is left over (Mystic Gate paying Preordain's
+     * {U}) is offered once per colour combination that passes the check; the Plains pays the Gate's own {W/U} first.
+     */
+    @Test
+    void gateSpareUnitColoursAreCandidates() throws Exception {
+        java.util.Set<String> combos = new java.util.TreeSet<>();
+        for (String name : new String[] {"spare-a", "spare-b"}) {
+            Scenario s = new Scenario(name, 5, 0);
+            s.seat(0).deck("Island", 10).deck("Mystic Gate", 4).deck("Preordain", 4).deck("Plains", 40)
+                .library("Plains", "Plains", "Plains", "Plains", "Plains").hand("Preordain", "Preordain")
+                .battlefield("Mystic Gate", "Plains");
+            s.seat(1).deck("Mountain", 20).deck("Monastery Swiftspear", 4)
+                .library("Mountain", "Mountain", "Mountain", "Mountain").hand("Mountain")
+                .battlefield("Monastery Swiftspear", "Mountain");
+            s.search = magicdosa.agent.search.SearchConfig.of(2);
+            s.script = q -> {
+                for (int i = 0; i < q.getCandidatesCount(); i++) {
+                    Candidate c = q.getCandidates(i);
+                    if (q.getType() == DecisionType.DECISION_TYPE_PRIORITY && c.hasCastSpell()
+                            || q.getType() == DecisionType.DECISION_TYPE_MANA_PAYMENT && c.hasManaSource()) {
+                        return magicdosa.protocol.v1.DecisionResponse.newBuilder().setGameId(q.getGameId())
+                            .setDecisionId(q.getDecisionId()).addChosen(i).build();
+                    }
+                }
+                return null;
+            };
+            ShadowGame.Result r = s.play(2);
+            assertEquals(r.decisions, r.decisionsMatched, s.name + " samples: " + r.samples);
+            synchronized (s.requests) {
+                for (DecisionRequest q : s.requests) {
+                    if (q.getType() != DecisionType.DECISION_TYPE_MANA_PAYMENT) {
+                        continue;
+                    }
+                    for (Candidate c : q.getCandidatesList()) {
+                        if (c.hasManaSource() && c.getManaSource().getSourceIdsList().stream()
+                                .anyMatch(id -> nameOf(q, id).equals("Mystic Gate"))) {
+                            StringBuilder b = new StringBuilder();
+                            c.getManaSource().getProducedList().forEach(u -> b.append(u.getColor().repeat(u.getAmount())));
+                            combos.add(b.toString());
+                        }
+                    }
+                }
+            }
+        }
+        System.out.println("gateSpareUnitColoursAreCandidates: " + combos);
+        assertTrue(combos.containsAll(java.util.List.of("UU", "WU")), "Gate combinations offered: " + combos);
+    }
+
     private static String nameOf(DecisionRequest q, long id) {
         for (var g : q.getObservation().getObjectsList()) {
             if (g.getId() == id) {

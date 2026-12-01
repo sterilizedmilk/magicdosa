@@ -1273,9 +1273,15 @@ public class AgentPlayerController extends ObservedAiController {
     }
 
     /** One step of a payment (mana payment A′): pool mana, a kind of mana source with the colour it makes, or 2 life. */
-    private record PayOption(List<Mana> pool, List<ManaSources.Source> sources, int color, boolean life, String costAfter) {
+    private record PayOption(List<Mana> pool, List<ManaSources.Source> sources, List<Integer> units, boolean life,
+                             String costAfter) {
         ManaSources.Source first() {
             return sources.get(0);
+        }
+
+        /** The colour of the first unit (the ability that makes it is the one activated). */
+        int color() {
+            return units.get(0);
         }
     }
 
@@ -1367,7 +1373,7 @@ public class AgentPlayerController extends ObservedAiController {
                     Mana m = pick.pool().get(0);
                     payWith(toPay, ability, m);
                     noteSource(paidSources, m.getSourceCard());
-                } else if (activateWhilePaying(toPay, ability, pick.first(), pick.color())) {
+                } else if (activateWhilePaying(toPay, ability, pick.first(), pick.units())) {
                     noteSource(paidSources, pick.first().card);
                     lifePaidBySources += pick.first().useFor(pick.color()).life;
                 } else {
@@ -1400,32 +1406,53 @@ public class AgentPlayerController extends ObservedAiController {
     }
 
     /**
+     * Outer payments a nested payment is made inside (decision 2, point 3): a filter's own cost is paid while the filter
+     * is activated for an outer payment, so the nested steps are judged together with what the outer payments still need
+     * (their phases), and the filters being activated are no sources (no self-payment, no loop between two filters).
+     */
+    private final java.util.ArrayDeque<ManaSources.Phase> outerPhases = new java.util.ArrayDeque<>();
+    private final java.util.Set<Card> activating = new java.util.HashSet<>();
+
+    /** The outer phases, innermost first. */
+    private List<ManaSources.Phase> later() {
+        return new ArrayList<>(outerPhases);
+    }
+
+    /** Whether, after this step, {@code after} (and the outer payments) can still be paid. */
+    private boolean restPayable(ManaCostBeingPaid after, SpellAbility ability, List<Mana> spent, List<Integer> extra,
+                                List<ManaSources.Use> uses, int life) {
+        return ManaSources.payablePhased(player, ManaSources.needs(after, player.getManaPool()), ability, spent, extra,
+            uses, life, later());
+    }
+
+    /**
      * The steps that leave a payable rest: pool mana groups (as the seat tells them apart), each kind of mana source
      * (docs/mana-payment.md: sources that leave the same state are one kind; exceptions never merge with ordinary
-     * sources), and Phyrexian life.
+     * sources), and Phyrexian life. Inside a nested payment (a filter's own cost) the outer payments' needs count too.
      */
     private List<PayOption> payOptions(ManaCostBeingPaid toPay, SpellAbility ability, int budget) {
         ManaPool pool = player.getManaPool();
         List<ManaSources.Use> uses;
+        boolean was = checkingCosts;
         checkingCosts = true;
         try {
-            uses = ManaSources.uses(player, ability);
+            uses = new ArrayList<>(ManaSources.uses(player, ability));
         } finally {
-            checkingCosts = false;
+            checkingCosts = was;
         }
+        uses.removeIf(u -> activating.contains(u.card));
         List<PayOption> out = new ArrayList<>();
         List<List<Mana>> payable = new ArrayList<>();
         for (List<Mana> g : ManaPayments.groups(ManaPayments.usable(player, toPay, ability)).values()) {
             ManaCostBeingPaid after = new ManaCostBeingPaid(toPay);
-            if (after.payMana(g.get(0), pool)
-                    && ManaSources.payable(player, after, ability, List.of(g.get(0)), List.of(), uses, budget)) {
+            if (after.payMana(g.get(0), pool) && restPayable(after, ability, List.of(g.get(0)), List.of(), uses, budget)) {
                 payable.add(g);
             }
         }
         for (List<Mana> g : sameCandidateGroups(payable)) {
             ManaCostBeingPaid after = new ManaCostBeingPaid(toPay);
             after.payMana(g.get(0), pool);
-            out.add(new PayOption(g, null, 0, false, after.isPaid() ? "" : after.toString()));
+            out.add(new PayOption(g, null, List.of(), false, after.isPaid() ? "" : after.toString()));
         }
         boolean tracks = ability.tracksManaSpent();
         Map<String, List<ManaSources.Source>> kinds = new java.util.LinkedHashMap<>();
@@ -1437,79 +1464,138 @@ public class AgentPlayerController extends ObservedAiController {
         for (List<ManaSources.Source> kind : kinds.values()) {
             ManaSources.Source u = kind.get(0);
             List<ManaSources.Use> rest = ManaSources.without(uses, u.card);
-            for (int c : paymentColors(u, toPay, ability, rest, budget, tracks)) {
-                ManaCostBeingPaid after = afterUnits(toPay, c, u.useFor(c).amount);
-                out.add(new PayOption(null, kind, c, false, after.isPaid() ? "" : after.toString()));
+            for (List<Integer> units : paymentColors(u, toPay, ability, rest, budget, tracks)) {
+                ManaCostBeingPaid after = afterUnits(toPay, units);
+                out.add(new PayOption(null, kind, units, false, after.isPaid() ? "" : after.toString()));
             }
         }
         if (toPay.containsPhyrexianMana() && budget >= 2) {
             ManaCostBeingPaid after = new ManaCostBeingPaid(toPay);
-            if (after.payPhyrexian() && ManaSources.payable(player, after, ability, List.of(), List.of(), uses, budget - 2)) {
-                out.add(new PayOption(null, null, 0, true, after.isPaid() ? "" : after.toString()));
+            if (after.payPhyrexian() && restPayable(after, ability, List.of(), List.of(), uses, budget - 2)) {
+                out.add(new PayOption(null, null, List.of(), true, after.isPaid() ? "" : after.toString()));
             }
         }
         return out;
     }
 
     /**
-     * The colour seam of mana payment A′ (docs/mana-payment.md "Colour"; decision 2 is still open in planning, so every
-     * colour rule lives here and nowhere else): the colours a source kind is offered with in this step, each leaving a
-     * rest the other sources can still pay. Empty: the kind is not offered. Now: one colour (it pays a coloured symbol,
-     * then the one the fewest other sources make), or every usable colour for a spell whose effect counts the colours
-     * spent ({@code tracksManaSpent}).
+     * The colour seam of mana payment A′ (planning decision 2, settled 12-01; docs/mana-payment.md "Colour"): the colour
+     * of each unit a source kind is offered with in this step, one list per candidate, each passing the check on the cost
+     * Forge leaves after placing the units (a copy of the cost is paid, ai_payMana) and, for a filter, with its own cost
+     * paid first from the other resources. Empty: the kind is not offered.
+     * <ul>
+     * <li>One unit: one colour, automatic (it pays a coloured symbol, then the one the fewest other sources make); every
+     * usable colour for a spell whose effect counts the colours spent ({@code tracksManaSpent}).</li>
+     * <li>Several units (Mystic Gate's two): when some unit is left over (a spare), every usable colour combination is
+     * its own candidate (option (a)); when all are spent, one combination, automatic (most coloured symbols paid);
+     * every combination for {@code tracksManaSpent}.</li>
+     * </ul>
      */
-    private List<Integer> paymentColors(ManaSources.Source u, ManaCostBeingPaid toPay, SpellAbility ability,
-                                        List<ManaSources.Use> rest, int budget, boolean tracks) {
+    private List<List<Integer>> paymentColors(ManaSources.Source u, ManaCostBeingPaid toPay, SpellAbility ability,
+                                              List<ManaSources.Use> rest, int budget, boolean tracks) {
         ManaPool pool = player.getManaPool();
-        List<int[]> usable = new ArrayList<>(); // {color, pays a coloured symbol, scarcity}
-        for (int c : ManaSources.colorsOf(u.colors)) {
-            ManaSources.Use by = u.useFor(c);
-            if (by.life > budget || !toPay.isAnyPartPayableWith((byte) c, pool)) {
+        List<List<Integer>> usable = new ArrayList<>();
+        List<int[]> rank = new ArrayList<>(); // {pays coloured symbols, scarcity, spare}
+        for (ManaSources.Use by : u.uses) {
+            if (by.life > budget) {
                 continue;
             }
-            ManaCostBeingPaid after = afterUnits(toPay, c, by.amount);
-            List<Integer> extra = new ArrayList<>();
-            for (int k = spentUnits(toPay, c, by.amount); k < by.amount; k++) {
-                extra.add(c);
-            }
-            if (ManaSources.payable(player, after, by.input, ability, List.of(), extra, rest, budget - by.life)) {
+            for (List<Integer> units : combos(ManaSources.colorsOf(by.colors), by.amount)) {
+                if (usable.contains(units) || u.useFor(units.get(0)) != by) {
+                    continue;
+                }
+                ManaCostBeingPaid after = afterUnits(toPay, units);
+                List<Integer> spare = spareUnits(toPay, units);
+                if (spare.size() == units.size()) {
+                    continue; // pays nothing here
+                }
+                boolean ok = by.input.isEmpty()
+                    ? restPayable(after, ability, List.of(), spare, rest, budget - by.life)
+                    // a filter: its own cost first from the other resources, then its spare units float for the rest
+                    : ManaSources.payablePhased(player, by.input, ability, List.of(), List.of(), rest, budget - by.life,
+                        concat(new ManaSources.Phase(spare, ManaSources.needs(after, pool)), later()));
+                if (!ok) {
+                    continue;
+                }
+                int colored = 0;
                 int scarce = 0;
-                for (ManaSources.Use o : rest) {
-                    if ((o.colors & c) != 0) {
-                        scarce++;
+                for (int c : units) {
+                    colored += toPay.needsColor((byte) c, pool) ? 1 : 0;
+                    for (ManaSources.Use o : rest) {
+                        scarce += (o.colors & c) != 0 ? 1 : 0;
                     }
                 }
-                usable.add(new int[] {c, toPay.needsColor((byte) c, pool) ? 1 : 0, scarce});
+                usable.add(units);
+                rank.add(new int[] {colored, scarce, spare.size()});
             }
         }
-        if (!tracks && usable.size() > 1) {
-            usable.sort((a, b) -> a[1] != b[1] ? Integer.compare(b[1], a[1]) : Integer.compare(a[2], b[2]));
-            usable = List.of(usable.get(0));
+        if (usable.size() <= 1 || tracks) {
+            return usable;
         }
-        List<Integer> out = new ArrayList<>();
-        usable.forEach(c -> out.add(c[0]));
+        boolean anySpare = rank.stream().anyMatch(r -> r[2] > 0);
+        if (anySpare && u.amount > 1) {
+            return usable; // option (a): a spare unit's colour is the player's choice
+        }
+        int best = 0;
+        for (int i = 1; i < usable.size(); i++) {
+            int[] a = rank.get(i);
+            int[] b = rank.get(best);
+            if (a[0] > b[0] || a[0] == b[0] && a[1] < b[1]) {
+                best = i;
+            }
+        }
+        return List.of(usable.get(best));
+    }
+
+    private static List<ManaSources.Phase> concat(ManaSources.Phase first, List<ManaSources.Phase> more) {
+        List<ManaSources.Phase> out = new ArrayList<>();
+        out.add(first);
+        out.addAll(more);
         return out;
     }
 
-    /** {@code toPay} after {@code amount} units of {@code color} pay what they can (Forge's shard order). */
-    private ManaCostBeingPaid afterUnits(ManaCostBeingPaid toPay, int color, int amount) {
+    /** Every multiset of {@code amount} colours from {@code colors}, as colour lists in WUBRGC order. */
+    static List<List<Integer>> combos(List<Integer> colors, int amount) {
+        List<List<Integer>> out = new ArrayList<>();
+        combo(colors, 0, amount, new ArrayList<>(), out);
+        return out;
+    }
+
+    private static void combo(List<Integer> colors, int from, int left, List<Integer> cur, List<List<Integer>> out) {
+        if (left == 0) {
+            out.add(List.copyOf(cur));
+            return;
+        }
+        for (int i = from; i < colors.size(); i++) {
+            cur.add(colors.get(i));
+            combo(colors, i, left - 1, cur, out);
+            cur.remove(cur.size() - 1);
+        }
+    }
+
+    /** {@code toPay} after the units pay what they can, in order (Forge's own placement on a copy: ai_payMana). */
+    private ManaCostBeingPaid afterUnits(ManaCostBeingPaid toPay, List<Integer> units) {
         ManaCostBeingPaid after = new ManaCostBeingPaid(toPay);
-        String letter = ManaSources.letter(color);
-        for (int k = 0; k < amount && !after.isPaid() && after.isAnyPartPayableWith((byte) color, player.getManaPool()); k++) {
-            after.ai_payMana(letter, player.getManaPool());
+        for (int c : units) {
+            if (!after.isPaid() && after.isAnyPartPayableWith((byte) c, player.getManaPool())) {
+                after.ai_payMana(ManaSources.letter(c), player.getManaPool());
+            }
         }
         return after;
     }
 
-    /** How many of {@code amount} units of {@code color} the cost takes. */
-    private int spentUnits(ManaCostBeingPaid toPay, int color, int amount) {
+    /** The units the cost does not take (they float). */
+    private List<Integer> spareUnits(ManaCostBeingPaid toPay, List<Integer> units) {
         ManaCostBeingPaid after = new ManaCostBeingPaid(toPay);
-        int n = 0;
-        while (n < amount && !after.isPaid() && after.isAnyPartPayableWith((byte) color, player.getManaPool())
-                && after.ai_payMana(ManaSources.letter(color), player.getManaPool())) {
-            n++;
+        List<Integer> spare = new ArrayList<>();
+        for (int c : units) {
+            if (!after.isPaid() && after.isAnyPartPayableWith((byte) c, player.getManaPool())
+                    && after.ai_payMana(ManaSources.letter(c), player.getManaPool())) {
+                continue;
+            }
+            spare.add(c);
         }
-        return n;
+        return spare;
     }
 
     /**
@@ -1557,32 +1643,50 @@ public class AgentPlayerController extends ObservedAiController {
             if (k != null) {
                 ms.setAbility(k);
             }
-            ms.addProduced(ManaUnit.newBuilder().setColor(ManaSources.letter(o.color())).setAmount(by.amount));
+            Map<Integer, Integer> byColor = new java.util.TreeMap<>();
+            o.units().forEach(u -> byColor.merge(u, 1, Integer::sum));
+            byColor.forEach((col, n) -> ms.addProduced(ManaUnit.newBuilder().setColor(ManaSources.letter(col)).setAmount(n)));
             ms.setLife(by.life);
             c.setManaSource(ms);
         }
         return c.setCostAfter(o.costAfter()).setSpendsMana(!o.life()).build();
     }
 
-    /** While a source is activated inside a payment: the colour it makes (its colour choice is not asked). */
-    private int paymentColor;
+    /** While a source is activated inside a payment: the colours of its units (its colour choice is not asked). */
+    private List<Integer> paymentUnits = List.of();
 
     /**
-     * Activates {@code u} for the payment with {@code color} chosen (as Forge's own payment input does: express choice,
-     * play, then pay with what it made) and pays with its mana; the activation is one of the payment's mana abilities, so
-     * a payment that is not made undoes it.
+     * Activates {@code u} for the payment with the colours {@code units} chosen (as Forge's own payment input does:
+     * express choice, play, then pay with what it made) and pays with its mana; the activation is one of the payment's
+     * mana abilities, so a payment that is not made undoes it. A filter's own cost is paid inside the activation (a nested
+     * payment), judged with what this payment still needs once the filter's units are placed.
      */
-    private boolean activateWhilePaying(ManaCostBeingPaid toPay, SpellAbility ability, ManaSources.Source u, int color) {
-        SpellAbility ma = u.useFor(color).ability;
+    private boolean activateWhilePaying(ManaCostBeingPaid toPay, SpellAbility ability, ManaSources.Source u, List<Integer> units) {
+        ManaSources.Use by = u.useFor(units.get(0));
+        SpellAbility ma = by.ability;
         ma.setActivatingPlayer(player);
-        ma.setManaExpressChoice(forge.card.ColorSet.fromMask(color & 31));
-        int outer = paymentColor; // a filter's own cost is paid inside this activation (a nested payment)
-        paymentColor = color;
+        int mask = 0;
+        for (int c : units) {
+            mask |= c;
+        }
+        ma.setManaExpressChoice(forge.card.ColorSet.fromMask(mask & 31));
+        List<Integer> outer = paymentUnits; // a filter's own cost is paid inside this activation (a nested payment)
+        paymentUnits = units;
+        boolean nested = !by.input.isEmpty();
+        if (nested) {
+            outerPhases.push(new ManaSources.Phase(spareUnits(toPay, units),
+                ManaSources.needs(afterUnits(toPay, units), player.getManaPool())));
+            activating.add(u.card);
+        }
         boolean played;
         try {
             played = PlaySpellAbility.playSpellAbility(this, player, ma);
         } finally {
-            paymentColor = outer;
+            paymentUnits = outer;
+            if (nested) {
+                outerPhases.pop();
+                activating.remove(u.card);
+            }
         }
         if (!played) {
             return false;
@@ -2126,8 +2230,8 @@ public class AgentPlayerController extends ObservedAiController {
 
     @Override
     protected byte answerChooseColor(String message, SpellAbility sa, ColorSet colors) {
-        if (paymentColor != 0 && sa != null && sa.isManaAbility() && colors.hasAnyColor((byte) paymentColor)) {
-            return (byte) paymentColor; // a source activated while paying makes the colour the payment step chose
+        if (!paymentUnits.isEmpty() && sa != null && sa.isManaAbility() && colors.hasAnyColor(paymentUnits.get(0).byteValue())) {
+            return paymentUnits.get(0).byteValue(); // a source activated while paying makes the colour the payment step chose
         }
         List<Byte> options = new ArrayList<>();
         for (byte c : MagicColor.WUBRG) {
@@ -2163,8 +2267,13 @@ public class AgentPlayerController extends ObservedAiController {
 
     @Override
     public Map<Byte, Integer> specifyManaCombo(SpellAbility sa, ColorSet colorSet, int manaAmount, boolean different) {
-        if (paymentColor != 0 && !different && colorSet.hasAnyColor((byte) paymentColor)) {
-            return Map.of((byte) paymentColor, manaAmount); // made while paying: the colour the payment step chose
+        if (paymentUnits.size() == manaAmount) {
+            // made while paying: the colours the payment step chose (decision 2: a spare unit's colour is a candidate)
+            Map<Byte, Integer> chosen = new java.util.TreeMap<>();
+            paymentUnits.forEach(c -> chosen.merge(c.byteValue(), 1, Integer::sum));
+            if (chosen.keySet().stream().allMatch(colorSet::hasAnyColor) && (!different || chosen.size() == manaAmount)) {
+                return chosen;
+            }
         }
         List<Byte> colors = new ArrayList<>();
         for (byte c : MagicColor.WUBRG) {
