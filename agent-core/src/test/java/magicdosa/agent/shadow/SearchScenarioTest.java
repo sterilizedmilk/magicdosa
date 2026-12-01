@@ -100,6 +100,53 @@ class SearchScenarioTest {
     }
 
     /**
+     * P4′ (protocol 31, switch default off): a priority decision with a triggered ability on the stack (prowess, which a
+     * search copy cannot hold) is the policy head's, not the shadow's Forge AI's; off, it is delegated as before.
+     */
+    @Test
+    void aRootTheSearchCannotCopyIsThePolicyHeads() throws Exception {
+        java.util.Map<String, Integer> on = unsearchable(true);
+        java.util.Map<String, Integer> off = unsearchable(false);
+        String why = "on " + on + " | off " + off;
+        System.out.println("unsearchable root scenario: " + why);
+        assertTrue(on.getOrDefault("policy head: stack holds what a copy cannot: PRIORITY", 0) > 0, why);
+        assertEquals(0, on.getOrDefault("delegated: stack holds what a copy cannot", 0), why);
+        assertEquals(0, on.getOrDefault("delegated PRIORITY", 0), why);
+        assertTrue(off.getOrDefault("delegated: stack holds what a copy cannot", 0) > 0, why);
+        assertTrue(off.getOrDefault("delegated PRIORITY", 0) > 0, why);
+        assertTrue(off.keySet().stream().noneMatch(k -> k.startsWith("policy head:")), why);
+    }
+
+    /** The search counts (and "delegated TYPE" for the shadow's Forge AI answers) of a prowess turn, P4′ on or off. */
+    private static java.util.Map<String, Integer> unsearchable(boolean on) throws Exception {
+        Scenario s = new Scenario("search-unsearchable-" + on, 5, 0);
+        s.seat(0).deck("Mountain", 30).deck("Lightning Bolt", 26).deck("Monastery Swiftspear", 4)
+            .library("Mountain", "Lightning Bolt", "Mountain", "Mountain")
+            .hand("Lightning Bolt", "Lightning Bolt", "Mountain")
+            .battlefield("Mountain", "Mountain", "Monastery Swiftspear");
+        s.seat(1).deck("Forest", 60)
+            .library("Forest", "Forest", "Forest", "Forest")
+            .hand("Forest")
+            .battlefield("Forest", "Forest");
+        s.search = SearchConfig.of(6);
+        magicdosa.agent.model.LeafNetwork.use(new FlatNetwork(), "flat");
+        if (on) {
+            System.setProperty("magicdosa.search.policyWhereUnsearchable", "true");
+        }
+        try {
+            ShadowGame.Result r = s.play(1);
+            LiveShadow.Stats st = s.stats;
+            assertEquals(r.decisions, r.decisionsMatched, st.line() + " samples: " + r.samples);
+            java.util.Map<String, Integer> out = new java.util.TreeMap<>(st.search);
+            st.delegated.forEach((k, v) -> out.put("delegated " + k, v));
+            return out;
+        } finally {
+            System.clearProperty("magicdosa.search.policyWhereUnsearchable");
+            magicdosa.agent.model.LeafNetwork.use(null, "");
+        }
+    }
+
+    /**
      * 2026-11-29 audit B1: a search copy observes what the real game does at the root. Both seats took mulligans and
      * seat 0 has seen one card in the other seat's hand; without the shadow session's knowledge a copy showed no
      * mulligans and that card hidden.

@@ -39,6 +39,11 @@ This file records how the code does it and what is not done yet. It changes no d
     anchor is dropped after any recovery and holds only in the turn and step it was taken in (the viewer may not
     have been asked since: auto passes, mana-only stops; an older anchor replays into another step and never meets
     the root); without an anchor the request is delegated, counted as "delegated: no anchor in this step: TYPE".
+    P4′ (2026-12-02, protocol 31, switch `-Dmagicdosa.search.policyWhereUnsearchable=true`, default off; needs a
+    model): such a root, and any root met while the stack holds what a copy cannot (a triggered ability, a copy), is
+    answered by the policy head instead of the shadow's Forge AI, its steps marked search skipped with cause
+    `NO_ANCHOR` or `STACK_NOT_COPYABLE` (value target only), counted as "policy head: CAUSE: TYPE". Other decision
+    types (trigger order, damage assignment, mana payment, ...) are unchanged. Under `networkAlone` it does nothing.
     Cards the viewer sees at the root (a scry's) keep their identity when the copy is dealt. The root's candidates
     are matched by name in the searched order: cards from a hidden zone (a library search) come in that zone's
     order, which differs between the shadow and a copy.

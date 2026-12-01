@@ -1,6 +1,9 @@
 """Versions checked against agent-core. Keep in step with magicdosa.protocol.Versions and AgentCore.ENCODER_VERSION."""
 
-PROTOCOL_VERSION = 30
+PROTOCOL_VERSION = 31
+# 31 (2026-12-02, P4′): SearchSkipReason STACK_NOT_COPYABLE (8) and NO_ANCHOR (9): a root the search cannot copy, answered
+# by the policy head (switch, default off). New values of search_skip_reason only (skipped: never a policy target);
+# shard schema unchanged, protocol 30 shards are read as is.
 # 30 (2026-12-01, directive "마나 지불 A′ 구현"): mana payment A′. Mana-only abilities leave the priority candidates; a
 # payment asks which kind of mana source pays next (MANA_PAYMENT with ManaSourceCandidate; DecisionContext.paid_source_ids,
 # Candidate.cost_after, ManaSourceCandidate.life); protocol 28's "mana after a cast" is redefined (each entry at its
@@ -13,7 +16,7 @@ PROTOCOL_VERSION = 30
 # Older protocols whose shards have the same tensors, read without being asked for: 15 (protocol 16 only added
 # LEAF_EVALUATION_NETWORK, a new value of the search_leaf_evaluation column, 2026-11-28) and 16 (protocol 17 added the
 # per-candidate search statistics; read_shard fills their columns for older shards).
-COMPATIBLE_PROTOCOLS = (15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29)
+COMPATIBLE_PROTOCOLS = (15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30)
 # Shard layout (schema metadata shard_schema_version; agent-core ShardWriter.SHARD_SCHEMA_VERSION). A shard without it
 # is 1. 2 (protocol 17): search_status, search_root_value, cand_visits, cand_q, cand_prior, search_tree_reuse,
 # search_inherited_visits, kill_check (0 not checked, 1 none, 2 confirmed kill, 3 confirmed death), kill_check_approximate.
