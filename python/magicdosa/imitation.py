@@ -122,9 +122,14 @@ def imitation_targets(table: pa.Table, rows: np.ndarray) -> Dict[str, np.ndarray
     """Policy target = chosen candidate of the step, for the decision types the play module's policy learns
     (not mulligan, bottom cards, play/draw, sideboard: those come from the value net or the match module), and not for
     rows marked as not the teacher's choice. Value target = game result of the deciding seat
-    (shards.value_target_rows), per row: a shard of a game may hold both seats' rows."""
+    (shards.value_target_rows), per row: a shard of a game may hold both seats' rows. `outcome` is the auxiliary
+    outcome-within-a-horizon class and `own_turn` the deciding seat's own turn count (magicdosa.outcome)."""
+    from . import outcome
     dtype = table.column("decision_type").to_numpy()[rows]
     return {
+        # auxiliary "outcome within a horizon" class (magicdosa.outcome); read on the value rows only
+        "outcome": outcome.targets(table)[rows],
+        "own_turn": outcome.own_turns(table)[rows],
         "chosen": table.column("chosen").to_numpy()[rows].astype(np.int64),
         "policy_mask": ~np.isin(dtype, shards.NOT_PLAY_POLICY) & ~not_teacher_choice(table)[rows],
         "result": shards.value_targets(table)[rows],

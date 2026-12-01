@@ -132,6 +132,7 @@ def test_full_generation_and_rerun_is_a_no_op(root):
     kinds = [k for k, _ in f.calls]
     assert kinds.count("selfplay") == 5
     assert kinds[5:] == ["input-coverage", "magicdosa.finetune", "magicdosa.export", "magicdosa.league", "magicdosa.league",
+                         "magicdosa.league",  # register, alarms (policy), value-trend
                          "league-at-promote", "league-at-bench", "magicdosa.league", "magicdosa.league",
                          "magicdosa.league", "magicdosa.league_report"]
     st = json.loads((root / "loop" / "gen1" / "state.json").read_text())

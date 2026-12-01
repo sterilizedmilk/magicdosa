@@ -7,7 +7,10 @@ Writes to --out: `log.jsonl` (training and evaluation lines), `best.pt` (lowest 
 value and policy apart; `curves.png` with matplotlib), `metrics.json` (best.pt on validation and the held-out sets),
 `split.json` (which games went where).
 Losses: cross-entropy of the policy against Forge AI's chosen candidate (policy rows) + binary cross-entropy of the
-value against the game result (value rows), weights 1/1.
+value against the game result (value rows), weights 1/1, + `--aux-outcome-weight` (0.25) x the cross-entropy of the
+training-only "outcome within a horizon" head (magicdosa.outcome) on the same value rows (the same at most 32 per game).
+Weight 0 builds no auxiliary head. Evaluation adds value AUC / ECE per own-turn bucket (1-3, 4-6, 7+: the deciding
+seat's own turns, not game turns) and the auxiliary head's log loss and calibration per bucket and horizon.
 
 The decided phase-4 value recipe applies to gen0 too (coordinator 2026-11-29, pre-gen0 audit B3): the value loss reads
 at most `--value-positions-per-game` (32) rows of each game, drawn anew each pass; the run is evaluated at `--evals`
@@ -45,7 +48,7 @@ def losses(net, b) -> Dict[str, "object"]:
     from .model import to_tensors
     x = to_tensors(b["inputs"])
     y = b["targets"]
-    logits, value, _ = net(x)
+    logits, value, pooled = net(x)
     pm = torch.from_numpy(y["policy_mask"])
     vm = torch.from_numpy(y["value_mask"])
     chosen = torch.from_numpy(y["chosen"])
@@ -53,21 +56,31 @@ def losses(net, b) -> Dict[str, "object"]:
     policy = (ce * pm).sum() / pm.sum().clamp(min=1)
     bce = F.binary_cross_entropy(value, torch.from_numpy(y["result"]), reduction="none")
     value_loss = (bce * vm).sum() / vm.sum().clamp(min=1)
-    return {"policy": policy, "value": value_loss, "logits": logits, "value_out": value}
+    out = {"policy": policy, "value": value_loss, "logits": logits, "value_out": value}
+    if getattr(net.config, "aux_outcome", False):
+        o_logits = net.outcome_logits(pooled)
+        cls = torch.from_numpy(y["outcome"])
+        am = vm & (cls >= 0)
+        o_ce = F.cross_entropy(o_logits, cls.clamp(min=0), reduction="none")
+        out["aux"] = (o_ce * am).sum() / am.sum().clamp(min=1)
+        out["aux_probs"] = torch.softmax(o_logits, -1)
+    return out
 
 
 def evaluate(net, paths: List[Path], batch_size: int = 512) -> Dict[str, object]:
     """Top-1 agreement with Forge AI's choice and policy cross-entropy (policy rows), overall, on steps with 2+
     candidates, and per decision type; value BCE, Brier score, accuracy (P(win) > 0.5 vs result), AUC and ECE over
-    every value row (evaluation takes no per-game subsample)."""
+    every value row (evaluation takes no per-game subsample); the same per own-turn bucket (`by_own_turn`), and the
+    auxiliary outcome head's log loss and calibration overall and per bucket and horizon (`aux`), when the net has it."""
     import torch
     from . import imitation
     from .finetune import auc
     from .measure import value_errors
+    from . import outcome
     net.eval()
     hit, n_type, hit_type, multi_hit, multi_n = 0, {}, {}, 0, 0
     ce, n = 0.0, 0
-    v_all, r_all = [], []
+    v_all, r_all, own_all, cls_all, aux_all = [], [], [], [], []
     rng = np.random.default_rng(0)
     with torch.no_grad():
         for b in imitation.stream(paths, batch_size, rng, shuffle=False):
@@ -87,13 +100,23 @@ def evaluate(net, paths: List[Path], batch_size: int = 512) -> Dict[str, object]
                 sel = (dtypes == t) & y["policy_mask"]
                 n_type[int(t)] = n_type.get(int(t), 0) + int(sel.sum())
                 hit_type[int(t)] = hit_type.get(int(t), 0) + int((ok & sel).sum())
-            v_all.append(out["value_out"].numpy()[y["value_mask"]])
-            r_all.append(y["result"][y["value_mask"]])
+            vm = y["value_mask"]
+            v_all.append(out["value_out"].numpy()[vm])
+            r_all.append(y["result"][vm])
+            own_all.append(y["own_turn"][vm])
+            cls_all.append(y["outcome"][vm])
+            if "aux_probs" in out:
+                aux_all.append(out["aux_probs"].numpy()[vm])
     v = np.concatenate(v_all) if v_all else np.zeros(0)
     r = np.concatenate(r_all) if r_all else np.zeros(0)
     ve = value_errors(v, r)
     base = float(r.mean()) if len(r) else 0.0
-    return {
+    own = np.concatenate(own_all) if own_all else np.zeros(0, np.int64)
+    cls = np.concatenate(cls_all) if cls_all else np.zeros(0, np.int64)
+    extra = {"by_own_turn": outcome.value_by_bucket(v, r, own), "draw_rate": outcome.draw_rate(cls)}
+    if aux_all:
+        extra["aux"] = outcome.aux_by_bucket(np.concatenate(aux_all), cls, own)
+    return {**extra,
         "policy_rows": n, "policy_ce": ce / max(n, 1), "top1": hit / max(n, 1),
         "multi_rows": multi_n, "top1_multi": multi_hit / max(multi_n, 1),
         "per_type": {t: {"rows": n_type[t], "top1": hit_type[t] / n_type[t]} for t in sorted(n_type)},
@@ -126,6 +149,9 @@ def main(argv: Iterable[str] | None = None) -> None:
                         "held-out set (default none)")
     p.add_argument("--value-positions-per-game", type=int, default=32,
                    help="value loss on at most N rows per game, drawn anew each pass (0: every row)")
+    p.add_argument("--aux-outcome-weight", type=float, default=0.25,
+                   help="weight of the auxiliary outcome-within-a-horizon loss relative to the value loss "
+                        "(magicdosa.outcome; 0: no auxiliary head)")
     p.add_argument("--evals", type=int, default=0,
                    help="evaluation points over the run (0: max(4, ceil(epochs))); best.pt = lowest val value loss")
     p.add_argument("--train-eval-games", type=int, default=-1,
@@ -154,7 +180,8 @@ def main(argv: Iterable[str] | None = None) -> None:
     config = ModelConfig(vocab=shards.vocab_sizes(a.vocab),
                          global_width=len(features["global"]), token_width=len(features["token"]),
                          candidate_width=len(features["candidate"]),
-                         d_model=a.d_model, n_layers=a.layers, n_heads=a.heads, d_ff=2 * a.d_model)
+                         d_model=a.d_model, n_layers=a.layers, n_heads=a.heads, d_ff=2 * a.d_model,
+                         aux_outcome=a.aux_outcome_weight > 0)
     torch.manual_seed(a.seed)
     net = PlayNet(config)
     opt = torch.optim.AdamW(net.parameters(), lr=a.lr, weight_decay=a.weight_decay)
@@ -177,7 +204,8 @@ def main(argv: Iterable[str] | None = None) -> None:
     write({"event": "start", "split": split.summary(), "train_rows": rows, "steps": total, "eval_at": eval_at,
            "threads": a.threads, "params": sum(p.numel() for p in net.parameters()), "args": vars(a)})
     rng = np.random.default_rng(a.seed)
-    step, t0, acc = 0, time.time(), {"policy": 0.0, "value": 0.0, "top1": 0.0, "n": 0}
+    fresh = lambda: {"policy": 0.0, "value": 0.0, "aux": 0.0, "top1": 0.0, "n": 0}
+    step, t0, acc = 0, time.time(), fresh()
     curves: List[Dict[str, object]] = []
     best, best_step = float("inf"), 0
 
@@ -191,6 +219,8 @@ def main(argv: Iterable[str] | None = None) -> None:
             net.train()
             terms = losses(net, b)
             loss = terms["policy"] + terms["value"]
+            if "aux" in terms:
+                loss = loss + a.aux_outcome_weight * terms["aux"]
             opt.zero_grad()
             loss.backward()
             torch.nn.utils.clip_grad_norm_(net.parameters(), 1.0)
@@ -202,14 +232,16 @@ def main(argv: Iterable[str] | None = None) -> None:
             pm = y["policy_mask"]
             acc["policy"] += float(terms["policy"].detach())
             acc["value"] += float(terms["value"].detach())
+            acc["aux"] += float(terms["aux"].detach()) if "aux" in terms else 0.0
             acc["top1"] += float(((pred == y["chosen"]) & pm).sum() / max(pm.sum(), 1))
             acc["n"] += 1
             if step % a.log_every == 0:
                 k = acc["n"]
                 write({"event": "train", "step": step, "of": total, "policy": acc["policy"] / k,
-                       "value": acc["value"] / k, "top1": acc["top1"] / k, "lr": sched.get_last_lr()[0],
+                       "value": acc["value"] / k, "aux": acc["aux"] / k, "top1": acc["top1"] / k,
+                       "lr": sched.get_last_lr()[0],
                        "elapsed_s": round(time.time() - t0, 1)})
-                acc = {"policy": 0.0, "value": 0.0, "top1": 0.0, "n": 0}
+                acc = fresh()
             if step % a.checkpoint_every == 0:
                 save("checkpoint.pt")
             if step in eval_at:
@@ -219,6 +251,12 @@ def main(argv: Iterable[str] | None = None) -> None:
                          "train_value_bce": tr["value_bce"], "val_value_bce": ev["value_bce"],
                          "train_auc": tr["auc"], "val_auc": ev["auc"], "train_ece": tr["ece"], "val_ece": ev["ece"],
                          "val_top1": ev["top1"], "val_brier": ev["brier"], "elapsed_s": round(time.time() - t0, 1)}
+                for bucket, m in ev["by_own_turn"].items():
+                    point[f"val_auc_own{bucket}"] = m.get("auc")
+                    point[f"val_ece_own{bucket}"] = m.get("ece")
+                if "aux" in ev:
+                    for k, m in ev["aux"]["all"].items():
+                        point[f"val_aux{k}_log_loss"] = m["log_loss"]
                 curves.append(point)
                 write({"event": "eval", **point})
                 if ev["value_bce"] < best:

@@ -652,23 +652,89 @@ def gen0_runs(lg: League, name: str, runs: str | Path) -> List[Dict]:
 
 
 def holdout_value(checkpoint: str | Path, tables) -> Dict:
-    """Value BCE, Brier, ECE and AUC of a checkpoint on the holdout's value rows (shards.value_target_rows)."""
+    """Value BCE, Brier, ECE and AUC of a checkpoint on the holdout's value rows (shards.value_target_rows); the same
+    per own-turn bucket of the deciding seat (`by_own_turn`: 1-3, 4-6, 7+, its own turns, not game turns), the draw
+    rate, and, for a checkpoint with the auxiliary outcome head, that head's log loss and calibration overall and per
+    bucket and horizon (`aux`, magicdosa.outcome)."""
     import torch
-    from . import finetune, shards
+    from . import finetune, outcome, shards
     from .diag import _batches
     from .measure import value_errors
     from .model import to_tensors
     net, _ = finetune.load_net(checkpoint)
     net.eval()
-    v_all, y_all = [], []
+    has_aux = getattr(net.config, "aux_outcome", False)
+    v_all, y_all, own_all, cls_all, aux_all = [], [], [], [], []
+    facts = {}
     with torch.no_grad():
         for t, rows, x in _batches(tables):
-            _, v, _ = net(to_tensors(x))
+            _, v, pooled = net(to_tensors(x))
             keep = shards.value_target_rows(t)[rows]
+            if id(t) not in facts:
+                facts = {id(t): (outcome.own_turns(t), outcome.targets(t))}
+            own, cls = facts[id(t)]
             v_all.append(v.numpy()[keep])
             y_all.append(shards.value_targets(t)[rows][keep])
+            own_all.append(own[rows][keep])
+            cls_all.append(cls[rows][keep])
+            if has_aux:
+                aux_all.append(torch.softmax(net.outcome_logits(pooled), -1).numpy()[keep])
     v, y = np.concatenate(v_all), np.concatenate(y_all)
-    return {**value_errors(v, y), "auc": finetune.auc(v, y)}
+    own, cls = np.concatenate(own_all), np.concatenate(cls_all)
+    out = {**value_errors(v, y), "auc": finetune.auc(v, y), "by_own_turn": outcome.value_by_bucket(v, y, own),
+           "draw_rate": outcome.draw_rate(cls)}
+    if has_aux:
+        out["aux"] = outcome.aux_by_bucket(np.concatenate(aux_all), cls, own)
+    return out
+
+
+def _f(x, digits: int = 3) -> str:
+    return "-" if x is None or (isinstance(x, float) and math.isnan(x)) else f"{x:.{digits}f}"
+
+
+def value_trend(lg: League, name: str, value_fn=holdout_value) -> Optional[Dict]:
+    """Holdout value accuracy of generation `name` into generations/<name>/value.json (holdout_value), and the
+    per-generation trend table <root>/value-trend.md over every generation that has one. Observation only: no alarm
+    rule reads it (directive 2026-11-30). None (nothing written) when there is no holdout."""
+    holdout = holdout_shards(lg)
+    if not holdout:
+        return None
+    from . import shards
+    tables = [shards.read_shard(q, holdout_protocols(lg)) for q in holdout]
+    value = {"generation": name, "time": _now(), "holdout_shards": len(holdout),
+             **value_fn(lg.model(name, "pt"), tables)}
+    (lg.gen_dir(name) / "value.json").write_text(json.dumps(value, indent=1), encoding="utf-8")
+    write_value_trend(lg)
+    lg.event("value-trend", name, auc=value.get("auc"), ece=value.get("ece"))
+    lg.save()
+    return value
+
+
+def write_value_trend(lg: League) -> None:
+    buckets = ("1-3", "4-6", "7+")
+    lines = ["# Holdout value trend", "",
+             "Value head on the holdout's value rows, per generation. Buckets are the deciding seat's OWN turns "
+             "(1-3, 4-6, 7+; rows before its first turn are in 1-3), not game turns. The auxiliary head's columns "
+             "are its three-class log loss (win within k / opponent wins within k / not over) at k = 2, 4, 8 game "
+             "turns, all rows. Observation only: no alarm reads this table.", "",
+             "| generation | rows | AUC | ECE | BCE | AUC 1-3 / 4-6 / 7+ | ECE 1-3 / 4-6 / 7+ | rows 1-3 / 4-6 / 7+ "
+             "| aux log loss k=2 / 4 / 8 (base rate) | draw rate |",
+             "| --- | ---: | ---: | ---: | ---: | --- | --- | --- | --- | ---: |"]
+    for g in lg.state["generations"]:
+        f = lg.gen_dir(g) / "value.json"
+        if not f.exists():
+            continue
+        v = json.loads(f.read_text(encoding="utf-8"))
+        b = v.get("by_own_turn", {})
+        aux = (v.get("aux") or {}).get("all") or {}
+        aux_s = " / ".join(f"{_f(aux[k]['log_loss'])} ({_f(aux[k]['base_log_loss'])})" for k in ("2", "4", "8")
+                           if k in aux) or "-"
+        lines.append(f"| {g} | {v.get('rows', 0)} | {_f(v.get('auc'))} | {_f(v.get('ece'))} | {_f(v.get('bce'))} | "
+                     + " / ".join(_f(b.get(k, {}).get("auc")) for k in buckets) + " | "
+                     + " / ".join(_f(b.get(k, {}).get("ece")) for k in buckets) + " | "
+                     + " / ".join(str(b.get(k, {}).get("rows", 0)) for k in buckets)
+                     + f" | {aux_s} | {_f(v.get('draw_rate'))} |")
+    (lg.root / "value-trend.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
 def prior_health_verdict(cfg: Dict, rows: List[Dict], policy: Optional[Dict], notes: List[str]) -> Dict:
@@ -788,6 +854,9 @@ def gen0_acceptance(lg: League, name: str, runs: str | Path, value_fn=holdout_va
         from . import shards
         tables = [shards.read_shard(q, holdout_protocols(lg)) for q in holdout]
         value = value_fn(lg.model(name, "pt"), tables)
+        (lg.gen_dir(name) / "value.json").write_text(json.dumps(
+            {"generation": name, "time": _now(), "holdout_shards": len(holdout), **value}, indent=1), encoding="utf-8")
+        write_value_trend(lg)
         p_new, mask, dtype, *rest = (policy_fn or policy_outputs)(lg.model(name, "pt"), tables)
         policy = policy_stats(p_new, None, mask, dtype, rest[0] if rest else None)
         floors = cfg["value"]
@@ -1328,6 +1397,8 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
     s.add_argument("--threads", type=int, default=4)
     s = sub.add_parser("alarms"); s.add_argument("root"); s.add_argument("name")
     s.add_argument("--no-policy", action="store_true"); s.add_argument("--threads", type=int, default=4)
+    s = sub.add_parser("value-trend", help="holdout value accuracy per own-turn bucket -> value.json, value-trend.md")
+    s.add_argument("root"); s.add_argument("name"); s.add_argument("--threads", type=int, default=4)
     s = sub.add_parser("rollback"); s.add_argument("root"); s.add_argument("--to"); s.add_argument("--reason", required=True)
     s = sub.add_parser("status"); s.add_argument("root")
     a = ap.parse_args(argv)
@@ -1376,6 +1447,11 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
             _setup_threads(a.threads)
         out = alarms(lg, a.name, not a.no_policy)
         print(json.dumps({k: out[k] for k in ("triggered", "notes")}, indent=1, ensure_ascii=False))
+    elif a.cmd == "value-trend":
+        from .pretrain import _setup_threads
+        _setup_threads(a.threads)
+        v = value_trend(lg, a.name)
+        print("value-trend: no holdout" if v is None else json.dumps({k: v[k] for k in ("rows", "auc", "ece")}))
     elif a.cmd == "promote":
         p = [x for x in plan(lg, a.name, a.runs) if "cell" not in x and "cycle" not in x and "recheck_of" not in x]
         if not p:
