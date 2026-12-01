@@ -21,12 +21,12 @@ OUT=$C/checks-$B.txt
 CP=$(cat $C/cp-template.txt); CP=${CP//__CLASSES__/$(cygpath -w $C/builds/$B)}
 log "checks-at: determinism harness on $B"
 ( cd $FORGE_GUI && $JAVA -Xmx1g -Dfile.encoding=UTF-8 -cp "$CP" magicdosa.agent.determinism.ParallelDeterminismHarness \
-    $DECKS IzzetProwess.dck EsperBlink.dck 20 1 5000 > $C/checks-$B-determinism.log 2>&1 )
+    $DECKS IzzetProwess.dck retired/EsperBlink.dck 20 1 5000 > $C/checks-$B-determinism.log 2>&1 )
 D=$(grep "^RESULT" $C/checks-$B-determinism.log | tail -1)
 [ -f $C/DIAG-STOP ] && { log "checks-at: stopped (DIAG-STOP)"; exit 0; }
 log "checks-at: adapter determinism on $B"
 ( cd $FORGE_GUI && $JAVA -Xmx1g -Dfile.encoding=UTF-8 -Dmagicdosa.agentXmx=1g -cp "$CP" magicdosa.runner.forge.harness.AdapterDeterminism \
-    $DECKS IzzetProwess.dck EsperBlink.dck 20 > $C/checks-$B-adapter.log 2>&1 )
+    $DECKS IzzetProwess.dck retired/EsperBlink.dck 20 > $C/checks-$B-adapter.log 2>&1 )
 A=$(grep "^RESULT" $C/checks-$B-adapter.log | tail -1)
 { echo "build $B"; echo "determinism harness: ${D:-no RESULT line}"; echo "adapter determinism: ${A:-no RESULT line}"; } > $OUT
 if echo "$D" | grep -q "different=0 errors=0" && echo "$A" | grep -q "different=0"; then

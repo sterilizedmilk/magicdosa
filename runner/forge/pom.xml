@@ -18,7 +18,7 @@
     <exec.mainClass>magicdosa.runner.forge.harness.RandomGames</exec.mainClass>
     <decks.dir>${project.basedir}/../../decks</decks.dir>
     <!-- paths in exec.args must be absolute: the JVM runs in forge-gui -->
-    <exec.args>${decks.dir} IzzetProwess.dck EsperBlink.dck 20 -</exec.args>
+    <exec.args>${decks.dir} IzzetProwess.dck retired/EsperBlink.dck 20 -</exec.args>
     <jvm.args>-Xmx3g -Dfile.encoding=UTF-8</jvm.args>
   </properties>
   <dependencies>

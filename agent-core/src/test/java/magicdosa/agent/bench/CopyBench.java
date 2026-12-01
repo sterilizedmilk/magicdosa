@@ -23,7 +23,7 @@ public final class CopyBench {
         GuiBase.setInterface(new GuiDesktop());
         FModel.initialize(null, null);
         Deck deckA = DeckFiles.load(new File(args[0], "IzzetProwess.dck"));
-        Deck deckB = DeckFiles.load(new File(args[0], "EsperBlink.dck"));
+        Deck deckB = DeckFiles.load(new File(args[0], "retired/EsperBlink.dck"));
 
         Thread t = new Thread(() -> {
             try { run(deckA, deckB); } catch (Exception e) { e.printStackTrace(); }

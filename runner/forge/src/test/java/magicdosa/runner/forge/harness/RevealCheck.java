@@ -28,7 +28,7 @@ import java.util.zip.GZIPInputStream;
  * stream must never name a card its seat did not see ({@link LogCheck}). PASS needs at least one such fact.
  *
  * <pre>mvn -pl runner/forge exec:exec "-Dexec.mainClass=magicdosa.runner.forge.harness.RevealCheck"
- *     "-Dexec.args=&lt;abs decks dir&gt; EsperBlink.dck EsperBlink.dck 20 &lt;abs empty log dir&gt; [spawn|local|host:port]"</pre>
+ *     "-Dexec.args=&lt;abs decks dir&gt; retired/EsperBlink.dck retired/EsperBlink.dck 20 &lt;abs empty log dir&gt; [spawn|local|host:port]"</pre>
  */
 public final class RevealCheck {
     private RevealCheck() {}
