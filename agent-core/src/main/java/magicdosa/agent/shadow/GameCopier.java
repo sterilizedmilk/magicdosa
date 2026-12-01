@@ -759,7 +759,7 @@ public class GameCopier {
                 newCard = new Card(c.getId(), hidden_info_card, newGame);
                 newCard.setOwner(newOwner);
             } else {
-                newCard = CardPrototypes.card(c.getPaperCard(), newOwner, c.getId(), newGame);
+                newCard = CardFactory.getCard(c.getPaperCard(), newOwner, c.getId(), newGame);
             }
             newCard.setCommander(c.isCommander());
             return newCard;

@@ -297,7 +297,7 @@ Root-cause analysis of every entry (Forge file:line, minimal repro, scope, fix o
 - **Copy cost note (2026-12-01, copy-cost study, `E:/magicdosa-runs/metrics/copy-cost-study-1201.md`):** with the
   network leaf a copy is about 21 ms and 5.9 MB, 80-88% of it `CardFactory.getCard` re-reading every card's script
   (library 44-49%, sideboard 18-22% of the copy). Our side now leaves unreachable sideboards out (`SideboardReach`,
-  copy -19%). Cloning cards from per-thread prototypes (`CardPrototypes`, off) gives the same searches but made a copy
+  copy -19%). Cloning cards from per-thread prototypes (tried, then removed) gave the same searches but made a copy
   22% slower: it has to work around Forge's copy path, and `copyFrom` costs about what the script read does. Upstream
   could offer a cheap **card clone API** (a fresh, game-bound copy of a card as
   `getCard` would build it, without reading the script):
