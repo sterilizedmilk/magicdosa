@@ -91,6 +91,33 @@ public final class ManaColourCheck {
         return out;
     }
 
+    /** What makes a card's cost special for this check (X, hybrid, Phyrexian, {C}, convoke, converge), or empty. */
+    static String special(ManaPaymentSurvey.Scripts scripts, String name) {
+        java.util.Set<String> out = new java.util.TreeSet<>();
+        for (String l : scripts.script(name)) {
+            if (l.startsWith("ManaCost:")) {
+                for (String t : l.substring(9).trim().split("\s+")) {
+                    if (t.equals("X")) {
+                        out.add("X");
+                    } else if (t.equals("C")) {
+                        out.add("{C}");
+                    } else if (t.matches("[WUBRG]/?P")) {
+                        out.add("Phyrexian");
+                    } else if (t.matches("[WUBRG]/?[WUBRG]")) {
+                        out.add("hybrid");
+                    }
+                }
+            }
+            if (l.startsWith("K:Convoke")) {
+                out.add("convoke");
+            }
+            if (l.contains("Count$Converge") || l.contains("was spent to cast")) {
+                out.add("converge");
+            }
+        }
+        return String.join(",", out);
+    }
+
     public static void main(String[] args) throws IOException {
         Path cards = Path.of("res/cardsfolder");
         Path out = null;
@@ -121,6 +148,9 @@ public final class ManaColourCheck {
         List<String> examples = java.util.Collections.synchronizedList(new ArrayList<>());
         Map<String, AtomicLong> symbolExamples = new ConcurrentHashMap<>(); // symbol kind -> payments with it
         Map<String, String> symbolCards = new ConcurrentHashMap<>();
+        Map<String, String> specials = new ConcurrentHashMap<>();
+        AtomicLong tieExamples = new AtomicLong();
+        Map<String, AtomicLong> specialCounts = new ConcurrentHashMap<>();
         final int stateCap = cap;
         java.util.concurrent.ExecutorService pool = java.util.concurrent.Executors.newFixedThreadPool(threads);
         List<java.util.concurrent.Future<?>> futures = new ArrayList<>();
@@ -144,6 +174,10 @@ public final class ManaColourCheck {
                                 symbolExamples.computeIfAbsent(k, x -> new AtomicLong()).incrementAndGet();
                                 symbolCards.merge(k, card + " " + cost, (a, b) -> a.contains(card) || a.split("; ").length >= 6
                                     ? a : a + "; " + b);
+                            }
+                            String special = specials.computeIfAbsent(card, n -> special(scripts, n));
+                            if (!special.isEmpty()) {
+                                specialCounts.computeIfAbsent(card + " (" + special + ")", x -> new AtomicLong()).incrementAndGet();
                             }
                             boolean bySpent = tracks.computeIfAbsent(card, n -> {
                                 for (String l : scripts.face(n, 1)) {
@@ -181,7 +215,9 @@ public final class ManaColourCheck {
                             if (w.deadNaive > 0) {
                                 t.deadNaivePayments.incrementAndGet();
                             }
-                            if ((w.deadM > 0 || w.deadNaive > 0 || w.stuck > 0 || w.ties > 0) && examples.size() < 200) {
+                            boolean tieOnly = w.deadM == 0 && w.deadNaive == 0 && w.stuck == 0;
+                            if ((w.deadM > 0 || w.deadNaive > 0 || w.stuck > 0 || w.ties > 0)
+                                    && (tieOnly ? tieExamples.incrementAndGet() <= 10 : examples.size() < 200)) {
                                 examples.add(in[0] + " " + payment.deck() + " " + payment.gameId() + " t" + payment.turn() + " "
                                     + payment.what() + " " + cost + " | " + payment.sources() + " | deadM " + w.deadM
                                     + " naive " + w.deadNaive + " ties " + w.ties + " stuck " + w.stuck + " | " + w.examples);
@@ -221,7 +257,10 @@ public final class ManaColourCheck {
         lines.add("Payments by symbol kind (a payment counts once per kind it has):");
         new TreeMap<>(symbolExamples).forEach((k, v) -> lines.add("- " + k + ": " + v + " (e.g. " + symbolCards.get(k) + ")"));
         lines.add("");
-        lines.add("Cases (dead ends, placement-blind wrong offers, ties, stuck; up to 200):");
+        lines.add("Payments of cards with X, hybrid, Phyrexian, {C}, convoke or converge in their script:");
+        new TreeMap<>(specialCounts).forEach((k, v) -> lines.add("- " + k + ": " + v));
+        lines.add("");
+        lines.add("Cases (dead ends, placement-blind wrong offers, stuck: up to 200; ties only: first 10):");
         synchronized (examples) {
             examples.stream().sorted().forEach(x -> lines.add("- " + x));
         }
