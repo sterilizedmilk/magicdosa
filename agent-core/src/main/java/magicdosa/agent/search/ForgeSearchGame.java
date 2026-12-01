@@ -1038,7 +1038,7 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names {
                     || !rec.hasResponse()) {
                 throw new IllegalStateException("replay differs at step " + replayed + ": recorded "
                     + rec.getRequest().getType() + "/" + rec.getRequest().getCandidatesCount() + ", asked " + r.getType()
-                    + "/" + r.getCandidatesCount());
+                    + "/" + r.getCandidatesCount() + " (recorded decision " + rec.getRequest().getDecisionId() + ")");
             }
             return out.addAllChosen(sameCards(rec.getRequest(), rec.getResponse().getChosenList(), r)).build();
         }
