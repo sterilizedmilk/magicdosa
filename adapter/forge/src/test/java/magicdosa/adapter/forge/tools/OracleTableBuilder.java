@@ -33,7 +33,8 @@ import java.util.zip.GZIPInputStream;
  *
  * Cards come from Scryfall's "Oracle Cards" bulk file. Tokens: Forge's edition files list token scripts with collector
  * numbers in their [tokens] section; the token print is looked up on the Scryfall API (set "t" + Scryfall code).
- * Only the cards of the given deck files (and the tokens they create) are written. Run by hand when decks change:
+ * Only the cards of the given deck files (and the tokens they create) are written, including the decks in the decks
+ * folder's {@code retired/} subfolder: regression baselines still play them. Run by hand when decks change:
  *
  * <pre>java ... OracleTableBuilder oracle-cards.jsonl.gz decksDir forgeResDir out.tsv</pre>
  */
@@ -52,19 +53,25 @@ public final class OracleTableBuilder {
         Path out = Path.of(args[3]);
 
         TreeSet<String> names = new TreeSet<>();
-        try (Stream<Path> files = Files.list(decks)) {
-            for (Path deck : files.filter(p -> p.toString().endsWith(".dck")).toList()) {
-                boolean inAbout = false;
-                for (String line : Files.readAllLines(deck, StandardCharsets.UTF_8)) {
-                    String t = line.trim();
-                    if (t.startsWith("[") || t.equals("About") || t.equals("Deck") || t.equals("Sideboard") || t.equals("Companion")) {
-                        inAbout = t.equals("About") || t.equalsIgnoreCase("[metadata]");
-                        continue;
-                    }
-                    Matcher m = DECK_LINE.matcher(t);
-                    if (!inAbout && m.matches()) {
-                        names.add(m.group(2).trim());
-                    }
+        List<Path> deckFiles = new ArrayList<>();
+        for (Path dir : List.of(decks, decks.resolve("retired"))) {
+            if (Files.isDirectory(dir)) {
+                try (Stream<Path> files = Files.list(dir)) {
+                    deckFiles.addAll(files.filter(p -> p.toString().endsWith(".dck")).sorted().toList());
+                }
+            }
+        }
+        for (Path deck : deckFiles) {
+            boolean inAbout = false;
+            for (String line : Files.readAllLines(deck, StandardCharsets.UTF_8)) {
+                String t = line.trim();
+                if (t.startsWith("[") || t.equals("About") || t.equals("Deck") || t.equals("Sideboard") || t.equals("Companion")) {
+                    inAbout = t.equals("About") || t.equalsIgnoreCase("[metadata]");
+                    continue;
+                }
+                Matcher m = DECK_LINE.matcher(t);
+                if (!inAbout && m.matches()) {
+                    names.add(m.group(2).trim());
                 }
             }
         }
