@@ -1520,8 +1520,9 @@ public class AgentPlayerController extends ObservedAiController {
         final List<Integer> offeredValues = values;
         List<Integer> chosen = decide(DecisionType.DECISION_TYPE_CHOOSE_OPTION, "announceRequirements", candidates, ONE,
             // the value being announced is not paid yet: the ability's X (and targets, 601.2c comes later) are ones left
-            // from Forge AI weighing it earlier
-            context(ability).clearX().clearTargets().setEnginePrompt(announce)
+            // from Forge AI weighing it earlier; so are a charm's modes (Forge announces a charm's X before its modes,
+            // PlaySpellAbility: announceValuesLikeX, then CharmEffect.makeChoices)
+            withoutCharmModes(context(ability).clearX().clearTargets(), ability).setEnginePrompt(announce)
                 .setChoiceKind(announce.equals("X") ? "x" : announce.toLowerCase(java.util.Locale.ROOT)).build(),
             () -> indexOf(offeredValues, forgeAiAnnounce(ability, min, max, announce, offeredValues)));
         final List<Integer> offered = values;
@@ -1624,6 +1625,11 @@ public class AgentPlayerController extends ObservedAiController {
                 }
             }
         }
+    }
+
+    /** The context without modes when {@code ability} is a charm: its modes are chosen after its announcements. */
+    private static DecisionContext.Builder withoutCharmModes(DecisionContext.Builder b, SpellAbility ability) {
+        return ability.getRootAbility().getApi() == forge.game.ability.ApiType.Charm ? b.clearModes() : b;
     }
 
     /** The whole cost with the values announced now: non-mana parts payable, the adjusted mana cost from the pool. */
