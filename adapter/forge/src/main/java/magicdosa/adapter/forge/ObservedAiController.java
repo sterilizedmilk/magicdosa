@@ -1699,5 +1699,10 @@ public class ObservedAiController extends PlayerControllerAi {
         List<Card> shown = new ArrayList<>();
         cards.forEach(shown::add);
         session.showTo(player, shown); // Forge shows these to this controller's player
+        if (zone == ZoneType.Library) {
+            // a look at the top of a library without a choice (Mishra's Bauble): the seat knows those cards where they
+            // are until the library changes under them (E3, 2026-12-01)
+            session.lookedAtLibrary(player, shown);
+        }
     }
 }
