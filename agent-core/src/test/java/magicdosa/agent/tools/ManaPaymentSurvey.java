@@ -1214,7 +1214,7 @@ public final class ManaPaymentSurvey {
                 continue;
             }
             GameObject view = putBack.contains(g.getId()) ? g.toBuilder().setTapped(false).build() : g;
-            String name = nameOf(g, scripts);
+            String name = underBloodMoon(nameOf(g, scripts), typesOf(g, scripts), scripts);
             Ctx own = ctx;
             if ("Gilded Goose".equals(name) && !view.getTapped() && !view.getSummoningSick() && ++geese > foods) {
                 own = new Ctx(ctx.landTypes(), ctx.landsPlayed(), ctx.creatureSpell(), ctx.colorlessEldrazi(),
@@ -1249,6 +1249,24 @@ public final class ManaPaymentSurvey {
             out.add(new Group(label.toString(), e.getValue().opts(), e.getValue().ids()));
         }
         return out;
+    }
+
+    /**
+     * Blood Moon (Rakdos Midrange): a nonbasic land whose current types gained Mountain lost its printed abilities and
+     * taps for {R} only, so it is read by its types, not by its name (City of Brass, Blackcleave Cliffs, Verges...).
+     */
+    static String underBloodMoon(String name, String nowTypes, Scripts scripts) {
+        if (name == null || nowTypes == null) {
+            return name;
+        }
+        List<String> now = Arrays.asList(nowTypes.split(" "));
+        String printed = scripts == null ? null : scripts.types(name, 1);
+        return blooded(now, printed == null ? null : Arrays.asList(printed.split(" "))) ? "" : name;
+    }
+
+    static boolean blooded(List<String> now, List<String> printed) {
+        return now.contains("Land") && now.contains("Mountain") && !now.contains("Basic") && printed != null
+            && !printed.contains("Mountain");
     }
 
     private static String optsLabel(List<Opt> opts) {

@@ -167,4 +167,14 @@ class ManaPaymentSurveyTest {
         // FF+W+W (the Seer stays), FF+W+Seer, F+WW+Seer
         assertEquals(3, w.merged());
     }
+
+    @Test
+    void underBloodMoonANonbasicLandIsReadByItsTypes() {
+        assertTrue(ManaPaymentSurvey.blooded(List.of("Land", "Mountain"), List.of("Land")));          // City of Brass
+        assertTrue(!ManaPaymentSurvey.blooded(List.of("Land"), List.of("Land")));                      // no Blood Moon
+        assertTrue(!ManaPaymentSurvey.blooded(List.of("Land", "Swamp", "Mountain"), List.of("Land", "Swamp", "Mountain")));
+        assertTrue(!ManaPaymentSurvey.blooded(List.of("Basic", "Land", "Mountain"), List.of("Basic", "Land", "Mountain")));
+        assertEquals(bits("R"), ManaPaymentSurvey.options("", "Land Mountain", obj(false), ctx(false, false, 0), Map.of())
+            .get(0).mask());
+    }
 }
