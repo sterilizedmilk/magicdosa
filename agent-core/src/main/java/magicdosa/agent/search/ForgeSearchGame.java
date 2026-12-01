@@ -1352,9 +1352,12 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names {
                 int pick = Chooser.ROLLOUT;
                 if (inTree) {
                     List<String> actions = stepActions(names, fit, doneAllowed);
-                    // a step's information set: the decision's plus what is chosen so far, in order-free form
+                    // a step's information set: the decision's plus what is chosen so far, in order-free form unless
+                    // the order is the answer (trigger order, scry and surveil order: P3, 2026-12-01)
                     List<Integer> sorted = new ArrayList<>(chosen);
-                    sorted.sort(Integer::compare);
+                    if (!c.getOrdered()) {
+                        sorted.sort(Integer::compare);
+                    }
                     java.util.function.Supplier<float[]> priors = null;
                     if (policyPrior && leafNetwork != null) {
                         // the policy prior of a tree node (the root's later steps too; the root itself uses rootPriors), evaluated
