@@ -16,6 +16,7 @@ import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.text.Normalizer;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -42,6 +43,8 @@ public final class OracleTableBuilder {
     private static final Pattern TOKEN_SCRIPT = Pattern.compile("TokenScript\\$\\s*([A-Za-z0-9_,]+)");
     /** Empower makes its token in Forge's effect code: script u_empower_<type> (EmpowerEffect). */
     private static final Pattern EMPOWER = Pattern.compile("\\$ Empower\\b[^\\n]*?\\bType\\$ ([A-Za-z]+)");
+    /** Mobilize makes its tokens in Forge's keyword code: script r_1_1_warrior (CardFactoryUtil). */
+    private static final Pattern MOBILIZE = Pattern.compile("(?m)^K:Mobilize\\b");
     private static final Pattern DECK_LINE = Pattern.compile("^(\\d+)\\s+(.+?)(\\|.*)?$");
 
     private OracleTableBuilder() {}
@@ -76,14 +79,15 @@ public final class OracleTableBuilder {
             }
         }
 
-        Map<String, Path> scripts = indexCardScripts(res.resolve("cardsfolder"));
+        Map<String, String> forgeNames = new HashMap<>();
+        Map<String, Path> scripts = indexCardScripts(res.resolve("cardsfolder"), forgeNames);
         Map<String, JsonObject> scryfall = loadBulk(bulk);
 
         TreeMap<String, String> rows = new TreeMap<>();
         TreeSet<String> tokenScripts = new TreeSet<>();
         List<String> missing = new ArrayList<>();
         for (String name : names) {
-            JsonObject card = scryfall.get(name.toLowerCase(Locale.ROOT));
+            JsonObject card = scryfall.get(fold(name));
             if (card == null) {
                 missing.add("card " + name);
                 continue;
@@ -96,14 +100,20 @@ public final class OracleTableBuilder {
             } else {
                 faces.add(card.get("name").getAsString());
             }
-            rows.put("card\t" + name, card.get("oracle_id").getAsString() + "\t" + String.join("|", faces));
+            // keyed by Forge's own spelling (a deck may write "Troll of Khazad-dum" for Forge's "Troll of Khazad-dûm")
+            String forgeName = forgeNames.getOrDefault(fold(firstFace(name)), firstFace(name));
+            String key = name.contains(" // ") ? name : forgeName;
+            rows.put("card\t" + key, card.get("oracle_id").getAsString() + "\t" + String.join("|", faces));
 
-            Path script = scripts.get(firstFace(name).toLowerCase(Locale.ROOT));
+            Path script = scripts.get(fold(firstFace(name)));
             if (script == null) {
                 missing.add("forge script " + name);
                 continue;
             }
             String text = Files.readString(script, StandardCharsets.UTF_8);
+            if (MOBILIZE.matcher(text).find()) {
+                tokenScripts.add("r_1_1_warrior");
+            }
             Matcher e = EMPOWER.matcher(text);
             while (e.find()) {
                 tokenScripts.add("u_empower_" + e.group(1).toLowerCase(Locale.ROOT));
@@ -151,14 +161,21 @@ public final class OracleTableBuilder {
         return i < 0 ? name : name.substring(0, i);
     }
 
-    /** First "Name:" of every Forge card script, lower-case -> file. */
-    private static Map<String, Path> indexCardScripts(Path cardsfolder) throws IOException {
+    /** Lower case without diacritics: deck files and Scryfall may spell a name with or without them. */
+    private static String fold(String name) {
+        return Normalizer.normalize(name, Normalizer.Form.NFD).replaceAll("\\p{M}", "").toLowerCase(Locale.ROOT);
+    }
+
+    /** First "Name:" of every Forge card script, folded ({@link #fold}) -> file; {@code forgeNames}: folded -> Forge's name. */
+    private static Map<String, Path> indexCardScripts(Path cardsfolder, Map<String, String> forgeNames) throws IOException {
         Map<String, Path> out = new HashMap<>();
         try (Stream<Path> files = Files.walk(cardsfolder)) {
             for (Path p : files.filter(f -> f.toString().endsWith(".txt")).toList()) {
                 for (String line : Files.readAllLines(p, StandardCharsets.UTF_8)) {
                     if (line.startsWith("Name:")) {
-                        out.putIfAbsent(line.substring(5).trim().toLowerCase(Locale.ROOT), p);
+                        String n = line.substring(5).trim();
+                        out.putIfAbsent(fold(n), p);
+                        forgeNames.putIfAbsent(fold(n), n);
                         break;
                     }
                 }
@@ -187,10 +204,10 @@ public final class OracleTableBuilder {
                         || layout.equals("emblem") || !card.has("oracle_id")) {
                     continue;
                 }
-                out.putIfAbsent(card.get("name").getAsString().toLowerCase(Locale.ROOT), card);
+                out.putIfAbsent(fold(card.get("name").getAsString()), card);
                 if (card.has("card_faces")) {
                     JsonArray faces = card.getAsJsonArray("card_faces");
-                    out.putIfAbsent(faces.get(0).getAsJsonObject().get("name").getAsString().toLowerCase(Locale.ROOT), card);
+                    out.putIfAbsent(fold(faces.get(0).getAsJsonObject().get("name").getAsString()), card);
                 }
             }
         }
