@@ -10,15 +10,15 @@ upstream candidate 24). This file records how the adapter implements the decisio
 
 - **Priority.** Mana-only abilities (`AgentPlayerController.manaOnly`: only cost {T}, no other effect, no tap trigger;
   a sub-ability that only makes mana is allowed, so River of Tears and Gemstone Caverns count) are never priority
-  candidates. Mana abilities that change something else (an exception: Fiery Islet's 1 life) or cost mana (a filter:
-  Mystic Gate) stay priority candidates, as before.
+  candidates, and neither are filters (Mystic Gate: decision 3). Mana abilities that change something else (an
+  exception: Fiery Islet's 1 life) stay priority candidates, with the stop rule of decision 6.
 - **Castability.** A spell or ability is a priority candidate when the pool **and the mana sources the payment may
   activate** pay it (601.2g), checked exactly (`ManaPayments.payableNow` -> `ManaSources` -> `ManaSolver`).
 - **Payment.** `AgentPlayerController.applyManaToCost` asks one `MANA_PAYMENT` step at a time. A step's candidates are
   the pool mana (as before), the **kinds of mana source** (`ManaSourceCandidate`) and Phyrexian life, each only if the
   rest can still be paid afterwards. A source is activated inside the payment (express colour choice, play, pay with
   what it made: the sequence of Forge's own `InputPayMana`), and it is one of the payment's mana abilities, so a payment
-  that is not made refunds it. A step with one candidate is not asked (casting only; see 605.3a below).
+  that is not made refunds it. A step with one candidate is not asked. A 605.3a cost is first asked "pay or not".
 
 ## Decision type: MANA_PAYMENT reused
 
@@ -53,7 +53,7 @@ source (a dual land has one ability per colour); each exception ability is a sou
 
 `source_ids` lists every source of the kind in entity ID order; the first is activated.
 
-**Colour (provisional: decision 2 is open in planning, 2026-12-01; a separate colour-check session reports on it).**
+**Colour (planning decision 2, final once the colour-check report confirms it).**
 Every colour rule is in one function, `AgentPlayerController.paymentColors` (the seam): given a source kind and the
 step, it returns the colours the kind is offered with. Today: a source that can make several colours is one candidate. The colour is chosen so that the rest stays
 payable: one that pays a coloured symbol first, then the one the fewest other sources make (the rest stays most open);
@@ -75,38 +75,56 @@ answers pool mana first (Forge AI spends the pool before it taps; the most deman
 the kind holding the first planned source not used yet, then Phyrexian life, else the first kind (counted as a note
 "no planned source offered").
 
-## The 8 open points of survey section 5
+## Planning decisions (design doc, decision-records tab, 2026-12-01) and how they are implemented
 
-1. **B vs A′ (vs mixed)**: decided by the user, 12-01: A′ only.
-2. **Spells whose effect counts the colours spent** (Prismatic Ending): a multi-colour kind is split into one candidate
-   per usable colour for such spells only (`tracksManaSpent()`). Other spells get the automatic colour. Reason: for
-   them the colours spent are part of the state after paying; for other spells they are not, and splitting would double
-   every dual-land candidate for nothing.
-3. **Mystic Gate** (a filter: mana cost, no other change): stays a priority action and is no payment source. Reason: its
-   own {W/U} would be a payment inside the payment (a nested MANA_PAYMENT bundle, which the search and the shadow would
-   also have to replay); it is one card of one deck (Azorius) and gen0 is the Izzet mirror. A spell that needs the
-   filter is offered once the Gate's mana floats. Cost: a Forge AI payment plan that uses the Gate cannot be followed
-   step by step (the note above counts it). Revisit with the four-deck survey.
-4. **Same-name exception sources** (Fiery Islet ×2): merged (the survey's recommendation). They leave the same state.
-5. **protocol 28 "mana left after paying, per candidate"** (`ManaFeatures.after`): redefined as **each entry at its best
-   over the ways to pay**: the total is the most mana the seat can still make after some payment of the cost, and each
-   colour set's amount the most mana of a colour in the set it can still make after some payment (computed exactly with
-   the checker: the cost plus k more symbols of that set must still be payable). Reason: the cast candidate no longer
-   fixes the payment (the payment steps after it do), so one fixed payment would be a guess; Forge AI's plan would make
-   the input depend on the teacher; the per-entry best is exact, deterministic and keeps protocol 28's meaning ("what
-   can I still do after this") as an upper bound. Entries may come from different payments; `approximate` is set only
-   for X and for non-mana costs the checker does not model.
-6. **Priority stop rule** (Q14, phase-3 issue 3): mana-only abilities are never candidates, so a stop with nothing but
-   pass and mana-only abilities is an auto-pass (counted as before by `manaOnlyFiltered`). A stop with pass and an
-   exception ability (Fiery Islet) is still asked, as before. Not changed further: whether to skip such stops is a design
-   question (it would hide a legal action).
-7. **`potential_casts`**: kept. It now lists only what Forge AI's estimate would pay for and the exact check does not
-   (almost always empty; e.g. a spell that needs the Gate's filtered mana). The field stays so the observation keeps its
-   shape; whether to drop it is left to planning.
-8. **605.3a payments and Phyrexian life**: one framework. While something resolves ("unless its controller pays", ward)
-   the same step is asked with the same candidates plus pass (stop: not paid, everything spent is refunded). Source kinds
-   pay directly (no more "activate a source, then pick the pool mana" two steps). Phyrexian life is a candidate of every
-   step where the rest stays payable. The one-candidate skip applies while casting only (a 605.3a step always has pass).
+Staging: stage 1 (this work, before gen0) is the A′ scope the Izzet mirror needs; stage 2 (before new decks enter
+training: N1–N3, convoke, card choices for costs, E1–E10) only has seams here.
+
+1. **A′ only** (user, 12-01).
+2. **Spent colour** (final once the colour-check report confirms it): candidates are only the kinds after which the
+   rest can be paid in full (`ManaSolver`); a multicolour source's colour is assigned automatically so the payment
+   completes ({U}{R} with Steam Vents + Mountain: Steam Vents makes {U}); only for `tracksManaSpent()` spells (converge:
+   Prismatic Ending) a kind is split into kind × colour. All of it sits in `AgentPlayerController.paymentColors`. The
+   assignment checks each colour with the solver (an exact matching of symbols to sources) and keeps the one that pays
+   a coloured symbol and that the fewest other sources make.
+3. **Filter lands (Mystic Gate)**: not priority candidates (`ManaSources.filterOnly`: costs {T} and mana only, mana
+   effect only). In a payment the Gate is one source kind; its own {W/U} is the next question (a nested payment of the
+   Gate's ability: the same steps, skipped when one kind can pay it). The checker models the filter's input
+   (`ManaSolver.Option.input`: the input is paid from the other resources before the filter's units float). The two
+   units it makes take the colour `paymentColors` chose (decision 2's seam; a W+U split for {W}{U} is not offered yet).
+   A filter with any other cost or effect stays a priority action only.
+4. **Same-name sources**: merged only when the name (or, for plain lands, the colours) and everything the observation
+   shows are equal: tapped, summoning sickness, face down, token, counters, attachments, damage marked, a creature's
+   power and toughness (`ManaSources.observedState`, part of `kindKey`). Two Fiery Islets merge; a Goose with a counter
+   and one without do not.
+5. **Mana left after paying** (`ManaFeatures.after`, encoder 8's `after_*`): the widest mana left over all ways to pay:
+   for each of the 31 colour sets (and the total) the most mana left among the ways to finish the payment, exact with
+   the decision-2 checker (never Forge AI's payment). The same feature for every A′ payment candidate, "mana left if this
+   step is taken" (`ManaFeatures.afterStep`, `candidate_outlooks` of MANA_PAYMENT requests; restrictions of the paid-for
+   spell not applied, a source making two units approximate). Cost: timed as `features.manaAfter` and
+   `features.manaAfterStep` (`-Dmagicdosa.timing=true`); see the report. Kept as a net input for now; gen0 imitation
+   with/without decides.
+6. **Priority stops**: mana-only abilities and filters are gone from the candidates. A stop whose only actions are pass
+   and exception mana abilities is asked when the stack holds anything; with an empty stack only when a card in a
+   public zone (both battlefields, both graveyards, the stack, the seat's own hand) reacts to one of those abilities'
+   side effects (life, damage to the seat, sacrifice), read from the scripts (`SideEffectReactions`: life-loss, pay-life,
+   damage, sacrifice and dies triggers that are not the card's own, and script values or static parameters naming the
+   life total, life lost, damage dealt or sacrificed); otherwise it is skipped (note "stop with only exception mana
+   abilities skipped"). Stops with other actions keep the exception abilities as candidates. The four-deck list is
+   printed by `SideEffectReactionsDeckTest` (see the report).
+7. **`potential_casts`**: new meaning: the cards in the viewer's hand it could pay for with the mana it has now (pool and
+   sources, the checker), timing ignored, one entry per card; built with every observation, so it is there at blocks,
+   targets and payment steps (`ForgeGameSession.potentialCasts`). Kept in logs; the gen0 with/without comparison decides
+   whether it stays a net input.
+8. **One payment decision**: casting, activation, 605.3a and Phyrexian mana use the same A′ steps. A 605.3a cost is
+   first asked "pay or not" (CHOOSE_OPTION `payOrNot`, only when the cost can be paid; delegated answer: pay), then paid
+   with the same steps (no stop candidate). While a Phyrexian symbol remains, "pay 2 life" is a candidate when the life
+   is there and the rest stays payable (the checker counts life).
+
+**Stage-2 context already added (N3, general)**: `DecisionContext.paid_mana_units`, `paid_life`, `paid_convoke` (0 until
+convoke is a payment step) and `Candidate.spends_mana` (pay_life: false); encoded as `paid_units`, `paid_life`,
+`paid_convoke` (context token) and `spends_mana` (candidate). N1 (Halfling), N2 (convoke creatures) and card choices for
+costs are not implemented.
 
 ## Search, shadow, encoder
 
@@ -117,9 +135,10 @@ the kind holding the first planned source not used yet, then Phyrexian life, els
   other seat's replay (`ReplayAiController`) follows it like Forge AI's own payments. No `ActivateManaAbility` event is
   sent for a source activated inside a payment (as for Forge AI's payments). `ManaPaymentScenarioTest` checks that every
   decision of a random-policy seat that pays through A′ matches in the shadow.
-- **Encoder 9**: token column `paid_source` (objects in `paid_source_ids`), candidate columns `rest_known`, `rest_w` ..
-  `rest_c`, `rest_generic`, `rest_other` (hybrid, Phyrexian, 2/colour), `rest_total` (from `cost_after`) and `life_cost`
-  (a source's life, or 2 for pay_life). The context token already carried the spell or ability being paid for, the
+- **Encoder 9**: token columns `paid_source` (objects in `paid_source_ids`), `paid_units`, `paid_life`, `paid_convoke`
+  (context token), candidate columns `rest_known`, `rest_w` .. `rest_c`, `rest_generic`, `rest_other` (hybrid,
+  Phyrexian, 2/colour), `rest_total` (from `cost_after`), `life_cost` (a source's life, or 2 for pay_life) and
+  `spends_mana`. The context token already carried the spell or ability being paid for, the
   remaining cost and the colours spent. No vocabulary change (no new strings) and no model-structure change (column
   widths come from the encoder's lists, as for encoder 7 and 8).
 - **Shard schema 7**: column `payment_format` (1 on MANA_PAYMENT rows of the A′ form).
@@ -141,7 +160,7 @@ nothing here decides them.
 | E6 | summoning-sick sources (Dryad Arbor, mana creatures) | left out by Forge's `canPlay` | — |
 | E7 | Blood Moon | sources are read from the current abilities (a nonbasic land makes {R} only) | — |
 | E8 | effects that depend on the mana spent (converge; Vexing Bauble's mana 0) | converge: per-colour candidates (`paymentColors`, provisional); mana 0 not shown | §6 point 3 |
-| E9 | filter (Mystic Gate) | priority action, not a payment source (point 3 below) | `ManaSources.filter` |
+| E9 | filter (Mystic Gate) | done: payment source, its own cost asked next (decision 3) | `ManaSources.filterOnly`, `ManaSolver.Option.input` |
 | E10 | alternative costs choosing cards (collect evidence, escape, evoke) | outside the payment (cost decisions); unchanged | `AgentCostDecision` |
 
 ## Limits
