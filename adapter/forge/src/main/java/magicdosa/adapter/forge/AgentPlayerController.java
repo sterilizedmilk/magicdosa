@@ -1658,6 +1658,11 @@ public class AgentPlayerController extends ObservedAiController {
     /** While a source is activated inside a payment: the colours of its units (its colour choice is not asked). */
     private List<Integer> paymentUnits = List.of();
 
+    @Override
+    protected boolean colourInPayment() {
+        return !paymentUnits.isEmpty();
+    }
+
     /**
      * Activates {@code u} for the payment with the colours {@code units} chosen (as Forge's own payment input does:
      * express choice, play, then pay with what it made) and pays with its mana; the activation is one of the payment's

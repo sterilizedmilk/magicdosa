@@ -1173,6 +1173,11 @@ public class ReplayAiController extends ObservedAiController {
     private java.util.Deque<String> makingColors;
 
     @Override
+    protected boolean colourInPayment() {
+        return makingColors != null; // a recorded payment's colours: no separate choice (as in the real game)
+    }
+
+    @Override
     protected byte answerChooseColor(String message, SpellAbility sa, forge.card.ColorSet colors) {
         if (makingColors != null && !makingColors.isEmpty()) {
             byte made = forge.card.MagicColor.fromName(makingColors.peekFirst());

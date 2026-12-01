@@ -1082,10 +1082,18 @@ public class ObservedAiController extends PlayerControllerAi {
         } finally {
             answering--;
         }
-        if (colors.countColors() > 1) {
+        if (colors.countColors() > 1 && !colourInPayment()) {
             text("chooseColor", DecisionType.DECISION_TYPE_CHOOSE_OPTION, ObservationBuilder.colorLetter(r));
         }
         return r;
+    }
+
+    /**
+     * Whether a colour is being chosen for a mana source activated inside a payment (mana payment A′): the colour is
+     * in the payment record (CastSpell.payment), as for Forge AI's own payments, so no separate choice is reported.
+     */
+    protected boolean colourInPayment() {
+        return false;
     }
 
     @Override
