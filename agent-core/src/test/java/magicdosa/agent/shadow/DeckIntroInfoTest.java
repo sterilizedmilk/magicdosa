@@ -233,12 +233,10 @@ class DeckIntroInfoTest {
     }
 
     /**
-     * Known gap (report deck-intro-1201, step 3): between the look and the draw, seat 0's observation does not name the
-     * looked-at library card. ObservationBuilder names a library card only for E3 knowledge (scry, surveil, a card put
-     * back: GameFacts) or while a choice shows it; a look without a choice (Mishra's Bauble's PeekAndReveal) reaches
-     * only the event stream. Enable when the adapter records such looks as library knowledge.
+     * Between the look and the draw, seat 0's observation names the looked-at library card at its place (from the top,
+     * 0): a look without a choice (Mishra's Bauble's PeekAndReveal) is library knowledge (GameFacts.lookedAt, 2026-12-01;
+     * before, it reached only the event stream). The live shadow keeps the same knowledge (every decision matched).
      */
-    @org.junit.jupiter.api.Disabled("known gap: a look without a choice is not library knowledge in the observation")
     @Test
     void baublesLookNamesTheTopCardInTheLibrary() throws Exception {
         boolean[] used = {false};

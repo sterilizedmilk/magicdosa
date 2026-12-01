@@ -678,6 +678,12 @@ public final class ForgeGameSession {
         return facts;
     }
 
+    /** {@code p} looked at {@code cards} in a library without a choice: library knowledge (E3) of its seat. */
+    void lookedAtLibrary(Player p, Collection<? extends Card> cards) {
+        syncZones();
+        facts.lookedAt(seat(p), new ArrayList<>(cards));
+    }
+
     ObservationBuilder observationBuilder() {
         return observations;
     }
