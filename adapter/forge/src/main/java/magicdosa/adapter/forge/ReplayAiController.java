@@ -1173,6 +1173,11 @@ public class ReplayAiController extends ObservedAiController {
     private java.util.Deque<String> makingColors;
 
     @Override
+    protected boolean colourInPayment(SpellAbility sa) {
+        return makingColors != null; // a recorded payment's colours: no separate choice (as in the real game)
+    }
+
+    @Override
     protected byte answerChooseColor(String message, SpellAbility sa, forge.card.ColorSet colors) {
         if (makingColors != null && !makingColors.isEmpty()) {
             byte made = forge.card.MagicColor.fromName(makingColors.peekFirst());
@@ -1183,6 +1188,14 @@ public class ReplayAiController extends ObservedAiController {
         }
         if (colors.countColors() <= 1) {
             return super.answerChooseColor(message, sa, colors);
+        }
+        // a mana ability replayed from its record (ActivateManaAbility.produced, set as its express choice): the real
+        // game reports no separate colour choice for it since mana payment A′
+        if (sa != null && sa.isManaAbility() && sa.getManaPart() != null && !sa.getManaPart().getExpressChoice().isEmpty()) {
+            byte made = forge.card.MagicColor.fromName(sa.getManaPart().getExpressChoice().split(" ")[0]);
+            if (made != 0 && colors.hasAnyColor(made)) {
+                return made;
+            }
         }
         String t = text(choice("chooseColor"));
         if (t == null) {

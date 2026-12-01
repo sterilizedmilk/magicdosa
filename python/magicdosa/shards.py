@@ -118,6 +118,10 @@ def with_schema2_columns(table: pa.Table) -> pa.Table:
         full = (table.column("search_budget").to_numpy().astype(np.int64) if "search_budget" in table.column_names
                 else np.zeros(n, dtype=np.int64))
         table = table.append_column(pa.field("search_full_budget", pa.int64(), nullable=False), pa.array(full))
+    # shard schema 7 (protocol 30, mana payment A′): payment_format, 0 for older shards (no A′ payment steps)
+    if "payment_format" not in table.column_names:
+        table = table.append_column(pa.field("payment_format", pa.int32(), nullable=False),
+                                    pa.array(np.zeros(n, dtype=np.int32)))
     return table
 
 

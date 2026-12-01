@@ -51,8 +51,9 @@ message Observation {
   // empty list from a missing one; fingerprints compare effects only when provided.
   bool effects_provided = 8;
   repeated Effect effects = 9;
-  // The viewer's spells and abilities that need more mana than the pool holds but could be paid if the viewer made
-  // it from its sources (approximate). Castable ones are the PRIORITY candidates instead.
+  // Protocol 29 and older: the viewer's spells and abilities that needed more mana than the pool held (approximate).
+  // Protocol 30 (planning decision 7): the cards in the viewer's hand it could pay for with the mana it has now (pool
+  // and the sources a payment may activate, exact), timing ignored, one entry per card; at every decision
   repeated PotentialCast potential_casts = 10;
   // protocol 21 (2026-11-29; design 관측·행동 "전투·피해 계산", decided 2026-11-16): combat numbers agent-core derives
   // from its shadow game. Engines never set it (agent-core refuses a request that has it); agent-core sets it on its own

@@ -51,6 +51,23 @@ vocabulary misses.
   pair limits), pool mana restrictions and persistence, designation kinds, belief, strategy labels, refusal counts;
   Forge AI evaluation values are out (design 관측·행동 "망 입력 목록").
 
+## Encoder 9 (protocol 30, 2026-12-01)
+
+Mana payment A′ (directive 2026-12-01 "마나 지불 A′ 구현"; `docs/mana-payment.md`). Mana-only abilities left the priority
+candidates; a payment asks which kind of mana source pays next (MANA_PAYMENT with `ManaSourceCandidate`).
+
+- **Payment context**: token column `paid_source` on the objects whose mana this payment has spent so far
+  (`DecisionContext.paid_source_ids`). The context token already carried the spell or ability being paid for, the
+  remaining cost (`cost_*`) and the colours spent (`paid_*`).
+- **Payment candidates**: `rest_known`, `rest_w` .. `rest_g`, `rest_c`, `rest_generic`, `rest_other` (hybrid, Phyrexian,
+  2/colour symbols), `rest_total` (the cost a step leaves, `Candidate.cost_after`, /10) on pool-mana, mana-source and
+  pay-life candidates, and `life_cost` (the source's life, 2 for pay_life; /10). A mana-source candidate keeps its
+  encoder-7 columns (source token, ability key, `pool_*` = the colour it adds, `source_count`).
+- **Mana left after a cast** (`after_*`, protocol 28) is redefined: each entry at its best over the ways to pay the
+  cost (the cast no longer fixes the payment), exact (`ManaFeatures.after`; `docs/mana-payment.md` point 5).
+- **Widths**: token 128, candidate 42 (global unchanged). Vocabulary stays 6 (no new strings) and model version 3 (the
+  ONNX inputs are the same tensors); an encoder-8 model is refused by the encoder version.
+
 ## Encoder 8 (protocol 28, 2026-11-30)
 
 Directive 2026-11-30 "입력 추가" (user-approved items 1, 3, 4, 5; item 2, how long hidden cards have been in the
@@ -268,6 +285,8 @@ Rows of the phase-1 random policy have a uniform prior and no search: `policy_ro
 The encoder version is raised whenever what the encoder is given changes, also when the tensors' layout stays the
 same: a model trained on shards of one version is not fed observations of another.
 
+- **9 (2026-12-01, protocol 30, vocabulary 6, model 3)**: section "Encoder 9". The sample shard was converted from the
+  encoder 8 one (columns appended by name, new ones zero).
 - **8 (2026-11-30, protocol 28, vocabulary 6, model 3)**: section "Encoder 8". The sample shard was converted from
   the encoder 7 one (columns moved by name, new ones zero).
 - **7 (2026-11-29, protocol 25, vocabulary 4, model 3)**: section "Encoder 7". The sample shard was converted from

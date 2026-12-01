@@ -74,8 +74,17 @@ public final class CandidateFeatures {
                         if (c.hasActivateAbility() && c.getActivateAbility().getManaAbility()) {
                             break;
                         }
+                        long t = magicdosa.agent.Timing.start();
                         AvailableMana after = AgentPlayerController.withActionFor(session, me, c,
                             sa -> ManaFeatures.after(me, sa));
+                        magicdosa.agent.Timing.add("features.manaAfter", t);
+                        if (after != null) {
+                            b = CandidateOutlook.newBuilder().setManaAfter(after);
+                        }
+                    }
+                    case POOL_MANA, MANA_SOURCE, PAY_LIFE -> {
+                        // planning decision 5 (12-01): mana left if this payment step is taken
+                        AvailableMana after = timedAfterStep(me, c, session);
                         if (after != null) {
                             b = CandidateOutlook.newBuilder().setManaAfter(after);
                         }
@@ -90,6 +99,15 @@ public final class CandidateFeatures {
             }
         }
         return out;
+    }
+
+    private static AvailableMana timedAfterStep(Player me, Candidate c, ForgeGameSession session) {
+        long t = magicdosa.agent.Timing.start();
+        try {
+            return ManaFeatures.afterStep(me, c, session::cardOf);
+        } finally {
+            magicdosa.agent.Timing.add("features.manaAfterStep", t);
+        }
     }
 
     /** The player an attack candidate attacks (a planeswalker's or battle's controller), else the opponent. */

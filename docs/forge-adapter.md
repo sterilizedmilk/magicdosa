@@ -223,7 +223,9 @@ Forge's decision methods and their handling is `docs/player-controller-methods.m
   permanent stay candidates; `MANA_WITH_SIDE_EFFECTS` lists exceptions by name, empty for the target decks). Shared
   code, so the shadow's L3 fingerprint sees the same list. Counted per game (`DecisionStats.manaOnlyFiltered`,
   `manaOnlyStopsSkipped`, AllPairings line); the runner's candidate check skips these abilities.
-- Moving mana-source choice into cost payment (user directive 2026-11-30, not implemented): survey report
+- **Mana payment A′ (protocol 30, 2026-12-01)**: mana-only abilities are no priority candidates; castability counts the
+  mana sources a payment may activate; `applyManaToCost` asks which kind of source pays next. `docs/mana-payment.md`.
+- Moving mana-source choice into cost payment (user directive 2026-11-30, implemented 2026-12-01 as A′ above): survey report
   `E:/magicdosa-runs/metrics/mana-payment-survey-1130.md` (exception list for the three decks; Broodscale, retired to `decks/retired/`, in an appendix; the places in
   `legalActions` / `manaOnly` / `applyManaToCost` / `ManaPayments` / decision-layer mapping / search features that
   change, payment candidate counts). No Forge change is needed; gaps are upstream candidate 24. Measuring tool:
