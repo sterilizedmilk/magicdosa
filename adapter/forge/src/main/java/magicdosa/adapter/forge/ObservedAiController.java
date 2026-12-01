@@ -1082,17 +1082,19 @@ public class ObservedAiController extends PlayerControllerAi {
         } finally {
             answering--;
         }
-        if (colors.countColors() > 1 && !colourInPayment()) {
+        if (colors.countColors() > 1 && !colourInPayment(sa)) {
             text("chooseColor", DecisionType.DECISION_TYPE_CHOOSE_OPTION, ObservationBuilder.colorLetter(r));
         }
         return r;
     }
 
     /**
-     * Whether a colour is being chosen for a mana source activated inside a payment (mana payment A′): the colour is
-     * in the payment record (CastSpell.payment), as for Forge AI's own payments, so no separate choice is reported.
+     * Whether the colour chosen for {@code sa} is in an action record already, so no separate choice is reported: a
+     * mana source activated inside a payment (mana payment A′: CastSpell.payment, as for Forge AI's own payments) or a
+     * mana ability activated as a priority action (ActivateManaAbility.produced). The other seat's replay takes the
+     * colour from that record.
      */
-    protected boolean colourInPayment() {
+    protected boolean colourInPayment(SpellAbility sa) {
         return false;
     }
 

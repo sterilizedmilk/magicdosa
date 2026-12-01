@@ -1659,8 +1659,8 @@ public class AgentPlayerController extends ObservedAiController {
     private List<Integer> paymentUnits = List.of();
 
     @Override
-    protected boolean colourInPayment() {
-        return !paymentUnits.isEmpty();
+    protected boolean colourInPayment(SpellAbility sa) {
+        return !paymentUnits.isEmpty() || sa != null && sa.isManaAbility();
     }
 
     /**
