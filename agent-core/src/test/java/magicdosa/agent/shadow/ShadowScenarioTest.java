@@ -409,28 +409,14 @@ class ShadowScenarioTest {
             }
             return null;
         };
-        // seat 1 taps all three lands in its first main phase, casts Slickshot Show-Off, and pays from the pool with
-        // the last R unit offered (not the first: Forge removes the first equal unit)
+        // seat 1 casts Slickshot Show-Off in its first main phase and pays it with the two Mountains (mana payment A′,
+        // protocol 30: the sources are tapped while paying; the record must name the units the pool spent)
         boolean[] cast = {false};
         s.seat1Script = r -> {
             int pick = -1;
             boolean main = r.getObservation().getGame().getStep() == magicdosa.protocol.v1.Step.STEP_MAIN1;
             if (r.getType() == magicdosa.protocol.v1.DecisionType.DECISION_TYPE_PRIORITY && main && !cast[0]) {
-                // the Mountains, then the Island (its U floats beside the two R)
-                for (String color : new String[] {"{R}", "{U}"}) {
-                    for (int i = 0; i < r.getCandidatesCount() && pick < 0; i++) {
-                        var c = r.getCandidates(i);
-                        if (c.hasActivateAbility() && c.getActivateAbility().getManaAbility()
-                                && c.getActivateAbility().getAbility().getKeyword().getParamsList().contains(color)) {
-                            pick = i;
-                        }
-                    }
-                }
-                boolean twoR = r.getObservation().getPlayersList().stream().filter(p -> p.getSeat() == 1)
-                    .flatMap(p -> p.getManaPoolList().stream()).filter(m -> m.getColor().equals("R"))
-                    .mapToInt(m -> Math.max(1, m.getAmount())).sum() >= 2 && r.getObservation().getPlayersList().stream()
-                    .filter(p -> p.getSeat() == 1).flatMap(p -> p.getManaPoolList().stream()).anyMatch(m -> m.getColor().equals("U"));
-                for (int i = 0; i < r.getCandidatesCount() && twoR && pick < 0; i++) {
+                for (int i = 0; i < r.getCandidatesCount() && pick < 0; i++) {
                     if (r.getCandidates(i).hasCastSpell() && r.getCandidates(i).getCastSpell().getSpell().getCard()
                             .getOracleId().equals("74c7a029-59aa-4511-8e4c-f8f167cda4e2")) { // Slickshot Show-Off
                         pick = i;
@@ -438,8 +424,10 @@ class ShadowScenarioTest {
                     }
                 }
             } else if (r.getType() == magicdosa.protocol.v1.DecisionType.DECISION_TYPE_MANA_PAYMENT) {
-                for (int i = 0; i < r.getCandidatesCount(); i++) {
-                    if (r.getCandidates(i).hasPoolMana() && r.getCandidates(i).getPoolMana().getColor().equals("R")) {
+                for (int i = 0; i < r.getCandidatesCount() && pick < 0; i++) {
+                    var c = r.getCandidates(i);
+                    if (c.hasManaSource() && c.getManaSource().getProduced(0).getColor().equals("R")
+                            || c.hasPoolMana() && c.getPoolMana().getColor().equals("R")) {
                         pick = i;
                     }
                 }
@@ -476,11 +464,17 @@ class ShadowScenarioTest {
         java.util.Collections.sort(spent);
         assertEquals(2, new java.util.HashSet<>(spent).size(), "the scenario spends R from two Mountains: " + spent);
         assertEquals(spent, recorded, "recorded payment against the units the pool spent");
-        // and no unit comes back to the pool in the cast's priority window (a unit spent in its place, then corrected)
+        // and no unit comes back to the pool in the cast's priority window (a unit spent in its place, then corrected):
+        // since mana payment A′ the sources make their mana while paying, so every unit added there is spent
+        int added = 0;
         for (int i = at + 1; i < ev.size() && !ev.get(i).hasPassPriority(); i++) {
-            assertTrue(!(ev.get(i).hasManaAdded() && ev.get(i).getManaAdded().getSeat() == 1),
-                "mana came back to seat 1's pool after the cast: " + com.google.protobuf.TextFormat.shortDebugString(ev.get(i)));
+            if (ev.get(i).hasManaAdded() && ev.get(i).getManaAdded().getSeat() == 1) {
+                for (var m : ev.get(i).getManaAdded().getManaList()) {
+                    added += Math.max(1, m.getAmount());
+                }
+            }
         }
+        assertEquals(spent.size(), added, "mana added in the cast's window that was not spent (it came back to the pool)");
         clean(r);
     }
 }

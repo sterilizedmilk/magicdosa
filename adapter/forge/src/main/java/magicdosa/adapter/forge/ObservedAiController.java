@@ -89,10 +89,15 @@ public class ObservedAiController extends PlayerControllerAi {
         this.forAgent = forAgent;
     }
 
-    private boolean fallingBack;
+    /**
+     * How many {@link #forgeAi} answers are being computed now. A count, not a flag: Forge AI computing one calls back
+     * into this controller, which may delegate again (a nested delegation) and run {@code forgeAi} inside it; a flag
+     * reset by the inner one let the outer answer record itself as a second delegation (2026-12-01).
+     */
+    private int fallingBack;
 
     private void delegated(String method, DecisionType type, List<? extends GameObject> chosen) {
-        if (!fallingBack) {
+        if (fallingBack == 0) {
             session.delegated(player, forAgent, method, type, chosen);
         }
     }
@@ -102,11 +107,11 @@ public class ObservedAiController extends PlayerControllerAi {
      * wrapped method does not record an intended delegation as well.
      */
     protected final <T> T forgeAi(java.util.function.Supplier<T> answer) {
-        fallingBack = true;
+        fallingBack++;
         try {
             return answer.get();
         } finally {
-            fallingBack = false;
+            fallingBack--;
         }
     }
 
@@ -176,7 +181,7 @@ public class ObservedAiController extends PlayerControllerAi {
      */
     protected int answering;
 
-    private <T> T weighing(java.util.function.Supplier<T> s) {
+    protected <T> T weighing(java.util.function.Supplier<T> s) {
         boolean before = weighing;
         weighing = true;
         try {
@@ -1077,10 +1082,20 @@ public class ObservedAiController extends PlayerControllerAi {
         } finally {
             answering--;
         }
-        if (colors.countColors() > 1) {
+        if (colors.countColors() > 1 && !colourInPayment(sa)) {
             text("chooseColor", DecisionType.DECISION_TYPE_CHOOSE_OPTION, ObservationBuilder.colorLetter(r));
         }
         return r;
+    }
+
+    /**
+     * Whether the colour chosen for {@code sa} is in an action record already, so no separate choice is reported: a
+     * mana source activated inside a payment (mana payment A′: CastSpell.payment, as for Forge AI's own payments) or a
+     * mana ability activated as a priority action (ActivateManaAbility.produced). The other seat's replay takes the
+     * colour from that record.
+     */
+    protected boolean colourInPayment(SpellAbility sa) {
+        return false;
     }
 
     @Override
@@ -1333,7 +1348,7 @@ public class ObservedAiController extends PlayerControllerAi {
 
     private void unclassified(String method) {
         // inside forgeAi(...) the decision is a classified one answered by Forge AI (a delegation or a recorded fallback)
-        if (forAgent && !fallingBack) {
+        if (forAgent && fallingBack == 0) {
             session.unclassified(player, method);
         }
     }
@@ -1694,5 +1709,10 @@ public class ObservedAiController extends PlayerControllerAi {
         List<Card> shown = new ArrayList<>();
         cards.forEach(shown::add);
         session.showTo(player, shown); // Forge shows these to this controller's player
+        if (zone == ZoneType.Library) {
+            // a look at the top of a library without a choice (Mishra's Bauble): the seat knows those cards where they
+            // are until the library changes under them (E3, 2026-12-01)
+            session.lookedAtLibrary(player, shown);
+        }
     }
 }

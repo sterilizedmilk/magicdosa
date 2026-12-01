@@ -135,7 +135,12 @@ public final class Encoder {
         "controlled_turns_ago"), "zone_", 10, "duration_", 7), concat(names(List.of(), "mode_", MODE_COLUMNS, "", 0),
         // encoder 8 (player tokens): the graveyard's size (/20), its distinct card types (/8; delirium is 4), its
         // instants and sorceries (/10), counted from the graveyard's objects (public)
-        List.of("gy_size", "gy_types", "gy_instants_sorceries")));
+        List.of("gy_size", "gy_types", "gy_instants_sorceries",
+            // encoder 9 (protocol 30, mana payment A′): an object whose mana this payment has spent so far
+            // (DecisionContext.paid_source_ids)
+            "paid_source",
+            // encoder 9 (planning N3): on the context token, what the payment has spent so far (/10)
+            "paid_units", "paid_life", "paid_convoke")));
 
     /**
      * Candidate columns. pool_* and pool_amount: the mana a POOL_MANA candidate spends or (encoder 7) a MANA_SOURCE
@@ -151,7 +156,11 @@ public final class Encoder {
         // blockable alone, the attacker destroyed, the blocker destroyed, approximate), and a cast's or activation's
         // available mana once paid (known, total /10, approximate, then the most of each colour /10)
         "cmb_known", "cmb_blockable", "cmb_attacker_dies", "cmb_blocker_dies", "cmb_approx", "after_known", "after_total",
-        "after_approx", "after_w", "after_u", "after_b", "after_r", "after_g");
+        "after_approx", "after_w", "after_u", "after_b", "after_r", "after_g",
+        // encoder 9 (protocol 30, mana payment A′): a MANA_PAYMENT step's cost left after it (Candidate.cost_after: known,
+        // coloured symbols by colour, generic, hybrid or Phyrexian, mana value; /10) and the life it costs (/10)
+        "rest_known", "rest_w", "rest_u", "rest_b", "rest_r", "rest_g", "rest_c", "rest_generic", "rest_other",
+        "rest_total", "life_cost", "spends_mana");
 
     /**
      * Token kinds. CONTEXT (encoder 7): the spell or ability the decision is about ({@code DecisionContext}).
@@ -458,6 +467,12 @@ public final class Encoder {
                 : x.hasSpell() && x.getSpell().hasCastMethod() ? vocab.ability(x.getSpell().getCastMethod()) : Vocab.PAD;
             ctxToken = kind.size();
             add(kind, card, key, feat, CONTEXT, c, k, f);
+            f[T.get("paid_units")] = x.getPaidManaUnits() / 10f; // encoder 9
+            f[T.get("paid_life")] = x.getPaidLife() / 10f;
+            f[T.get("paid_convoke")] = x.getPaidConvoke() / 10f;
+            for (long id : x.getPaidSourceIdsList()) {
+                mark(feat, ofEntity.get(id), "paid_source"); // encoder 9
+            }
             if (x.hasDamage()) {
                 mark(feat, ref(x.getDamage().getRecipient(), ofEntity, ofPlayer), "dmg_recipient");
                 for (DamageShare d : x.getDamage().getLethalList()) {
@@ -631,7 +646,7 @@ public final class Encoder {
     private static boolean hasContext(DecisionContext x) {
         return x.getSourceId() != 0 || x.getKeyCase() != DecisionContext.KeyCase.KEY_NOT_SET || x.hasDamage()
             || !x.getManaCost().isEmpty() || x.getTargetsCount() > 0 || x.getModesCount() > 0 || x.hasX()
-            || x.getPaidCount() > 0 || x.getNewTargets();
+            || x.getPaidCount() > 0 || x.getNewTargets() || x.getPaidSourceIdsCount() > 0;
     }
 
     private static final java.util.regex.Pattern SYMBOL = java.util.regex.Pattern.compile("\\{([^}]*)}");
@@ -667,6 +682,32 @@ public final class Encoder {
             }
         }
         f[T.get("cost_total")] = total / 10f;
+    }
+
+    /** encoder 9: a payment step's cost left after it ({@code Candidate.cost_after}; "" = nothing left) in rest_*. */
+    static void restCost(float[] cf, int base, String cost) {
+        cf[base + C.get("rest_known")] = 1;
+        java.util.regex.Matcher m = SYMBOL.matcher(cost);
+        float total = 0;
+        while (m.find()) {
+            String s = m.group(1).toUpperCase(java.util.Locale.ROOT);
+            if (s.matches("\\d+")) {
+                cf[base + C.get("rest_generic")] += Integer.parseInt(s) / 10f;
+                total += Integer.parseInt(s);
+            } else if (s.equals("X")) {
+                continue;
+            } else if (s.contains("/")) {
+                cf[base + C.get("rest_other")] += 0.1f;
+                total += s.startsWith("2/") ? 2 : 1;
+            } else if (s.length() == 1 && "WUBRGC".contains(s)) {
+                cf[base + C.get("rest_" + s.toLowerCase(java.util.Locale.ROOT))] += 0.1f;
+                total += 1;
+            } else {
+                cf[base + C.get("rest_generic")] += 0.1f;
+                total += 1;
+            }
+        }
+        cf[base + C.get("rest_total")] = total / 10f;
     }
 
     private static void relate(List<int[]> rel, Map<Long, Integer> ofEntity, Map<Integer, Integer> ofPlayer, long from,
@@ -830,6 +871,10 @@ public final class Encoder {
         ck[i] = c.getActionCase().getNumber();
         r0[i] = -1;
         r1[i] = -1;
+        if (c.hasPoolMana() || c.hasManaSource() || c.hasPayLife()) {
+            restCost(cf, base, c.getCostAfter()); // encoder 9
+            cf[base + C.get("spends_mana")] = c.getSpendsMana() ? 1 : 0;
+        }
         switch (c.getActionCase()) {
             case PLAY_LAND -> {
                 r0[i] = idx(ofEntity.get(c.getPlayLand().getCardId()));
@@ -893,6 +938,7 @@ public final class Encoder {
                 r0[i] = c.getManaSource().getSourceIdsCount() == 0 ? -1 : idx(ofEntity.get(c.getManaSource().getSourceIds(0)));
                 // encoder 7: identical sources are one candidate; how many there are
                 cf[base + C.get("source_count")] = c.getManaSource().getSourceIdsCount() / 10f;
+                cf[base + C.get("life_cost")] = c.getManaSource().getLife() / 10f; // encoder 9
                 ckey[i] = vocab.ability(c.getManaSource().getAbility());
                 // encoder 7: the mana it makes (a source that chooses a colour is one candidate per colour)
                 for (ManaUnit u : c.getManaSource().getProducedList()) {
@@ -919,7 +965,10 @@ public final class Encoder {
             }
             case KEEP -> cf[base + C.get("keep")] = c.getKeep() ? 1 : 0;
             case PLAY -> cf[base + C.get("play")] = c.getPlay() ? 1 : 0;
-            case PAY_LIFE -> cf[base + C.get("pay_life")] = 1;
+            case PAY_LIFE -> {
+                cf[base + C.get("pay_life")] = 1;
+                cf[base + C.get("life_cost")] = 0.2f;
+            }
             case SIDEBOARD_SWAP -> {
                 cc[i] = vocab.card(c.getSideboardSwap().getInOracleId());
                 cs[i] = vocab.card(c.getSideboardSwap().getOutOracleId()); // the card taken out, same card index space

@@ -442,7 +442,7 @@ public final class LiveShadow implements ShadowGame.Live {
                 stats.simulations += r.iterations;
                 stats.backedUp += r.determinizations;
                 stats.searchNodes += r.nodes;
-                r.problems.forEach((k, v) -> stats.search.merge("problem: " + (k.length() > 80 ? k.substring(0, 80) : k), v,
+                r.problems.forEach((k, v) -> stats.search.merge("problem: " + (k.length() > 240 ? k.substring(0, 240) : k), v,
                     Integer::sum));
             }
         }

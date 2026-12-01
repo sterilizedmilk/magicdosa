@@ -273,6 +273,27 @@ final class GameFacts {
         orderedBy(seat, bottom);
     }
 
+    /**
+     * The seat looked at {@code shown} where they are, without a choice (Mishra's Bauble's PeekAndReveal, a reveal of
+     * the top of a library): a library card shown together with every card above it is known from the top. Its place is
+     * counted from the real library at each observation ({@link #position}), and the knowledge ends as other E3
+     * knowledge does: a shuffle, a zone move, or an unseen card put above it.
+     */
+    void lookedAt(int seat, Collection<Card> shown) {
+        Set<Card> seen = java.util.Collections.newSetFromMap(new IdentityHashMap<>());
+        seen.addAll(shown);
+        for (Card c : shown) {
+            if (c.getZone() == null || !c.getZone().is(ZoneType.Library)) {
+                continue;
+            }
+            List<Card> lib = libraryOf(c);
+            int idx = lib.indexOf(c);
+            if (idx >= 0 && seen.containsAll(lib.subList(0, idx))) {
+                known(seat).put(c, new Known(Anchor.TOP, 0, 0));
+            }
+        }
+    }
+
     /** The seat chose the order in which these cards go into a library. */
     void orderedBy(int seat, Collection<Card> cards) {
         orderedBySeat.computeIfAbsent(seat, k -> java.util.Collections.newSetFromMap(new IdentityHashMap<>())).addAll(cards);

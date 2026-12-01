@@ -233,12 +233,10 @@ class DeckIntroInfoTest {
     }
 
     /**
-     * Known gap (report deck-intro-1201, step 3): between the look and the draw, seat 0's observation does not name the
-     * looked-at library card. ObservationBuilder names a library card only for E3 knowledge (scry, surveil, a card put
-     * back: GameFacts) or while a choice shows it; a look without a choice (Mishra's Bauble's PeekAndReveal) reaches
-     * only the event stream. Enable when the adapter records such looks as library knowledge.
+     * Between the look and the draw, seat 0's observation names the looked-at library card at its place (from the top,
+     * 0): a look without a choice (Mishra's Bauble's PeekAndReveal) is library knowledge (GameFacts.lookedAt, 2026-12-01;
+     * before, it reached only the event stream). The live shadow keeps the same knowledge (every decision matched).
      */
-    @org.junit.jupiter.api.Disabled("known gap: a look without a choice is not library knowledge in the observation")
     @Test
     void baublesLookNamesTheTopCardInTheLibrary() throws Exception {
         boolean[] used = {false};
@@ -359,7 +357,8 @@ class DeckIntroInfoTest {
 
     /**
      * Blood Moon (seat 1) makes seat 0's Steam Vents a Mountain: its observation shows the land's current types, its only
-     * mana ability makes R, and a blue spell is never offered.
+     * mana ability makes R, and a blue spell is never offered. Since mana payment A′ (protocol 30) mana abilities are no
+     * priority candidates: the red spell is offered (paid with the Vents' R), the blue one never.
      */
     @Test
     void bloodMoonLandIsAMountain() throws Exception {
@@ -376,10 +375,8 @@ class DeckIntroInfoTest {
         s.search = magicdosa.agent.search.SearchConfig.of(2); // the scripted answers are played (Scenario.script)
         s.script = r -> {
             if (r.getType() == DecisionType.DECISION_TYPE_PRIORITY) {
-                for (Candidate c : r.getCandidatesList()) {
-                    if (c.hasActivateAbility() && isCard(r, c.getActivateAbility().getSourceId(), "Steam Vents")) {
-                        manaKeys.add(com.google.protobuf.TextFormat.shortDebugString(c.getActivateAbility().getAbility()));
-                    }
+                if (castOf(r, "Lightning Bolt") >= 0) {
+                    manaKeys.add("bolt " + r.getObservation().getGame().getTurn());
                 }
                 if (castOf(r, "Preordain") >= 0) {
                     preordain.add(r.getObservation().getGame().getTurn() + " " + r.getObservation().getGame().getStep());
@@ -396,9 +393,7 @@ class DeckIntroInfoTest {
             .filter(g -> g.getOracleId().equals(oracle("Steam Vents"))).findFirst().orElseThrow();
         List<String> types = vents.getCharacteristics().getTypesList();
         assertTrue(types.contains("Mountain") && !types.contains("Island"), "Steam Vents' types under Blood Moon: " + types);
-        assertFalse(manaKeys.isEmpty(), "Steam Vents has no mana ability candidate");
-        assertTrue(manaKeys.stream().allMatch(k -> k.contains("{R}") || k.contains("Mountain")) && manaKeys.stream()
-            .noneMatch(k -> k.contains("{U}") || k.contains("Island")), "Steam Vents' mana abilities: " + manaKeys);
+        assertFalse(manaKeys.isEmpty(), "Lightning Bolt never offered: Steam Vents makes no R under Blood Moon");
         clean(result);
     }
 

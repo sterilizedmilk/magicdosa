@@ -200,7 +200,6 @@ public final class ForgeGameSession {
     private long decisions;
     private int snapshotTurn = -1;
     private final DecisionStats stats = new DecisionStats();
-    private final Map<Integer, List<magicdosa.protocol.v1.PotentialCast>> potentialCasts = new HashMap<>();
     /** Per agent seat: the opponents' cards (Forge card id -> oracle_id) it saw in this game. */
     private final Map<Integer, Map<Integer, String>> seenOpponentCards = new HashMap<>();
     private Map<Integer, Map<String, Integer>> seenInEarlierGames = Map.of();
@@ -679,6 +678,12 @@ public final class ForgeGameSession {
         return facts;
     }
 
+    /** {@code p} looked at {@code cards} in a library without a choice: library knowledge (E3) of its seat. */
+    void lookedAtLibrary(Player p, Collection<? extends Card> cards) {
+        syncZones();
+        facts.lookedAt(seat(p), new ArrayList<>(cards));
+    }
+
     ObservationBuilder observationBuilder() {
         return observations;
     }
@@ -740,13 +745,49 @@ public final class ForgeGameSession {
         return mulligans.getOrDefault(seat, 0);
     }
 
-    /** What the seat could cast with more mana, as its controller last computed it (observation, approximate). */
-    void potentialCasts(Player p, List<magicdosa.protocol.v1.PotentialCast> casts) {
-        potentialCasts.put(seat(p), casts);
+    /**
+     * Planning decision 7 (12-01), protocol 30: the cards in the seat's hand it could pay for with the mana it has now
+     * (pool and the sources a payment may activate, exact: {@link ManaSources}), timing restrictions ignored, one entry
+     * per card (its first payable spell). Built for every observation, also at blocks, targets and payment steps.
+     * Read-only: the abilities' activating player and the game's ability ID counters are put back.
+     */
+    List<magicdosa.protocol.v1.PotentialCast> potentialCasts(int seat) {
+        Player p = player(seat);
+        // only an agent seat's controller answers cost callbacks (delve) without asking while it checks costs: Forge's
+        // cost adjustment asks the controller, and asking builds an observation
+        if (p == null || !(p.getController() instanceof AgentPlayerController agent)) {
+            return List.of();
+        }
+        return agent.checkingCosts(() -> IdCounters.keeping(game, () -> {
+            List<magicdosa.protocol.v1.PotentialCast> out = new ArrayList<>();
+            for (Card c : p.getCardsIn(ZoneType.Hand)) {
+                for (SpellAbility sa : c.getAllSpellAbilities()) {
+                    if (!sa.isSpell() || sa.isLandAbility()) {
+                        continue;
+                    }
+                    Player was = sa.getActivatingPlayer();
+                    try {
+                        sa.setActivatingPlayer(p);
+                        if (manaPayable(p, sa)) {
+                            out.add(magicdosa.protocol.v1.PotentialCast.newBuilder().setSourceId(ids.idOf(c))
+                                .setSpell(keys.spellKey(sa)).build());
+                            break;
+                        }
+                    } catch (RuntimeException e) {
+                        stats.note("potential casts: check failed: " + e.getClass().getSimpleName());
+                    } finally {
+                        sa.setActivatingPlayer(was);
+                    }
+                }
+            }
+            return out;
+        }));
     }
 
-    List<magicdosa.protocol.v1.PotentialCast> potentialCasts(int seat) {
-        return potentialCasts.getOrDefault(seat, List.of());
+    /** Whether the mana cost of {@code sa} (X at its least, cost changes applied) is payable now; other costs ignored. */
+    private static boolean manaPayable(Player p, SpellAbility sa) {
+        forge.game.mana.ManaCostBeingPaid cost = ManaPayments.costNow(p, sa);
+        return cost == null || ManaPayments.payableWithSources(p, cost, sa);
     }
 
     /** Per agent seat, the opponents' cards it saw in earlier games of the match (observation, match context). */

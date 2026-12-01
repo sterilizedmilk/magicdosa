@@ -19,9 +19,9 @@ import java.util.Map;
 import java.util.Objects;
 
 /**
- * Paying costs from the mana pool only (2026-11-06 decision: mana is made in advance, no auto-tap during casting).
- * These checks never change the pool: they pay a copy of the cost greedily, the way Forge assigns each mana to the
- * most restrictive shard it can pay.
+ * Castability and pool checks for payments. Since mana payment A′ (2026-12-01) an action is payable when the pool and
+ * the mana sources the payment may activate can pay it ({@link ManaSources}, exact); the pool-only helpers remain for
+ * the pool steps of a payment. These checks never change the pool.
  */
 public final class ManaPayments {
     private ManaPayments() {}
@@ -79,6 +79,14 @@ public final class ManaPayments {
         return copy.isPaid();
     }
 
+    /**
+     * Whether {@code cost} can be paid for {@code sa} with the pool, the mana sources a payment may activate and the
+     * life the player may pay (mana payment A′: the castability checks of announcements, delve and keyword costs).
+     */
+    public static boolean payableWithSources(Player p, ManaCostBeingPaid cost, SpellAbility sa) {
+        return ManaSources.payable(p, cost, sa, List.of(), List.of(), ManaSources.uses(p, sa), ManaSources.lifeBudget(p, sa, false));
+    }
+
     /** Life the player may spend on Phyrexian mana for {@code sa} now. */
     static int lifeBudget(Player p, SpellAbility sa, boolean effect) {
         int budget = 0;
@@ -88,10 +96,6 @@ public final class ManaPayments {
         return budget;
     }
 
-    /**
-     * Whether {@code sa} can be cast or activated now with pool mana and its non-mana costs (approximate: the
-     * smallest X, cost changes as Forge computes them before payment). Mana abilities without a mana cost pass.
-     */
     /**
      * protocol 28 (encoder 8): the mana {@code sa} costs now, as {@link #payableNow} computes it (cost changes applied,
      * X at its least), or null without a cost.
@@ -112,6 +116,11 @@ public final class ManaPayments {
         return m;
     }
 
+    /**
+     * Whether {@code sa} can be cast or activated now with its non-mana costs, pool mana and the mana sources a payment
+     * may activate (the smallest X, cost changes as Forge computes them before payment). A mana ability's own mana cost
+     * (a filter) may not be paid with its own source.
+     */
     public static boolean payableNow(Player p, SpellAbility sa) {
         Cost cost = sa.getPayCosts();
         if (cost == null) {
@@ -134,7 +143,9 @@ public final class ManaPayments {
         if (m.isPaid() && (host == null || !host.hasConverge())) {
             return true;
         }
-        return payable(p, m, sa, List.of(), lifeBudget(p, sa, false));
+        // mana payment A′ (2026-12-01): the pool and the mana sources the payment may activate (601.2g), exactly
+        // (a source the action itself taps or sacrifices is not counted: ManaSources.uses)
+        return ManaSources.payable(p, m, sa, List.of(), List.of(), ManaSources.uses(p, sa), ManaSources.lifeBudget(p, sa, false));
     }
 
     /**

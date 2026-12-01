@@ -385,6 +385,8 @@ final class Scenario {
     java.util.function.Function<DecisionRequest, DecisionResponse> script;
     /** Seat 1's scripted answers ({@link ScriptedSeatClient}); null keeps seat 1 plain Forge AI. */
     java.util.function.Function<DecisionRequest, DecisionResponse> seat1Script;
+    /** The real game's decision counts (intended delegations, fallbacks, ...) after {@link #play}. */
+    volatile magicdosa.adapter.forge.DecisionStats sessionStats;
     /** The live shadow's counts after {@link #play}. */
     LiveShadow.Stats stats;
 
@@ -422,6 +424,7 @@ final class Scenario {
                     seat1Script == null ? Set.of(0) : Set.of(0, 1),
                     seat1Script == null ? new ShadowClient(shadow) : new ScriptedSeatClient(shadow), k, LogSink.DISCARD,
                     Mode.MODE_TRAINING, name.hashCode());
+                sessionStats = session.stats();
                 for (Player p : game.getRegisteredPlayers()) {
                     if (game.getRegisteredPlayers().indexOf(p) == 0 || seat1Script != null) {
                         p.dangerouslySetController(new AgentPlayerController(game, p, p.getLobbyPlayer(), session));
