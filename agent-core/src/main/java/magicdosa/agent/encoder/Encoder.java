@@ -138,7 +138,9 @@ public final class Encoder {
         List.of("gy_size", "gy_types", "gy_instants_sorceries",
             // encoder 9 (protocol 30, mana payment A′): an object whose mana this payment has spent so far
             // (DecisionContext.paid_source_ids)
-            "paid_source")));
+            "paid_source",
+            // encoder 9 (planning N3): on the context token, what the payment has spent so far (/10)
+            "paid_units", "paid_life", "paid_convoke")));
 
     /**
      * Candidate columns. pool_* and pool_amount: the mana a POOL_MANA candidate spends or (encoder 7) a MANA_SOURCE
@@ -158,7 +160,7 @@ public final class Encoder {
         // encoder 9 (protocol 30, mana payment A′): a MANA_PAYMENT step's cost left after it (Candidate.cost_after: known,
         // coloured symbols by colour, generic, hybrid or Phyrexian, mana value; /10) and the life it costs (/10)
         "rest_known", "rest_w", "rest_u", "rest_b", "rest_r", "rest_g", "rest_c", "rest_generic", "rest_other",
-        "rest_total", "life_cost");
+        "rest_total", "life_cost", "spends_mana");
 
     /**
      * Token kinds. CONTEXT (encoder 7): the spell or ability the decision is about ({@code DecisionContext}).
@@ -465,6 +467,9 @@ public final class Encoder {
                 : x.hasSpell() && x.getSpell().hasCastMethod() ? vocab.ability(x.getSpell().getCastMethod()) : Vocab.PAD;
             ctxToken = kind.size();
             add(kind, card, key, feat, CONTEXT, c, k, f);
+            f[T.get("paid_units")] = x.getPaidManaUnits() / 10f; // encoder 9
+            f[T.get("paid_life")] = x.getPaidLife() / 10f;
+            f[T.get("paid_convoke")] = x.getPaidConvoke() / 10f;
             for (long id : x.getPaidSourceIdsList()) {
                 mark(feat, ofEntity.get(id), "paid_source"); // encoder 9
             }
@@ -868,6 +873,7 @@ public final class Encoder {
         r1[i] = -1;
         if (c.hasPoolMana() || c.hasManaSource() || c.hasPayLife()) {
             restCost(cf, base, c.getCostAfter()); // encoder 9
+            cf[base + C.get("spends_mana")] = c.getSpendsMana() ? 1 : 0;
         }
         switch (c.getActionCase()) {
             case PLAY_LAND -> {
