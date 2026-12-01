@@ -747,10 +747,12 @@ public final class ForgeGameSession {
      */
     List<magicdosa.protocol.v1.PotentialCast> potentialCasts(int seat) {
         Player p = player(seat);
-        if (p == null) {
+        // only an agent seat's controller answers cost callbacks (delve) without asking while it checks costs: Forge's
+        // cost adjustment asks the controller, and asking builds an observation
+        if (p == null || !(p.getController() instanceof AgentPlayerController agent)) {
             return List.of();
         }
-        return IdCounters.keeping(game, () -> {
+        return agent.checkingCosts(() -> IdCounters.keeping(game, () -> {
             List<magicdosa.protocol.v1.PotentialCast> out = new ArrayList<>();
             for (Card c : p.getCardsIn(ZoneType.Hand)) {
                 for (SpellAbility sa : c.getAllSpellAbilities()) {
@@ -773,7 +775,7 @@ public final class ForgeGameSession {
                 }
             }
             return out;
-        });
+        }));
     }
 
     /** Whether the mana cost of {@code sa} (X at its least, cost changes applied) is payable now; other costs ignored. */
