@@ -224,15 +224,14 @@ public final class ManaPayability {
         return withComplex(srcs, left, complex, 0, units, new ArrayList<>(), cost, life);
     }
 
+    /** Units carry the activation that made them above bit 8 (0: none), so a filter never pays its own cost. */
+    private static final int OWNER_SHIFT = 8;
+
     /** Sources whose options differ in amount or filter: how many use each option (or none) is enumerated. */
     private static boolean withComplex(List<Src> srcs, int[] left, List<Integer> complex, int i, List<Integer> units,
                                        List<Sym> feeds, Cost cost, int life) {
         if (i == complex.size()) {
-            Cost c = cost;
-            for (Sym f : feeds) {
-                c = c.add(f);
-            }
-            return withLife(units, c, life);
+            return withLife(units, feeds, cost, life);
         }
         Src s = srcs.get(complex.get(i));
         return compose(s, 0, left[complex.get(i)], srcs, left, complex, i, units, feeds, cost, life);
@@ -248,11 +247,13 @@ public final class ManaPayability {
             List<Integer> u = new ArrayList<>(units);
             List<Sym> f = new ArrayList<>(feeds);
             for (int j = 0; j < k; j++) {
+                // a filter's units and its own cost share an owner id (the matching keeps them apart)
+                int owner = opt.feed() != 0 ? 1 + u.size() : 0;
                 for (int a = 0; a < opt.amount(); a++) {
-                    u.add(opt.mask());
+                    u.add(opt.mask() | (owner << OWNER_SHIFT));
                 }
                 if (opt.feed() != 0) {
-                    f.add(new Sym(Kind.HYBRID, opt.feed()));
+                    f.add(new Sym(Kind.HYBRID, opt.feed() | (owner << OWNER_SHIFT)));
                 }
             }
             if (compose(s, o + 1, remaining - k, srcs, left, complex, i, u, f, cost, life)) {
@@ -263,7 +264,7 @@ public final class ManaPayability {
     }
 
     /** Each way of paying some Phyrexian symbols with life (by distinct symbol), then the matching. */
-    private static boolean withLife(List<Integer> units, Cost cost, int life) {
+    private static boolean withLife(List<Integer> units, List<Sym> feeds, Cost cost, int life) {
         List<Sym> phy = new ArrayList<>();
         List<Sym> rest = new ArrayList<>();
         for (Sym s : cost.syms()) {
@@ -276,6 +277,7 @@ public final class ManaPayability {
                 continue;
             }
             List<Sym> spec = new ArrayList<>(rest);
+            spec.addAll(feeds);
             for (int j = 0; j < phy.size(); j++) {
                 if ((subset & (1 << j)) == 0) {
                     spec.add(phy.get(j));
@@ -305,7 +307,10 @@ public final class ManaPayability {
 
     private static boolean augment(int s, List<Integer> units, List<Sym> spec, int[] matchOfUnit, boolean[] seen) {
         for (int u = 0; u < units.size(); u++) {
-            if (!seen[u] && spec.get(s).accepts(units.get(u))) {
+            int unit = units.get(u);
+            int sym = spec.get(s).mask();
+            boolean own = (sym >>> OWNER_SHIFT) != 0 && (sym >>> OWNER_SHIFT) == (unit >>> OWNER_SHIFT);
+            if (!seen[u] && (sym & unit & 0xFF) != 0 && !own) {
                 seen[u] = true;
                 if (matchOfUnit[u] < 0 || augment(matchOfUnit[u], units, spec, matchOfUnit, seen)) {
                     matchOfUnit[u] = s;

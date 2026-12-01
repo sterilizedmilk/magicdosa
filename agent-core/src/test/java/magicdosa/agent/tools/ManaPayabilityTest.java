@@ -138,6 +138,20 @@ class ManaPayabilityTest {
     }
 
     @Test
+    void filterNeverPaysItsOwnCost() {
+        // dd1201o ay-7-g1 t8: Teferi {1}{W}{U} with Mystic Gate, Plains, Hallowed Fountain. Fountain {W} then Plains {1}
+        // leaves {U} with the Gate alone, which cannot pay its own {W/U}: Plains on {1} must not be offered there
+        Opt filter = new Opt(bits("WU"), 2, bits("WU"));
+        assertFalse(payable(List.of(src("Mystic Gate", 1, COLORLESS, filter)), parse("U", 0), 0));
+        // two Gates: one's {W}{W} (made with the Island's {U}) may pay the other's {W/U}
+        assertTrue(payable(List.of(src("Mystic Gate", 2, COLORLESS, filter), src("Island", 1, U)), parse("W W W", 0), 0));
+        List<Src> srcs = List.of(src("Mystic Gate", 1, COLORLESS, filter), src("Plains", 1, W), src("Hallowed Fountain", 1, WU));
+        Walk w = walk(srcs, parse("1 W U", 0), 0);
+        assertEquals(0, w.stuck);
+        assertEquals(0, w.deadM);
+    }
+
+    @Test
     void phyrexianMutagenicGrowthAndSurgicalExtraction() {
         Cost growth = parse("GP", 0);
         List<Src> izzet = List.of(src("Steam Vents", 1, UR));
