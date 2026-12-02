@@ -654,7 +654,27 @@ public final class ForgeGameSession {
     /** The seat's observation now; library moves collected so far are taken in first. */
     private Observation observation(int seat) {
         movedWithinLibraries();
-        return observations.build(seat);
+        if (!OBSERVATION_TIMING) {
+            return observations.build(seat);
+        }
+        long t0 = System.nanoTime();
+        try {
+            return observations.build(seat);
+        } finally {
+            OBSERVATION_NANOS.add(System.nanoTime() - t0);
+            OBSERVATION_COUNT.increment();
+        }
+    }
+
+    // measurement only (-Dmagicdosa.timing=true; the speed regression bench reads it): observation builds of all sessions
+    private static final boolean OBSERVATION_TIMING = Boolean.getBoolean("magicdosa.timing");
+    private static final java.util.concurrent.atomic.LongAdder OBSERVATION_NANOS = new java.util.concurrent.atomic.LongAdder();
+    private static final java.util.concurrent.atomic.LongAdder OBSERVATION_COUNT = new java.util.concurrent.atomic.LongAdder();
+
+    /** "observation.build=<ms>ms/<count>" over all sessions of this JVM (empty without -Dmagicdosa.timing=true). */
+    public static String observationTiming() {
+        return OBSERVATION_TIMING
+            ? "observation.build=" + OBSERVATION_NANOS.sum() / 1_000_000 + "ms/" + OBSERVATION_COUNT.sum() : "";
     }
 
     /** The seat's observation now, after taking in the zone changes and effects since the last look (tests, tools). */

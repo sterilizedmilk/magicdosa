@@ -1,0 +1,151 @@
+"""Row of the speed regression bench (docs/speed-regress.md) from one SearchReplay output, appended to the TSV and
+compared with the baseline row. No third-party modules (runs with any python 3).
+
+usage: speed_regress.py <SearchReplay output> <speed-regress.tsv> --build <label> [--vocab N] [--forge <jar sha>]
+       [--others N] [--roots <name>] [--baseline] [--note <text>]
+       speed_regress.py --compare <speed-regress.tsv>       (the last row against the baseline)
+"""
+import argparse
+import datetime
+import hashlib
+import re
+import sys
+
+COLUMNS = ["date", "build", "baseline", "roots", "vocab", "forge_jar", "other_jobs", "searches", "simulations",
+           "wall_s", "ms_per_decision", "ms_per_sim", "play_ms_per_sim", "thread_cpu_ms_per_sim",
+           "process_cpu_ms_per_sim", "copy_ms_per_sim", "leaf_ms_per_sim", "observation_ms", "observations_per_sim",
+           "gc_ms", "search_digest", "log", "note"]
+# headline numbers: a build 10% or more slower than the baseline on any of them is reported (lower is better)
+HEADLINE = ["ms_per_decision", "ms_per_sim", "thread_cpu_ms_per_sim", "process_cpu_ms_per_sim", "copy_ms_per_sim",
+            "observation_ms"]
+SLOWER = 0.10
+
+
+def parse(path):
+    text = open(path, encoding="utf-8", errors="replace").read()
+    timing = {}
+    for line in text.splitlines():
+        if line.startswith("timing "):
+            for k, ms, n in re.findall(r" ([\w.]+)=(\d+)ms/(\d+)", line):
+                timing[k] = (int(ms), int(n))
+    obs = re.search(r"observation\.build=(\d+)ms/(\d+)", text)
+    cpu = pcpu = 0
+    digest = hashlib.sha256()
+    searches = 0
+    for line in text.splitlines():
+        m = re.match(r"search debug: (.*) ms=\d+ cpu=(\d+) pcpu=(\d+)", line)
+        if m:
+            searches += 1
+            cpu += int(m.group(2))
+            pcpu += int(m.group(3))
+            # what the search computed (visits, root value, answer), without its times and the request's candidates
+            digest.update(re.sub(r" seed=\S+", "", m.group(1)).encode())
+    total = re.search(r"total ([\d.]+) s, gc (\d+) ms", text)
+    if not searches or "search.simulation" not in timing:
+        raise SystemExit(f"{path}: no searches (run with -Dmagicdosa.search.debug=true -Dmagicdosa.timing=true)")
+    sims = timing["search.simulation"][1]
+    dec_ms, dec_n = timing["search.decision"]
+    row = {
+        "searches": searches, "simulations": sims,
+        "wall_s": float(total.group(1)) if total else "",
+        "ms_per_decision": dec_ms / dec_n,
+        "ms_per_sim": dec_ms / sims,                       # all in: copy, play and evaluation
+        "play_ms_per_sim": timing["search.simulation"][0] / sims,
+        "thread_cpu_ms_per_sim": cpu / sims,
+        "process_cpu_ms_per_sim": pcpu / sims,
+        "copy_ms_per_sim": timing.get("search.copy", (0, 0))[0] / sims,
+        "leaf_ms_per_sim": (timing.get("search.leafNetwork", (0, 0))[0] + timing.get("search.boundaryValue", (0, 0))[0]) / sims,
+        "observation_ms": int(obs.group(1)) / int(obs.group(2)) if obs and int(obs.group(2)) else "",
+        "observations_per_sim": int(obs.group(2)) / sims if obs else "",
+        "gc_ms": int(total.group(2)) if total else "",
+        "search_digest": digest.hexdigest()[:12],
+    }
+    return row
+
+
+def fmt(v):
+    return f"{v:.3f}" if isinstance(v, float) else str(v)
+
+
+def read(tsv):
+    try:
+        lines = open(tsv, encoding="utf-8").read().splitlines()
+    except FileNotFoundError:
+        return []
+    rows = []
+    for line in lines[1:]:
+        if line and not line.startswith("#"):
+            rows.append(dict(zip(COLUMNS, line.split("\t"))))
+    return rows
+
+
+def compare(rows):
+    if not rows:
+        return "no rows"
+    last = rows[-1]
+    base = [r for r in rows[:-1] if r["baseline"] == "1" and r["roots"] == last["roots"]]
+    if last["baseline"] == "1" or not base:
+        return f"{last['build']}: baseline row (nothing to compare)"
+    b = base[-1]
+    out = [f"{last['build']} against baseline {b['build']} ({b['date']}):"]
+    slow = []
+    for k in HEADLINE:
+        try:
+            x, y = float(last[k]), float(b[k])
+        except ValueError:
+            out.append(f"  {k}: {last[k] or '-'} (baseline {b[k] or '-'})")
+            continue
+        d = x / y - 1 if y else 0.0
+        mark = "  SLOWER" if d >= SLOWER else ""
+        out.append(f"  {k}: {x:.3f} vs {y:.3f} ({d:+.1%}){mark}")
+        if mark:
+            slow.append(k)
+    out.append(f"  searches: {'same' if last['search_digest'] == b['search_digest'] else 'DIFFERENT'} results "
+               f"(digest {last['search_digest']} vs {b['search_digest']})")
+    if last["forge_jar"] != b["forge_jar"]:
+        out.append(f"  Forge jar differs ({last['forge_jar']} vs {b['forge_jar']}): a Forge change may explain a difference")
+    if last["other_jobs"] not in ("0", ""):
+        out.append(f"  {last['other_jobs']} other java/python processes were running: CPU times are less affected than wall times")
+    out.append(("REGRESSION: " + ", ".join(slow) + f" at least {SLOWER:.0%} slower; find the cause at this step")
+               if slow else "no headline number 10% or more slower")
+    return "\n".join(out)
+
+
+def main(argv):
+    p = argparse.ArgumentParser()
+    p.add_argument("log", nargs="?")
+    p.add_argument("tsv", nargs="?")
+    p.add_argument("--compare")
+    p.add_argument("--build")
+    p.add_argument("--vocab", default="")
+    p.add_argument("--forge", default="")
+    p.add_argument("--others", default="")
+    p.add_argument("--roots", default="roots-v1")
+    p.add_argument("--baseline", action="store_true")
+    p.add_argument("--note", default="")
+    a = p.parse_args(argv)
+    if a.compare:
+        print(compare(read(a.compare)))
+        return
+    row = parse(a.log)
+    row.update({"date": datetime.datetime.now().strftime("%Y-%m-%d %H:%M"), "build": a.build,
+                "baseline": "1" if a.baseline else "0", "roots": a.roots, "vocab": a.vocab, "forge_jar": a.forge,
+                "other_jobs": a.others, "log": a.log, "note": a.note.replace("\t", " ")})
+    new = not read(a.tsv) and not _exists(a.tsv)
+    with open(a.tsv, "a", encoding="utf-8") as f:
+        if new:
+            f.write("\t".join(COLUMNS) + "\n")
+        f.write("\t".join(fmt(row[c]) for c in COLUMNS) + "\n")
+    print(compare(read(a.tsv)))
+
+
+def _exists(path):
+    try:
+        open(path).close()
+        return True
+    except FileNotFoundError:
+        return False
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

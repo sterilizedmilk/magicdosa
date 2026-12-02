@@ -217,6 +217,9 @@ Forge's decision methods and their handling is `docs/player-controller-methods.m
 - Intended delegations kept in phase 1 (2026-11-07, counted by AllPairings, not moved): the order cost parts are paid
   in (`orderCosts`), the uncommon forms of non-mana costs (`cost:*`), dividing damage among targets as a spell is cast
   (`chooseTargetsFor(divided)`).
+- Collect evidence (12-02, Detective's Phoenix): the evidence cards are chosen by a total mana value, which card
+  choices cannot state yet, so Forge AI picks them as a recorded intended delegation (`cost:CostCollectEvidence`).
+  Before 12-02 this choice was answered silently. A "total MV >= N" constraint is a stage-2 design change, with convoke.
 - New targets for a copy or a redirect (`chooseNewTargetsFor`) is a TARGET decision since protocol 11
   (`DecisionContext.new_targets`, the current targets in `DecisionContext.targets`): min = max = the number of
   current targets (707.10c), the candidates are the targets legal now, and choosing the current ones keeps them.
