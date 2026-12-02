@@ -153,8 +153,8 @@ def main(argv: Iterable[str] | None = None) -> None:
                    help="weight of the auxiliary outcome-within-a-horizon loss relative to the value loss "
                         "(magicdosa.outcome; 0: no auxiliary head)")
     p.add_argument("--ablate", default="",
-                   help="comma-separated input ablations (model.ABLATIONS: rest, potential_cast); the network ignores "
-                        "those inputs, also in the exported ONNX")
+                   help="comma-separated input ablations (model.ABLATIONS: rest, potential_cast, enc10); "
+                        "the network ignores those inputs, also in the exported ONNX")
     p.add_argument("--evals", type=int, default=0,
                    help="evaluation points over the run (0: max(4, ceil(epochs))); best.pt = lowest val value loss")
     p.add_argument("--train-eval-games", type=int, default=-1,

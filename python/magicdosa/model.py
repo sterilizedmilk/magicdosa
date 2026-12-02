@@ -53,6 +53,7 @@ class ModelConfig:
     # are hidden from attention and read as zero by candidate references. `ablate` names what was removed
     # (ablation_config). No weights change shape, so the model version is the same.
     ablate: List[str] = field(default_factory=list)
+    zero_global_cols: List[int] = field(default_factory=list)
     zero_token_cols: List[int] = field(default_factory=list)
     zero_candidate_cols: List[int] = field(default_factory=list)
     drop_token_kinds: List[int] = field(default_factory=list)
@@ -61,30 +62,34 @@ class ModelConfig:
         return self.vocab[kind] + self.vocab_headroom
 
 
-# What each named ablation removes: token feature columns, candidate feature columns (by name or name prefix ending
-# in "*"), token kinds.
+# What each named ablation removes: global, token and candidate feature columns (by name or name prefix ending in
+# "*"), token kinds. An ablation must match at least one column or kind; a group it names may match none (enc10:
+# the e10_* columns of whichever groups encoder 10 adds them to).
 ABLATIONS: Dict[str, Dict[str, List]] = {
     "rest": {"candidate": ["rest_*"]},                       # the cost a payment step leaves (encoder 8)
     "potential_cast": {"token": ["potential_cast"], "kinds": [6]},  # latent casting: flag + potential-cast tokens
+    "enc10": {"global": ["e10_*"], "token": ["e10_*"], "candidate": ["e10_*"]},  # encoder 10's rule-computed values
 }
 
 
 def ablation_config(names: Sequence[str], features: Mapping[str, Sequence[str]]) -> Dict[str, List]:
     """ModelConfig fields for the named ablations, given the shard's feature names (global/token/candidate)."""
     def cols(group: str, patterns: Sequence[str]) -> List[int]:
-        out = [i for i, n in enumerate(features[group])
-               if any(n.startswith(p[:-1]) if p.endswith("*") else n == p for p in patterns)]
-        if patterns and not out:
-            raise ValueError(f"ablation: no {group} feature matches {list(patterns)}")
-        return out
-    cfg = {"ablate": [], "zero_token_cols": [], "zero_candidate_cols": [], "drop_token_kinds": []}
+        return [i for i, n in enumerate(features[group])
+                if any(n.startswith(p[:-1]) if p.endswith("*") else n == p for p in patterns)]
+    cfg = {"ablate": [], "zero_global_cols": [], "zero_token_cols": [], "zero_candidate_cols": [],
+           "drop_token_kinds": []}
     for n in names:
         if n not in ABLATIONS:
             raise ValueError(f"unknown ablation {n} (known: {', '.join(ABLATIONS)})")
         a = ABLATIONS[n]
+        found = {g: cols(g, a.get(g, [])) for g in ("global", "token", "candidate")}
+        if not any(found.values()) and not a.get("kinds"):
+            raise ValueError(f"ablation {n}: no feature matches "
+                             + "; ".join(f"{g} {a[g]}" for g in found if a.get(g)))
         cfg["ablate"].append(n)
-        cfg["zero_token_cols"] += cols("token", a.get("token", []))
-        cfg["zero_candidate_cols"] += cols("candidate", a.get("candidate", []))
+        for g, c in found.items():
+            cfg[f"zero_{g}_cols"] += c
         cfg["drop_token_kinds"] += a.get("kinds", [])
     return {k: sorted(set(v)) if k != "ablate" else v for k, v in cfg.items()}
 
@@ -152,6 +157,9 @@ class Encoder(nn.Module):
         self.ablate_cols = bool(c.zero_token_cols)
         if self.ablate_cols:
             self.register_buffer("token_keep", _keep(c.token_width, c.zero_token_cols), persistent=False)
+        self.ablate_global = bool(c.zero_global_cols)
+        if self.ablate_global:
+            self.register_buffer("global_keep", _keep(c.global_width, c.zero_global_cols), persistent=False)
         self.drop_kinds = list(c.drop_token_kinds)
 
     def visible(self, x: Mapping[str, Tensor]) -> Tensor:
@@ -172,7 +180,8 @@ class Encoder(nn.Module):
                 + self.deck_count(x["deck_count"].float().unsqueeze(-1)))
         dm = x["deck_mask"].unsqueeze(-1).float()
         deck = self.deck_mix((deck * dm).sum(1) / dm.sum(1).clamp(min=1.0))
-        glob = (self.global_in(x["global"]) + deck + self.segment.weight[0]).unsqueeze(1)
+        g = x["global"] * self.global_keep if self.ablate_global else x["global"]
+        glob = (self.global_in(g) + deck + self.segment.weight[0]).unsqueeze(1)
         h = torch.cat([glob, tok], dim=1)
         n_tok = tok.shape[1]
         n = h.shape[1]
