@@ -51,8 +51,9 @@ INPUTS = {"global": ("encoder.global_in.weight", "global_width"), "token": ("enc
 def widen(ck: dict, names: dict) -> dict:
     """A newer encoder's feature columns: each group's input layer takes its columns by name, the checkpoint's columns
     keep their weights and new columns get zero weights. The bench needs a fixed network, not a good one, so a column
-    whose meaning changed (encoder 9's mana after a cast) keeps its old weights. Only this script does this (never for
-    play or training)."""
+    whose meaning changed (encoder 9's mana after a cast) keeps its old weights, and a removed column's weights are
+    dropped (encoder 10: my_noncombat, my_lethal_with_noncombat). Only this script does this (never for play or
+    training)."""
     old = ck.get("features")
     if old is None:
         raise ValueError("the checkpoint has no feature names; it cannot be widened by name")
@@ -62,11 +63,12 @@ def widen(ck: dict, names: dict) -> dict:
             continue
         gone = [n for n in have if n not in want]
         if gone:
-            raise ValueError(f"{group} features removed in this encoder: {gone}")
+            print(f"{group}: {len(gone)} columns removed in this encoder, their weights dropped: {gone}")
         w = ck["state"][key]
         grown = torch.zeros(w.shape[0], len(want), dtype=w.dtype)
         for i, n in enumerate(have):
-            grown[:, want.index(n)] = w[:, i]
+            if n in want:
+                grown[:, want.index(n)] = w[:, i]
         ck["state"][key] = grown
         ck["config"][width] = len(want)
         print(f"{group}: {len(want) - len(have)} new columns with zero weights: {[n for n in want if n not in have]}")
