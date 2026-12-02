@@ -325,9 +325,16 @@ public class GameCopier {
         for (SpellAbilityStackInstance origEntry : entries) {
             SpellAbility origSa = origEntry.getSpellAbility();
             Card origHostCard = origSa.getHostCard();
-            Card newCard = map.map(origHostCard);
+            // a triggered ability's source may be its last known information: mapped loosely below (full P4)
+            Card newCard = copyStackTriggers() && origSa instanceof forge.game.trigger.WrappedAbility && !origSa.isCopied()
+                ? null : map.map(origHostCard);
             SpellAbility newSa = null;
-            if (origSa.isSpell() || (origSa.isActivatedAbility() && !origSa.isTrigger() && !origSa.isCopied())) {
+            boolean triggered = false;
+            if (copyStackTriggers() && origSa instanceof forge.game.trigger.WrappedAbility w && !origSa.isCopied()) {
+                // full P4: a triggered ability (stackCopyable checked that its objects are all in the game)
+                newSa = copyTriggered(w, mapLoose(origHostCard));
+                triggered = true;
+            } else if (origSa.isSpell() || (origSa.isActivatedAbility() && !origSa.isTrigger() && !origSa.isCopied())) {
                 // an activated ability on the stack (Mishra's Bauble's, its source sacrificed as a cost) is found on
                 // the copied source by its text, as a spell is; triggered abilities are not copied (stackCopyable)
                 newSa = origSa.getAlternativeCost() != null ? null : findSAInCard(origSa, newCard);
@@ -339,7 +346,11 @@ public class GameCopier {
                     newSa.resetTargets(); // the original's targets: mapped to the copy below
                 }
             }
-            if (newSa != null) {
+            if (newSa != null && triggered) {
+                // the stack instance keeps the original's id (the entity ID the copy's session inherited for it)
+                newGame.getStack().add(newSa, origEntry.getId());
+                stackMap.put(origSa, newSa);
+            } else if (newSa != null) {
                 newSa.setActivatingPlayer(map.map(origSa.getActivatingPlayer()));
                 if (origSa.usesTargeting()) {
                     try {
@@ -1273,21 +1284,205 @@ public class GameCopier {
     }
 
     /**
-     * Whether {@link #withStack} copies every item of this game's stack: spells and activated abilities, not
-     * triggered abilities, triggers waiting to be put on it, or copies of spells and abilities (search does not start
-     * from a stack it cannot hold).
+     * Full P4 (2026-12-02, delegation removal): triggered abilities on the stack are copied (rebuilt on the copied
+     * source with their triggering objects, targets and paid lists mapped). Off ({@code
+     * -Dmagicdosa.copy.stackTriggers=false}): a stack holding one cannot be copied, as before.
+     */
+    public static boolean copyStackTriggers() {
+        return Boolean.parseBoolean(System.getProperty("magicdosa.copy.stackTriggers", "true"));
+    }
+
+    /**
+     * Whether {@link #withStack} copies every item of this game's stack: spells and activated abilities, and (full P4)
+     * triggered abilities whose objects are all still in the game; not triggers waiting to be put on it or copies of
+     * spells and abilities (search does not start from a stack it cannot hold).
      */
     public static boolean stackCopyable(Game game) {
+        return stackNotCopyable(game) == null;
+    }
+
+    /** Why {@link #withStack} cannot copy this game's stack (a short cause, for the counts), or null if it can. */
+    public static String stackNotCopyable(Game game) {
         if (game.getStack().hasSimultaneousStackEntries()) {
-            return false; // triggers waiting to be put on the stack (the copy would ask their order first)
+            return "triggers waiting to be put on the stack"; // the copy would ask their order first
         }
         for (SpellAbilityStackInstance si : game.getStack()) {
             SpellAbility sa = si.getSpellAbility();
-            if (sa.isTrigger() || sa.isCopied() || !(sa.isSpell() || sa.isActivatedAbility())) {
-                return false;
+            if (sa.isCopied()) {
+                return "a copy of a spell or ability";
+            }
+            if (sa.isTrigger() || sa.isWrapper()) {
+                String why = copyStackTriggers() ? triggerNotCopyable(game, sa) : "a triggered ability";
+                if (why != null) {
+                    return why;
+                }
+            } else if (!(sa.isSpell() || sa.isActivatedAbility())) {
+                return "neither a spell nor an ability (" + sa.getClass().getSimpleName() + ")";
             }
         }
-        return true;
+        return null;
+    }
+
+    /** Why this triggered ability on the stack cannot be copied, or null. */
+    private static String triggerNotCopyable(Game game, SpellAbility sa) {
+        if (!(sa instanceof forge.game.trigger.WrappedAbility w) || w.getTrigger() == null) {
+            return "a triggered ability not wrapped with its trigger";
+        }
+        if (sa.getHostCard() == null || game.getCardState(sa.getHostCard(), null) == null) {
+            return "a triggered ability whose source left the game";
+        }
+        for (Map.Entry<forge.game.ability.AbilityKey, Object> e : w.getTriggeringObjects().entrySet()) {
+            String why = objectNotCopyable(game, e.getValue());
+            if (why != null) {
+                return "a triggered ability whose triggering object " + e.getKey() + " is " + why;
+            }
+        }
+        for (SpellAbility s = w.getWrappedAbility(); s != null; s = s.getSubAbility()) {
+            if (s.usesTargeting()) {
+                for (GameObject t : s.getTargets()) {
+                    if (objectNotCopyable(game, t) != null) {
+                        return "a triggered ability whose target left the game";
+                    }
+                }
+            }
+        }
+        if (w.getPaidHash() != null) {
+            for (CardCollection paid : w.getPaidHash().values()) {
+                if (objectNotCopyable(game, paid) != null) {
+                    return "a triggered ability whose paid card left the game";
+                }
+            }
+        }
+        return null;
+    }
+
+    /** Why a triggering object, target or paid card has no copy (it left the game, or a kind not mapped), or null. */
+    private static String objectNotCopyable(Game game, Object o) {
+        if (o == null || o instanceof Player || o instanceof SpellAbility || o instanceof Number || o instanceof String
+                || o instanceof Boolean || o instanceof Enum<?>) {
+            return null; // an ability that cannot be mapped is left out (stackTriggersObjectsLeftOut)
+        }
+        if (o instanceof Card c) {
+            return game.getCardState(c, null) == null ? "a card that left the game" : null;
+        }
+        if (o instanceof CardCollectionView || o instanceof List<?>) {
+            for (Object x : (Iterable<?>) o) {
+                String why = objectNotCopyable(game, x);
+                if (why != null) {
+                    return why;
+                }
+            }
+            return null;
+        }
+        return "of a kind not copied (" + o.getClass().getSimpleName() + ")";
+    }
+
+    /** Triggering objects (abilities) of copied triggered abilities that had no copy and were left out; diagnostics. */
+    private int stackTriggersObjectsLeftOut;
+
+    public int stackTriggersObjectsLeftOut() {
+        return stackTriggersObjectsLeftOut;
+    }
+
+    /** A card of the original game in the copy: its copy, or the copy of the card it is now (an LKI, a moved card). */
+    private Card mapLoose(Card c) {
+        Card m = cardMap.get(c);
+        if (m == null) {
+            Card current = origGame.getCardState(c, null);
+            m = current == null ? null : cardMap.get(current);
+        }
+        if (m == null) {
+            throw new IllegalStateException("triggered ability on the stack: no copy of " + c + describeUnmapped(c));
+        }
+        return m;
+    }
+
+    /** A triggering object, target or paid card of the original game, mapped to the copy (see objectNotCopyable). */
+    private Object mapObject(Object o) {
+        if (o instanceof Player p) {
+            return playerMap.get(p);
+        }
+        if (o instanceof Card c) {
+            return mapLoose(c);
+        }
+        if (o instanceof SpellAbility sa) {
+            SpellAbility m = stackMap.get(sa);
+            if (m == null && sa.getHostCard() != null && origGame.getCardState(sa.getHostCard(), null) != null) {
+                m = findSAInCard(sa, mapLoose(sa.getHostCard()));
+            }
+            if (m == null) {
+                stackTriggersObjectsLeftOut++;
+            }
+            return m;
+        }
+        if (o instanceof CardCollectionView cards) {
+            CardCollection out = new CardCollection();
+            for (Card c : cards) {
+                out.add(mapLoose(c));
+            }
+            return out;
+        }
+        if (o instanceof List<?> list) {
+            List<Object> out = new ArrayList<>();
+            for (Object x : list) {
+                Object m = mapObject(x);
+                if (m != null) {
+                    out.add(m);
+                }
+            }
+            return out;
+        }
+        return o;
+    }
+
+    /**
+     * Full P4: a copy of a triggered ability on the original's stack, on the copied source: the wrapped ability copied
+     * for the copy's player, its trigger copied (the intervening-if check on resolution), the optional-trigger decider,
+     * triggering objects, targets (down the sub-ability chain) and paid lists mapped to the copy.
+     */
+    private SpellAbility copyTriggered(forge.game.trigger.WrappedAbility w, Card newHost) {
+        SpellAbility inner = w.getWrappedAbility();
+        Player activator = playerMap.get(inner.getActivatingPlayer());
+        SpellAbility newInner = inner.copy(newHost, activator, false, true);
+        Map<forge.game.ability.AbilityKey, Object> objects = forge.game.ability.AbilityKey.newMap();
+        for (Map.Entry<forge.game.ability.AbilityKey, Object> e : inner.getTriggeringObjects().entrySet()) {
+            Object m = mapObject(e.getValue());
+            if (m != null) {
+                objects.put(e.getKey(), m);
+            }
+        }
+        newInner.setTriggeringObjects(objects);
+        for (SpellAbility from = inner, to = newInner; from != null && to != null;
+                from = from.getSubAbility(), to = to.getSubAbility()) {
+            if (from.usesTargeting()) {
+                to.resetTargets();
+                for (GameObject t : from.getTargets()) {
+                    GameObject m = t instanceof SpellAbility sa ? stackMap.get(sa) : (GameObject) mapObject(t);
+                    if (m == null) {
+                        throw new IllegalStateException("triggered ability on the stack: no copy of its target " + t);
+                    }
+                    to.getTargets().add(m);
+                }
+            }
+        }
+        if (inner.getPaidHash() != null) {
+            TreeBasedTable<String, Boolean, CardCollection> paid = TreeBasedTable.create();
+            for (Table.Cell<String, Boolean, CardCollection> cell : inner.getPaidHash().cellSet()) {
+                paid.put(cell.getRowKey(), cell.getColumnKey(), (CardCollection) mapObject(cell.getValue()));
+            }
+            newInner.setPaidHash(paid);
+        }
+        forge.game.trigger.Trigger t = w.getTrigger();
+        SpellAbility over = t.getOverridingAbility();
+        SpellAbility newOver = over == null ? null
+            : over.getActivatingPlayer() == null ? over.copy(newHost, true)
+            : over.copy(newHost, playerMap.get(over.getActivatingPlayer()), true);
+        forge.game.trigger.Trigger newTrigger = t.copy(newHost, true, false, newOver);
+        Player decider = w.getDecider() == null ? null : playerMap.get(w.getDecider());
+        forge.game.trigger.WrappedAbility out = new forge.game.trigger.WrappedAbility(newTrigger, newInner, decider);
+        out.setActivatingPlayer(activator);
+        out.setStackDescription(w.getStackDescription());
+        return out;
     }
 
     private static SpellAbility findSAInCard(SpellAbility sa, Card c) {
