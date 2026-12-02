@@ -21,8 +21,29 @@ HEADLINE = ["ms_per_decision", "ms_per_sim", "thread_cpu_ms_per_sim", "process_c
 SLOWER = 0.10
 
 
+def replay_problems(text):
+    """Why a run did not search the whole root set: each root log must replay as recorded (follow mode plays the
+    recorded answers, so none differs) and the shadow must match every decision without skipping a search. A root set
+    of an older protocol stops replaying on a newer build (docs/speed-regress.md, "A new root set")."""
+    logs = re.findall(r"^(\S+): decisions (\d+), answers different from the log (\d+)", text, re.M)
+    shadows = re.findall(r"^  shadow: decisions (\d+) matched (\d+) after recovery \d+ searchSkipped (\d+)", text, re.M)
+    if not logs or len(logs) != len(shadows):
+        return ["no per-log replay summary (did SearchReplay finish every root log?)"]
+    problems = []
+    for (name, _, different), (decisions, matched, skipped) in zip(logs, shadows):
+        if int(different) or int(matched) != int(decisions) or int(skipped):
+            problems.append(f"{name}: answers different from the log {different}, shadow matched {matched} of "
+                            f"{decisions} decisions, searches skipped {skipped}")
+    return problems
+
+
 def parse(path):
     text = open(path, encoding="utf-8", errors="replace").read()
+    problems = replay_problems(text)
+    if problems:
+        raise SystemExit(f"{path}: the root set does not replay on this build, so its searches are not the bench's "
+                         "searches; no row written. Make a root set for this protocol (docs/speed-regress.md, "
+                         "\"A new root set\").\n  " + "\n  ".join(problems))
     timing = {}
     for line in text.splitlines():
         if line.startswith("timing "):

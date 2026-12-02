@@ -44,6 +44,37 @@ def grow(ck: dict, vocab: dict) -> dict:
     return ck
 
 
+INPUTS = {"global": ("encoder.global_in.weight", "global_width"), "token": ("encoder.token_feat.weight", "token_width"),
+          "candidate": ("cand_feat.weight", "candidate_width")}
+
+
+def widen(ck: dict, names: dict) -> dict:
+    """A newer encoder's feature columns: each group's input layer takes its columns by name, the checkpoint's columns
+    keep their weights and new columns get zero weights. The bench needs a fixed network, not a good one, so a column
+    whose meaning changed (encoder 9's mana after a cast) keeps its old weights. Only this script does this (never for
+    play or training)."""
+    old = ck.get("features")
+    if old is None:
+        raise ValueError("the checkpoint has no feature names; it cannot be widened by name")
+    for group, (key, width) in INPUTS.items():
+        have, want = list(old[group]), list(names[group])
+        if have == want:
+            continue
+        gone = [n for n in have if n not in want]
+        if gone:
+            raise ValueError(f"{group} features removed in this encoder: {gone}")
+        w = ck["state"][key]
+        grown = torch.zeros(w.shape[0], len(want), dtype=w.dtype)
+        for i, n in enumerate(have):
+            grown[:, want.index(n)] = w[:, i]
+        ck["state"][key] = grown
+        ck["config"][width] = len(want)
+        print(f"{group}: {len(want) - len(have)} new columns with zero weights: {[n for n in want if n not in have]}")
+    ck["features"] = {g: list(names[g]) for g in INPUTS}
+    ck["encoder_version"] = versions.ENCODER_VERSION
+    return ck
+
+
 def read_example(path: str):
     real = versions.VOCAB_VERSION
     meta = shards.metadata(shards.ipc.open_file(shards.pa.BufferReader(open(path, "rb").read())).read_all())
@@ -60,6 +91,7 @@ def main(argv):
     ck = grow(torch.load(checkpoint, map_location="cpu", weights_only=False), vocab)
     table = read_example(shard)
     names = {g: shards.feature_names(table, g) for g in ("global", "token", "candidate")}
+    ck = widen(ck, names)
     from magicdosa.finetune import check_checkpoint
     check_checkpoint(ck, checkpoint, names)
     net = PlayNet(ModelConfig(**ck["config"]))

@@ -10,8 +10,9 @@ nothing goes to training or the league.
 
 | Piece | Where |
 | --- | --- |
-| Root set `roots-v1` | `E:/magicdosa-runs/perf/roots-v1/`: two logs of the 12-01 throughput correctness run (`rp-1-g1`, `rp-2-g1`: Izzet mirror, gen0 self-play settings, reproducible mode, e89ecbf, protocol 29); seat 0's 153 decisions. `SHA256SUMS` is checked before each run |
-| Leaf model | g1k-off (pre-gen0 imitation, encoder 8, 128x3), fixed. `perf/leaf/g1k-off-v<vocab>.onnx` per vocabulary version, all the same weights |
+| Root set `roots-v1` (until 12-02; protocol 29, does not replay on 31) | `E:/magicdosa-runs/perf/roots-v1/`: two logs of the 12-01 throughput correctness run (`rp-1-g1`, `rp-2-g1`: Izzet mirror, gen0 self-play settings, reproducible mode, e89ecbf, protocol 29); seat 0's 153 decisions. `SHA256SUMS` is checked before each run |
+| Root set `roots-v2` (default since 12-02) | `E:/magicdosa-runs/perf/roots-v2/`: the first games of two Izzet mirror matches recorded by `record-roots.sh` on b80bb11 (protocol 31, encoder 9, reproducible, gen0 search settings, leaf `g1k-off-e9-v7`, seeds 6461000..); seat 0's 76 decisions, 68 searched (2436 simulations, about 30 s). Baseline: the b80bb11 row of 12-02 18:55. A first recording on cee4ffb is kept as `roots-v2-cee4ffb` |
+| Leaf model | g1k-off (pre-gen0 imitation, encoder 8, 128x3), fixed. `perf/leaf/g1k-off-e<encoder>-v<vocab>.onnx` per encoder and vocabulary version (the build's `AgentCore.ENCODER_VERSION` read with javap), all the same weights |
 | Bench | `scripts/perf/speed-regress.sh [--wait] [--baseline] [--note t] <classes root> <label>` |
 | Row and comparison | `scripts/perf/speed_regress.py` (any python 3; `--compare <tsv>` repeats the last comparison) |
 | Leaf for a new vocabulary | `scripts/perf/bench_leaf.py` (training venv) |
@@ -68,7 +69,7 @@ first rows).
 - **By hand, for a branch:** compile it (no `mvn install`: compile only, see CLAUDE.md), then
   `scripts/perf/speed-regress.sh --wait <checkout root> <label>`. The checkout root works as a classes root.
 
-## A new vocabulary version
+## A new vocabulary or encoder version
 
 The build refuses a model of another vocabulary version. The vocabulary is append-only, so
 `scripts/perf/bench_leaf.py` grows the frozen checkpoint's embedding tables to the current `vocab.tsv`, with new rows
@@ -77,17 +78,35 @@ for a build's vocabulary is missing:
 
 ```
 cd python
-.venv-train/Scripts/python ../scripts/perf/bench_leaf.py E:/magicdosa-runs/perf/leaf/g1k-off-best.pt <any shard of the same encoder> E:/magicdosa-runs/perf/leaf/g1k-off-v<N>.onnx g1k-off-bench-v<N>
+.venv-train/Scripts/python ../scripts/perf/bench_leaf.py E:/magicdosa-runs/perf/leaf/g1k-off-best.pt <any shard of the same encoder> E:/magicdosa-runs/perf/leaf/g1k-off-e<E>-v<N>.onnx g1k-off-bench-e<E>-v<N>
 ```
 
 Check (done for v6 to v7): the old and new ONNX give the same outputs on a shard batch (max abs difference 0).
 
-A new **encoder** version needs another fixed model, since its inputs change. Make one and start a new baseline.
+A new **encoder** version changes the inputs. `bench_leaf.py` maps each input layer's columns by name (shard 
+feature names against the checkpoint's `features`): old columns keep their weights, new ones get zero weights, and a
+removed column stops it. Encoder 9 (12-02) added 4 token columns (`paid_*`) and 12 candidate columns (`rest_*`,
+`life_cost`, `spends_mana`); its leaf is `g1k-off-e9-v7.onnx`, made from `python/tests/data/sample-shard.arrow`. A column
+whose meaning changed keeps its old weights: the bench needs a fixed network, not a good one. Rows of different
+encoders search with different inputs, so start a new baseline.
 
 ## Limits
 
 - One JVM, one search at a time. Thread-mode contention and agent-core's gRPC are not in it
   (`metrics/selfplay-throughput-1201.md` measures those).
 - The roots are Izzet mirror only. Other decks' costs differ (`metrics/deck-decisions-1201.md`).
-- A root log of an older protocol may stop replaying on a much newer build. Then make `roots-v2` from a new
-  reproducible run and start a new baseline.
+- A root log of an older protocol may stop replaying on a newer build (below).
+
+## A new root set
+
+A build whose protocol changes what the shadow sees or asks stops replaying the old roots: the shadow's observation
+or candidates differ from the log, it recovers, and then skips the searches. This happened to `roots-v1` (protocol 29)
+on protocol 31 (mana payment A′ and potential casts, 12-02): 1 search of 36 simulations instead of 132 of 5352, so
+its rows for c2e692f and 954921c measured other work.
+
+`speed_regress.py` therefore writes no row (exit 2) unless every root log replays as recorded: answers different from
+the log 0, the shadow matching every decision, no search skipped. The run output says which log failed.
+
+Then record a new root set on the current build (reproducible HeadToHead, gen0 self-play settings, fresh seeds in the
+ledger), take the first game of two matches, write `SHA256SUMS`, point `ROOTS` at it, and run the first build on it
+with `--baseline`. Rows on different root sets are not compared.

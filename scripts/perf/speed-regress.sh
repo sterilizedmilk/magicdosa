@@ -8,11 +8,13 @@
 #                   */target/classes dirs); <build label>: the commit, e.g. c896875
 #   --wait:      wait for the machine lock (E:/magicdosa-runs/perf/lock, perf/LOCK-RULES.md) instead of giving up
 #   --baseline:  mark the row as the new baseline for later comparisons
-# exit: 0 done (also when slower: the report says so), 2 setup problem, 3 locked (without --wait)
+#   GEN0_QUEUE=<perf/gen0-queue file>: removed once the lock is held (a gen0-blocker run, LOCK-RULES.md)
+# exit: 0 done (also when slower: the report says so), 2 setup problem or roots that no longer replay (no row),
+#       3 locked (without --wait)
 set -u
 P=${PERF_DIR:-/e/magicdosa-runs/perf}
 C=/e/magicdosa-runs/chain
-ROOTS=${ROOTS:-$P/roots-v1}
+ROOTS=${ROOTS:-$P/roots-v2}
 WAIT=0; BASE=0; NOTE=""
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -22,16 +24,19 @@ while [ $# -gt 0 ]; do
     *) break ;;
   esac
 done
-[ $# -eq 2 ] || { sed -n 2,12p "$0"; exit 2; }
+[ $# -eq 2 ] || { sed -n 2,14p "$0"; exit 2; }
 B=$1; LABEL=$2
 HERE=$(cd "$(dirname "$0")" && pwd)
 
 VOCAB=$(grep -m1 '^#version' "$B/agent-core/target/classes/magicdosa/agent/encoder/vocab.tsv" 2>/dev/null | awk '{print $2}')
 [ -n "$VOCAB" ] || { echo "no vocab.tsv under $B/agent-core/target/classes"; exit 2; }
-MODEL=$P/leaf/g1k-off-v$VOCAB.onnx
+ENCODER=$(/e/jdk/jdk17/bin/javap -constants -cp "$B/agent-core/target/classes" magicdosa.agent.AgentCore 2>/dev/null | grep -o 'ENCODER_VERSION = [0-9]*' | grep -o '[0-9]*$')
+[ -n "$ENCODER" ] || { echo "no ENCODER_VERSION in $B/agent-core/target/classes"; exit 2; }
+# the bench leaf per encoder and vocabulary version (docs/speed-regress.md), all the same weights
+MODEL=$P/leaf/g1k-off-e$ENCODER-v$VOCAB.onnx
 if [ ! -f "$MODEL" ]; then
-  echo "no bench leaf for vocab $VOCAB: make it with (python/ as the working directory, training venv)"
-  echo "  python ../scripts/perf/bench_leaf.py $P/leaf/g1k-off-best.pt <any encoder-same shard> $MODEL g1k-off-bench-v$VOCAB"
+  echo "no bench leaf for encoder $ENCODER, vocab $VOCAB: make it with (python/ as the working directory, training venv)"
+  echo "  python ../scripts/perf/bench_leaf.py $P/leaf/g1k-off-best.pt <any encoder-same shard> $MODEL g1k-off-bench-e$ENCODER-v$VOCAB"
   exit 2
 fi
 (cd "$ROOTS" && sha256sum -c --quiet SHA256SUMS) || { echo "root set $ROOTS changed (SHA256SUMS)"; exit 2; }
@@ -43,6 +48,8 @@ until mkdir "$P/lock" 2>/dev/null; do
   sleep 60
 done
 trap 'rm -rf "$P/lock"' EXIT
+# a gen0-blocker run waits with a file in perf/gen0-queue (LOCK-RULES.md); it goes once the lock is held
+[ -n "${GEN0_QUEUE:-}" ] && rm -f "$GEN0_QUEUE"
 echo "timed: speed-regress $LABEL (${SPEED_REGRESS_BY:-by hand}, $(basename "$B")): searching $ROOTS, started $(date '+%F %T'), expected end $(date -d "+5 min" '+%T')" > "$P/lock/owner.txt"
 
 # other heavy jobs at the start (recorded in the row; the bench does not wait for them)
@@ -67,4 +74,4 @@ CODE=$?
 cd - > /dev/null
 [ $CODE = 0 ] || { echo "SearchReplay failed ($CODE): $OUT"; tail -20 "$OUT"; exit 2; }
 python "$HERE/speed_regress.py" "$OUT" "$P/speed-regress.tsv" --build "$LABEL" --vocab "$VOCAB" --forge "$FORGE_SHA" \
-  --others "${OTHERS:-0}" --roots "$(basename "$ROOTS")" ${BASE:+$([ $BASE = 1 ] && echo --baseline)} --note "$NOTE"
+  --others "${OTHERS:-0}" --roots "$(basename "$ROOTS")" ${BASE:+$([ $BASE = 1 ] && echo --baseline)} --note "$NOTE" || exit 2
