@@ -5,6 +5,7 @@ import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.assertNull;
 
 /**
  * Phase 3 wiring: seat 0's priority decisions are searched on copies of the live shadow (a small budget; this checks
@@ -565,6 +566,42 @@ class SearchScenarioTest {
      */
     @Test
     void searchCopiesWithLazyLibrariesSearchAsFullCopies() throws Exception {
+        lazyLibrarySearchesAsFull("search-lazy-library", s -> {
+            s.seat(0).deck("Mountain", 14).deck("Steam Vents", 8).deck("Scalding Tarn", 8).deck("Preordain", 10)
+                .deck("Lightning Bolt", 10).deck("Monastery Swiftspear", 10)
+                .library("Mountain", "Lightning Bolt", "Steam Vents", "Monastery Swiftspear", "Mountain", "Preordain")
+                .hand("Scalding Tarn", "Preordain", "Lightning Bolt", "Monastery Swiftspear")
+                .battlefield("Steam Vents", "Mountain");
+            s.seat(1).deck("Forest", 40).deck("Ancient Stirrings", 20)
+                .library("Forest", "Ancient Stirrings", "Forest", "Forest")
+                .hand("Ancient Stirrings", "Forest")
+                .battlefield("Forest", "Forest");
+        });
+    }
+
+    /**
+     * Planeswalkers in a library: every replacement event asks every card in the game for its rules replacements (the
+     * loyalty one, like a battle's defense or a saga's lore), which a card builds on first use with a new ID; placeholders must answer
+     * as full cards and hand those over when materialised (Azorius logs failed every simulation without it).
+     */
+    @Test
+    void lazyLibrariesWithPlaneswalkersSearchAsFullCopies() throws Exception {
+        lazyLibrarySearchesAsFull("search-lazy-library-pw", s -> {
+            s.seat(0).deck("Plains", 14).deck("Hallowed Fountain", 8).deck("Island", 8)
+                .deck("Teferi, Time Raveler", 10).deck("Narset, Parter of Veils", 10).deck("Solitude", 10)
+                .library("Plains", "Hallowed Fountain", "Teferi, Time Raveler", "Narset, Parter of Veils", "Island",
+                    "Plains")
+                .hand("Plains", "Teferi, Time Raveler", "Solitude")
+                .battlefield("Hallowed Fountain", "Plains", "Island");
+            s.seat(1).deck("Mountain", 40).deck("Lightning Bolt", 20)
+                .library("Mountain", "Lightning Bolt", "Mountain", "Mountain")
+                .hand("Lightning Bolt", "Mountain")
+                .battlefield("Mountain", "Mountain");
+        });
+    }
+
+    private static void lazyLibrarySearchesAsFull(String name, java.util.function.Consumer<Scenario> setup)
+            throws Exception {
         boolean on = AbstractLibrary.ON;
         try {
             String[] digest = new String[2];
@@ -574,23 +611,16 @@ class SearchScenarioTest {
             for (int i = 0; i < 2; i++) {
                 AbstractLibrary.ON = i == 1;
                 long before = AbstractLibrary.PLACEHOLDERS.sum();
-                Scenario s = new Scenario("search-lazy-library", 5, 0);
-                s.seat(0).deck("Mountain", 14).deck("Steam Vents", 8).deck("Scalding Tarn", 8).deck("Preordain", 10)
-                    .deck("Lightning Bolt", 10).deck("Monastery Swiftspear", 10)
-                    .library("Mountain", "Lightning Bolt", "Steam Vents", "Monastery Swiftspear", "Mountain", "Preordain")
-                    .hand("Scalding Tarn", "Preordain", "Lightning Bolt", "Monastery Swiftspear")
-                    .battlefield("Steam Vents", "Mountain");
-                s.seat(1).deck("Forest", 40).deck("Ancient Stirrings", 20)
-                    .library("Forest", "Ancient Stirrings", "Forest", "Forest")
-                    .hand("Ancient Stirrings", "Forest")
-                    .battlefield("Forest", "Forest");
+                Scenario s = new Scenario(name, 5, 0);
+                setup.accept(s);
                 s.search = SearchConfig.of(6);
                 ShadowGame.Result r = s.play(2);
+                assertNull(r.error, r.error);
                 assertEquals(r.decisions, r.decisionsMatched, s.stats.line());
                 digest[i] = s.searchDigest();
                 made[i] = AbstractLibrary.PLACEHOLDERS.sum() - before;
             }
-            System.out.println("lazy library: placeholders " + made[1] + ", materialised "
+            System.out.println(name + ": placeholders " + made[1] + ", materialised "
                 + (AbstractLibrary.MATERIALISED.sum() - materialised0) + ", searches " + digest[0].lines().count());
             assertTrue(digest[0].lines().count() > 0);
             assertEquals(0, made[0]);

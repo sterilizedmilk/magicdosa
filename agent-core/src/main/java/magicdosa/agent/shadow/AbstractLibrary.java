@@ -109,6 +109,10 @@ public final class AbstractLibrary {
         st.setColor(f.getColor());
         st.setBasePower(f.getIntPower());
         st.setBaseToughness(f.getIntToughness());
+        // a placeholder planeswalker or battle in a library is asked for its rules replacements (every card in the game
+        // is, for each replacement event): it needs its loyalty or defense as the full card has it
+        st.setBaseLoyalty(f.getInitialLoyalty());
+        st.setBaseDefense(f.getDefense());
         c.setGamePieceType(like.getPaperCard().getRules().getType().getGamePieceType());
         pending.put(c, AbilityIdCounters.read(game));
         pendingById.put(c.getId(), c);
@@ -279,8 +283,44 @@ public final class AbstractLibrary {
         }
     }
 
+    /**
+     * Traits a card state builds on first use (land, permanent and aura spells, basic land mana, the loyalty, defense,
+     * saga and other rules replacements, turn-face-up abilities, trigger abilities), each taking an ability ID then. A
+     * full copy's card builds them at the same moments as the placeholder did, and keeps them; so the full card takes
+     * over the placeholder's, with their IDs, instead of building them anew later with other IDs.
+     */
+    private static final List<Field> LAZY_TRAITS = java.util.stream.Stream.of("landAbility", "auraAbility",
+            "permanentAbility", "loyaltyRep", "defenseRep", "sagaRep", "adventureRep", "omenRep", "vengeanceRep",
+            "manifestUp", "cloakUp").map(n -> field(CardState.class, n)).toList();
+    private static final List<Field> LAZY_TRAIT_MAPS = List.of(field(CardState.class, "landManaAbilities"),
+        field(CardState.class, "abilityForTrigger"));
+
+    @SuppressWarnings("unchecked")
+    private static void carryLazyTraits(Card placeholder, Card full) throws IllegalAccessException {
+        for (CardStateName n : placeholder.getStates()) {
+            if (!full.hasState(n)) {
+                continue;
+            }
+            CardState from = placeholder.getState(n);
+            CardState to = full.getState(n);
+            for (Field f : LAZY_TRAITS) {
+                Object t = f.get(from);
+                if (t != null) {
+                    ((CardTraitBase) t).setCardState(to);
+                    f.set(to, t);
+                }
+            }
+            for (Field f : LAZY_TRAIT_MAPS) {
+                Map<Object, Object> m = (Map<Object, Object>) f.get(from);
+                m.values().forEach(t -> ((CardTraitBase) t).setCardState(to));
+                ((Map<Object, Object>) f.get(to)).putAll(m);
+            }
+        }
+    }
+
     private static void transplant(Card full, Card into) {
         try {
+            carryLazyTraits(into, full);
             for (Field f : CARD_FIELDS) {
                 f.set(into, f.get(full));
             }
