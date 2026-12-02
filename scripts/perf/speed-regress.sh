@@ -14,7 +14,7 @@
 set -u
 P=${PERF_DIR:-/e/magicdosa-runs/perf}
 C=/e/magicdosa-runs/chain
-ROOTS=${ROOTS:-$P/roots-v1}
+ROOTS=${ROOTS:-$P/roots-v2}
 WAIT=0; BASE=0; NOTE=""
 while [ $# -gt 0 ]; do
   case "$1" in
