@@ -475,6 +475,20 @@ public final class ShadowGame {
         return Boolean.getBoolean("magicdosa.search.policyWhereUnsearchable");
     }
 
+    /**
+     * Full P4 (2026-12-02): whether the stack keeps this request from being searched. A search copies the current
+     * shadow for the roots it copies now (priority, combat declarations, the cleanup discard) and any other request
+     * (counted as before); an inner root (a target, an option, cards chosen inside an action) is copied from its
+     * anchor, which was copied whole at the priority decision, so its stack now does not matter (off: {@code
+     * -Dmagicdosa.search.innerRootsFromAnchor=false}, every request needs a copyable stack, as before).
+     */
+    private boolean stackBlocks(DecisionRequest real) {
+        boolean fromAnchor = Boolean.parseBoolean(System.getProperty("magicdosa.search.innerRootsFromAnchor", "true"))
+            && magicdosa.agent.search.ForgeSearchGame.INNER_ROOTS.contains(real.getType())
+            && !magicdosa.agent.search.ForgeSearchGame.rootWithoutAnchor(real);
+        return !fromAnchor && !GameCopier.stackCopyable(game);
+    }
+
     /** P4′: why this search root cannot be searched (the policy head answers it then), or null (searched, or not a root). */
     private magicdosa.protocol.v1.SearchSkipReason unsearchable(DecisionRequest real) {
         if (!policyWhereUnsearchable() || live.search() == null || live.search().networkAlone()) {
@@ -485,7 +499,7 @@ public final class ShadowGame {
         if (!withoutAnchor && !inner) {
             return null; // not a search root (trigger order, damage assignment, mana payment, ...): unchanged
         }
-        if (!GameCopier.stackCopyable(game)) {
+        if (stackBlocks(real)) {
             return magicdosa.protocol.v1.SearchSkipReason.SEARCH_SKIP_REASON_STACK_NOT_COPYABLE;
         }
         if (!withoutAnchor && !anchorValid()) {
@@ -515,6 +529,13 @@ public final class ShadowGame {
         DecisionResponse.Builder b = resp.toBuilder();
         for (int i = 0; i < b.getStepsCount(); i++) {
             b.setSteps(i, b.getSteps(i).toBuilder().setMethod(b.getSteps(i).getMethod().toBuilder().setSkipped(why)));
+        }
+        DecisionResponse follow = FOLLOW;
+        if (follow != null && follow.getDecisionId() == real.getDecisionId()) {
+            // measurement only (SearchReplay -Dfollow): the policy head answered, the shadow plays the recorded answer
+            live.searched(null, java.util.Map.of("policy head: " + (b.getChosenList().equals(follow.getChosenList())
+                ? "same as the log" : "differs from the log"), 1));
+            return follow;
         }
         return b.build();
     }
@@ -2714,13 +2735,22 @@ public final class ShadowGame {
                         ? "stack holds what a copy cannot" : "no anchor in this step") + ": "
                     + real.getType().name().replace("DECISION_TYPE_", ""), 1));
             }
+            if (resp == null && stage != 3 && live.search() != null) {
+                String why = stackBlocks(real) ? GameCopier.stackNotCopyable(game) : null;
+                if (why != null) {
+                    live.searched(null, java.util.Map.of("stack not copyable: " + why, 1)); // its cause (full P4)
+                } else if (java.util.stream.StreamSupport.stream(game.getStack().spliterator(), false)
+                        .anyMatch(si -> si.getSpellAbility().isTrigger())) {
+                    live.searched(null, java.util.Map.of("stack not in the way with a triggered ability on it", 1)); // full P4
+                }
+            }
             if (resp == null) {
-                if (unsearchable == null && stage != 3 && live.search() != null && !GameCopier.stackCopyable(game)) {
+                if (unsearchable == null && stage != 3 && live.search() != null && stackBlocks(real)) {
                     // a triggered ability (or a copy) on the stack: a search copy could not hold it; the shadow's Forge
                     // AI answers (an intended delegation), counted
                     live.searched(null, java.util.Map.of("delegated: stack holds what a copy cannot", 1));
                 }
-                if (unsearchable == null && stage != 3 && live.search() != null && GameCopier.stackCopyable(game)
+                if (unsearchable == null && stage != 3 && live.search() != null && !stackBlocks(real)
                         && magicdosa.agent.search.ForgeSearchGame.INNER_ROOTS.contains(real.getType()) && !anchorValid()
                         && !magicdosa.agent.search.ForgeSearchGame.rootWithoutAnchor(real)) {
                     // inside an action whose priority decision the viewer was not asked in this step: no anchor to search
@@ -2749,7 +2779,7 @@ public final class ShadowGame {
                     resp = judgeCombat(real, resp);
                     live.answer(resp, "policy head (unsearchable)");
                 } else if (stage != 3) {
-                    if (live.search() == null || !GameCopier.stackCopyable(game)
+                    if (live.search() == null || stackBlocks(real)
                             || !(magicdosa.agent.search.ForgeSearchGame.rootWithoutAnchor(real)
                                 || magicdosa.agent.search.ForgeSearchGame.INNER_ROOTS.contains(real.getType()) && anchorValid())) {
                         // live, tracking: the shadow game's Forge AI answers (the decision layer maps its answer back);
