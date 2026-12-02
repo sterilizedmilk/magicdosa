@@ -33,7 +33,7 @@ mix of full and quarter budgets, already measured in `metrics/selfplay-throughpu
 The run takes the machine lock (`E:/magicdosa-runs/perf/lock`, `perf/LOCK-RULES.md`) itself, also when the
 freeze-build hook starts it: it loops on the atomic `mkdir` (never "check, then start"), writes `owner.txt` ("timed:
 speed-regress <label>", who started it, the expected end) and removes the lock at the end. With `--wait` it waits for a
-held lock; without it, it exits 3. A run takes about 5-10 minutes (measured: see the
+held lock; without it, it exits 3. A run takes about 1.5 minutes with the JVM start (67 s of search, measured on the first rows; see the
 first rows).
 
 ## Columns (lower is better for the times)

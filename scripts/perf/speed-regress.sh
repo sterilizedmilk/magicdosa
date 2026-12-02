@@ -43,7 +43,7 @@ until mkdir "$P/lock" 2>/dev/null; do
   sleep 60
 done
 trap 'rm -rf "$P/lock"' EXIT
-echo "timed: speed-regress $LABEL (${SPEED_REGRESS_BY:-by hand}, $(basename "$B")): searching $ROOTS, started $(date '+%F %T'), expected end $(date -d '+12 min' '+%T')" > "$P/lock/owner.txt"
+echo "timed: speed-regress $LABEL (${SPEED_REGRESS_BY:-by hand}, $(basename "$B")): searching $ROOTS, started $(date '+%F %T'), expected end $(date -d "+5 min" '+%T')" > "$P/lock/owner.txt"
 
 # other heavy jobs at the start (recorded in the row; the bench does not wait for them)
 OTHERS=$(powershell -NoProfile -Command "@(Get-CimInstance Win32_Process | Where-Object { (\$_.Name -eq 'java.exe' -or \$_.Name -eq 'python.exe') -and \$_.CommandLine -notlike '*SearchReplay*' -and \$_.CommandLine -notlike '*jetbrains*' -and \$_.CommandLine -notlike '*IntelliJ*' }).Count" | tr -dc 0-9)
