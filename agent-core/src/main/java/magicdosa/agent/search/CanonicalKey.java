@@ -115,6 +115,21 @@ public final class CanonicalKey {
             List<Message> x = onlyA.getOrDefault(l, List.of());
             List<Message> y = onlyB.getOrDefault(l, List.of());
             int pairs = Math.min(x.size(), y.size());
+            // two identical lands, one changed: each real object is paired with the copy object closest to it (fewest
+            // differences), not by list order, so the difference counted is the one there is
+            y = new ArrayList<>(y);
+            for (int i = 0; i < pairs; i++) {
+                int best = i;
+                int bestSize = Integer.MAX_VALUE;
+                for (int j = i; j < y.size(); j++) {
+                    int size = magicdosa.agent.shadow.Fingerprint.diff(x.get(i), y.get(j)).size();
+                    if (size < bestSize) {
+                        best = j;
+                        bestSize = size;
+                    }
+                }
+                java.util.Collections.swap(y, i, best);
+            }
             for (int i = 0; i < pairs; i++) {
                 for (magicdosa.agent.shadow.Fingerprint.Diff d : magicdosa.agent.shadow.Fingerprint.diff(x.get(i), y.get(i))) {
                     String k = d.toString();
