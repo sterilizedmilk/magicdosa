@@ -61,6 +61,48 @@ class EncoderTest {
             .setConstraints(SelectionConstraints.newBuilder().setMin(1).setMax(1)).build();
     }
 
+    /** Encoder 10: the derived inputs' columns (library, reach, the opponent's known card, a target outcome). */
+    @Test
+    void encoderTenColumns() throws Exception {
+        Vocab v = vocab7();
+        DecisionRequest.Builder b = request(1).toBuilder().clearCandidates()
+            .addCandidates(Candidate.newBuilder().setTarget(entity(20)))
+            .addCandidateOutlooks(magicdosa.protocol.v1.CandidateOutlook.newBuilder().setIndex(0)
+                .setTarget(magicdosa.protocol.v1.TargetOutcome.newBuilder().setKnown(true).setRemoved(true).setDamage(3)));
+        b.getObservationBuilder()
+            .addObjects(GameObject.newBuilder().setId(30).setZone(Zone.ZONE_HAND).setOwnerSeat(1).setControllerSeat(1)
+                .setOracleId("push"))
+            .setDerivedInputs(magicdosa.protocol.v1.DerivedInputs.newBuilder()
+                .setMyLibrary(magicdosa.protocol.v1.LibrarySummary.newBuilder().setCards(30).setLands(12).setNonlands(18)
+                    .setLandNext(0.4f))
+                .addOpponentCastable(magicdosa.protocol.v1.OpponentCastable.newBuilder().setId(30).setCastable(true))
+                .setMyReach(magicdosa.protocol.v1.DamageReach.newBuilder().setCombatMin(4).setCombatMax(9).setBurn(6)
+                    .setTotalMin(10).setTotalMax(15).setLethalPossible(true).setDefenderLife(15))
+                .setOpponentReach(magicdosa.protocol.v1.DamageReach.newBuilder().setBurn(3).setTotalMin(3).setTotalMax(3)
+                    .setDefenderLife(20).setApproximate(true)));
+        Encoder.Encoded e = new Encoder(v).encode(b.build());
+        float[] g = e.global();
+        assertEquals(1f, g[Encoder.globalColumn("e10_lib_known")]);
+        assertEquals(12 / 60f, g[Encoder.globalColumn("e10_lib_lands")], 1e-6f);
+        assertEquals(0.4f, g[Encoder.globalColumn("e10_land_next")], 1e-6f);
+        assertEquals(10 / 20f, g[Encoder.globalColumn("e10_my_reach_total_min")], 1e-6f);
+        assertEquals(15 / 20f, g[Encoder.globalColumn("e10_my_reach_total_max")], 1e-6f);
+        assertEquals(0f, g[Encoder.globalColumn("e10_my_reach_lethal_confirmed")]);
+        assertEquals(1f, g[Encoder.globalColumn("e10_my_reach_lethal_possible")]);
+        assertEquals(1f, g[Encoder.globalColumn("e10_opp_reach_approx")]);
+        int card = e.tokenOfEntity().get(30L);
+        assertEquals(1f, tf(e, card, "e10_castable_known"));
+        assertEquals(1f, tf(e, card, "e10_castable"));
+        assertEquals(0f, tf(e, e.tokenOfEntity().get(20L), "e10_castable_known"));
+        assertEquals(1f, e.candFeat()[Encoder.candidateColumn("e10_tgt_removed")]);
+        assertEquals(0.3f, e.candFeat()[Encoder.candidateColumn("e10_tgt_damage")], 1e-6f);
+        for (String n : Encoder.GLOBAL) {
+            if (n.startsWith("e10_")) {
+                assertEquals(0f, new Encoder(v).encode(request(1)).global()[Encoder.globalColumn(n)], n);
+            }
+        }
+    }
+
     private static Map<Integer, Integer> group(Encoder.Encoded e, Vocab v, int group, String card) {
         Map<Integer, Integer> out = new HashMap<>();
         for (int i = 0; i < e.deckGroup().length; i++) {
@@ -361,8 +403,7 @@ class EncoderTest {
         b.getObservationBuilder().setCombatSummary(CombatSummary.newBuilder()
             .setMyAttack(CombatOutlook.newBuilder().setThisTurn(true).setMinDamage(4).setMaxDamage(9).setDefenderLife(6))
             .setOpponentAttack(CombatOutlook.newBuilder().setMinDamage(20).setMaxDamage(30).setDefenderLife(20)
-                .setApproximate(true))
-            .setMyNoncombatDamage(3));
+                .setApproximate(true)));
         float[] g = new Encoder(v).encode(b.build()).global();
         Map<String, Float> want = new HashMap<>();
         want.put("combat_known", 1f);
@@ -373,8 +414,6 @@ class EncoderTest {
         want.put("my_atk_max_ratio", 1.5f);
         want.put("my_atk_lethal", 0f);           // 4 < 6
         want.put("my_atk_approx", 0f);
-        want.put("my_noncombat", 3 / 20f);
-        want.put("my_lethal_with_noncombat", 1f); // 4 + 3 >= 6
         want.put("opp_atk_this_turn", 0f);
         want.put("opp_atk_min", 1f);
         want.put("opp_atk_max", 1.5f);

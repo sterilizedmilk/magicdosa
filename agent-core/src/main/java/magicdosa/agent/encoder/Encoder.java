@@ -54,13 +54,12 @@ public final class Encoder {
      * {@code magicdosa.agent.search.CombatFeatures}). {@code combat_known} 0: no summary (all zero). Per side
      * ({@code my_atk_} the deciding seat attacking, {@code opp_atk_} the opponent attacking it): this turn's attack (1) or
      * the attacker's next turn (0), least and most damage to the defender (/20, as life), the same over the defender's
-     * life (capped at 2), lethal (least damage >= life), and KillCheck's approximate flag. {@code my_noncombat}: Forge
-     * AI's estimate of the seat's damage outside combat (/20); {@code my_lethal_with_noncombat}: least combat damage of
-     * the seat's attack plus that reaches the opponent's life.
+     * life (capped at 2), lethal (least damage >= life), and KillCheck's approximate flag. (Encoder 6-9 also had
+     * {@code my_noncombat} and {@code my_lethal_with_noncombat}, Forge AI's estimate; encoder 10 has the damage reach,
+     * {@code e10_*_reach_*}, instead.)
      */
     public static final List<String> COMBAT = List.of("combat_known", "my_atk_this_turn", "my_atk_min", "my_atk_max",
-        "my_atk_min_ratio", "my_atk_max_ratio", "my_atk_lethal", "my_atk_approx", "my_noncombat",
-        "my_lethal_with_noncombat", "opp_atk_this_turn", "opp_atk_min", "opp_atk_max", "opp_atk_min_ratio",
+        "my_atk_min_ratio", "my_atk_max_ratio", "my_atk_lethal", "my_atk_approx", "opp_atk_this_turn", "opp_atk_min", "opp_atk_max", "opp_atk_min_ratio",
         "opp_atk_max_ratio", "opp_atk_lethal", "opp_atk_approx");
 
     /**
@@ -104,11 +103,26 @@ public final class Encoder {
         return sb.toString();
     }
 
+    /**
+     * Encoder 10 (protocol 32, Observation.derived_inputs) global columns, all named {@code e10_*} (one ablation masks
+     * them): the viewer's library (known; cards, lands and nonlands /60; the chance the next draw is a land; the top
+     * card known).
+     */
+    static final List<String> E10_GLOBAL = List.of("e10_lib_known", "e10_lib_cards", "e10_lib_lands", "e10_lib_nonlands",
+        "e10_land_next", "e10_next_known",
+        // item 2: damage reach this turn, mine and the opponent's (known; combat least and most, burn, total least and
+        // most /20; lethal confirmed (least total >= life) and possible (most total >= life); approximate)
+        "e10_my_reach_known", "e10_my_reach_combat_min", "e10_my_reach_combat_max", "e10_my_reach_burn",
+        "e10_my_reach_total_min", "e10_my_reach_total_max", "e10_my_reach_lethal_confirmed", "e10_my_reach_lethal_possible",
+        "e10_my_reach_approx", "e10_opp_reach_known", "e10_opp_reach_combat_min", "e10_opp_reach_combat_max",
+        "e10_opp_reach_burn", "e10_opp_reach_total_min", "e10_opp_reach_total_max", "e10_opp_reach_lethal_confirmed",
+        "e10_opp_reach_lethal_possible", "e10_opp_reach_approx");
+
     public static final List<String> GLOBAL = concat(concat(names(List.of("turn", "my_turn", "my_priority",
         "nobody_priority", "day", "night", "sel_min", "sel_max", "ordered", "game_number", "my_games_won", "opp_games_won",
         "on_the_play", "start_known", "acting_for_other", "effects_provided",
         // encoder 7 (protocol 25): what passing priority now leads to (GameGlobal.pass_outcome)
-        "pass_resolves", "pass_opponent", "pass_advances"), "step_", 15, "type_", 15), COMBAT), concat(MANA, OPP_MANA));
+        "pass_resolves", "pass_opponent", "pass_advances"), "step_", 15, "type_", 15), COMBAT), concat(concat(MANA, OPP_MANA), E10_GLOBAL));
 
     /** Mode multi-hot columns: {@code mode_0} .. {@code mode_7}; mode_7 also holds every later mode. */
     static final int MODE_COLUMNS = 8;
@@ -140,7 +154,10 @@ public final class Encoder {
             // (DecisionContext.paid_source_ids)
             "paid_source",
             // encoder 9 (planning N3): on the context token, what the payment has spent so far (/10)
-            "paid_units", "paid_life", "paid_convoke")));
+            "paid_units", "paid_life", "paid_convoke",
+            // encoder 10 (protocol 32, DerivedInputs.opponent_castable): on an opponent's hand card the viewer knows,
+            // whether the opponent can pay for it now from its public mana (known, castable, approximate)
+            "e10_castable_known", "e10_castable", "e10_castable_approx")));
 
     /**
      * Candidate columns. pool_* and pool_amount: the mana a POOL_MANA candidate spends or (encoder 7) a MANA_SOURCE
@@ -160,7 +177,12 @@ public final class Encoder {
         // encoder 9 (protocol 30, mana payment A′): a MANA_PAYMENT step's cost left after it (Candidate.cost_after: known,
         // coloured symbols by colour, generic, hybrid or Phyrexian, mana value; /10) and the life it costs (/10)
         "rest_known", "rest_w", "rest_u", "rest_b", "rest_r", "rest_g", "rest_c", "rest_generic", "rest_other",
-        "rest_total", "life_cost", "spends_mana");
+        "rest_total", "life_cost", "spends_mana",
+        // encoder 10 item 1 (protocol 32, CandidateOutlook.target): what the spell or ability being cast does to this
+        // target (known, removed: dies or exiled, bounced: to hand or library, damage /10, a player's life change /10,
+        // stopped, approximate)
+        "e10_tgt_known", "e10_tgt_removed", "e10_tgt_bounced", "e10_tgt_damage", "e10_tgt_life", "e10_tgt_stopped",
+        "e10_tgt_approx");
 
     /**
      * Token kinds. CONTEXT (encoder 7): the spell or ability the decision is about ({@code DecisionContext}).
@@ -280,6 +302,8 @@ public final class Encoder {
                 vocab.of(Vocab.Kind.STRING, "designation:" + d.getName()); // vocabulary coverage
             }
         }
+        Map<Long, magicdosa.protocol.v1.OpponentCastable> castable = new HashMap<>(); // encoder 10 item 4
+        o.getDerivedInputs().getOpponentCastableList().forEach(x -> castable.put(x.getId(), x));
         for (GameObject g : o.getObjectsList()) {
             if (g.getZone() == Zone.ZONE_LIBRARY && !g.hasLibraryPosition() && g.getOracleId().isEmpty()) {
                 continue; // E3: an unknown library card is not a token, it is part of the remaining composition
@@ -294,6 +318,12 @@ public final class Encoder {
             f[T.get("token")] = g.getToken() ? 1 : 0;
             f[T.get("copy")] = g.getCopy() ? 1 : 0;
             f[T.get("face_down")] = g.getFaceDown() ? 1 : 0;
+            var oc = castable.get(g.getId());
+            if (oc != null) {
+                f[T.get("e10_castable_known")] = 1;
+                f[T.get("e10_castable")] = oc.getCastable() ? 1 : 0;
+                f[T.get("e10_castable_approx")] = oc.getApproximate() ? 1 : 0;
+            }
             f[T.get("owner_mine")] = g.getOwnerSeat() == me ? 1 : 0;
             f[T.get("position")] = g.hasPosition() ? g.getPosition() / 60f : 0;
             f[T.get("tapped")] = g.getTapped() ? 1 : 0;
@@ -806,9 +836,6 @@ public final class Encoder {
             f[G.get("combat_known")] = 1;
             outlook(f, "my_atk_", c.getMyAttack());
             outlook(f, "opp_atk_", c.getOpponentAttack());
-            f[G.get("my_noncombat")] = c.getMyNoncombatDamage() / 20f;
-            f[G.get("my_lethal_with_noncombat")] =
-                (long) c.getMyAttack().getMinDamage() + c.getMyNoncombatDamage() >= c.getMyAttack().getDefenderLife() ? 1 : 0;
         }
         if (o.hasAvailableMana()) {
             mana(f, "", o.getAvailableMana());
@@ -816,7 +843,34 @@ public final class Encoder {
         if (o.hasOpponentAvailableMana()) {
             mana(f, "opp_", o.getOpponentAvailableMana()); // encoder 8
         }
+        if (o.getDerivedInputs().hasMyLibrary()) { // encoder 10 item 3
+            var l = o.getDerivedInputs().getMyLibrary();
+            f[G.get("e10_lib_known")] = 1;
+            f[G.get("e10_lib_cards")] = l.getCards() / 60f;
+            f[G.get("e10_lib_lands")] = l.getLands() / 60f;
+            f[G.get("e10_lib_nonlands")] = l.getNonlands() / 60f;
+            f[G.get("e10_land_next")] = l.getLandNext();
+            f[G.get("e10_next_known")] = l.getNextKnown() ? 1 : 0;
+        }
+        if (o.getDerivedInputs().hasMyReach()) { // encoder 10 item 2
+            reach(f, "e10_my_reach_", o.getDerivedInputs().getMyReach());
+        }
+        if (o.getDerivedInputs().hasOpponentReach()) {
+            reach(f, "e10_opp_reach_", o.getDerivedInputs().getOpponentReach());
+        }
         return f;
+    }
+
+    private static void reach(float[] f, String p, magicdosa.protocol.v1.DamageReach r) {
+        f[G.get(p + "known")] = 1;
+        f[G.get(p + "combat_min")] = r.getCombatMin() / 20f;
+        f[G.get(p + "combat_max")] = r.getCombatMax() / 20f;
+        f[G.get(p + "burn")] = r.getBurn() / 20f;
+        f[G.get(p + "total_min")] = r.getTotalMin() / 20f;
+        f[G.get(p + "total_max")] = r.getTotalMax() / 20f;
+        f[G.get(p + "lethal_confirmed")] = r.getLethalConfirmed() ? 1 : 0;
+        f[G.get(p + "lethal_possible")] = r.getLethalPossible() ? 1 : 0;
+        f[G.get(p + "approx")] = r.getApproximate() ? 1 : 0;
     }
 
     private static void mana(float[] f, String p, AvailableMana m) {
@@ -840,6 +894,16 @@ public final class Encoder {
             cf[base + C.get("cmb_attacker_dies")] = c.getAttackerDies() ? 1 : 0;
             cf[base + C.get("cmb_blocker_dies")] = c.getBlockerDies() ? 1 : 0;
             cf[base + C.get("cmb_approx")] = c.getApproximate() ? 1 : 0;
+        }
+        if (x.hasTarget()) { // encoder 10 item 1
+            var t = x.getTarget();
+            cf[base + C.get("e10_tgt_known")] = t.getKnown() ? 1 : 0;
+            cf[base + C.get("e10_tgt_removed")] = t.getRemoved() ? 1 : 0;
+            cf[base + C.get("e10_tgt_bounced")] = t.getBounced() ? 1 : 0;
+            cf[base + C.get("e10_tgt_damage")] = t.getDamage() / 10f;
+            cf[base + C.get("e10_tgt_life")] = t.getLifeChange() / 10f;
+            cf[base + C.get("e10_tgt_stopped")] = t.getStopped() ? 1 : 0;
+            cf[base + C.get("e10_tgt_approx")] = t.getApproximate() ? 1 : 0;
         }
         if (x.hasManaAfter()) {
             AvailableMana m = x.getManaAfter();

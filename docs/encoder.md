@@ -51,6 +51,56 @@ vocabulary misses.
   pair limits), pool mana restrictions and persistence, designation kinds, belief, strategy labels, refusal counts;
   Forge AI evaluation values are out (design 관측·행동 "망 입력 목록").
 
+## Encoder 10 (protocol 32, 2026-12-02)
+
+Directive 2026-12-02 "입력 계산값 추가: 인코더 10": values that follow from the rules and are hard for the network to
+work out, no judgements (no combo detection, card roles, threat scores or Forge AI evaluations). New columns are
+named `e10_*` so one ablation masks them all.
+
+- **Potential casts judge every cost part (item 5)**: `potential_casts` (protocol 32) also lists the viewer's graveyard
+  and exile cards it may cast from there (flashback, escape, Detective's Phoenix's bestow, any alternative cost
+  `GameActionUtil.getAlternativeCosts` gives), and a cast counts when the zone allows it and every cost part is
+  payable now (`ManaPayments.payableNow`: mana with the sources a payment may activate, sacrifice, exile from the
+  graveyard, collect evidence without the card itself, discard). Before, only hand cards and their mana. Exact
+  (timing still ignored). No new column: the object token's `potential_cast` flag and the potential-cast tokens.
+- **Plumbing (items 2-4)**: `Observation.derived_inputs` (`DerivedInputs`), set by agent-core like the combat summary
+  (`DerivedFeatures.inputs`, called from `CombatFeatures.attach` inside `IdCounters.keeping`), recorded on
+  `DecisionResponse.derived_inputs` and restored by `asEncoded`; an engine that sets it is refused and `CanonicalKey`
+  leaves it out.
+- **Own library (item 3)**, `DerivedInputs.my_library`, global `e10_lib_known`, `e10_lib_cards`, `e10_lib_lands`,
+  `e10_lib_nonlands` (/60), `e10_land_next`, `e10_next_known`: the library of the synchronised game holds the viewer's
+  composition (deck minus its cards seen elsewhere; only the order is sampled); the cards whose place the viewer knows
+  (`library_position`) are left out of the draw's odds, and a known top card decides it (0 or 1). Exact.
+- **Opponent's known hand cards (item 4)**, `DerivedInputs.opponent_castable`, token `e10_castable_known`,
+  `e10_castable`, `e10_castable_approx` on the opponent's hand objects with an identity: its printed mana cost (X at 0)
+  against its public mana (untapped sources and pool, the payment check `ManaSources.payable`), timing ignored, as for
+  potential casts; read without the opponent's controller (a shadow's opponent answers from the record). Approximate
+  for delve, convoke, improvise, affinity, X and any cost-changing static on the battlefield. Lands get no entry.
+- **Target outcomes (item 1)**, `CandidateOutlook.target` (`TargetOutcome`), candidate `e10_tgt_known`,
+  `e10_tgt_removed` (dies or exiled), `e10_tgt_bounced` (to hand or library, kept apart from a death), `e10_tgt_damage` (/10), `e10_tgt_life` (a player's life change, /10), `e10_tgt_stopped`,
+  `e10_tgt_approx`, on every TARGET candidate (object or player): the spell or ability the context names
+  (`ForgeGameSession.abilityOf`: the card's spell, activated ability or trigger, with the modes being cast) applied to
+  the candidate as it would resolve now (`TargetFeatures`): the parts of its chain that may target it, and parts acting
+  on the parent's targets. DealDamage (after prevention: `ComputerUtilCombat.predictDamageTo`; removed at lethal damage
+  or with deathtouch, not when indestructible; planeswalker loyalty), Destroy (stopped by indestructible), ChangeZone
+  out of its zone (exile, bounce), Pump to toughness 0 or less, LoseLife and GainLife, Counter (stopped when it cannot
+  be countered by it). Other effects: approximate, and not known when no part was recognised. Approximate also for X,
+  divided damage, conditions, regeneration shields and several parts that may take the same target. Protection and
+  hexproof make a target illegal, so it is no candidate (the engine gives the legal targets).
+- **Damage reach this turn (item 2)**, `DerivedInputs.my_reach` and `opponent_reach` (`DamageReach`), global
+  `e10_my_reach_*` and `e10_opp_reach_*` (known; combat least and most, burn, total least and most /20; lethal confirmed:
+  least total >= life, the confirmed kill; lethal possible: most total >= life; approximate), `DamageReachFeatures`.
+  Combat: KillCheck's least damage (the defender's best blocks) and most damage (no blocks) while that player's combat
+  damage this turn is still ahead, else 0. Burn: the best set of spells and activated abilities
+  that deal damage to the defending player or make it lose life (hand, for the opponent only the cards the viewer
+  knows; graveyard casts by flashback and escape; the battlefield's activated abilities) whose mana costs fit together
+  in the available mana (the costs combined, `ManaSources.payable`, every subset of at most 8 sources), each with its
+  other costs payable; damage after prevention. Each noncreature spell of the set adds the prowess instances of the
+  attackers the best blocks leave unblocked to the least total, of every attacker to the most (approximate). Timing ignored, as for potential casts. Approximate also for X (at 0), delve, convoke,
+  improvise, affinity, other costs that compete with the mana, more than 8 sources (the 8 largest are combined), and
+  KillCheck's own factors. Replaces Forge AI's `ComputerUtil.possibleNonCombatDamage` (`CombatSummary`
+  `my_noncombat_damage` is reserved; the global columns `my_noncombat` and `my_lethal_with_noncombat` are gone).
+
 ## Encoder 9 (protocol 30, 2026-12-01)
 
 Mana payment A′ (directive 2026-12-01 "마나 지불 A′ 구현"; `docs/mana-payment.md`). Mana-only abilities left the priority

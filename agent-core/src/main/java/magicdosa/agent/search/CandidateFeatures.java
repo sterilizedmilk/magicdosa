@@ -82,6 +82,22 @@ public final class CandidateFeatures {
                             b = CandidateOutlook.newBuilder().setManaAfter(after);
                         }
                     }
+                    case TARGET -> {
+                        // encoder 10 item 1: what the spell or ability being cast does to this target
+                        long t = magicdosa.agent.Timing.start();
+                        try {
+                            var ref = c.getTarget();
+                            forge.game.GameEntity e = ref.hasPlayerSeat()
+                                ? (ref.getPlayerSeat() < players.size() ? players.get(ref.getPlayerSeat()) : null)
+                                : session.cardOf(ref.getEntityId());
+                            var o = TargetFeatures.outcome(session.abilityOf(r.getContext()), e);
+                            if (o != null) {
+                                b = CandidateOutlook.newBuilder().setTarget(o);
+                            }
+                        } finally {
+                            magicdosa.agent.Timing.add("features.target", t);
+                        }
+                    }
                     case POOL_MANA, MANA_SOURCE, PAY_LIFE -> {
                         // planning decision 5 (12-01): mana left if this payment step is taken
                         AvailableMana after = timedAfterStep(me, c, session);
