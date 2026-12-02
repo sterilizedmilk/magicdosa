@@ -1061,6 +1061,18 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names {
             boolean[] taken = new boolean[n];
             boolean anyCard = false;
             for (int i = 0; i < n; i++) {
+                if (recorded.getCandidates(i).hasManaSource()) {
+                    // a payment step's source kind (mana payment A′): kinds are ordered by entity ID, which the copy may
+                    // order otherwise, so the recorded kind is found by a card it names and the same units (gate 12-02:
+                    // replay differs at step 3, the copy paid {R} with the Mountain where the game paid {U} with Steam Vents)
+                    int j = sameSource(recorded.getCandidates(i).getManaSource(), asked, taken);
+                    if (j >= 0) {
+                        map[i] = j;
+                        taken[j] = true;
+                        anyCard = true;
+                    }
+                    continue;
+                }
                 int card = forgeCard(shadowSession, recorded.getCandidates(i));
                 if (card < 0 && chosen.contains(i)) {
                     // a chosen card that has moved since (a fetch land's land, now on the battlefield): the card it
@@ -1100,6 +1112,33 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names {
                 out.add(map[i] >= 0 ? map[i] : i);
             }
             return out;
+        }
+
+        /**
+         * The first free asked candidate that offers the recorded payment kind: a source kind naming one of the recorded
+         * kind's cards with the same units; -1 if none.
+         */
+        private int sameSource(magicdosa.protocol.v1.ManaSourceCandidate rec, DecisionRequest asked, boolean[] taken) {
+            java.util.Set<Integer> cards = new java.util.HashSet<>();
+            for (long id : rec.getSourceIdsList()) {
+                Card c = shadowSession.cardOf(id);
+                if (c != null) {
+                    cards.add(c.getId());
+                }
+            }
+            for (int j = 0; j < asked.getCandidatesCount(); j++) {
+                Candidate a = asked.getCandidates(j);
+                if (taken[j] || !a.hasManaSource() || !a.getManaSource().getProducedList().equals(rec.getProducedList())) {
+                    continue;
+                }
+                for (long id : a.getManaSource().getSourceIdsList()) {
+                    Card c = session.cardOf(id);
+                    if (c != null && cards.contains(c.getId())) {
+                        return j;
+                    }
+                }
+            }
+            return -1;
         }
 
         /** The Forge card number of the card a recorded candidate named, followed through its moves since; -1 if none. */
