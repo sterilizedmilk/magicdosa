@@ -54,6 +54,7 @@ public final class SearchReplay {
             System.out.println(LiveShadow.totals());
             System.out.println(Timing.line());
             System.out.println(magicdosa.agent.search.SearchDepth.line());
+            System.out.println(AbstractLibrary.line());
             System.out.println(magicdosa.agent.search.ForgeSearchGame.boundaryDiff());
             if (magicdosa.agent.search.ForgeSearchGame.CHECK_ROOT_OBSERVATION) {
                 System.out.println("root observations checked=" + magicdosa.agent.search.ForgeSearchGame.ROOT_OBSERVATION_CHECKED.sum()

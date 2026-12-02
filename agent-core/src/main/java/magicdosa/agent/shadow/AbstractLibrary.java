@@ -54,6 +54,13 @@ public final class AbstractLibrary {
     public static final LongAdder PLACEHOLDERS = new LongAdder(), MATERIALISED = new LongAdder(), LEAKS = new LongAdder(),
         TAKE_MISMATCHES = new LongAdder(), STRAY_REFERENCES = new LongAdder();
 
+    /** One console line with the counters, empty while the switch is off. */
+    public static String line() {
+        return ON ? "abstractLibrary placeholders=" + PLACEHOLDERS.sum() + " materialised=" + MATERIALISED.sum()
+            + " leaks=" + LEAKS.sum() + " takeMismatches=" + TAKE_MISMATCHES.sum() + " strayReferences="
+            + STRAY_REFERENCES.sum() : "";
+    }
+
     /** What a card of a script takes when built in full: ability IDs per kind, and whether it may be a placeholder. */
     private record Script(int[] take, boolean placeholderOk) {}
     private static final Map<IPaperCard, Script> SCRIPTS = new ConcurrentHashMap<>();
