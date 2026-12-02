@@ -136,20 +136,19 @@ def test_input_ablations_ignore_their_inputs(table, config):
 
 
 def test_enc10_ablation_masks_global_token_and_candidate_columns(table, config):
-    """--ablate enc10 zeroes every e10_* column in the global, token and candidate groups (synthetic schema: the
-    shard's last two columns of each group renamed e10_*, standing in for encoder 10's columns)."""
+    """--ablate enc10 zeroes every e10_* column of the encoder-10 sample shard in the global, token and candidate
+    groups (and only those), and is refused on a schema without e10_* columns."""
     import dataclasses
     from magicdosa.model import ablation_config
     names = {g: list(shards.feature_names(table, g)) for g in ("global", "token", "candidate")}
+    e10 = {g: [i for i, n in enumerate(names[g]) if n.startswith("e10_")] for g in names}
+    assert all(e10.values())  # encoder 10 adds e10_* columns to all three groups
     with pytest.raises(ValueError, match="ablation enc10: no feature matches"):
-        ablation_config(["enc10"], names)
-    for g in names:
-        names[g][-2:] = [f"e10_{g}_a", f"e10_{g}_b"]
+        ablation_config(["enc10"], {g: [n for n in names[g] if not n.startswith("e10_")] for g in names})
     abl = dataclasses.replace(config, **ablation_config(["enc10"], names))
-    assert abl.ablate == ["enc10"]
+    assert abl.ablate == ["enc10"] and abl.drop_token_kinds == []
     for g in names:
-        w = len(names[g])
-        assert getattr(abl, f"zero_{g}_cols") == [w - 2, w - 1]
+        assert getattr(abl, f"zero_{g}_cols") == e10[g]
     torch.manual_seed(0)
     plain = PlayNet(config).eval()
     net = PlayNet(abl).eval()
