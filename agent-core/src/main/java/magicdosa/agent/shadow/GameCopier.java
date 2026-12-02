@@ -315,6 +315,7 @@ public class GameCopier {
     }
 
     private void copyStack(Game origGame, Game newGame, IEntityMap map) {
+        stackGame = newGame;
         // The stack is listed from the top; copy it from the bottom up, because a spell that targets another spell
         // (a counterspell) can only be pointed at the copy of that spell once the copy exists.
         final List<SpellAbilityStackInstance> entries = new ArrayList<>();
@@ -1333,7 +1334,10 @@ public class GameCopier {
         if (!(sa instanceof forge.game.trigger.WrappedAbility w) || w.getTrigger() == null) {
             return "a triggered ability not wrapped with its trigger";
         }
-        if (sa.getHostCard() == null || game.getCardState(sa.getHostCard(), null) == null) {
+        if (sa.getHostCard() == null) {
+            return "a triggered ability without a source";
+        }
+        if (!COPY_GONE_SOURCES && game.getCardState(sa.getHostCard(), null) == null) {
             return "a triggered ability whose source left the game";
         }
         for (Map.Entry<forge.game.ability.AbilityKey, Object> e : w.getTriggeringObjects().entrySet()) {
@@ -1368,7 +1372,7 @@ public class GameCopier {
             return null; // an ability that cannot be mapped is left out (stackTriggersObjectsLeftOut)
         }
         if (o instanceof Card c) {
-            return game.getCardState(c, null) == null ? "a card that left the game" : null;
+            return !COPY_GONE_SOURCES && game.getCardState(c, null) == null ? "a card that left the game" : null;
         }
         if (o instanceof CardCollectionView || o instanceof List<?>) {
             for (Object x : (Iterable<?>) o) {
@@ -1396,10 +1400,49 @@ public class GameCopier {
             Card current = origGame.getCardState(c, null);
             m = current == null ? null : cardMap.get(current);
         }
+        if (m == null && COPY_GONE_SOURCES && origGame.getCardState(c, null) == null) {
+            m = lkiCopy(c);
+        }
         if (m == null) {
             throw new IllegalStateException("triggered ability on the stack: no copy of " + c + describeUnmapped(c));
         }
         return m;
+    }
+
+    /**
+     * Full P4 (2026-12-02): a triggered ability on the stack whose source has left the game (a Monk token killed with its
+     * prowess trigger waiting), or whose triggering object, target or paid card has, is copied with a last-known-
+     * information copy of that card: made in the copy as the card was, in no zone, so the ability resolves as it would
+     * in the real game (a pump of a source that is gone does nothing, a gone target makes it fizzle). Off ({@code
+     * -Dmagicdosa.copy.goneSources=false}): such a stack cannot be copied and the root is delegated, as before.
+     */
+    public static final boolean COPY_GONE_SOURCES =
+        Boolean.parseBoolean(System.getProperty("magicdosa.copy.goneSources", "true"));
+
+    /** The game {@link #copyStack} is copying into (where {@link #lkiCopy} makes its cards). */
+    private Game stackGame;
+
+    /** Last-known-information copies of cards that have left the original game, one per card. */
+    private final Map<Card, Card> lkiCopies = new HashMap<>();
+
+    /** Triggered abilities copied with an LKI copy of a card that left the game (diagnostics). */
+    private int goneSourceCopies;
+
+    public int goneSourceCopies() {
+        return goneSourceCopies;
+    }
+
+    private Card lkiCopy(Card c) {
+        return lkiCopies.computeIfAbsent(c, k -> {
+            Player owner = playerMap.get(k.getOwner());
+            Card lki = createCardCopy(stackGame, owner, k, null);
+            if (k.getController() != null) {
+                lki.setController(playerMap.get(k.getController()), 0);
+            }
+            lki.setLKICMC(k.getCMC());
+            goneSourceCopies++;
+            return lki;
+        });
     }
 
     /** A triggering object, target or paid card of the original game, mapped to the copy (see objectNotCopyable). */
