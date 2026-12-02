@@ -610,6 +610,9 @@ public final class ForgeGameSession {
         if (b == null && fromSideboard) {
             for (Card c : owner.getCardsIn(ZoneType.Sideboard)) {
                 if (oracle.equals(keys.oracleId(c))) {
+                    if (!listed(a) || !listed(c)) {
+                        return -1; // a card in the middle of a move (see listed)
+                    }
                     forge.game.zone.Zone za = a.getZone();
                     forge.game.zone.Zone sb = c.getZone();
                     ids.replace(a, c);
@@ -623,7 +626,7 @@ public final class ForgeGameSession {
                 }
             }
         }
-        if (b == null) {
+        if (b == null || !listed(a) || !listed(b)) {
             return -1;
         }
         forge.game.zone.Zone za = a.getZone();
@@ -649,6 +652,16 @@ public final class ForgeGameSession {
             zb.setCards(cb);
         }
         return 1;
+    }
+
+    /**
+     * Whether {@code c} is in its zone's card list. A card in the middle of a move has its new zone set before the zone
+     * lists it (12-02, Rakdos mirror: an identity swap during Nethergoyf's move to the battlefield found index -1 and
+     * threw); such a swap is an identity-swap failure, not an exception.
+     */
+    private static boolean listed(Card c) {
+        forge.game.zone.Zone z = c.getZone();
+        return z != null && z.getCards().contains(c);
     }
 
     /** The seat's observation now; library moves collected so far are taken in first. */

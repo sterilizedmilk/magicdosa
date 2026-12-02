@@ -1636,15 +1636,25 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names {
         return fitting(r, remaining, chosen);
     }
 
-    /** Pair candidates (attack, block) still within their objects' limits; every other candidate. */
+    /**
+     * Pair candidates (attack, block) still within their objects' limits; every other candidate. An object with a
+     * minimum (menace: "two or more blockers") is completed before anything else is picked, and is started only when
+     * enough fitting pairs remain to complete it, so a selection never dead-ends below a minimum (12-02: the shadow's
+     * fill blocked Moonshadow with one creature and Forge refused it; in the tree the same dead end was "search failed").
+     * Every legal selection is still reachable: its pairs only come in another order.
+     */
     static List<Integer> fitting(DecisionRequest r, List<Integer> remaining, List<Integer> chosen) {
         Map<Long, Integer> max = new HashMap<>();
+        Map<Long, Integer> min = new HashMap<>();
         for (PairLimit l : r.getConstraints().getPairLimitsList()) {
             if (l.getMax() > 0) {
                 max.put(l.getId(), l.getMax());
             }
+            if (l.getMinIfAny() > 1) {
+                min.put(l.getId(), l.getMinIfAny());
+            }
         }
-        if (max.isEmpty()) {
+        if (max.isEmpty() && min.isEmpty()) {
             return new ArrayList<>(remaining);
         }
         Map<Long, Integer> uses = uses(r, chosen);
@@ -1659,7 +1669,42 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names {
                 out.add(i);
             }
         }
-        return out;
+        if (min.isEmpty()) {
+            return out;
+        }
+        // an object below its minimum: only the pairs that complete it
+        for (Map.Entry<Long, Integer> e : min.entrySet()) {
+            int u = uses.getOrDefault(e.getKey(), 0);
+            if (u > 0 && u < e.getValue()) {
+                List<Integer> completing = new ArrayList<>();
+                for (int i : out) {
+                    if (pairIds(r.getCandidates(i)).contains(e.getKey())) {
+                        completing.add(i);
+                    }
+                }
+                return completing;
+            }
+        }
+        // starting an object with a minimum: only when enough fitting pairs with it remain (each pair uses another
+        // partner, and partners are not taken by other pairs while it is being completed)
+        List<Integer> startable = new ArrayList<>();
+        for (int i : out) {
+            boolean ok = true;
+            for (long id : pairIds(r.getCandidates(i))) {
+                Integer m = min.get(id);
+                if (m != null && uses.getOrDefault(id, 0) == 0) {
+                    int with = 0;
+                    for (int j : out) {
+                        with += pairIds(r.getCandidates(j)).contains(id) ? 1 : 0;
+                    }
+                    ok &= with >= m;
+                }
+            }
+            if (ok) {
+                startable.add(i);
+            }
+        }
+        return startable;
     }
 
     /** Whether a selection may stop here: every required object is in a pair, every used object has its minimum. */
