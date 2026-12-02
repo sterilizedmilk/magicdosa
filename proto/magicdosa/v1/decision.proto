@@ -57,6 +57,20 @@ message CandidateOutlook {
   // cost is paid from the pool (and a mana source its cost taps or sacrifices is gone). approximate also where the
   // payment is not fixed (generic paid from a pool of several colours, hybrid, Phyrexian, X) or other costs are left out.
   AvailableMana mana_after = 3;
+  TargetOutcome target = 4;           // protocol 32 (encoder 10): candidates that pick a target object or player
+}
+
+// protocol 32 (encoder 10 item 1): what the spell or ability being cast does to this target if chosen, by the rules on
+// the board as it is (as it would resolve now; responses not counted).
+message TargetOutcome {
+  bool removed = 1;                   // an object leaves the battlefield or its zone: lethal damage, destroy, exile,
+                                      // bounce, toughness to 0 or less, sacrifice
+  uint32 damage = 2;                  // damage it is dealt (after prevention)
+  int32 life_change = 3;              // a player's life change (damage, loss, gain)
+  bool stopped = 4;                   // the effect does nothing to it: protection, prevention, indestructible against
+                                      // destroy or damage, an illegal target
+  bool approximate = 5;               // parts left out: divided damage, X, several targets, regeneration, effects not modelled
+  bool known = 6;                     // the effect was recognised (else only `approximate` means anything)
 }
 
 // A combat pairing's outcome by Forge's combat rules on the board as it is (first strike, double strike, deathtouch,
@@ -286,6 +300,7 @@ message DecisionResponse {
   // protocol 28: Observation.opponent_available_mana and DecisionRequest.candidate_outlooks as agent-core encoded them
   AvailableMana opponent_available_mana = 9;
   repeated CandidateOutlook candidate_outlooks = 10;
+  DerivedInputs derived_inputs = 11; // protocol 32: Observation.derived_inputs as agent-core derived it
 }
 
 enum KillCheckOutcome {

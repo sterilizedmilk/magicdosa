@@ -63,6 +63,19 @@ named `e10_*` so one ablation masks them all.
   payable now (`ManaPayments.payableNow`: mana with the sources a payment may activate, sacrifice, exile from the
   graveyard, collect evidence without the card itself, discard). Before, only hand cards and their mana. Exact
   (timing still ignored). No new column: the object token's `potential_cast` flag and the potential-cast tokens.
+- **Plumbing (items 2-4)**: `Observation.derived_inputs` (`DerivedInputs`), set by agent-core like the combat summary
+  (`DerivedFeatures.inputs`, called from `CombatFeatures.attach` inside `IdCounters.keeping`), recorded on
+  `DecisionResponse.derived_inputs` and restored by `asEncoded`; an engine that sets it is refused and `CanonicalKey`
+  leaves it out.
+- **Own library (item 3)**, `DerivedInputs.my_library`, global `e10_lib_known`, `e10_lib_cards`, `e10_lib_lands`,
+  `e10_lib_nonlands` (/60), `e10_land_next`, `e10_next_known`: the library of the synchronised game holds the viewer's
+  composition (deck minus its cards seen elsewhere; only the order is sampled); the cards whose place the viewer knows
+  (`library_position`) are left out of the draw's odds, and a known top card decides it (0 or 1). Exact.
+- **Opponent's known hand cards (item 4)**, `DerivedInputs.opponent_castable`, token `e10_castable_known`,
+  `e10_castable`, `e10_castable_approx` on the opponent's hand objects with an identity: its printed mana cost (X at 0)
+  against its public mana (untapped sources and pool, the payment check `ManaSources.payable`), timing ignored, as for
+  potential casts; read without the opponent's controller (a shadow's opponent answers from the record). Approximate
+  for delve, convoke, improvise, affinity, X and any cost-changing static on the battlefield. Lands get no entry.
 
 ## Encoder 9 (protocol 30, 2026-12-01)
 

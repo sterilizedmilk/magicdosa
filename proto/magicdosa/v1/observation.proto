@@ -69,6 +69,49 @@ message Observation {
   // sources and its pool), derived like available_mana (engines never set it; recorded on
   // DecisionResponse.opponent_available_mana). What it can still do at instant speed.
   AvailableMana opponent_available_mana = 13;
+  // protocol 32 (encoder 10, 2026-12-02 directive "입력 계산값 추가"): more values agent-core derives from its
+  // synchronised game by the rules, like combat_summary (engines never set it; recorded on
+  // DecisionResponse.derived_inputs)
+  DerivedInputs derived_inputs = 14;
+}
+
+// protocol 32 (encoder 10): rule-derived values, no judgements (no combo detection, roles, threat scores or engine AI
+// evaluations). Each part is unset when it could not be read.
+message DerivedInputs {
+  LibrarySummary my_library = 1;
+  // The opponent's hand cards whose identity the viewer knows (revealed, seen), each judged against the opponent's
+  // public mana (its untapped sources and pool), timing ignored: the same standard as potential_casts.
+  repeated OpponentCastable opponent_castable = 2;
+  DamageReach my_reach = 3;           // the viewer's damage to the opponent this turn
+  DamageReach opponent_reach = 4;     // the opponent's damage to the viewer, from public information only
+}
+
+// The viewer's own library, from what the viewer knows: its composition (its deck minus its cards seen elsewhere) and
+// the places of cards it knows (scried to the top, put on the bottom).
+message LibrarySummary {
+  uint32 cards = 1;
+  uint32 lands = 2;
+  uint32 nonlands = 3;
+  float land_next = 4;                // probability the next draw is a land (0 or 1 when the top card is known)
+  bool next_known = 5;                // the top card is known
+}
+
+message OpponentCastable {
+  uint64 id = 1;                      // the card in the opponent's hand
+  bool castable = 2;                  // its mana cost (printed, X at 0) is payable from the opponent's public mana
+  bool approximate = 3;               // cost changes left out (delve, convoke, affinity, cost-changing statics)
+}
+
+// Damage one player can deal the other this turn by the rules on the board as it is, with the mana available now.
+message DamageReach {
+  uint32 combat = 1;                  // the attack's least damage with the defender's best blocks (KillCheck), while
+                                      // this turn's combat damage is still ahead; else 0
+  uint32 burn = 2;                    // the most damage to the player from spells (hand, graveyard casts) and
+                                      // activated abilities whose costs fit together in the available mana
+  uint32 total = 3;                   // combat + burn (+ cast triggers such as prowess on unblocked attackers)
+  bool lethal = 4;                    // total >= the defending player's life
+  bool approximate = 5;               // cast triggers, X spells, cost changes, combat approximations
+  int32 defender_life = 6;
 }
 
 // The deciding seat's mana now: its pool plus one activation of each untapped mana source it controls (each source's

@@ -69,7 +69,7 @@ public final class CanonicalKey {
     public static Message observation(DecisionRequest r) {
         DecisionRequest n = magicdosa.agent.shadow.Fingerprint.normalise(r.toBuilder().clearCandidates().clearConstraints()
             .clearCandidateOutlooks().setObservation(r.getObservation().toBuilder().clearCombatSummary()
-                .clearAvailableMana().clearOpponentAvailableMana()).build());
+                .clearAvailableMana().clearOpponentAvailableMana().clearDerivedInputs()).build());
         Map<Long, String> content = new HashMap<>();
         collect(n, content);
         // objects of identical content share a number: which of three identical tapped lands made a pool's mana is not
@@ -155,7 +155,7 @@ public final class CanonicalKey {
     private static DecisionRequest stripForContent(DecisionRequest r, Map<String, List<Message>> into) {
         DecisionRequest n = magicdosa.agent.shadow.Fingerprint.normalise(r.toBuilder().clearCandidates().clearConstraints()
             .clearCandidateOutlooks().setObservation(r.getObservation().toBuilder().clearCombatSummary()
-                .clearAvailableMana().clearOpponentAvailableMana()).build());
+                .clearAvailableMana().clearOpponentAvailableMana().clearDerivedInputs()).build());
         magicdosa.protocol.v1.Observation o = n.getObservation();
         // references by what they point at (a game object's name, else the kind), not by number
         Map<Long, Long> byName = new HashMap<>();
@@ -195,7 +195,8 @@ public final class CanonicalKey {
         magicdosa.protocol.v1.Observation.Builder o = r.getObservation().toBuilder().clearObjects()
             .clearCombatSummary() // protocol 21: derived by agent-core, on the root only
             .clearAvailableMana() // protocol 25: the same
-            .clearOpponentAvailableMana(); // protocol 28: the same
+            .clearOpponentAvailableMana() // protocol 28: the same
+            .clearDerivedInputs(); // protocol 32: the same
         for (magicdosa.protocol.v1.GameObject g : r.getObservation().getObjectsList()) {
             if (g.getZone() != magicdosa.protocol.v1.Zone.ZONE_LIBRARY) {
                 o.addObjects(g);

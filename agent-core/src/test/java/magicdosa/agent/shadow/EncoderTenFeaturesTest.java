@@ -32,6 +32,7 @@ import java.util.List;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicReference;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -95,6 +96,88 @@ class EncoderTenFeaturesTest {
             b = new Board(List.of("humanbattlefield=Mountain", "humanhand=Lightning Bolt;Counterspell"));
             assertTrue(casts(b, "Lightning Bolt"));
             assertFalse(casts(b, "Counterspell"));
+        });
+    }
+
+    // ---- item 3: the library ----
+
+    @Test
+    void librarySummaryCountsLandsAndUsesAKnownTop() throws Exception {
+        onGameThread("e10-library", () -> {
+            Board b = new Board(List.of(), List.of("humanlibrary=Lightning Bolt;Island;Opt;Mountain;Preordain"));
+            Observation o = b.s.observe(0);
+            var l = magicdosa.agent.search.DerivedFeatures.library(b.me, 0, o, b.s);
+            assertEquals(5, l.getCards());
+            assertEquals(2, l.getLands());
+            assertEquals(3, l.getNonlands());
+            assertFalse(l.getNextKnown());
+            assertEquals(0.4f, l.getLandNext(), 1e-6);
+
+            // the viewer knows the top card (a Lightning Bolt) and the bottom one (Preordain): the draw is not a land,
+            // and a known card out of the odds
+            Card top = b.me.getCardsIn(ZoneType.Library).get(0);
+            Card bottom = b.me.getCardsIn(ZoneType.Library).get(4);
+            Observation known = withLibraryPlace(o, b.s.idOf(top), magicdosa.protocol.v1.LibraryPosition.newBuilder()
+                .setFromTop(0).build());
+            l = magicdosa.agent.search.DerivedFeatures.library(b.me, 0, known, b.s);
+            assertTrue(l.getNextKnown());
+            assertEquals(0f, l.getLandNext(), 1e-6);
+            Observation bottomKnown = withLibraryPlace(o, b.s.idOf(bottom), magicdosa.protocol.v1.LibraryPosition.newBuilder()
+                .setFromBottom(0).build());
+            l = magicdosa.agent.search.DerivedFeatures.library(b.me, 0, bottomKnown, b.s);
+            assertFalse(l.getNextKnown());
+            assertEquals(0.5f, l.getLandNext(), 1e-6, "2 lands among the 4 cards whose place is unknown");
+
+            // through attach: the request carries it and the encoder's columns read it
+            DecisionRequest r = magicdosa.agent.search.CombatFeatures.attach(DecisionRequest.newBuilder().setSeat(0)
+                .setType(magicdosa.protocol.v1.DecisionType.DECISION_TYPE_PRIORITY).setObservation(o).build(), b.g, b.s);
+            assertEquals(5, r.getObservation().getDerivedInputs().getMyLibrary().getCards());
+            DecisionResponse resp = magicdosa.agent.search.CombatFeatures.record(r, DecisionResponse.getDefaultInstance());
+            assertTrue(resp.hasDerivedInputs());
+            DecisionRequest replayed = magicdosa.agent.search.CombatFeatures.asEncoded(
+                r.toBuilder().setObservation(o).build(), resp);
+            assertEquals(r.getObservation().getDerivedInputs(), replayed.getObservation().getDerivedInputs());
+        });
+    }
+
+    private static Observation withLibraryPlace(Observation o, long id, magicdosa.protocol.v1.LibraryPosition p) {
+        Observation.Builder b = o.toBuilder();
+        for (int i = 0; i < b.getObjectsCount(); i++) {
+            if (b.getObjects(i).getId() == id) {
+                b.setObjects(i, b.getObjects(i).toBuilder().setLibraryPosition(p));
+                return b.build();
+            }
+        }
+        throw new AssertionError("no object " + id);
+    }
+
+    // ---- item 4: the opponent's known hand cards ----
+
+    @Test
+    void opponentKnownHandCardsAreJudgedAgainstItsPublicMana() throws Exception {
+        onGameThread("e10-oppcast", () -> {
+            Board b = new Board(List.of("aibattlefield=Island;Mountain;Forest|Tapped",
+                "aihand=Lightning Bolt;Counterspell;Murktide Regent;Mountain"));
+            Observation o = b.s.observe(0);
+            // the viewer saw the opponent's hand (as after a Thoughtseize): its objects with their identities
+            Observation.Builder ob = o.toBuilder();
+            for (String n : List.of("Lightning Bolt", "Counterspell", "Murktide Regent", "Mountain")) {
+                Card c = b.card(b.opp, n);
+                ob.addObjects(magicdosa.protocol.v1.GameObject.newBuilder().setId(b.s.idOf(c))
+                    .setZone(magicdosa.protocol.v1.Zone.ZONE_HAND).setOwnerSeat(1).setControllerSeat(1)
+                    .setOracleId("seen-" + n));
+            }
+            var list = magicdosa.agent.search.DerivedFeatures.opponentCastable(b.opp, 1, ob.build(), b.s);
+            java.util.Map<String, magicdosa.protocol.v1.OpponentCastable> byName = new java.util.HashMap<>();
+            for (var x : list) {
+                byName.put(b.s.cardOf(x.getId()).getName(), x);
+            }
+            assertEquals(3, list.size(), "lands are not cast: " + byName.keySet());
+            assertTrue(byName.get("Lightning Bolt").getCastable(), "R from the untapped Mountain");
+            assertFalse(byName.get("Counterspell").getCastable(), "one blue source only");
+            assertFalse(byName.get("Murktide Regent").getCastable());
+            assertTrue(byName.get("Murktide Regent").getApproximate(), "delve left out");
+            assertFalse(byName.get("Lightning Bolt").getApproximate());
         });
     }
 

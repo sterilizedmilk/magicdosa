@@ -62,7 +62,10 @@ public final class CombatFeatures {
         // counters; the game (the shadow, whose Forge AI may answer next) keeps its IDs
         List<magicdosa.protocol.v1.CandidateOutlook> outlooks = magicdosa.adapter.forge.IdCounters.keeping(game,
             () -> CandidateFeatures.outlooks(r, game, session));
-        if (s == null && m == null && om == null && outlooks.isEmpty()) {
+        // protocol 32 (encoder 10): library, the opponent's known hand cards, damage reach
+        magicdosa.protocol.v1.DerivedInputs d = magicdosa.adapter.forge.IdCounters.keeping(game,
+            () -> DerivedFeatures.inputs(game, r.getSeat(), r.getObservation(), session));
+        if (s == null && m == null && om == null && outlooks.isEmpty() && d == null) {
             return r;
         }
         DecisionRequest.Builder b = r.toBuilder();
@@ -74,6 +77,9 @@ public final class CombatFeatures {
         }
         if (om != null) {
             b.getObservationBuilder().setOpponentAvailableMana(om);
+        }
+        if (d != null) {
+            b.getObservationBuilder().setDerivedInputs(d);
         }
         b.addAllCandidateOutlooks(outlooks);
         return b.build();
@@ -92,7 +98,7 @@ public final class CombatFeatures {
     /** The answer records the derived fields the request carried (the logged request is the engine's, without them). */
     public static DecisionResponse record(DecisionRequest r, DecisionResponse resp) {
         var o = r.getObservation();
-        if (!o.hasCombatSummary() && !o.hasAvailableMana() && !o.hasOpponentAvailableMana()
+        if (!o.hasCombatSummary() && !o.hasAvailableMana() && !o.hasOpponentAvailableMana() && !o.hasDerivedInputs()
                 && r.getCandidateOutlooksCount() == 0) {
             return resp;
         }
@@ -106,6 +112,9 @@ public final class CombatFeatures {
         if (o.hasOpponentAvailableMana()) {
             b.setOpponentAvailableMana(o.getOpponentAvailableMana());
         }
+        if (o.hasDerivedInputs()) {
+            b.setDerivedInputs(o.getDerivedInputs());
+        }
         b.clearCandidateOutlooks().addAllCandidateOutlooks(r.getCandidateOutlooksList());
         return b.build();
     }
@@ -117,7 +126,8 @@ public final class CombatFeatures {
         boolean mana = resp.hasAvailableMana() && !o.hasAvailableMana();
         boolean oppMana = resp.hasOpponentAvailableMana() && !o.hasOpponentAvailableMana();
         boolean outlooks = resp.getCandidateOutlooksCount() > 0 && r.getCandidateOutlooksCount() == 0;
-        if (!combat && !mana && !oppMana && !outlooks) {
+        boolean derived = resp.hasDerivedInputs() && !o.hasDerivedInputs();
+        if (!combat && !mana && !oppMana && !outlooks && !derived) {
             return r;
         }
         DecisionRequest.Builder b = r.toBuilder();
@@ -132,6 +142,9 @@ public final class CombatFeatures {
         }
         if (outlooks) {
             b.addAllCandidateOutlooks(resp.getCandidateOutlooksList());
+        }
+        if (derived) {
+            b.getObservationBuilder().setDerivedInputs(resp.getDerivedInputs());
         }
         return b.build();
     }

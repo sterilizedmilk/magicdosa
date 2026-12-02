@@ -104,11 +104,19 @@ public final class Encoder {
         return sb.toString();
     }
 
+    /**
+     * Encoder 10 (protocol 32, Observation.derived_inputs) global columns, all named {@code e10_*} (one ablation masks
+     * them): the viewer's library (known; cards, lands and nonlands /60; the chance the next draw is a land; the top
+     * card known).
+     */
+    static final List<String> E10_GLOBAL = List.of("e10_lib_known", "e10_lib_cards", "e10_lib_lands", "e10_lib_nonlands",
+        "e10_land_next", "e10_next_known");
+
     public static final List<String> GLOBAL = concat(concat(names(List.of("turn", "my_turn", "my_priority",
         "nobody_priority", "day", "night", "sel_min", "sel_max", "ordered", "game_number", "my_games_won", "opp_games_won",
         "on_the_play", "start_known", "acting_for_other", "effects_provided",
         // encoder 7 (protocol 25): what passing priority now leads to (GameGlobal.pass_outcome)
-        "pass_resolves", "pass_opponent", "pass_advances"), "step_", 15, "type_", 15), COMBAT), concat(MANA, OPP_MANA));
+        "pass_resolves", "pass_opponent", "pass_advances"), "step_", 15, "type_", 15), COMBAT), concat(concat(MANA, OPP_MANA), E10_GLOBAL));
 
     /** Mode multi-hot columns: {@code mode_0} .. {@code mode_7}; mode_7 also holds every later mode. */
     static final int MODE_COLUMNS = 8;
@@ -140,7 +148,10 @@ public final class Encoder {
             // (DecisionContext.paid_source_ids)
             "paid_source",
             // encoder 9 (planning N3): on the context token, what the payment has spent so far (/10)
-            "paid_units", "paid_life", "paid_convoke")));
+            "paid_units", "paid_life", "paid_convoke",
+            // encoder 10 (protocol 32, DerivedInputs.opponent_castable): on an opponent's hand card the viewer knows,
+            // whether the opponent can pay for it now from its public mana (known, castable, approximate)
+            "e10_castable_known", "e10_castable", "e10_castable_approx")));
 
     /**
      * Candidate columns. pool_* and pool_amount: the mana a POOL_MANA candidate spends or (encoder 7) a MANA_SOURCE
@@ -280,6 +291,8 @@ public final class Encoder {
                 vocab.of(Vocab.Kind.STRING, "designation:" + d.getName()); // vocabulary coverage
             }
         }
+        Map<Long, magicdosa.protocol.v1.OpponentCastable> castable = new HashMap<>(); // encoder 10 item 4
+        o.getDerivedInputs().getOpponentCastableList().forEach(x -> castable.put(x.getId(), x));
         for (GameObject g : o.getObjectsList()) {
             if (g.getZone() == Zone.ZONE_LIBRARY && !g.hasLibraryPosition() && g.getOracleId().isEmpty()) {
                 continue; // E3: an unknown library card is not a token, it is part of the remaining composition
@@ -294,6 +307,12 @@ public final class Encoder {
             f[T.get("token")] = g.getToken() ? 1 : 0;
             f[T.get("copy")] = g.getCopy() ? 1 : 0;
             f[T.get("face_down")] = g.getFaceDown() ? 1 : 0;
+            var oc = castable.get(g.getId());
+            if (oc != null) {
+                f[T.get("e10_castable_known")] = 1;
+                f[T.get("e10_castable")] = oc.getCastable() ? 1 : 0;
+                f[T.get("e10_castable_approx")] = oc.getApproximate() ? 1 : 0;
+            }
             f[T.get("owner_mine")] = g.getOwnerSeat() == me ? 1 : 0;
             f[T.get("position")] = g.hasPosition() ? g.getPosition() / 60f : 0;
             f[T.get("tapped")] = g.getTapped() ? 1 : 0;
@@ -815,6 +834,15 @@ public final class Encoder {
         }
         if (o.hasOpponentAvailableMana()) {
             mana(f, "opp_", o.getOpponentAvailableMana()); // encoder 8
+        }
+        if (o.getDerivedInputs().hasMyLibrary()) { // encoder 10 item 3
+            var l = o.getDerivedInputs().getMyLibrary();
+            f[G.get("e10_lib_known")] = 1;
+            f[G.get("e10_lib_cards")] = l.getCards() / 60f;
+            f[G.get("e10_lib_lands")] = l.getLands() / 60f;
+            f[G.get("e10_lib_nonlands")] = l.getNonlands() / 60f;
+            f[G.get("e10_land_next")] = l.getLandNext();
+            f[G.get("e10_next_known")] = l.getNextKnown() ? 1 : 0;
         }
         return f;
     }
