@@ -77,7 +77,7 @@ named `e10_*` so one ablation masks them all.
   potential casts; read without the opponent's controller (a shadow's opponent answers from the record). Approximate
   for delve, convoke, improvise, affinity, X and any cost-changing static on the battlefield. Lands get no entry.
 - **Target outcomes (item 1)**, `CandidateOutlook.target` (`TargetOutcome`), candidate `e10_tgt_known`,
-  `e10_tgt_removed`, `e10_tgt_damage` (/10), `e10_tgt_life` (a player's life change, /10), `e10_tgt_stopped`,
+  `e10_tgt_removed` (dies or exiled), `e10_tgt_bounced` (to hand or library, kept apart from a death), `e10_tgt_damage` (/10), `e10_tgt_life` (a player's life change, /10), `e10_tgt_stopped`,
   `e10_tgt_approx`, on every TARGET candidate (object or player): the spell or ability the context names
   (`ForgeGameSession.abilityOf`: the card's spell, activated ability or trigger, with the modes being cast) applied to
   the candidate as it would resolve now (`TargetFeatures`): the parts of its chain that may target it, and parts acting
@@ -88,14 +88,15 @@ named `e10_*` so one ablation masks them all.
   divided damage, conditions, regeneration shields and several parts that may take the same target. Protection and
   hexproof make a target illegal, so it is no candidate (the engine gives the legal targets).
 - **Damage reach this turn (item 2)**, `DerivedInputs.my_reach` and `opponent_reach` (`DamageReach`), global
-  `e10_my_reach_*` and `e10_opp_reach_*` (known; combat, burn, total /20; total over the defender's life, capped at 2;
-  lethal; approximate), `DamageReachFeatures`. Combat: KillCheck's least damage with the defender's best blocks while
-  that player's combat damage this turn is still ahead, else 0. Burn: the best set of spells and activated abilities
+  `e10_my_reach_*` and `e10_opp_reach_*` (known; combat least and most, burn, total least and most /20; lethal confirmed:
+  least total >= life, the confirmed kill; lethal possible: most total >= life; approximate), `DamageReachFeatures`.
+  Combat: KillCheck's least damage (the defender's best blocks) and most damage (no blocks) while that player's combat
+  damage this turn is still ahead, else 0. Burn: the best set of spells and activated abilities
   that deal damage to the defending player or make it lose life (hand, for the opponent only the cards the viewer
   knows; graveyard casts by flashback and escape; the battlefield's activated abilities) whose mana costs fit together
-  in the available mana (the costs combined, `ManaSources.payable`), each with its other costs payable; damage after
-  prevention. Each noncreature spell of the set adds the prowess instances of the attackers the best blocks leave
-  unblocked (approximate). Timing ignored, as for potential casts. Approximate also for X (at 0), delve, convoke,
+  in the available mana (the costs combined, `ManaSources.payable`, every subset of at most 8 sources), each with its
+  other costs payable; damage after prevention. Each noncreature spell of the set adds the prowess instances of the
+  attackers the best blocks leave unblocked to the least total, of every attacker to the most (approximate). Timing ignored, as for potential casts. Approximate also for X (at 0), delve, convoke,
   improvise, affinity, other costs that compete with the mana, more than 8 sources (the 8 largest are combined), and
   KillCheck's own factors. Replaces Forge AI's `ComputerUtil.possibleNonCombatDamage` (`CombatSummary`
   `my_noncombat_damage` is reserved; the global columns `my_noncombat` and `my_lethal_with_noncombat` are gone).

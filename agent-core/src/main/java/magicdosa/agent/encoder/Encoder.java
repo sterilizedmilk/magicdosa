@@ -110,11 +110,13 @@ public final class Encoder {
      */
     static final List<String> E10_GLOBAL = List.of("e10_lib_known", "e10_lib_cards", "e10_lib_lands", "e10_lib_nonlands",
         "e10_land_next", "e10_next_known",
-        // item 2: damage reach this turn, mine and the opponent's (known; combat, burn, total /20; total over the
-        // defender's life, capped at 2; lethal; approximate)
-        "e10_my_reach_known", "e10_my_reach_combat", "e10_my_reach_burn", "e10_my_reach_total", "e10_my_reach_ratio",
-        "e10_my_reach_lethal", "e10_my_reach_approx", "e10_opp_reach_known", "e10_opp_reach_combat", "e10_opp_reach_burn",
-        "e10_opp_reach_total", "e10_opp_reach_ratio", "e10_opp_reach_lethal", "e10_opp_reach_approx");
+        // item 2: damage reach this turn, mine and the opponent's (known; combat least and most, burn, total least and
+        // most /20; lethal confirmed (least total >= life) and possible (most total >= life); approximate)
+        "e10_my_reach_known", "e10_my_reach_combat_min", "e10_my_reach_combat_max", "e10_my_reach_burn",
+        "e10_my_reach_total_min", "e10_my_reach_total_max", "e10_my_reach_lethal_confirmed", "e10_my_reach_lethal_possible",
+        "e10_my_reach_approx", "e10_opp_reach_known", "e10_opp_reach_combat_min", "e10_opp_reach_combat_max",
+        "e10_opp_reach_burn", "e10_opp_reach_total_min", "e10_opp_reach_total_max", "e10_opp_reach_lethal_confirmed",
+        "e10_opp_reach_lethal_possible", "e10_opp_reach_approx");
 
     public static final List<String> GLOBAL = concat(concat(names(List.of("turn", "my_turn", "my_priority",
         "nobody_priority", "day", "night", "sel_min", "sel_max", "ordered", "game_number", "my_games_won", "opp_games_won",
@@ -177,8 +179,10 @@ public final class Encoder {
         "rest_known", "rest_w", "rest_u", "rest_b", "rest_r", "rest_g", "rest_c", "rest_generic", "rest_other",
         "rest_total", "life_cost", "spends_mana",
         // encoder 10 item 1 (protocol 32, CandidateOutlook.target): what the spell or ability being cast does to this
-        // target (known, removed, damage /10, a player's life change /10, stopped, approximate)
-        "e10_tgt_known", "e10_tgt_removed", "e10_tgt_damage", "e10_tgt_life", "e10_tgt_stopped", "e10_tgt_approx");
+        // target (known, removed: dies or exiled, bounced: to hand or library, damage /10, a player's life change /10,
+        // stopped, approximate)
+        "e10_tgt_known", "e10_tgt_removed", "e10_tgt_bounced", "e10_tgt_damage", "e10_tgt_life", "e10_tgt_stopped",
+        "e10_tgt_approx");
 
     /**
      * Token kinds. CONTEXT (encoder 7): the spell or ability the decision is about ({@code DecisionContext}).
@@ -859,11 +863,13 @@ public final class Encoder {
 
     private static void reach(float[] f, String p, magicdosa.protocol.v1.DamageReach r) {
         f[G.get(p + "known")] = 1;
-        f[G.get(p + "combat")] = r.getCombat() / 20f;
+        f[G.get(p + "combat_min")] = r.getCombatMin() / 20f;
+        f[G.get(p + "combat_max")] = r.getCombatMax() / 20f;
         f[G.get(p + "burn")] = r.getBurn() / 20f;
-        f[G.get(p + "total")] = r.getTotal() / 20f;
-        f[G.get(p + "ratio")] = Math.min(2f, r.getTotal() / (float) Math.max(1, r.getDefenderLife()));
-        f[G.get(p + "lethal")] = r.getLethal() ? 1 : 0;
+        f[G.get(p + "total_min")] = r.getTotalMin() / 20f;
+        f[G.get(p + "total_max")] = r.getTotalMax() / 20f;
+        f[G.get(p + "lethal_confirmed")] = r.getLethalConfirmed() ? 1 : 0;
+        f[G.get(p + "lethal_possible")] = r.getLethalPossible() ? 1 : 0;
         f[G.get(p + "approx")] = r.getApproximate() ? 1 : 0;
     }
 
@@ -893,6 +899,7 @@ public final class Encoder {
             var t = x.getTarget();
             cf[base + C.get("e10_tgt_known")] = t.getKnown() ? 1 : 0;
             cf[base + C.get("e10_tgt_removed")] = t.getRemoved() ? 1 : 0;
+            cf[base + C.get("e10_tgt_bounced")] = t.getBounced() ? 1 : 0;
             cf[base + C.get("e10_tgt_damage")] = t.getDamage() / 10f;
             cf[base + C.get("e10_tgt_life")] = t.getLifeChange() / 10f;
             cf[base + C.get("e10_tgt_stopped")] = t.getStopped() ? 1 : 0;

@@ -65,13 +65,17 @@ public final class DamageReachFeatures {
                                     ForgeGameSession session, boolean knownOnly) {
         boolean approximate = false;
         // combat
-        int combat = 0;
+        int combatMin = 0;
+        int combatMax = 0;
         int prowess = 0;
+        int prowessAll = 0;
         var outlook = CombatFeatures.outlook(game, attacker, defender, type);
         if (outlook.getThisTurn()) {
-            combat = outlook.getMinDamage();
+            combatMin = outlook.getMinDamage();
+            combatMax = outlook.getMaxDamage();
             approximate |= outlook.getApproximate();
-            prowess = unblockedProwess(game, attacker, defender);
+            prowess = unblockedProwess(game, attacker, defender, false);
+            prowessAll = unblockedProwess(game, attacker, defender, true);
         }
         // burn
         List<Burn> sources = sources(game, attacker, defender, o, session, knownOnly);
@@ -107,16 +111,17 @@ public final class DamageReachFeatures {
             bestSpells = spells;
             bestApprox = approx;
         }
-        int trig = bestSpells * prowess;
-        approximate |= bestApprox || trig > 0;
-        int total = combat + bestBurn + trig;
+        approximate |= bestApprox || bestSpells > 0 && prowessAll > 0;
+        int totalMin = combatMin + bestBurn + bestSpells * prowess;
+        int totalMax = combatMax + bestBurn + bestSpells * prowessAll;
         int life = defender.getLife();
-        return DamageReach.newBuilder().setCombat(combat).setBurn(bestBurn).setTotal(total).setLethal(total >= life)
-            .setApproximate(approximate).setDefenderLife(life).build();
+        return DamageReach.newBuilder().setCombatMin(combatMin).setCombatMax(combatMax).setBurn(bestBurn)
+            .setTotalMin(totalMin).setTotalMax(totalMax).setLethalConfirmed(totalMin >= life)
+            .setLethalPossible(totalMax >= life).setApproximate(approximate).setDefenderLife(life).build();
     }
 
-    /** Prowess instances on the attackers the defender's best blocks leave unblocked. */
-    static int unblockedProwess(Game game, Player attacker, Player defender) {
+    /** Prowess instances on the attackers the defender's best blocks leave unblocked ({@code all}: on every attacker). */
+    static int unblockedProwess(Game game, Player attacker, Player defender, boolean all) {
         PhaseHandler ph = game.getPhaseHandler();
         Combat combat = ph.getCombat();
         List<Card> attackers = combat == null ? List.of() : new ArrayList<>(combat.getAttackersOf(defender));
@@ -140,7 +145,7 @@ public final class DamageReachFeatures {
         }
         int n = 0;
         for (Card a : attackers) {
-            if (!blocked.contains(a)) {
+            if (all || !blocked.contains(a)) {
                 n += a.getAmountOfKeyword(Keyword.PROWESS);
             }
         }

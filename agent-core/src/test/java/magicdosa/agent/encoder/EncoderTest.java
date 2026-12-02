@@ -76,18 +76,19 @@ class EncoderTest {
                 .setMyLibrary(magicdosa.protocol.v1.LibrarySummary.newBuilder().setCards(30).setLands(12).setNonlands(18)
                     .setLandNext(0.4f))
                 .addOpponentCastable(magicdosa.protocol.v1.OpponentCastable.newBuilder().setId(30).setCastable(true))
-                .setMyReach(magicdosa.protocol.v1.DamageReach.newBuilder().setCombat(4).setBurn(6).setTotal(10)
-                    .setLethal(false).setDefenderLife(18))
-                .setOpponentReach(magicdosa.protocol.v1.DamageReach.newBuilder().setBurn(3).setTotal(3).setDefenderLife(20)
-                    .setApproximate(true)));
+                .setMyReach(magicdosa.protocol.v1.DamageReach.newBuilder().setCombatMin(4).setCombatMax(9).setBurn(6)
+                    .setTotalMin(10).setTotalMax(15).setLethalPossible(true).setDefenderLife(15))
+                .setOpponentReach(magicdosa.protocol.v1.DamageReach.newBuilder().setBurn(3).setTotalMin(3).setTotalMax(3)
+                    .setDefenderLife(20).setApproximate(true)));
         Encoder.Encoded e = new Encoder(v).encode(b.build());
         float[] g = e.global();
         assertEquals(1f, g[Encoder.globalColumn("e10_lib_known")]);
         assertEquals(12 / 60f, g[Encoder.globalColumn("e10_lib_lands")], 1e-6f);
         assertEquals(0.4f, g[Encoder.globalColumn("e10_land_next")], 1e-6f);
-        assertEquals(10 / 20f, g[Encoder.globalColumn("e10_my_reach_total")], 1e-6f);
-        assertEquals(10 / 18f, g[Encoder.globalColumn("e10_my_reach_ratio")], 1e-6f);
-        assertEquals(0f, g[Encoder.globalColumn("e10_my_reach_lethal")]);
+        assertEquals(10 / 20f, g[Encoder.globalColumn("e10_my_reach_total_min")], 1e-6f);
+        assertEquals(15 / 20f, g[Encoder.globalColumn("e10_my_reach_total_max")], 1e-6f);
+        assertEquals(0f, g[Encoder.globalColumn("e10_my_reach_lethal_confirmed")]);
+        assertEquals(1f, g[Encoder.globalColumn("e10_my_reach_lethal_possible")]);
         assertEquals(1f, g[Encoder.globalColumn("e10_opp_reach_approx")]);
         int card = e.tokenOfEntity().get(30L);
         assertEquals(1f, tf(e, card, "e10_castable_known"));

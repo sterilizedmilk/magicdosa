@@ -63,14 +63,15 @@ message CandidateOutlook {
 // protocol 32 (encoder 10 item 1): what the spell or ability being cast does to this target if chosen, by the rules on
 // the board as it is (as it would resolve now; responses not counted).
 message TargetOutcome {
-  bool removed = 1;                   // an object leaves the battlefield or its zone: lethal damage, destroy, exile,
-                                      // bounce, toughness to 0 or less, sacrifice
+  // an object dies or is exiled: lethal damage, destroy, toughness to 0 or less, exile (a bounce is `bounced`)
+  bool removed = 1;
   uint32 damage = 2;                  // damage it is dealt (after prevention)
   int32 life_change = 3;              // a player's life change (damage, loss, gain)
   bool stopped = 4;                   // the effect does nothing to it: protection, prevention, indestructible against
                                       // destroy or damage, an illegal target
   bool approximate = 5;               // parts left out: divided damage, X, several targets, regeneration, effects not modelled
   bool known = 6;                     // the effect was recognised (else only `approximate` means anything)
+  bool bounced = 7;                   // it returns to its owner's hand or library (not a death or exile)
 }
 
 // A combat pairing's outcome by Forge's combat rules on the board as it is (first strike, double strike, deathtouch,

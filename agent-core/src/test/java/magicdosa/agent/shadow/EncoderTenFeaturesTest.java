@@ -186,7 +186,7 @@ class EncoderTenFeaturesTest {
     @Test
     void targetOutcomesFollowTheRules() throws Exception {
         onGameThread("e10-target", () -> {
-            Board b = new Board(List.of("humanhand=Lightning Bolt;Doom Blade;Swords to Plowshares;Lava Dart",
+            Board b = new Board(List.of("humanhand=Lightning Bolt;Doom Blade;Swords to Plowshares;Lava Dart;Unsummon",
                 "humanbattlefield=Mountain;Swamp;Plains",
                 "aibattlefield=Grizzly Bears;Craw Wurm;Darksteel Myr;Kor Firewalker;Typhoid Rats"));
             var bolt = spell(b, "Lightning Bolt");
@@ -214,6 +214,9 @@ class EncoderTenFeaturesTest {
 
             t = magicdosa.agent.search.TargetFeatures.outcome(spell(b, "Swords to Plowshares"), b.card(b.opp, "Darksteel Myr"));
             assertTrue(t.getRemoved(), "exile ignores indestructible");
+            assertFalse(t.getBounced());
+            t = magicdosa.agent.search.TargetFeatures.outcome(spell(b, "Unsummon"), b.card(b.opp, "Grizzly Bears"));
+            assertTrue(t.getBounced() && !t.getRemoved(), "a bounce is not a death");
 
             // the plumbing: a TARGET request whose context names the Bolt; one outlook per candidate
             magicdosa.adapter.forge.CardKeys keys = Scenario.keys();
@@ -245,16 +248,18 @@ class EncoderTenFeaturesTest {
             Observation o = b.s.observe(0);
             var mine = magicdosa.agent.search.DamageReachFeatures.reach(b.g, b.me, b.opp,
                 magicdosa.protocol.v1.DecisionType.DECISION_TYPE_PRIORITY, o, b.s, false);
-            assertEquals(1, mine.getCombat(), "Swiftspear unblocked");
+            assertEquals(1, mine.getCombatMin(), "Swiftspear unblocked");
+            assertEquals(1, mine.getCombatMax());
             assertEquals(6, mine.getBurn(), "two Bolts: two red sources (the Island pays nothing red)");
-            assertEquals(1 + 6 + 2, mine.getTotal(), "prowess: +1 for each of the two spells");
+            assertEquals(1 + 6 + 2, mine.getTotalMin(), "prowess: +1 for each of the two spells");
+            assertEquals(1 + 6 + 2, mine.getTotalMax());
             assertTrue(mine.getApproximate(), "the prowess count is approximate");
-            assertFalse(mine.getLethal());
+            assertFalse(mine.getLethalPossible());
 
             // the opponent's reach from public information: its hand is hidden, its graveyard's Lava Dart is not
             var theirs = magicdosa.agent.search.DamageReachFeatures.reach(b.g, b.opp, b.me,
                 magicdosa.protocol.v1.DecisionType.DECISION_TYPE_PRIORITY, o, b.s, true);
-            assertEquals(0, theirs.getCombat(), "not its turn");
+            assertEquals(0, theirs.getCombatMax(), "not its turn");
             assertEquals(1, theirs.getBurn(), "Lava Dart's flashback (its Bolt is not known)");
             // the viewer knows the Bolt: 3 more, paid by the Mountain the flashback also sacrifices (approximate)
             Observation.Builder ob = o.toBuilder();

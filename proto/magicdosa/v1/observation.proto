@@ -104,14 +104,20 @@ message OpponentCastable {
 
 // Damage one player can deal the other this turn by the rules on the board as it is, with the mana available now.
 message DamageReach {
-  uint32 combat = 1;                  // the attack's least damage with the defender's best blocks (KillCheck), while
-                                      // this turn's combat damage is still ahead; else 0
-  uint32 burn = 2;                    // the most damage to the player from spells (hand, graveyard casts) and
+  // the attack's damage while this turn's combat damage is still ahead (else 0): least with the defender's best
+  // blocks, most with no blocks (KillCheck)
+  uint32 combat_min = 1;
+  uint32 combat_max = 2;
+  uint32 burn = 3;                    // the most damage to the player from spells (hand, graveyard casts) and
                                       // activated abilities whose costs fit together in the available mana
-  uint32 total = 3;                   // combat + burn (+ cast triggers such as prowess on unblocked attackers)
-  bool lethal = 4;                    // total >= the defending player's life
-  bool approximate = 5;               // cast triggers, X spells, cost changes, combat approximations
-  int32 defender_life = 6;
+  // combat + burn + cast triggers (prowess: on the attackers the best blocks leave unblocked for the least, on every
+  // attacker for the most)
+  uint32 total_min = 4;
+  uint32 total_max = 5;
+  bool lethal_confirmed = 6;          // total_min >= the defending player's life ("확정 킬")
+  bool lethal_possible = 7;           // total_max >= that life
+  bool approximate = 8;               // cast triggers, X spells, cost changes, the source cap, combat approximations
+  int32 defender_life = 9;
 }
 
 // The deciding seat's mana now: its pool plus one activation of each untapped mana source it controls (each source's

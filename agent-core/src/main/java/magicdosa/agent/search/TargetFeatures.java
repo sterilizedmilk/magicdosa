@@ -24,7 +24,7 @@ import magicdosa.protocol.v1.TargetOutcome;
  *       damage-prevention rules Forge applies); an object is removed when it reaches its lethal damage (deathtouch: any
  *       damage) and is not indestructible; a player's life goes down by it.</li>
  *   <li>Destroy: removed unless indestructible (stopped); a regeneration shield is approximate.</li>
- *   <li>ChangeZone from the target's zone (exile, bounce, put into the library): removed.</li>
+ *   <li>ChangeZone from the target's zone: exile or graveyard is removed, hand or library is bounced.</li>
  *   <li>Pump with a toughness change: removed when its toughness goes to 0 or less.</li>
  *   <li>LoseLife and GainLife on a player; Counter on a spell (stopped when it cannot be countered by it).</li>
  * </ul>
@@ -66,8 +66,8 @@ public final class TargetFeatures {
         }
         st.approximate |= targeting > 1;
         TargetOutcome.Builder b = TargetOutcome.newBuilder().setKnown(st.known).setApproximate(st.approximate || !st.known)
-            .setDamage(st.damage).setLifeChange(st.life).setRemoved(st.removed)
-            .setStopped(st.known && st.stopped && !st.removed && st.damage == 0 && st.life == 0);
+            .setDamage(st.damage).setLifeChange(st.life).setRemoved(st.removed).setBounced(st.bounced && !st.removed)
+            .setStopped(st.known && st.stopped && !st.removed && !st.bounced && st.damage == 0 && st.life == 0);
         return b.build();
     }
 
@@ -76,6 +76,7 @@ public final class TargetFeatures {
         boolean known;
         boolean approximate;
         boolean removed;
+        boolean bounced;
         boolean stopped;
         int damage;
         int life;
@@ -140,7 +141,11 @@ public final class TargetFeatures {
                     String dest = part.getParamOrDefault("Destination", "");
                     ZoneType from = c.getZone() == null ? null : c.getZone().getZoneType();
                     if (from != null && !dest.isEmpty() && !dest.equalsIgnoreCase(from.name())) {
-                        st.removed = true;
+                        if (dest.equalsIgnoreCase("Hand") || dest.equalsIgnoreCase("Library")) {
+                            st.bounced = true;
+                        } else {
+                            st.removed = true;
+                        }
                     } else {
                         st.approximate = true;
                     }
