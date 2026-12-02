@@ -80,7 +80,7 @@ def test_ablated_net_exports_its_masking(table, config, tmp_path):
     import dataclasses
     from magicdosa.model import ablation_config
     names = {g: shards.feature_names(table, g) for g in ("global", "token", "candidate")}
-    net = PlayNet(dataclasses.replace(config, **ablation_config(["rest", "potential_cast"], names))).eval()
+    net = PlayNet(dataclasses.replace(config, **ablation_config(["rest", "potential_cast", "enc10"], names))).eval()
     path = export_onnx(net, shards.training_batch(table, [0, 1])["inputs"], tmp_path / "abl.onnx", "abl", names)
     sess = ort.InferenceSession(str(path), providers=["CPUExecutionProvider"])
     x = shards.training_batch(table)["inputs"]
@@ -89,6 +89,8 @@ def test_ablated_net_exports_its_masking(table, config, tmp_path):
     logits, value = sess.run(list(OUTPUTS), {k: x[k] for k in shards.MODEL_INPUTS})
     x["token_feat"][0, tok] += 5.0
     x["cand_feat"][..., net.config.zero_candidate_cols] = 1.0
+    x["global"][..., net.config.zero_global_cols] = 1.0  # enc10: e10_* global columns
+    x["token_feat"][..., net.config.zero_token_cols] = 1.0
     logits2, value2 = sess.run(list(OUTPUTS), {k: x[k] for k in shards.MODEL_INPUTS})
     with torch.no_grad():
         tl, tv, _ = net(to_tensors(x))
@@ -98,17 +100,19 @@ def test_ablated_net_exports_its_masking(table, config, tmp_path):
     np.testing.assert_allclose(value2, tv.numpy(), rtol=1e-4, atol=1e-5)
 
 
-# Golden values of the code before input ablations existed (59213da), made with the training venv's torch 2.15.0+cpu /
-# onnx 1.23.2: the SHA-256 of the state dict after three AdamW steps from seed 0 on the sample shard (one thread), and
-# of the exported ONNX graph with the exporter's source-location metadata (file paths, line numbers) stripped.
+# Golden values of an unablated net, made with the training venv's torch 2.15.0+cpu / onnx 1.23.2: the SHA-256 of the
+# state dict after three AdamW steps from seed 0 on the sample shard (one thread), and of the exported ONNX graph with
+# the exporter's source-location metadata (file paths, line numbers) stripped. First anchored on the code before input
+# ablations existed (59213da, encoder-9 shard: b80603d6.../de24d1cf...); re-anchored on main cbef55e for the encoder-10
+# sample shard (wider inputs). The current code on the encoder-9 shard still gives the first values exactly.
 GOLDEN_TORCH = "2.15.0+cpu"
-GOLDEN_STATE = "b80603d615c0af598a86c7a9236418aad816f2a6ac3127627800c9d9132987d3"
-GOLDEN_GRAPH = "de24d1cfbada22df7fc541a375a4f24e513809fd4be8ca612f3337be3c584fc6"
+GOLDEN_STATE = "780d637a737ad240e62d4a696212ca0c5454fa7f8e3a95758de186ca48404a85"
+GOLDEN_GRAPH = "67df92f75fa279833dd8702a23cc283a7f758c8f585e553696c8c363e3f298cb"
 
 
 @pytest.mark.skipif(torch.__version__ != GOLDEN_TORCH, reason=f"golden values made with torch {GOLDEN_TORCH}")
 def test_no_ablation_is_bit_identical_to_before(table, config, tmp_path):
-    """Without --ablate the training and the exported ONNX are exactly what they were before ablations existed."""
+    """Without --ablate the training and the exported ONNX are exactly the unablated net's (golden values above)."""
     import dataclasses
     import hashlib
     from magicdosa.pretrain import losses
