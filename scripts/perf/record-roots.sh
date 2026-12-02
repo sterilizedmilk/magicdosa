@@ -16,8 +16,11 @@ OUT=$P/$NAME
 awk -F'\t' -v s="$SEED" '$1 <= s + 99 && $2 >= s { found = 1 } END { exit !found }' "$LEDGER" \
   && { echo "seeds $SEED.. are in the ledger already"; exit 2; }
 VOCAB=$(grep -m1 '^#version' "$B/agent-core/target/classes/magicdosa/agent/encoder/vocab.tsv" 2>/dev/null | awk '{print $2}')
-MODEL=$P/leaf/g1k-off-v$VOCAB.onnx
-[ -f "$MODEL" ] || { echo "no bench leaf $MODEL (docs/speed-regress.md, \"A new vocabulary version\")"; exit 2; }
+ENCODER=$(/e/jdk/jdk17/bin/javap -constants -cp "$B/agent-core/target/classes" magicdosa.agent.AgentCore 2>/dev/null | grep -o 'ENCODER_VERSION = [0-9]*' | grep -o '[0-9]*$')
+[ -n "$ENCODER" ] || { echo "no ENCODER_VERSION in $B/agent-core/target/classes"; exit 2; }
+# the bench leaf per encoder and vocabulary version (docs/speed-regress.md), all the same weights
+MODEL=$P/leaf/g1k-off-e$ENCODER-v$VOCAB.onnx
+[ -f "$MODEL" ] || { echo "no bench leaf $MODEL (docs/speed-regress.md, \"A new vocabulary or encoder version\")"; exit 2; }
 
 until mkdir "$P/lock" 2>/dev/null; do sleep 20; done
 trap 'rm -rf "$P/lock"' EXIT
