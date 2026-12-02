@@ -365,6 +365,24 @@ public final class ForgeGameSession {
         // are the copy's too)
         from.staleLook.forEach((s, cards) -> staleLook.put(s, new HashSet<>(cards)));
         facts.inherit(from.facts, c -> byNumber.get(c.getId()));
+        // copy fidelity (2026-12-02): an ability on the stack and an effect whose source has left its zone since name
+        // it by an ID no object has (a fetch land's ability, the land sacrificed; an instant's effect); the copy names
+        // it the same way, not by the card's object of now (one new ID per such ID of from's)
+        Map<Long, Long> gone = new HashMap<>();
+        java.util.function.LongUnaryOperator goneId = src -> gone.computeIfAbsent(src, k -> ids.issue());
+        List<SpellAbilityStackInstance> theirs = new ArrayList<>();
+        from.game.getStack().forEach(theirs::add);
+        List<SpellAbilityStackInstance> ours = new ArrayList<>();
+        game.getStack().forEach(ours::add);
+        if (theirs.size() == ours.size()) {
+            for (int i = 0; i < ours.size(); i++) {
+                long src = from.ids.sourceOf(theirs.get(i), 0);
+                if (src != 0 && from.ids.cardOf(src) == null) {
+                    ids.setSource(ours.get(i), goneId.applyAsLong(src));
+                }
+            }
+        }
+        facts.inheritSources(from.facts, game, goneId);
         mulligans.putAll(from.mulligans);
         from.seenOpponentCards.forEach((s, m) -> seenOpponentCards.put(s, new HashMap<>(m)));
         seenInEarlierGames = from.seenInEarlierGames;

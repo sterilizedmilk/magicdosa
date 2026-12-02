@@ -685,4 +685,67 @@ class SearchScenarioTest {
             GameCopier.SKIP_SIDEBOARD = skip;
         }
     }
+
+    /**
+     * 2026-12-02 (copy fidelity): an ability whose source left (a fetch land sacrificed to its own ability) and an
+     * effect whose source moved (Expressive Iteration's play permission, the sorcery now in the graveyard) name the
+     * source as the real game does in every copy's root.
+     */
+    @Test
+    void aMovedSourceIsNamedAsTheRealGameNamesIt() throws Exception {
+        boolean check = magicdosa.agent.search.ForgeSearchGame.CHECK_ROOT_OBSERVATION;
+        try {
+            magicdosa.agent.search.ForgeSearchGame.CHECK_ROOT_OBSERVATION = true;
+            Scenario s = new Scenario("search-moved-source", 5, 0);
+            s.seat(0).deck("Steam Vents", 30).deck("Expressive Iteration", 15).deck("Bloodstained Mire", 15)
+                .library("Steam Vents", "Steam Vents", "Steam Vents", "Steam Vents", "Steam Vents")
+                .hand("Expressive Iteration")
+                .battlefield("Steam Vents", "Steam Vents", "Bloodstained Mire");
+            s.seat(1).deck("Mountain", 60)
+                .library("Mountain", "Mountain", "Mountain", "Mountain")
+                .hand("Mountain")
+                .battlefield("Mountain", "Mountain");
+            s.search = SearchConfig.of(4);
+            boolean[] cast = {false};
+            boolean[] fetched = {false};
+            s.script = r -> {
+                if (r.getType() != magicdosa.protocol.v1.DecisionType.DECISION_TYPE_PRIORITY
+                        || r.getObservation().getGame().getStep() != magicdosa.protocol.v1.Step.STEP_MAIN1) {
+                    return null;
+                }
+                for (int i = 0; i < r.getCandidatesCount(); i++) {
+                    var c = r.getCandidates(i);
+                    boolean pick = !cast[0] && c.hasCastSpell()
+                        || cast[0] && !fetched[0] && r.getObservation().getStackCount() == 0 && c.hasActivateAbility()
+                            && !c.getActivateAbility().getManaAbility();
+                    if (pick) {
+                        if (cast[0]) {
+                            fetched[0] = true;
+                        }
+                        cast[0] = true;
+                        return magicdosa.protocol.v1.DecisionResponse.newBuilder().setGameId(r.getGameId())
+                            .setDecisionId(r.getDecisionId()).addChosen(i).build();
+                    }
+                }
+                return null;
+            };
+            magicdosa.agent.model.LeafNetwork.use(new FlatNetwork(), "flat");
+            ShadowGame.Result r = s.play(1);
+            LiveShadow.Stats st = s.stats;
+            java.util.Map<String, Integer> diffs = new java.util.TreeMap<>();
+            st.search.forEach((k, v) -> {
+                if (k.startsWith("root observation")) {
+                    diffs.put(k, v);
+                }
+            });
+            String why = st.line() + " counts " + diffs + " samples: " + r.samples;
+            System.out.println("moved source scenario: cast " + cast[0] + " fetched " + fetched[0] + " " + why);
+            assertTrue(cast[0] && fetched[0], why);
+            assertTrue(diffs.keySet().stream().noneMatch(k -> k.startsWith("root observation content diff") && k.contains("source_id")), why);
+            assertEquals(r.decisions, r.decisionsMatched, why);
+        } finally {
+            magicdosa.agent.search.ForgeSearchGame.CHECK_ROOT_OBSERVATION = check;
+            magicdosa.agent.model.LeafNetwork.use(null, "");
+        }
+    }
 }

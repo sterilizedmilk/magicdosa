@@ -116,6 +116,29 @@ final class GameFacts {
         return new EffectChanges(created, ended);
     }
 
+    /**
+     * Search copy (copy fidelity 2026-12-02): the source IDs {@code from} gave effects whose source has left its zone
+     * since (an instant's effect, its card now in the graveyard), by the copy's effect card: the copy names that source
+     * as an ID no object has, as {@code from} does, not as the card's object of now.
+     */
+    private final Map<Card, Long> inheritedSources = new IdentityHashMap<>();
+
+    void inheritSources(GameFacts from, forge.game.Game game, java.util.function.LongUnaryOperator gone) {
+        Map<Integer, Card> mine = new HashMap<>();
+        for (Card c : game.getCardsIn(forge.game.zone.ZoneType.Command)) {
+            mine.put(c.getId(), c);
+        }
+        from.effectIds.forEach((o, id) -> {
+            Effect e = from.effects.get(id);
+            if (o instanceof Card c && e != null && e.getSourceId() != 0 && from.session.ids().cardOf(e.getSourceId()) == null) {
+                Card m = mine.get(c.getId());
+                if (m != null) {
+                    inheritedSources.put(m, gone.applyAsLong(e.getSourceId()));
+                }
+            }
+        });
+    }
+
     /** Shadow game: an effect object the rebuild made is the real game's effect {@code e}. */
     void adoptEffect(Object o, Effect e) {
         effectIds.put(o, e.getId());
@@ -164,7 +187,7 @@ final class GameFacts {
         SpellAbility creator = eff.getEffectSourceAbility();
         b.setKind(eff.getReplacementEffects().isEmpty() ? EffectKind.EFFECT_KIND_CONTINUOUS : EffectKind.EFFECT_KIND_SHIELD)
             .setDuration(duration(creator == null ? null : creator.getParam("Duration")))
-            .setSourceId(session.ids().idOf(eff.getEffectSource()))
+            .setSourceId(inheritedSources.containsKey(eff) ? inheritedSources.get(eff) : session.ids().idOf(eff.getEffectSource()))
             .setControllerSeat(session.seat(eff.getController()))
             .setDescription(ForgeGameSession.withoutCardNumbers(eff.getName()));
         if (creator != null) {
