@@ -7,7 +7,9 @@
 #   trig2-1-g1  a fetch land's search as an anchored root, a land known at the bottom (5d4ce5d regression)
 #   trig2-1-g2  a surveil, then Expressive Iteration's choices from an older anchor (the order 5d4ce5d fixed)
 #   trig2-0-g2, trig2-2-g3  two Expressive Iterations each, fetches and shuffles
-# Pass: every log "matched N ... searchSkipped 0" and "root observations checked=N different=0".
+# Pass: every log "decisions N matched N after recovery N searchSkipped 0" and "root observations checked=N different=0".
+# The logs' protocol must match the build's (protocol 32 adds observation fields a protocol-31 log lacks): re-record the
+# set (same seeds, reproducible, RandomGames forge-ai both seats) when the protocol changes.
 # Single thread, 2 GB: light enough to run beside training (coordinator, 12-02); takes about 5 minutes.
 set -u
 CLASSES=${1:?usage: library-deal-check.sh <classes dir> [-D options]}
@@ -21,7 +23,7 @@ cd /e/workspace/magicdosa/forge/forge-gui
   -Dmagicdosa.search.checkRootObservation=true "$@" -cp "$CP" magicdosa.agent.shadow.SearchReplay 2 1 0 \
   $SET/trig2-1-g1.pb.gz $SET/trig2-1-g2.pb.gz $SET/trig2-0-g2.pb.gz $SET/trig2-2-g3.pb.gz > "$OUT" 2>&1
 grep -E "pb.gz: decisions|shadow: decisions|checked=|content diff" "$OUT"
-bad=$(grep -E "shadow: decisions" "$OUT" | grep -cvE "matched ([0-9]+) after recovery \1 searchSkipped 0")
+bad=$(grep -E "shadow: decisions" "$OUT" | grep -cvE "decisions ([0-9]+) matched \1 after recovery \1 searchSkipped 0")
 diff=$(grep -oE "checked=[0-9]+ different=[0-9]+" "$OUT" | sed 's/.*different=//')
 logs=$(grep -cE "pb.gz: decisions" "$OUT")
 if [ "$logs" -eq 4 ] && [ "$bad" -eq 0 ] && [ "${diff:-1}" -eq 0 ]; then echo "RESULT PASS"; else echo "RESULT FAIL (logs $logs, shadow mismatches $bad, root differences ${diff:-?})"; exit 1; fi
