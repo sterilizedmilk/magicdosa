@@ -1,0 +1,39 @@
+From 24ba4cc931dae44a403108ecebea30e618303b26 Mon Sep 17 00:00:00 2001
+From: sterilizedmilk <28434608+sterilizedmilk@users.noreply.github.com>
+Date: Wed, 2 Dec 2026 06:36:14 +0900
+Subject: [PATCH] Skip keyword view properties in DummyCardView
+
+Games without a GUI (setNoGUIUser, e.g. AI simulations and game copies)
+already get DummyCardView, which skips the ability text. The keyword
+update was still computing view-only properties for every state of every
+card: the keyword view, HasAnnihilator, HasWard, HasDivideDamage (each
+scanning keywords and triggers) and the mana color background (scanning
+mana abilities). Only a GUI reads them.
+
+DummyCardStateView now keeps the keyword cache, which is game state, and
+skips those properties. In headless search copies this was about 6% of
+the CPU of a simulation (card creation calls it for every state).
+---
+ .../src/main/java/forge/game/card/DummyCardView.java       | 7 +++++++
+ 1 file changed, 7 insertions(+)
+
+diff --git a/forge-game/src/main/java/forge/game/card/DummyCardView.java b/forge-game/src/main/java/forge/game/card/DummyCardView.java
+index 8750ed1e4d5..7c3869c79a0 100644
+--- a/forge-game/src/main/java/forge/game/card/DummyCardView.java
++++ b/forge-game/src/main/java/forge/game/card/DummyCardView.java
+@@ -23,5 +23,12 @@ public class DummyCardView extends CardView {
+ 
+         @Override
+         void updateAbilityText(Card c, CardState state) {}
++
++        // keep the keyword cache (game state); skip the keyword, annihilator, ward, divide-damage and mana-color
++        // view properties, which only a GUI reads
++        @Override
++        void updateKeywords(Card c, CardState state) {
++            c.updateKeywordsCache(state);
++        }
+     }
+ }
+-- 
+2.43.0.windows.1
+

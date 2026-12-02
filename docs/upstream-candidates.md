@@ -450,3 +450,17 @@ Root-cause analysis of every entry (Forge file:line, minimal repro, scope, fix o
 - **Fix upstream:** move the source-payment sequence from `InputPayMana` into forge-game (e.g. a `ManaPool` or
   `PlaySpellAbility` helper the GUI input calls), and offer an exact `canPay(cost, player, sources)` that does not
   read AI state.
+
+## 25. Headless card views still compute the keyword view properties (2026-12-02, local perf patch 0002)
+
+- **What:** Forge's "skip GUI updates when simulating" design (#11780) gives a game with `setNoGUIUser()` a
+  `DummyCardView`, which skips only the ability text. `CardStateView.updateKeywords` still fills the keyword view,
+  `HasAnnihilator`, `HasWard`, `HasDivideDamage` (each scanning keywords and triggers) and the mana colour background
+  (scanning mana abilities) for every state of every card it creates or changes. Nothing in forge-game or forge-ai
+  reads those properties; only the GUI does. In our search copies (`GameCopier` sets `setNoGUIUser` before it creates
+  cards) this was about 6.5% of a simulation's CPU and 7% of its allocation (SearchReplay JFR, 2026-12-01).
+- **Our side:** local patch `forge-patches/0002-Skip-keyword-view-properties-in-DummyCardView.patch`:
+  `DummyCardStateView.updateKeywords` calls only `c.updateKeywordsCache(state)` (game state) and sets no view property.
+  Same games before and after (self-play shards, SearchReplay searches, determinism harnesses);
+  measurement in `E:/magicdosa-runs/metrics/search-copy-perf-1201.md`.
+- **Fix upstream:** the same override in `DummyCardView` (about ten lines), as an extension of #11780.
