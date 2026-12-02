@@ -127,7 +127,7 @@ public final class ManaPayments {
             return true;
         }
         Cost adjusted = CostAdjustment.adjust(cost, sa, false);
-        if (!CostPayment.canPayAdditionalCosts(adjusted, sa, false)) {
+        if (!CostPayment.canPayAdditionalCosts(adjusted, sa, false) || !evidenceWithoutItself(p, adjusted, sa)) {
             return false;
         }
         // a cost without mana is paid as {0} (Forge's CostPayment adds it): a "set cost" effect may still raise it
@@ -146,6 +146,30 @@ public final class ManaPayments {
         // mana payment A′ (2026-12-01): the pool and the mana sources the payment may activate (601.2g), exactly
         // (a source the action itself taps or sacrifices is not counted: ManaSources.uses)
         return ManaSources.payable(p, m, sa, List.of(), List.of(), ManaSources.uses(p, sa), ManaSources.lifeBudget(p, sa, false));
+    }
+
+    /**
+     * Collect evidence of a spell cast from the graveyard (12-02: Detective's Phoenix's bestow, "collect evidence 6"):
+     * the spell is on the stack while its costs are paid, so it is not evidence for itself. Forge's
+     * {@code CostCollectEvidence.canPay} counts every graveyard card, the spell's own card too, so the cast was offered
+     * with exactly enough evidence counting itself, then Forge AI's evidence choice found too little and Forge refused it.
+     */
+    static boolean evidenceWithoutItself(Player p, Cost adjusted, SpellAbility sa) {
+        Card host = sa.getHostCard();
+        if (!sa.isSpell() || host == null || !host.isInZone(forge.game.zone.ZoneType.Graveyard)) {
+            return true;
+        }
+        for (forge.game.cost.CostPart part : adjusted.getCostParts()) {
+            if (part instanceof forge.game.cost.CostCollectEvidence evidence) {
+                forge.game.card.CardCollection others = forge.game.card.CardLists.filter(
+                    p.getCardsIn(forge.game.zone.ZoneType.Graveyard), forge.game.card.CardPredicates.canExiledBy(sa, false));
+                others.remove(host);
+                if (forge.game.card.CardLists.getTotalCMC(others) < evidence.getAbilityAmount(sa)) {
+                    return false;
+                }
+            }
+        }
+        return true;
     }
 
     /**
