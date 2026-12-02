@@ -139,9 +139,14 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names {
 
     /**
      * The root seat's last priority point: a copy of the shadow made there and the root seat's decisions answered
-     * since (that priority decision first), as the real game recorded them.
+     * since (that priority decision first), as the real game recorded them; {@code tops}: per seat, the cards that were on top of its library at the anchor, top first, as the record shows
+     * them to the root seat since (taken or looked at from the top; the shadow's Forge card numbers now, -1 for a card
+     * whose ID is hidden).
      */
-    public record Anchor(Game game, List<magicdosa.protocol.v1.DecisionRecord> replay) {
+    public record Anchor(Game game, List<magicdosa.protocol.v1.DecisionRecord> replay, Map<Integer, List<Integer>> tops) {
+        public Anchor(Game game, List<magicdosa.protocol.v1.DecisionRecord> replay) {
+            this(game, replay, Map.of());
+        }
     }
 
     private final Anchor anchor;
@@ -258,6 +263,25 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names {
 
     /** The search's policy prior ({@link SearchConfig.Gumbel#policyPrior()}): tree decisions carry the network's policy. */
     private boolean policyPrior;
+
+    /**
+     * Anchored deals put the cards the root seat knows at their anchor positions ({@link Anchor#tops}, default);
+     * {@code -Dmagicdosa.search.anchorOrder=false}: the earlier guess (cards that left on top, the rest where they are).
+     */
+    public static final boolean ANCHOR_ORDER =
+        Boolean.parseBoolean(System.getProperty("magicdosa.search.anchorOrder", "true"));
+
+    /**
+     * Whether the root seat knows the shadow's card {@code n} now that it has left the library: it is in a zone the seat
+     * sees (Forge's own view), or a hand card the seat knows (a discard spell's reveal), never by the shadow's sample.
+     */
+    private boolean knownOutside(Game shadow, int n, Player viewer) {
+        Card now = shadow.findById(n);
+        if (now == null || now.isInZone(ZoneType.Library)) {
+            return false;
+        }
+        return now.getView().canBeShownTo(viewer.getView()) || seenNow.contains(n);
+    }
 
     /** A copy of the shadow at the root seat's priority decision, to start anchored searches from. */
     public static Game anchorCopy(Game shadow) {
@@ -537,6 +561,36 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names {
         }
         libraryPositionsNow.forEach((seat, at) -> {
             Map<Integer, Integer> seen = new HashMap<>();
+            boolean anchored = this.anchor != null && ANCHOR_ORDER && this.anchor.tops().containsKey(seat);
+            if (anchored) {
+                // copy fidelity (2026-12-02): an anchor is older than the root. The cards that were on top of the
+                // library there are known from the record since (taken or looked at from the top, in that order,
+                // ShadowGame.departures: what the root seat saw, never the shadow's sample). Those the root seat
+                // knows now go back to their places in that top block, wherever they are now (in a hand, a
+                // graveyard, exile, the bottom of the library after a scry or Expressive Iteration); the cards it
+                // sees in the library now that were not in the block sit below it, in the order they are in now.
+                // Before, the cards that left were put on top in a guessed order and the cards seen now where they
+                // are now: a hand pick below the top or a scry to the bottom then made the replay look at and draw
+                // other cards (trig2-1-g2, Expressive Iteration).
+                List<Integer> top = this.anchor.tops().get(seat);
+                Set<Integer> inTop = new java.util.HashSet<>(top);
+                for (int k = 0; k < top.size(); k++) {
+                    int n = top.get(k);
+                    if (n >= 0 && (at.containsKey(n) ? seenNow.contains(n) : knownOutside(shadow, n, viewerNow))) {
+                        seen.putIfAbsent(n, k);
+                    }
+                }
+                List<Map.Entry<Integer, Integer>> now = new ArrayList<>(at.entrySet());
+                now.sort(Map.Entry.comparingByValue());
+                int fromTopAbove = 0; // cards of the block that are in the library now, above the card at hand
+                for (Map.Entry<Integer, Integer> e : now) {
+                    if (inTop.contains(e.getKey())) {
+                        fromTopAbove++;
+                    } else if (seenNow.contains(e.getKey())) {
+                        seen.put(e.getKey(), top.size() + e.getValue() - fromTopAbove);
+                    }
+                }
+            }
             // an anchor is older than the root: the cards that left a library since (drawn, milled, a surveil's) were on
             // top of it there. They go back on top in the anchor's order, where the viewer knows them now, so the replay
             // takes the same cards; the cards seen now sit as many places lower.
@@ -552,14 +606,18 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names {
             for (int k = 0; k < left.size(); k++) {
                 Card now = shadow.findById(left.get(k));
                 if (now != null && !now.isInZone(ZoneType.Library) && now.getView().canBeShownTo(viewerNow.getView())) {
-                    seen.put(left.get(k), k);
+                    if (!anchored) {
+                        seen.put(left.get(k), k);
+                    }
                     known.add(left.get(k));
                 }
             }
             Map<Integer, Integer> atRoot = new HashMap<>();
             at.forEach((id, i) -> {
                 if (seenNow.contains(id)) {
-                    seen.put(id, i + left.size());
+                    if (!anchored) {
+                        seen.put(id, i + left.size());
+                    }
                     atRoot.put(id, i);
                 }
             });

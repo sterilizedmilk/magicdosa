@@ -827,4 +827,92 @@ class SearchScenarioTest {
             magicdosa.agent.model.LeafNetwork.use(null, "");
         }
     }
+
+    /**
+     * Copy fidelity (2026-12-02): Expressive Iteration's choices are searched from the anchor at the cast, after a
+     * Dragon's Rage Channeler surveil milled the top card and the hand pick took one of the three cards looked at. Each
+     * copy deals those cards where they were at the anchor (ForgeSearchGame, Anchor.tops from the record), so its root
+     * shows what the real one does. A regression guard for the anchored deal: the scenario's library IDs follow the
+     * library order, so the earlier guess was right here too; the case it missed (IDs in the salted order of a real
+     * game) is the replay of trig2-1-g2, 4 root differences before, 0 after.
+     */
+    @Test
+    void anAnchoredCopyDealsTheLibraryAsItWasAtTheAnchor() throws Exception {
+        for (String handPick : java.util.List.of("Preordain", "Monastery Swiftspear", "Lightning Bolt")) {
+            java.util.Map<String, Integer> diffs = anchoredLibrary(handPick);
+            assertTrue(diffs.keySet().stream().noneMatch(k -> k.contains("zone") || k.contains("position")
+                || k.contains("only in") || k.contains("oracle_id")), handPick + ": " + diffs);
+        }
+    }
+
+    /** The root-observation counts of an Expressive Iteration whose hand pick is {@code handPick}. */
+    private static java.util.Map<String, Integer> anchoredLibrary(String handPick) throws Exception {
+        boolean check = magicdosa.agent.search.ForgeSearchGame.CHECK_ROOT_OBSERVATION;
+        try {
+            magicdosa.agent.search.ForgeSearchGame.CHECK_ROOT_OBSERVATION = true;
+            Scenario s = new Scenario("search-anchor-order-" + handPick.replace(' ', '-'), 5, 0);
+            s.seat(0).deck("Steam Vents", 24).deck("Expressive Iteration", 12).deck("Lightning Bolt", 8)
+                .deck("Monastery Swiftspear", 8).deck("Preordain", 4).deck("Dragon's Rage Channeler", 4)
+                .library("Steam Vents", "Steam Vents", "Lightning Bolt", "Monastery Swiftspear", "Preordain", "Steam Vents")
+                .hand("Expressive Iteration")
+                .battlefield("Steam Vents", "Steam Vents", "Dragon's Rage Channeler");
+            s.seat(1).deck("Mountain", 60)
+                .library("Mountain", "Mountain", "Mountain", "Mountain")
+                .hand("Mountain")
+                .battlefield("Mountain", "Mountain");
+            s.search = SearchConfig.of(4);
+            boolean[] cast = {false};
+            boolean[] picked = {false};
+            s.script = r -> {
+                int pick = -1;
+                if (r.getType() == magicdosa.protocol.v1.DecisionType.DECISION_TYPE_PRIORITY && !cast[0]
+                        && r.getObservation().getGame().getStep() == magicdosa.protocol.v1.Step.STEP_MAIN1) {
+                    for (int i = 0; i < r.getCandidatesCount() && pick < 0; i++) {
+                        long id = r.getCandidates(i).getCastSpell().getCardId();
+                        if (r.getCandidates(i).hasCastSpell() && r.getObservation().getObjectsList().stream()
+                                .anyMatch(o -> o.getId() == id && o.getCharacteristics().getName().equals("Expressive Iteration"))) {
+                            pick = i;
+                            cast[0] = true;
+                        }
+                    }
+                } else if (r.getType() == magicdosa.protocol.v1.DecisionType.DECISION_TYPE_CHOOSE_CARDS
+                        && r.getContext().getEnginePrompt().toLowerCase().contains("surveil")) {
+                    pick = 0; // the Channeler's surveil: the top card to the graveyard (a second card off the top)
+                } else if (r.getType() == magicdosa.protocol.v1.DecisionType.DECISION_TYPE_CHOOSE_CARDS
+                        && (r.getContext().getEnginePrompt().toLowerCase().contains("hand")
+                            || r.getContext().getEnginePrompt().equals("chooseEntitiesForEffect"))
+                        && !picked[0]) {
+                    picked[0] = true;
+                    for (int i = 0; i < r.getCandidatesCount() && pick < 0; i++) {
+                        long id = r.getCandidates(i).getCardId();
+                        if (r.getObservation().getObjectsList().stream()
+                                .anyMatch(o -> o.getId() == id && o.getCharacteristics().getName().equals(handPick))) {
+                            pick = i;
+                        }
+                    }
+                }
+                return pick < 0 ? null : magicdosa.protocol.v1.DecisionResponse.newBuilder().setGameId(r.getGameId())
+                    .setDecisionId(r.getDecisionId()).addChosen(pick).build();
+            };
+            magicdosa.agent.model.LeafNetwork.use(new FlatNetwork(), "flat");
+            ShadowGame.Result r = s.play(1);
+            LiveShadow.Stats st = s.stats;
+            java.util.Map<String, Integer> diffs = new java.util.TreeMap<>();
+            st.search.forEach((k, v) -> {
+                if (k.startsWith("root observation content diff")) {
+                    diffs.put(k, v);
+                }
+            });
+            String why = handPick + ": " + st.line() + " diffs " + diffs + " samples: " + r.samples;
+            System.out.println("anchor order scenario: " + why);
+            assertTrue(cast[0], why);
+            assertTrue(st.search.getOrDefault("root CHOOSE_CARDS", 0) > 0, why);
+            assertTrue(st.search.getOrDefault("root observation: same as the real one", 0) > 0, why);
+            assertEquals(r.decisions, r.decisionsMatched, why);
+            return diffs;
+        } finally {
+            magicdosa.agent.search.ForgeSearchGame.CHECK_ROOT_OBSERVATION = check;
+            magicdosa.agent.model.LeafNetwork.use(null, "");
+        }
+    }
 }
