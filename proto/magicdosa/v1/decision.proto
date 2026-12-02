@@ -497,6 +497,12 @@ enum SearchSkipReason {
   // protocol 24 (2026-11-29 user directive item 4): a pregame decision (mulligan, bottom cards, play or draw) made by
   // the value network over the options' start positions; no policy head, no search, not a policy target.
   SEARCH_SKIP_REASON_VALUE_NETWORK = 7;
+  // protocol 31 (2026-12-02, P4′, switch -Dmagicdosa.search.policyWhereUnsearchable, default off): a root the search
+  // cannot copy, answered by the policy head instead of the shadow's Forge AI; value target only, never a policy target.
+  // A triggered ability or a copy on the stack that a search copy cannot hold.
+  SEARCH_SKIP_REASON_STACK_NOT_COPYABLE = 8;
+  // A decision inside an action whose priority decision was not searched in this step (no anchor to replay from).
+  SEARCH_SKIP_REASON_NO_ANCHOR = 9;
 }
 
 // Optional diagnostics (design: "후보별 확률, 가치, 전략별 승률").

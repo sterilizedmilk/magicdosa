@@ -121,6 +121,23 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names {
         DecisionType.DECISION_TYPE_CHOOSE_OPTION, DecisionType.DECISION_TYPE_CHOOSE_CARDS);
 
     /**
+     * The active seat's discard to hand size in the cleanup step (2026-12-01 directive, delegation removal P2): a
+     * turn-based action no priority decision precedes in its step, so no anchor exists; searched at the root like a
+     * combat declaration, the copy going back to the end of the end step ({@link PhaseState#rewindToCleanup}). Told
+     * from the request alone: a card choice in the cleanup step with no source, the stack empty, by the active seat.
+     */
+    public static boolean cleanupDiscard(DecisionRequest r) {
+        magicdosa.protocol.v1.GameGlobal g = r.getObservation().getGame();
+        return r.getType() == DecisionType.DECISION_TYPE_CHOOSE_CARDS && g.getStep() == magicdosa.protocol.v1.Step.STEP_CLEANUP
+            && r.getContext().getSourceId() == 0 && r.getObservation().getStackCount() == 0 && r.getSeat() == g.getActiveSeat();
+    }
+
+    /** A root searched without an anchor: {@link #ROOTS} and the {@link #cleanupDiscard}. */
+    public static boolean rootWithoutAnchor(DecisionRequest r) {
+        return ROOTS.contains(r.getType()) || cleanupDiscard(r);
+    }
+
+    /**
      * The root seat's last priority point: a copy of the shadow made there and the root seat's decisions answered
      * since (that priority decision first), as the real game recorded them.
      */
@@ -177,10 +194,10 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names {
      * 2026-11-29 decision after the measurement in docs/search.md): with a network leaf, the combat leaf ({@code
      * -Dmagicdosa.search.combatLeaf=forge-ai}, the default, or {@code random}) keeps a simulation that leaves the tree
      * inside combat (declare attackers through combat damage, {@link #inCombat}) from being valued there: the copy plays
-     * on with a fast policy (Forge AI on the decision layer, or the uniform random policy from each request's seed; never
-     * the policy head) until combat damage is over, and the network then values the first request asked after it (a
-     * game that ends meanwhile is valued exactly: 1 / 0). Types the search always delegates (damage assignment, trigger
-     * order, mana payment) stay Forge AI's, and the rest of a multi-step selection the walk left part-way (an attack
+     * on with a fast policy (Forge AI on the decision layer, the uniform random policy from each request's seed, or, as a
+     * measurement switch, {@code policy}: the leaf network's policy head) until combat damage is over, and the network then values the first request asked after it (a
+     * game that ends meanwhile is valued exactly: 1 / 0). Mana payment stays Forge AI's (damage assignment and trigger
+     * order are the fast policy's since P3, {@link #TREE_ORDER_AND_DAMAGE}), and the rest of a multi-step selection the walk left part-way (an attack
      * declaration) is finished at random, as in a rollout. {@code off} (a switch) values the tree exit wherever it is.
      * Read when a search starts.
      */
@@ -194,7 +211,10 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names {
             case "off", "", "false" -> "off";
             case "forge-ai", "true" -> "forge-ai";
             case "random" -> "random";
-            default -> throw new IllegalArgumentException("magicdosa.search.combatLeaf: off, forge-ai or random, not " + v);
+            // 2026-12-01 (delegation removal S2): the leaf network's policy head answers both seats until combat damage
+            // is over; a measurement switch, not a default (the default is the user's decision)
+            case "policy" -> "policy";
+            default -> throw new IllegalArgumentException("magicdosa.search.combatLeaf: off, forge-ai, random or policy, not " + v);
         };
     }
 
@@ -258,10 +278,22 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names {
     /** Per seat, the cards that left the library since the anchor and that the root seat knows now (drawn, milled, fetched). */
     private final Map<Integer, Set<Integer>> knownLeft = new HashMap<>();
 
-    static final Set<DecisionType> DELEGATED = Set.of(DecisionType.DECISION_TYPE_MANA_PAYMENT,
-        DecisionType.DECISION_TYPE_DAMAGE_ASSIGNMENT, DecisionType.DECISION_TYPE_TRIGGER_ORDER,
-        DecisionType.DECISION_TYPE_MULLIGAN, DecisionType.DECISION_TYPE_BOTTOM_CARDS,
-        DecisionType.DECISION_TYPE_PLAY_OR_DRAW, DecisionType.DECISION_TYPE_SIDEBOARD);
+    /**
+     * Whether trigger order and combat damage division are tree decisions inside a simulation (2026-12-01 directive,
+     * delegation removal P3; default on). Off (property {@code magicdosa.search.treeOrderAndDamage=false}) leaves them
+     * to the copy's Forge AI as before, for comparison.
+     */
+    static final boolean TREE_ORDER_AND_DAMAGE =
+        Boolean.parseBoolean(System.getProperty("magicdosa.search.treeOrderAndDamage", "true"));
+
+    static final Set<DecisionType> DELEGATED = TREE_ORDER_AND_DAMAGE
+        ? Set.of(DecisionType.DECISION_TYPE_MANA_PAYMENT,
+            DecisionType.DECISION_TYPE_MULLIGAN, DecisionType.DECISION_TYPE_BOTTOM_CARDS,
+            DecisionType.DECISION_TYPE_PLAY_OR_DRAW, DecisionType.DECISION_TYPE_SIDEBOARD)
+        : Set.of(DecisionType.DECISION_TYPE_MANA_PAYMENT,
+            DecisionType.DECISION_TYPE_DAMAGE_ASSIGNMENT, DecisionType.DECISION_TYPE_TRIGGER_ORDER,
+            DecisionType.DECISION_TYPE_MULLIGAN, DecisionType.DECISION_TYPE_BOTTOM_CARDS,
+            DecisionType.DECISION_TYPE_PLAY_OR_DRAW, DecisionType.DECISION_TYPE_SIDEBOARD);
 
     /** Scale of the score difference in the leaf value's logistic (property magicdosa.search.evalScale). */
     static final double EVAL_SCALE = Double.parseDouble(System.getProperty("magicdosa.search.evalScale", "400"));
@@ -447,10 +479,10 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names {
     /** {@code anchor}: required for {@link #INNER_ROOTS}, ignored otherwise. */
     public ForgeSearchGame(Game shadow, ForgeGameSession shadowSession, DecisionRequest root, CardKeys keys, List<Deck> decks,
                            int[] gamesWon, String matchId, int gameNumber, Anchor anchor) {
-        if (!ROOTS.contains(root.getType()) && !(INNER_ROOTS.contains(root.getType()) && anchor != null)) {
+        if (!rootWithoutAnchor(root) && !(INNER_ROOTS.contains(root.getType()) && anchor != null)) {
             throw new IllegalArgumentException("not a search root: " + root.getType() + (anchor == null ? " (no anchor)" : ""));
         }
-        this.anchor = ROOTS.contains(root.getType()) ? null : anchor;
+        this.anchor = rootWithoutAnchor(root) ? null : anchor;
         Player viewerNow = shadow.getRegisteredPlayers().get(root.getSeat());
         for (Player p : shadow.getRegisteredPlayers()) {
             for (ZoneType z : List.of(ZoneType.Hand, ZoneType.Library)) {
@@ -642,6 +674,8 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names {
         if (root.getType() == DecisionType.DECISION_TYPE_DECLARE_ATTACKERS
                 || root.getType() == DecisionType.DECISION_TYPE_DECLARE_BLOCKERS) {
             PhaseState.rewindToDeclaration(copy);
+        } else if (cleanupDiscard(root)) {
+            PhaseState.rewindToCleanup(copy);
         }
         deal(source, copier, rng);
         magicdosa.agent.Timing.add("search.copy", t0);
@@ -1061,6 +1095,18 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names {
             boolean[] taken = new boolean[n];
             boolean anyCard = false;
             for (int i = 0; i < n; i++) {
+                if (recorded.getCandidates(i).hasManaSource()) {
+                    // a payment step's source kind (mana payment A′): kinds are ordered by entity ID, which the copy may
+                    // order otherwise, so the recorded kind is found by a card it names and the same units (gate 12-02:
+                    // replay differs at step 3, the copy paid {R} with the Mountain where the game paid {U} with Steam Vents)
+                    int j = sameSource(recorded.getCandidates(i).getManaSource(), asked, taken);
+                    if (j >= 0) {
+                        map[i] = j;
+                        taken[j] = true;
+                        anyCard = true;
+                    }
+                    continue;
+                }
                 int card = forgeCard(shadowSession, recorded.getCandidates(i));
                 if (card < 0 && chosen.contains(i)) {
                     // a chosen card that has moved since (a fetch land's land, now on the battlefield): the card it
@@ -1100,6 +1146,33 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names {
                 out.add(map[i] >= 0 ? map[i] : i);
             }
             return out;
+        }
+
+        /**
+         * The first free asked candidate that offers the recorded payment kind: a source kind naming one of the recorded
+         * kind's cards with the same units; -1 if none.
+         */
+        private int sameSource(magicdosa.protocol.v1.ManaSourceCandidate rec, DecisionRequest asked, boolean[] taken) {
+            java.util.Set<Integer> cards = new java.util.HashSet<>();
+            for (long id : rec.getSourceIdsList()) {
+                Card c = shadowSession.cardOf(id);
+                if (c != null) {
+                    cards.add(c.getId());
+                }
+            }
+            for (int j = 0; j < asked.getCandidatesCount(); j++) {
+                Candidate a = asked.getCandidates(j);
+                if (taken[j] || !a.hasManaSource() || !a.getManaSource().getProducedList().equals(rec.getProducedList())) {
+                    continue;
+                }
+                for (long id : a.getManaSource().getSourceIdsList()) {
+                    Card c = session.cardOf(id);
+                    if (c != null && cards.contains(c.getId())) {
+                        return j;
+                    }
+                }
+            }
+            return -1;
         }
 
         /** The Forge card number of the card a recorded candidate named, followed through its moves since; -1 if none. */
@@ -1247,6 +1320,10 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names {
                 delegatedAt = magicdosa.agent.Timing.start();
                 return out.build();
             }
+            if (!isRoot && (r.getType() == DecisionType.DECISION_TYPE_TRIGGER_ORDER
+                    || r.getType() == DecisionType.DECISION_TYPE_DAMAGE_ASSIGNMENT)) {
+                count("asked " + r.getType().name().replace("DECISION_TYPE_", "")); // P3: no longer delegated here
+            }
             SelectionConstraints c = r.getConstraints();
             if (!isRoot && combatPlayout) {
                 combatRequests++;
@@ -1330,9 +1407,12 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names {
                 int pick = Chooser.ROLLOUT;
                 if (inTree) {
                     List<String> actions = stepActions(names, fit, doneAllowed);
-                    // a step's information set: the decision's plus what is chosen so far, in order-free form
+                    // a step's information set: the decision's plus what is chosen so far, in order-free form unless
+                    // the order is the answer (trigger order, scry and surveil order: P3, 2026-12-01)
                     List<Integer> sorted = new ArrayList<>(chosen);
-                    sorted.sort(Integer::compare);
+                    if (!c.getOrdered()) {
+                        sorted.sort(Integer::compare);
+                    }
                     java.util.function.Supplier<float[]> priors = null;
                     if (policyPrior && leafNetwork != null) {
                         // the policy prior of a tree node (the root's later steps too; the root itself uses rootPriors), evaluated
@@ -1598,6 +1678,28 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names {
                 ? forge.game.phase.PhaseType.COMBAT_BEGIN : forge.game.phase.PhaseType.COMBAT_DECLARE_ATTACKERS;
             Player active = ph.getPlayerTurn();
             ph.devModeSet(before, active, false, ph.getTurn());
+            try {
+                PRIORITY.set(ph, active);
+                FIRST.set(ph, active.getWeakestOpponent());
+                GIVE.setBoolean(ph, false);
+            } catch (IllegalAccessException e) {
+                throw new IllegalStateException(e);
+            }
+        }
+
+        /**
+         * The cleanup discard root ({@link #cleanupDiscard}): the shadow waits inside the cleanup step's first turn-based
+         * action (discard to hand size, CR 514.1), before damage wears off and "until end of turn" effects end. The copy
+         * goes back to the end step with priority passed and none given, so Forge's loop ends it at once (its end
+         * handling only empties mana pools, already empty) and starts the cleanup step again, which asks the discard.
+         */
+        static void rewindToCleanup(Game copy) {
+            PhaseHandler ph = copy.getPhaseHandler();
+            if (ph.getPhase() != forge.game.phase.PhaseType.CLEANUP) {
+                throw new IllegalStateException("cleanup discard root outside the cleanup step: " + ph.getPhase());
+            }
+            Player active = ph.getPlayerTurn();
+            ph.devModeSet(forge.game.phase.PhaseType.END_OF_TURN, active, false, ph.getTurn());
             try {
                 PRIORITY.set(ph, active);
                 FIRST.set(ph, active.getWeakestOpponent());

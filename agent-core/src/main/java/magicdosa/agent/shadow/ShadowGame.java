@@ -465,6 +465,60 @@ public final class ShadowGame {
         .setPrior(magicdosa.protocol.v1.Prior.PRIOR_UNIFORM)
         .setSkipped(magicdosa.protocol.v1.SearchSkipReason.SEARCH_SKIP_REASON_SINGLE_CANDIDATE).build();
 
+    /**
+     * P4′ (2026-12-02, protocol 31; user direction: the shadow's Forge AI tier is transitional, every decision ends up
+     * the network's): a search root the search cannot copy (a triggered ability or a copy on the stack, or a decision
+     * inside an action with no anchor) is answered by the policy head instead of the shadow's Forge AI. A switch,
+     * default off ({@code -Dmagicdosa.search.policyWhereUnsearchable=true}). Needs a model.
+     */
+    static boolean policyWhereUnsearchable() {
+        return Boolean.getBoolean("magicdosa.search.policyWhereUnsearchable");
+    }
+
+    /** P4′: why this search root cannot be searched (the policy head answers it then), or null (searched, or not a root). */
+    private magicdosa.protocol.v1.SearchSkipReason unsearchable(DecisionRequest real) {
+        if (!policyWhereUnsearchable() || live.search() == null || live.search().networkAlone()) {
+            return null;
+        }
+        boolean withoutAnchor = magicdosa.agent.search.ForgeSearchGame.rootWithoutAnchor(real);
+        boolean inner = magicdosa.agent.search.ForgeSearchGame.INNER_ROOTS.contains(real.getType());
+        if (!withoutAnchor && !inner) {
+            return null; // not a search root (trigger order, damage assignment, mana payment, ...): unchanged
+        }
+        if (!GameCopier.stackCopyable(game)) {
+            return magicdosa.protocol.v1.SearchSkipReason.SEARCH_SKIP_REASON_STACK_NOT_COPYABLE;
+        }
+        if (!withoutAnchor && !anchorValid()) {
+            return magicdosa.protocol.v1.SearchSkipReason.SEARCH_SKIP_REASON_NO_ANCHOR;
+        }
+        return null;
+    }
+
+    /** P4′: the policy head's answer to an unsearchable root, its steps marked search skipped for {@code why}. */
+    private DecisionResponse policyWhereUnsearchable(DecisionRequest real, magicdosa.protocol.v1.SearchSkipReason why) {
+        if (magicdosa.agent.search.ForgeSearchGame.forced(real)) {
+            live.searched(null, java.util.Map.of("single candidate", 1));
+            return DecisionResponse.newBuilder().setGameId(real.getGameId()).setDecisionId(real.getDecisionId()).addChosen(0)
+                .addSteps(magicdosa.protocol.v1.DecisionStep.newBuilder().setDecider(magicdosa.protocol.v1.Decider.DECIDER_MODEL)
+                    .addCandidates(magicdosa.protocol.v1.StepCandidate.newBuilder().setIndex(0))
+                    .setChosen(0).setMethod(SINGLE_CANDIDATE)).build();
+        }
+        magicdosa.agent.model.Evaluator net = magicdosa.agent.model.LeafNetwork.get();
+        if (net == null) {
+            throw new IllegalStateException("policy where unsearchable without a model (-Dmagicdosa.search.leafModel)");
+        }
+        long t0 = magicdosa.agent.Timing.start(); // measurement only
+        DecisionResponse resp = new magicdosa.agent.policy.NetworkPolicy(net, magicdosa.agent.model.LeafNetwork.fileName(),
+                magicdosa.agent.policy.NetworkPolicy.TEMPERATURE)
+            .decide(real);
+        magicdosa.agent.Timing.addHistogram("network.decision", t0);
+        DecisionResponse.Builder b = resp.toBuilder();
+        for (int i = 0; i < b.getStepsCount(); i++) {
+            b.setSteps(i, b.getSteps(i).toBuilder().setMethod(b.getSteps(i).getMethod().toBuilder().setSkipped(why)));
+        }
+        return b.build();
+    }
+
     private DecisionResponse searchedOnce(DecisionRequest real) {
         if (real.getType() == magicdosa.protocol.v1.DecisionType.DECISION_TYPE_PRIORITY) {
             // the anchor for searches of the decisions inside the action this priority decision may start
@@ -512,7 +566,8 @@ public final class ShadowGame {
             decks.add(rp.getDeck());
         }
         magicdosa.agent.search.ForgeSearchGame.Anchor anchor = null;
-        if (magicdosa.agent.search.ForgeSearchGame.INNER_ROOTS.contains(real.getType())) {
+        if (magicdosa.agent.search.ForgeSearchGame.INNER_ROOTS.contains(real.getType())
+                && !magicdosa.agent.search.ForgeSearchGame.rootWithoutAnchor(real)) {
             List<magicdosa.protocol.v1.DecisionRecord> replay = new ArrayList<>();
             for (int i = anchorAt; i < rec.decisions.size(); i++) {
                 replay.add(rec.decisions.get(i).record());
@@ -2652,14 +2707,22 @@ public final class ShadowGame {
                 real = magicdosa.agent.search.CombatFeatures.attach(real, game, session);
                 magicdosa.agent.Timing.add("shadow.combatSummary", tc);
             }
+            magicdosa.protocol.v1.SearchSkipReason unsearchable = resp == null && stage != 3 ? unsearchable(real) : null;
+            if (unsearchable != null) {
+                live.searched(null, java.util.Map.of("policy head: " + (unsearchable
+                    == magicdosa.protocol.v1.SearchSkipReason.SEARCH_SKIP_REASON_STACK_NOT_COPYABLE
+                        ? "stack holds what a copy cannot" : "no anchor in this step") + ": "
+                    + real.getType().name().replace("DECISION_TYPE_", ""), 1));
+            }
             if (resp == null) {
-                if (stage != 3 && live.search() != null && !GameCopier.stackCopyable(game)) {
+                if (unsearchable == null && stage != 3 && live.search() != null && !GameCopier.stackCopyable(game)) {
                     // a triggered ability (or a copy) on the stack: a search copy could not hold it; the shadow's Forge
                     // AI answers (an intended delegation), counted
                     live.searched(null, java.util.Map.of("delegated: stack holds what a copy cannot", 1));
                 }
-                if (stage != 3 && live.search() != null && GameCopier.stackCopyable(game)
-                        && magicdosa.agent.search.ForgeSearchGame.INNER_ROOTS.contains(real.getType()) && !anchorValid()) {
+                if (unsearchable == null && stage != 3 && live.search() != null && GameCopier.stackCopyable(game)
+                        && magicdosa.agent.search.ForgeSearchGame.INNER_ROOTS.contains(real.getType()) && !anchorValid()
+                        && !magicdosa.agent.search.ForgeSearchGame.rootWithoutAnchor(real)) {
                     // inside an action whose priority decision the viewer was not asked in this step: no anchor to search
                     // from; the shadow's Forge AI answers (an intended delegation), counted
                     live.searched(null, java.util.Map.of("delegated: no anchor in this step: " + real.getType().name()
@@ -2680,9 +2743,14 @@ public final class ShadowGame {
                     resp = pv.decide(real);
                     live.searched(null, pv.counts);
                     live.answer(resp, "pregame value");
+                } else if (stage != 3 && unsearchable != null) {
+                    // P4′ (switch, default off): a search root the search cannot copy, the policy head's
+                    resp = policyWhereUnsearchable(real, unsearchable);
+                    resp = judgeCombat(real, resp);
+                    live.answer(resp, "policy head (unsearchable)");
                 } else if (stage != 3) {
                     if (live.search() == null || !GameCopier.stackCopyable(game)
-                            || !(magicdosa.agent.search.ForgeSearchGame.ROOTS.contains(real.getType())
+                            || !(magicdosa.agent.search.ForgeSearchGame.rootWithoutAnchor(real)
                                 || magicdosa.agent.search.ForgeSearchGame.INNER_ROOTS.contains(real.getType()) && anchorValid())) {
                         // live, tracking: the shadow game's Forge AI answers (the decision layer maps its answer back);
                         // with search, the roots search does not take yet (inside an action) are delegated the same way

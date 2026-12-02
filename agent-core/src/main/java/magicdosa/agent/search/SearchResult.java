@@ -224,6 +224,8 @@ public final class SearchResult {
         return switch (ForgeSearchGame.combatLeafSetting(config.horizon())) {
             case "forge-ai" -> magicdosa.protocol.v1.CombatLeaf.COMBAT_LEAF_FORGE_AI;
             case "random" -> magicdosa.protocol.v1.CombatLeaf.COMBAT_LEAF_RANDOM;
+            // measurement switch without a protocol value yet: recorded as unspecified (a default needs COMBAT_LEAF_POLICY)
+            case "policy" -> magicdosa.protocol.v1.CombatLeaf.COMBAT_LEAF_UNSPECIFIED;
             default -> magicdosa.protocol.v1.CombatLeaf.COMBAT_LEAF_OFF;
         };
     }

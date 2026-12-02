@@ -40,6 +40,113 @@ class SearchScenarioTest {
     }
 
     /**
+     * 2026-12-01 directive (delegation removal P2): the discard to hand size in the cleanup step is searched at the root
+     * (the copy goes back to the end of the end step), no longer handed to the shadow's Forge AI for want of an anchor.
+     * Seat 0 holds 10 cards, draws one and can play one land and one creature: it discards at least two.
+     */
+    @Test
+    void theCleanupDiscardIsSearchedAtTheRoot() throws Exception {
+        Scenario s = new Scenario("search-cleanup-discard", 5, 0);
+        s.seat(0).deck("Mountain", 30).deck("Monastery Swiftspear", 30)
+            .library("Mountain", "Monastery Swiftspear", "Mountain", "Mountain")
+            .hand("Mountain", "Mountain", "Mountain", "Mountain", "Monastery Swiftspear", "Monastery Swiftspear",
+                "Monastery Swiftspear", "Monastery Swiftspear", "Monastery Swiftspear", "Monastery Swiftspear");
+        s.seat(1).deck("Forest", 60)
+            .library("Forest", "Forest", "Forest", "Forest")
+            .hand("Forest")
+            .battlefield("Forest");
+        s.search = SearchConfig.of(6);
+        ShadowGame.Result r = s.play(1);
+        LiveShadow.Stats st = s.stats;
+        String why = st.line() + " delegated " + st.delegatedByMethod + " samples: " + r.samples;
+        System.out.println("cleanup discard scenario: " + why);
+        assertTrue(st.search.getOrDefault("root CHOOSE_CARDS", 0) > 0, why);
+        assertTrue(st.search.keySet().stream().noneMatch(k -> k.startsWith("delegated: no anchor")), why);
+        assertTrue(st.delegatedByMethod.keySet().stream().noneMatch(k -> k.contains("chooseCardsToDiscardToMaximumHandSize")), why);
+        assertTrue(st.backedUp * 2 > st.simulations, why);
+        assertEquals(r.decisions, r.decisionsMatched, why);
+    }
+
+    /**
+     * 2026-12-01 directive (delegation removal P3): inside a simulation the order of simultaneous triggers is the
+     * search's, not the copy's Forge AI's. A spell cast with two Monastery Swiftspears out triggers prowess twice.
+     */
+    @Test
+    void triggerOrderInsideASimulationIsTheSearchs() throws Exception {
+        Scenario s = new Scenario("search-trigger-order", 5, 0);
+        s.seat(0).deck("Mountain", 30).deck("Lightning Bolt", 26).deck("Monastery Swiftspear", 4)
+            .library("Mountain", "Lightning Bolt", "Mountain", "Mountain")
+            .hand("Lightning Bolt", "Lightning Bolt", "Mountain")
+            .battlefield("Mountain", "Mountain", "Monastery Swiftspear", "Monastery Swiftspear");
+        s.seat(1).deck("Forest", 60)
+            .library("Forest", "Forest", "Forest", "Forest")
+            .hand("Forest")
+            .battlefield("Forest", "Forest");
+        s.search = SearchConfig.of(12);
+        // with a leaf network (every real run) a walk ends at its tree exit: no rollout hands the order to Forge AI
+        magicdosa.agent.model.LeafNetwork.use(new FlatNetwork(), "flat");
+        try {
+            ShadowGame.Result r = s.play(1);
+            LiveShadow.Stats st = s.stats;
+            String why = st.line();
+            System.out.println("trigger order scenario: " + why);
+            assertTrue(st.search.getOrDefault("asked TRIGGER_ORDER", 0) > 0, why);
+            assertEquals(0, st.search.getOrDefault("delegated TRIGGER_ORDER", 0), why);
+            assertEquals(0, st.search.getOrDefault("rollout TRIGGER_ORDER", 0), why);
+            assertEquals(r.decisions, r.decisionsMatched, why);
+        } finally {
+            magicdosa.agent.model.LeafNetwork.use(null, "");
+        }
+    }
+
+    /**
+     * P4′ (protocol 31, switch default off): a priority decision with a triggered ability on the stack (prowess, which a
+     * search copy cannot hold) is the policy head's, not the shadow's Forge AI's; off, it is delegated as before.
+     */
+    @Test
+    void aRootTheSearchCannotCopyIsThePolicyHeads() throws Exception {
+        java.util.Map<String, Integer> on = unsearchable(true);
+        java.util.Map<String, Integer> off = unsearchable(false);
+        String why = "on " + on + " | off " + off;
+        System.out.println("unsearchable root scenario: " + why);
+        assertTrue(on.getOrDefault("policy head: stack holds what a copy cannot: PRIORITY", 0) > 0, why);
+        assertEquals(0, on.getOrDefault("delegated: stack holds what a copy cannot", 0), why);
+        assertEquals(0, on.getOrDefault("delegated PRIORITY", 0), why);
+        assertTrue(off.getOrDefault("delegated: stack holds what a copy cannot", 0) > 0, why);
+        assertTrue(off.getOrDefault("delegated PRIORITY", 0) > 0, why);
+        assertTrue(off.keySet().stream().noneMatch(k -> k.startsWith("policy head:")), why);
+    }
+
+    /** The search counts (and "delegated TYPE" for the shadow's Forge AI answers) of a prowess turn, P4′ on or off. */
+    private static java.util.Map<String, Integer> unsearchable(boolean on) throws Exception {
+        Scenario s = new Scenario("search-unsearchable-" + on, 5, 0);
+        s.seat(0).deck("Mountain", 30).deck("Lightning Bolt", 26).deck("Monastery Swiftspear", 4)
+            .library("Mountain", "Lightning Bolt", "Mountain", "Mountain")
+            .hand("Lightning Bolt", "Lightning Bolt", "Mountain")
+            .battlefield("Mountain", "Mountain", "Monastery Swiftspear");
+        s.seat(1).deck("Forest", 60)
+            .library("Forest", "Forest", "Forest", "Forest")
+            .hand("Forest")
+            .battlefield("Forest", "Forest");
+        s.search = SearchConfig.of(6);
+        magicdosa.agent.model.LeafNetwork.use(new FlatNetwork(), "flat");
+        if (on) {
+            System.setProperty("magicdosa.search.policyWhereUnsearchable", "true");
+        }
+        try {
+            ShadowGame.Result r = s.play(1);
+            LiveShadow.Stats st = s.stats;
+            assertEquals(r.decisions, r.decisionsMatched, st.line() + " samples: " + r.samples);
+            java.util.Map<String, Integer> out = new java.util.TreeMap<>(st.search);
+            st.delegated.forEach((k, v) -> out.put("delegated " + k, v));
+            return out;
+        } finally {
+            System.clearProperty("magicdosa.search.policyWhereUnsearchable");
+            magicdosa.agent.model.LeafNetwork.use(null, "");
+        }
+    }
+
+    /**
      * 2026-11-29 audit B1: a search copy observes what the real game does at the root. Both seats took mulligans and
      * seat 0 has seen one card in the other seat's hand; without the shadow session's knowledge a copy showed no
      * mulligans and that card hidden.
@@ -225,6 +332,11 @@ class SearchScenarioTest {
         assertTrue(off.keySet().stream().noneMatch(k -> k.startsWith("combat leaf")), off.toString());
         java.util.Map<String, Integer> random = killWithLeaf("search-combat-leaf-2", "random");
         assertTrue(random.getOrDefault("combat leaf: game over", 0) > 0, random.toString());
+        // the measurement switch of 2026-12-01 (delegation removal S2): the policy head plays combat out, no Forge AI
+        java.util.Map<String, Integer> policy = killWithLeaf("search-combat-leaf-4", "policy");
+        assertTrue(policy.getOrDefault("combat leaf: game over", 0) > 0, policy.toString());
+        assertTrue(policy.keySet().stream().anyMatch(k -> k.startsWith("playout policy")), policy.toString());
+        assertTrue(policy.keySet().stream().noneMatch(k -> k.startsWith("rollout PRIORITY")), policy.toString());
         // the default since the user's 2026-11-29 decision: forge-ai, under the default horizon too
         java.util.Map<String, Integer> unset = killWithLeaf("search-combat-leaf-3", null,
             magicdosa.protocol.v1.SearchHorizon.SEARCH_HORIZON_NEXT_TURN);
