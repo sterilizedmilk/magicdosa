@@ -89,5 +89,18 @@ A new **encoder** version needs another fixed model, since its inputs change. Ma
 - One JVM, one search at a time. Thread-mode contention and agent-core's gRPC are not in it
   (`metrics/selfplay-throughput-1201.md` measures those).
 - The roots are Izzet mirror only. Other decks' costs differ (`metrics/deck-decisions-1201.md`).
-- A root log of an older protocol may stop replaying on a much newer build. Then make `roots-v2` from a new
-  reproducible run and start a new baseline.
+- A root log of an older protocol may stop replaying on a newer build (below).
+
+## A new root set
+
+A build whose protocol changes what the shadow sees or asks stops replaying the old roots: the shadow's observation
+or candidates differ from the log, it recovers, and then skips the searches. This happened to `roots-v1` (protocol 29)
+on protocol 31 (mana payment A′ and potential casts, 12-02): 1 search of 36 simulations instead of 132 of 5352, so
+its rows for c2e692f and 954921c measured other work.
+
+`speed_regress.py` therefore writes no row (exit 2) unless every root log replays as recorded: answers different from
+the log 0, the shadow matching every decision, no search skipped. The run output says which log failed.
+
+Then record a new root set on the current build (reproducible HeadToHead, gen0 self-play settings, fresh seeds in the
+ledger), take the first game of two matches, write `SHA256SUMS`, point `ROOTS` at it, and run the first build on it
+with `--baseline`. Rows on different root sets are not compared.

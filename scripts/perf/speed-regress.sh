@@ -8,7 +8,8 @@
 #                   */target/classes dirs); <build label>: the commit, e.g. c896875
 #   --wait:      wait for the machine lock (E:/magicdosa-runs/perf/lock, perf/LOCK-RULES.md) instead of giving up
 #   --baseline:  mark the row as the new baseline for later comparisons
-# exit: 0 done (also when slower: the report says so), 2 setup problem, 3 locked (without --wait)
+# exit: 0 done (also when slower: the report says so), 2 setup problem or roots that no longer replay (no row),
+#       3 locked (without --wait)
 set -u
 P=${PERF_DIR:-/e/magicdosa-runs/perf}
 C=/e/magicdosa-runs/chain
@@ -67,4 +68,4 @@ CODE=$?
 cd - > /dev/null
 [ $CODE = 0 ] || { echo "SearchReplay failed ($CODE): $OUT"; tail -20 "$OUT"; exit 2; }
 python "$HERE/speed_regress.py" "$OUT" "$P/speed-regress.tsv" --build "$LABEL" --vocab "$VOCAB" --forge "$FORGE_SHA" \
-  --others "${OTHERS:-0}" --roots "$(basename "$ROOTS")" ${BASE:+$([ $BASE = 1 ] && echo --baseline)} --note "$NOTE"
+  --others "${OTHERS:-0}" --roots "$(basename "$ROOTS")" ${BASE:+$([ $BASE = 1 ] && echo --baseline)} --note "$NOTE" || exit 2
