@@ -32,8 +32,8 @@ final class GraphFidelity {
 
     static void study(Game source) {
         long s = 7919L * ++seed;
-        String a = play(new GameCopier(source).withStack(true).makeCopy(), s);
-        String a2 = play(new GameCopier(source).withStack(true).makeCopy(), s);
+        String a = playOn(new GameCopier(source).withStack(true).makeCopy(), s);
+        String a2 = playOn(new GameCopier(source).withStack(true).makeCopy(), s);
         Game g;
         try {
             g = GraphClone.copy(source, true, new GraphClone(false));
@@ -42,7 +42,7 @@ final class GraphFidelity {
             RESULTS.merge("graph copy failed: " + e, 1, Integer::sum);
             return;
         }
-        String b = play(g, s);
+        String b = playOn(g, s);
         RESULTS.merge("getCard copy vs getCard copy " + (a.equals(a2) ? "same" : "different"), 1, Integer::sum);
         RESULTS.merge("graph copy vs getCard copy " + (b.equals(a) ? "same" : "different"), 1, Integer::sum);
         if (!b.equals(a) && a.equals(a2) && firstDiffs++ < 5) {
@@ -65,7 +65,7 @@ final class GraphFidelity {
         f.set(o, v);
     }
 
-    private static String play(Game copy, long s) {
+    static String playOn(Game copy, long s) {
         for (Player p : copy.getRegisteredPlayers()) {
             p.dangerouslySetController(new PlayerControllerAi(copy, p, new LobbyPlayerAi(p.getName(), Collections.emptySet())));
         }

@@ -67,6 +67,7 @@ public final class CopyCostStudy {
         graphReport();
         LibraryTouch.report();
         GraphFidelity.report();
+        AbstractFidelity.report();
     }
 
     private static void onCopy(Game source) {
@@ -97,7 +98,7 @@ public final class CopyCostStudy {
     }
 
     /** Median of three runs of {@code r}, as {time ns, allocated bytes}. */
-    private static long[] median3(Runnable r) {
+    static long[] median3(Runnable r) {
         long[][] m = new long[3][];
         for (int i = 0; i < 3; i++) {
             long b0 = THREADS.getCurrentThreadAllocatedBytes();
@@ -130,7 +131,10 @@ public final class CopyCostStudy {
         if (FIDELITY) {
             GraphFidelity.study(source);
         }
-        if (LIBRARY || GRAPH || FIDELITY) {
+        if (ABSTRACT) {
+            AbstractFidelity.study(source);
+        }
+        if (LIBRARY || GRAPH || FIDELITY || ABSTRACT) {
             return;
         }
         Game g = new GameCopier(source).withStack(true).makeCopy();
@@ -140,6 +144,8 @@ public final class CopyCostStudy {
 
     /** {@code -DcopyStudy.graph=true}: time the generic deep copy ({@link GraphClone}) instead of prototypes / memento. */
     private static final boolean GRAPH = Boolean.getBoolean("copyStudy.graph");
+    /** {@code -DcopyStudy.abstract=true}: check and time the lazy library ({@link AbstractLibrary}) prototype. */
+    private static final boolean ABSTRACT = Boolean.getBoolean("copyStudy.abstract");
     /** {@code -DcopyStudy.library=true}: library touches per playout to the horizon ({@link LibraryTouch}). */
     private static final boolean LIBRARY = Boolean.getBoolean("copyStudy.library");
     /** {@code -DcopyStudy.fidelity=true}: playouts from a graph copy against a getCard copy ({@link GraphFidelity}). */
