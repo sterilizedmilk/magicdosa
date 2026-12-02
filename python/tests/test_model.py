@@ -133,3 +133,38 @@ def test_input_ablations_ignore_their_inputs(table, config):
     assert not torch.allclose(pa, pb, atol=1e-3)  # the same change does reach an unablated net
     with pytest.raises(ValueError, match="unknown ablation"):
         ablation_config(["nothing"], names)
+
+
+def test_enc10_ablation_masks_global_token_and_candidate_columns(table, config):
+    """--ablate enc10 zeroes every e10_* column in the global, token and candidate groups (synthetic schema: the
+    shard's last two columns of each group renamed e10_*, standing in for encoder 10's columns)."""
+    import dataclasses
+    from magicdosa.model import ablation_config
+    names = {g: list(shards.feature_names(table, g)) for g in ("global", "token", "candidate")}
+    with pytest.raises(ValueError, match="ablation enc10: no feature matches"):
+        ablation_config(["enc10"], names)
+    for g in names:
+        names[g][-2:] = [f"e10_{g}_a", f"e10_{g}_b"]
+    abl = dataclasses.replace(config, **ablation_config(["enc10"], names))
+    assert abl.ablate == ["enc10"]
+    for g in names:
+        w = len(names[g])
+        assert getattr(abl, f"zero_{g}_cols") == [w - 2, w - 1]
+    torch.manual_seed(0)
+    plain = PlayNet(config).eval()
+    net = PlayNet(abl).eval()
+    assert net.state_dict().keys() == plain.state_dict().keys()
+    net.load_state_dict(plain.state_dict())
+    x = dict(shards.training_batch(table)["inputs"])
+    rng = np.random.default_rng(2)
+    for key, g in (("global", "global"), ("token_feat", "token"), ("cand_feat", "candidate")):
+        y = {k: v.copy() for k, v in x.items()}
+        cols = getattr(abl, f"zero_{g}_cols")
+        y[key][..., cols] = rng.normal(size=(*y[key].shape[:-1], len(cols)))
+        with torch.no_grad():
+            la, va, _ = net(to_tensors(x))
+            lb, vb, _ = net(to_tensors(y))
+            pa, qa, _ = plain(to_tensors(x))
+            pb, qb, _ = plain(to_tensors(y))
+        assert torch.allclose(la, lb, atol=1e-5) and torch.allclose(va, vb, atol=1e-6), g
+        assert not (torch.allclose(pa, pb, atol=1e-4) and torch.allclose(qa, qb, atol=1e-5)), g

@@ -195,9 +195,10 @@ only; imitation rows never enter the replay buffer.
 - **Input ablations** (gen0 comparison runs, 2026-12-02): `pretrain --ablate rest,potential_cast` trains a net that
   ignores those inputs (`model.ABLATIONS`). `rest` zeroes the candidate columns `rest_*` (the cost a payment step
   leaves); `potential_cast` (latent casting) zeroes the token column `potential_cast` and hides the kind-6
-  potential-cast tokens from attention, and candidate references read them as zero. The masking is part of
+  potential-cast tokens from attention, and candidate references read them as zero; `enc10` zeroes every `e10_*`
+  column of the global, token and candidate groups (encoder 10's rule-computed values). The masking is part of
   `forward`, so the exported ONNX ignores the same inputs when agent-core plays it; the weights and state dict keep
-  their shapes (same model version). The checkpoint's config records it (`ablate`, `zero_*_cols`,
+  their shapes (same model version). The checkpoint's config records it (`ablate`, `zero_{global,token,candidate}_cols`,
   `drop_token_kinds`). The auxiliary-head ablation is `--aux-outcome-weight 0`.
 
 Run 1 (2026-11-26, `E:\magicdosa-runs\gen0\run1`): d_model 64, 2 layers, 256k parameters, 1 epoch (5261 steps),
