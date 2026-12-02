@@ -17,7 +17,7 @@ PLACEHOLDER chosen only to make the pipeline run end to end; see docs/python-tra
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Dict, Mapping
+from typing import Dict, List, Mapping, Sequence
 
 import torch
 from torch import Tensor, nn
@@ -48,9 +48,51 @@ class ModelConfig:
     # training-only auxiliary head "outcome within a horizon" (magicdosa.outcome, directive 2026-11-30); never exported
     aux_outcome: bool = False
     extra: Dict[str, int] = field(default_factory=dict)
+    # Input ablations (gen0 comparison runs, 2026-12-02): the network ignores these inputs, in training and in the
+    # exported ONNX alike (the masking is part of forward). Feature columns are zeroed; tokens of the dropped kinds
+    # are hidden from attention and read as zero by candidate references. `ablate` names what was removed
+    # (ablation_config). No weights change shape, so the model version is the same.
+    ablate: List[str] = field(default_factory=list)
+    zero_token_cols: List[int] = field(default_factory=list)
+    zero_candidate_cols: List[int] = field(default_factory=list)
+    drop_token_kinds: List[int] = field(default_factory=list)
 
     def rows(self, kind: str) -> int:
         return self.vocab[kind] + self.vocab_headroom
+
+
+# What each named ablation removes: token feature columns, candidate feature columns (by name or name prefix ending
+# in "*"), token kinds.
+ABLATIONS: Dict[str, Dict[str, List]] = {
+    "rest": {"candidate": ["rest_*"]},                       # the cost a payment step leaves (encoder 8)
+    "potential_cast": {"token": ["potential_cast"], "kinds": [6]},  # latent casting: flag + potential-cast tokens
+}
+
+
+def ablation_config(names: Sequence[str], features: Mapping[str, Sequence[str]]) -> Dict[str, List]:
+    """ModelConfig fields for the named ablations, given the shard's feature names (global/token/candidate)."""
+    def cols(group: str, patterns: Sequence[str]) -> List[int]:
+        out = [i for i, n in enumerate(features[group])
+               if any(n.startswith(p[:-1]) if p.endswith("*") else n == p for p in patterns)]
+        if patterns and not out:
+            raise ValueError(f"ablation: no {group} feature matches {list(patterns)}")
+        return out
+    cfg = {"ablate": [], "zero_token_cols": [], "zero_candidate_cols": [], "drop_token_kinds": []}
+    for n in names:
+        if n not in ABLATIONS:
+            raise ValueError(f"unknown ablation {n} (known: {', '.join(ABLATIONS)})")
+        a = ABLATIONS[n]
+        cfg["ablate"].append(n)
+        cfg["zero_token_cols"] += cols("token", a.get("token", []))
+        cfg["zero_candidate_cols"] += cols("candidate", a.get("candidate", []))
+        cfg["drop_token_kinds"] += a.get("kinds", [])
+    return {k: sorted(set(v)) if k != "ablate" else v for k, v in cfg.items()}
+
+
+def _keep(width: int, zero: Sequence[int]) -> Tensor:
+    k = torch.ones(width)
+    k[list(zero)] = 0.0
+    return k
 
 
 class Block(nn.Module):
@@ -105,10 +147,22 @@ class Encoder(nn.Module):
         self.rel_bias = nn.Embedding(N_REL_KINDS, c.n_heads)           # PLACEHOLDER: relations as attention bias
         self.blocks = nn.ModuleList(Block(c) for _ in range(c.n_layers))
         self.norm = nn.LayerNorm(d)
+        # ablations (not persistent: state dicts stay the same as an unablated net's)
+        self.ablate_cols = bool(c.zero_token_cols)
+        self.register_buffer("token_keep", _keep(c.token_width, c.zero_token_cols), persistent=False)
+        self.drop_kinds = list(c.drop_token_kinds)
+
+    def visible(self, x: Mapping[str, Tensor]) -> Tensor:
+        """The token mask with the ablated token kinds hidden."""
+        m = x["token_mask"]
+        for k in self.drop_kinds:
+            m = m & (x["token_kind"] != k)
+        return m
 
     def forward(self, x: Mapping[str, Tensor]):
+        feat = x["token_feat"] * self.token_keep if self.ablate_cols else x["token_feat"]
         tok = (self.card(x["token_card"]) + self.key(x["token_key"]) + self.token_kind(x["token_kind"])
-               + self.token_feat(x["token_feat"]) + self.segment.weight[1])
+               + self.token_feat(feat) + self.segment.weight[1])
         # attributes (encoder 7): sum of value * embedding(string) into the attribute's token
         av = (x["attr_value"] * x["attr_mask"].float()).unsqueeze(-1) * self.attr(x["attr_string"])
         tok = tok + torch.einsum("bat,bad->btd", _one_hot(x["attr_token"], tok.shape[1]), av)
@@ -120,8 +174,9 @@ class Encoder(nn.Module):
         h = torch.cat([glob, tok], dim=1)
         n_tok = tok.shape[1]
         n = h.shape[1]
-        ones = torch.ones_like(x["token_mask"][:, :1])
-        key_mask = torch.cat([ones, x["token_mask"]], dim=1)
+        visible = self.visible(x) if self.drop_kinds else x["token_mask"]
+        ones = torch.ones_like(visible[:, :1])
+        key_mask = torch.cat([ones, visible], dim=1)
         # relation bias between entity tokens: sum over relations of w[kind] at (src, dst); token i is position i+1
         src = _one_hot(x["rel_src"] + 1, n) * x["rel_mask"].unsqueeze(-1).float()
         dst = _one_hot(torch.where(x["rel_dst"] >= 0, x["rel_dst"] + 1, x["rel_dst"]), n)
@@ -130,7 +185,10 @@ class Encoder(nn.Module):
         for blk in self.blocks:
             h = blk(h, bias, key_mask)
         h = self.norm(h)
-        return h[:, 0], h[:, 1:1 + n_tok]                              # pooled (global slot), entity tokens
+        tokens = h[:, 1:1 + n_tok]
+        if self.drop_kinds:                                            # hidden tokens read as zero by references
+            tokens = tokens * visible.unsqueeze(-1).to(tokens.dtype)
+        return h[:, 0], tokens                                         # pooled (global slot), entity tokens
 
 
 class PolicyHead(nn.Module):
@@ -163,6 +221,8 @@ class PlayNet(nn.Module):
         # covers both index spaces (PLACEHOLDER)
         self.cand_string = nn.Embedding(max(c.rows("string"), c.rows("card")), d, padding_idx=0)
         self.cand_feat = nn.Linear(c.candidate_width, d)
+        self.ablate_cand = bool(c.zero_candidate_cols)
+        self.register_buffer("cand_keep", _keep(c.candidate_width, c.zero_candidate_cols), persistent=False)
         self.ref0 = nn.Linear(d, d)
         self.ref1 = nn.Linear(d, d)
         self.type_emb = nn.Embedding(N_DECISION_TYPES, d)
@@ -182,7 +242,8 @@ class PlayNet(nn.Module):
         e = self.encoder
         n_tok = tokens.shape[1]
         c = (self.cand_kind(x["cand_kind"]) + e.card(x["cand_card"]) + e.key(x["cand_key"])
-             + self.cand_string(x["cand_string"]) + self.cand_feat(x["cand_feat"])
+             + self.cand_string(x["cand_string"])
+             + self.cand_feat(x["cand_feat"] * self.cand_keep if self.ablate_cand else x["cand_feat"])
              + self.ref0(_one_hot(x["cand_ref0"], n_tok) @ tokens)
              + self.ref1(_one_hot(x["cand_ref1"], n_tok) @ tokens))
         return c

@@ -152,6 +152,9 @@ def main(argv: Iterable[str] | None = None) -> None:
     p.add_argument("--aux-outcome-weight", type=float, default=0.25,
                    help="weight of the auxiliary outcome-within-a-horizon loss relative to the value loss "
                         "(magicdosa.outcome; 0: no auxiliary head)")
+    p.add_argument("--ablate", default="",
+                   help="comma-separated input ablations (model.ABLATIONS: rest, potential_cast); the network ignores "
+                        "those inputs, also in the exported ONNX")
     p.add_argument("--evals", type=int, default=0,
                    help="evaluation points over the run (0: max(4, ceil(epochs))); best.pt = lowest val value loss")
     p.add_argument("--train-eval-games", type=int, default=-1,
@@ -166,7 +169,7 @@ def main(argv: Iterable[str] | None = None) -> None:
     import torch
     from . import imitation, shards, versions
     from .finetune import write_curves
-    from .model import ModelConfig, PlayNet
+    from .model import ModelConfig, PlayNet, ablation_config
 
     out = Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
@@ -181,7 +184,8 @@ def main(argv: Iterable[str] | None = None) -> None:
                          global_width=len(features["global"]), token_width=len(features["token"]),
                          candidate_width=len(features["candidate"]),
                          d_model=a.d_model, n_layers=a.layers, n_heads=a.heads, d_ff=2 * a.d_model,
-                         aux_outcome=a.aux_outcome_weight > 0)
+                         aux_outcome=a.aux_outcome_weight > 0,
+                         **ablation_config([n for n in a.ablate.split(",") if n], features))
     torch.manual_seed(a.seed)
     net = PlayNet(config)
     opt = torch.optim.AdamW(net.parameters(), lr=a.lr, weight_decay=a.weight_decay)

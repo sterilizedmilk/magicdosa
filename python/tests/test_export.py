@@ -73,3 +73,26 @@ def test_single_row(exported, table):
         tl, tv, _ = net(to_tensors(x))
     np.testing.assert_allclose(logits, tl.numpy(), rtol=1e-4, atol=1e-4)
     np.testing.assert_allclose(value, tv.numpy(), rtol=1e-4, atol=1e-5)
+
+
+def test_ablated_net_exports_its_masking(table, config, tmp_path):
+    """An ablated net (pretrain --ablate) carries its input masking into the ONNX graph."""
+    import dataclasses
+    from magicdosa.model import ablation_config
+    names = {g: shards.feature_names(table, g) for g in ("global", "token", "candidate")}
+    net = PlayNet(dataclasses.replace(config, **ablation_config(["rest", "potential_cast"], names))).eval()
+    path = export_onnx(net, shards.training_batch(table, [0, 1])["inputs"], tmp_path / "abl.onnx", "abl", names)
+    sess = ort.InferenceSession(str(path), providers=["CPUExecutionProvider"])
+    x = shards.training_batch(table)["inputs"]
+    tok = int(x["token_mask"][0].sum()) - 1
+    x["token_kind"][0, tok], x["cand_ref0"][0, 0] = 6, tok
+    logits, value = sess.run(list(OUTPUTS), {k: x[k] for k in shards.MODEL_INPUTS})
+    x["token_feat"][0, tok] += 5.0
+    x["cand_feat"][..., net.config.zero_candidate_cols] = 1.0
+    logits2, value2 = sess.run(list(OUTPUTS), {k: x[k] for k in shards.MODEL_INPUTS})
+    with torch.no_grad():
+        tl, tv, _ = net(to_tensors(x))
+    mask = x["cand_mask"]
+    np.testing.assert_allclose(logits2[mask], logits[mask], atol=1e-5)
+    np.testing.assert_allclose(logits2[mask], tl.numpy()[mask], rtol=1e-4, atol=1e-4)
+    np.testing.assert_allclose(value2, tv.numpy(), rtol=1e-4, atol=1e-5)

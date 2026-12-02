@@ -1,5 +1,6 @@
 """Placeholder play network on the sample shard: shapes, masking, critic isolation."""
 
+import numpy as np
 import pytest
 
 torch = pytest.importorskip("torch")
@@ -96,3 +97,39 @@ def test_attributes_reach_their_token(table, config):
         rl, rv, _ = net(to_tensors(real))
     assert torch.allclose(ml, base_l) and torch.allclose(mv, base_v)
     assert not torch.allclose(rv, base_v)
+
+
+def test_input_ablations_ignore_their_inputs(table, config):
+    """--ablate rest / potential_cast: the masked inputs change nothing, with the same weights shape and state dict."""
+    import dataclasses
+    from magicdosa.model import ablation_config
+    names = {g: shards.feature_names(table, g) for g in ("global", "token", "candidate")}
+    abl = dataclasses.replace(config, **ablation_config(["rest", "potential_cast"], names))
+    assert abl.ablate == ["rest", "potential_cast"] and len(abl.zero_candidate_cols) == 10
+    assert abl.zero_token_cols == [names["token"].index("potential_cast")] and abl.drop_token_kinds == [6]
+    torch.manual_seed(0)
+    plain = PlayNet(config).eval()
+    net = PlayNet(abl).eval()
+    assert net.state_dict().keys() == plain.state_dict().keys()
+    net.load_state_dict(plain.state_dict())
+    b = shards.training_batch(table)
+    x = {k: v.copy() for k, v in b["inputs"].items()}
+    # one real token becomes a potential cast, referenced by a candidate
+    row, tok = 0, int(x["token_mask"][0].sum()) - 1
+    x["token_kind"][row, tok] = 6
+    x["cand_ref0"][row, 0] = tok
+    y = {k: v.copy() for k, v in x.items()}
+    rng = np.random.default_rng(1)
+    y["token_feat"][row, tok] = rng.normal(size=y["token_feat"].shape[-1])
+    y["token_card"][row, tok] = 3
+    y["token_feat"][..., abl.zero_token_cols] = 1.0
+    y["cand_feat"][..., abl.zero_candidate_cols] = rng.normal(size=(*y["cand_feat"].shape[:-1], 10))
+    with torch.no_grad():
+        la, va, _ = net(to_tensors(x))
+        lb, vb, _ = net(to_tensors(y))
+        pa, _, _ = plain(to_tensors(x))
+        pb, _, _ = plain(to_tensors(y))
+    assert torch.allclose(la, lb, atol=1e-5) and torch.allclose(va, vb, atol=1e-6)
+    assert not torch.allclose(pa, pb, atol=1e-3)  # the same change does reach an unablated net
+    with pytest.raises(ValueError, match="unknown ablation"):
+        ablation_config(["nothing"], names)

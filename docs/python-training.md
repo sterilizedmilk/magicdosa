@@ -192,6 +192,13 @@ only; imitation rows never enter the replay buffer.
   - `--holdout-pairing` has no default any more; the old fin4 pairing does not exist in Izzet-mirror data;
   - checkpoints carry the feature names. Register `best.pt` as gen0.
 - `python -m magicdosa.export --checkpoint <pt> --shard <any encoder-5 shard> --out <onnx> --name <model name>`.
+- **Input ablations** (gen0 comparison runs, 2026-12-02): `pretrain --ablate rest,potential_cast` trains a net that
+  ignores those inputs (`model.ABLATIONS`). `rest` zeroes the candidate columns `rest_*` (the cost a payment step
+  leaves); `potential_cast` (latent casting) zeroes the token column `potential_cast` and hides the kind-6
+  potential-cast tokens from attention, and candidate references read them as zero. The masking is part of
+  `forward`, so the exported ONNX ignores the same inputs when agent-core plays it; the weights and state dict keep
+  their shapes (same model version). The checkpoint's config records it (`ablate`, `zero_*_cols`,
+  `drop_token_kinds`). The auxiliary-head ablation is `--aux-outcome-weight 0`.
 
 Run 1 (2026-11-26, `E:\magicdosa-runs\gen0\run1`): d_model 64, 2 layers, 256k parameters, 1 epoch (5261 steps),
 4 threads, 1852 s of training on a CPU shared with game runs.
