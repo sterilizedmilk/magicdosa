@@ -118,6 +118,12 @@ public class GameCopier {
             // How do we advance to phase when using restores?
             return snapshot.makeCopy();
         }
+        java.util.function.Consumer<Game> hook = CopyCost.sourceHook;
+        if (hook != null) {
+            hook.accept(origGame);
+        }
+        final long ct0 = CopyCost.t(), cb0 = CopyCost.b();
+        long pt = ct0, pb = cb0;
 
         List<RegisteredPlayer> origPlayers = origGame.getMatch().getPlayers();
         List<RegisteredPlayer> newPlayers = new ArrayList<>();
@@ -176,6 +182,7 @@ public class GameCopier {
             playerMap.put(origPlayer, newPlayer);
         }
 
+        CopyCost.add("c01.newGame+players", pt, pb);
         PhaseHandler origPhaseHandler = origGame.getPhaseHandler();
         Player newPlayerTurn = playerMap.get(origPhaseHandler.getPlayerTurn());
         newGame.getPhaseHandler().devModeSet(origPhaseHandler.getPhase(), newPlayerTurn, origPhaseHandler.getTurn());
@@ -184,8 +191,13 @@ public class GameCopier {
             ((PlayerZoneBattlefield) p.getZone(ZoneType.Battlefield)).setTriggers(false);
         }
 
+        pt = CopyCost.t(); pb = CopyCost.b();
         copyGameState(newGame, aiPlayer);
+        CopyCost.add("c02.gameState(cards)", pt, pb);
+        pt = CopyCost.t(); pb = CopyCost.b();
         copyManaPools(newGame);
+        CopyCost.add("c03.manaPools", pt, pb);
+        pt = CopyCost.t(); pb = CopyCost.b();
 
         for (Player origPlayer : playerMap.keySet()) {
             Player newPlayer = playerMap.get(origPlayer);
@@ -194,6 +206,8 @@ public class GameCopier {
             ((PlayerZoneBattlefield) newPlayer.getZone(ZoneType.Battlefield)).setTriggers(true);
         }
         newGame.getTriggerHandler().clearSuppression(TriggerType.ChangesZone);
+        CopyCost.add("c04.commandersAndEffects", pt, pb);
+        pt = CopyCost.t(); pb = CopyCost.b();
 
         for (Card c : newGame.getCardsInGame()) {
             Card origCard = (Card) reverseFind(c);
@@ -231,6 +245,8 @@ public class GameCopier {
         // with the copies a zone change made: such a source is a different object than the card in the zone, with the
         // same id. Find it by id too, and skip an effect whose card is no longer in the game at all, there is nothing
         // to undo for it in the copy. (Upstream Forge 9c77436427f.)
+        CopyCost.add("c05.remembered+activators", pt, pb);
+        pt = CopyCost.t(); pb = CopyCost.b();
         final IEntityMap lenient = lenientMap(newGame);
         for (StaticEffect effect : origGame.getStaticEffects().getEffects()) {
             if (lenient.map(effect.getSource()) != null) {
@@ -238,12 +254,20 @@ public class GameCopier {
             }
         }
 
+        CopyCost.add("c06.staticEffectsUndo", pt, pb);
+        pt = CopyCost.t(); pb = CopyCost.b();
         if (origPhaseHandler.getCombat() != null) {
             newGame.getPhaseHandler().setCombat(new Combat(origPhaseHandler.getCombat(), new CombatObjectMap(newGame)));
         }
+        CopyCost.add("c07.combat", pt, pb);
 
+        pt = CopyCost.t(); pb = CopyCost.b();
         newGame.getAction().checkStateEffects(true); //ensure state based effects and triggers are updated
+        CopyCost.add("c08.checkStateEffects", pt, pb);
+        pt = CopyCost.t(); pb = CopyCost.b();
         newGame.getTriggerHandler().resetActiveTriggers();
+        CopyCost.add("c09.resetActiveTriggers", pt, pb);
+        pt = CopyCost.t(); pb = CopyCost.b();
 
         if (copyStack) {
             // putting a spell back on the stack is no cast: MagicStack.add would run the cast triggers (prowess) again
@@ -275,9 +299,13 @@ public class GameCopier {
             }
         }
 
+        CopyCost.add("c10.stack", pt, pb);
+        pt = CopyCost.t(); pb = CopyCost.b();
         copyDelayedTriggers(newGame);
         copyPhaseCommands(newGame);
         copyCastLists(newGame);
+        CopyCost.add("c11.delayed+phase+castLists", pt, pb);
+        CopyCost.add("copy.total", ct0, cb0);
 
         if (advanceToPhase != null) {
             newGame.getPhaseHandler().devAdvanceToPhase(advanceToPhase, () -> GameSimulator.resolveStack(newGame, aiPlayer.getWeakestOpponent()));
@@ -477,6 +505,9 @@ public class GameCopier {
         }
 
         for (ZoneType zone : ZONES) {
+            costZone = zone.name();
+            final long zt = CopyCost.t(), zb = CopyCost.b();
+            try {
             if (zone == ZoneType.Library && LIBRARY_LIMIT >= 0) {
                 // experiment: copy only the top LIBRARY_LIMIT cards of each library
                 for (Player op : origGame.getPlayers()) {
@@ -511,11 +542,20 @@ public class GameCopier {
                 }
                 continue;
             }
+            if (zone == ZoneType.Sideboard) {
+                copySideboards(newGame, aiPlayer);
+                continue;
+            }
             for (Card card : origGame.getCardsIn(zone)) {
                 addCard(newGame, zone, card, aiPlayer);
             }
             // TODO CardsAddedThisTurn is now messed up
+            } finally {
+                CopyCost.add("c02.zone." + zone.name(), zt, zb);
+            }
         }
+        costZone = "LeftThisTurn";
+        long lt = CopyCost.t(), lb = CopyCost.b();
         gameObjectMap = new CopiedGameObjectMap(newGame);
 
         for (Card card : origGame.getCardsIn(ZoneType.Battlefield)) {
@@ -569,8 +609,80 @@ public class GameCopier {
             newGame.setActivePlanes(planes);
         }
 
+        CopyCost.add("c02.battlefieldLinks", lt, lb);
+        lt = CopyCost.t(); lb = CopyCost.b();
         copyLeftThisTurn(newGame, aiPlayer);
+        CopyCost.add("c02.leftThisTurn", lt, lb);
     }
+
+    /**
+     * Leaves the sideboards out of the copy when nothing in the game can reach them ({@link SideboardReach}; copy-cost
+     * study 2026-12-01, item 1): a third of the cards a copy builds, and nothing the copy plays reads them. The ability ID
+     * counters still move on by what the sideboard cards would have taken, so every later ID equals a full copy's. A
+     * card's take is learned the first time a full copy builds it ({@link #SIDEBOARD_IDS}); until every sideboard card's
+     * take is known, the sideboards are copied. Off with {@code -Dmagicdosa.copy.skipSideboard=false}.
+     */
+    static volatile boolean SKIP_SIDEBOARD = !"false".equals(System.getProperty("magicdosa.copy.skipSideboard"));
+    /** IDs (per {@link AbilityIdCounters} kind) one card of this script takes when a copy builds it. */
+    private static final Map<forge.item.IPaperCard, int[]> SIDEBOARD_IDS = new java.util.concurrent.ConcurrentHashMap<>();
+    /** Copies that left the sideboards out / copied them (diagnostics). */
+    static final java.util.concurrent.atomic.LongAdder SIDEBOARD_SKIPPED = new java.util.concurrent.atomic.LongAdder(),
+        SIDEBOARD_COPIED = new java.util.concurrent.atomic.LongAdder();
+
+    private void copySideboards(Game newGame, Player aiPlayer) {
+        final List<Card> side = new ArrayList<>(origGame.getCardsIn(ZoneType.Sideboard));
+        if (side.isEmpty()) {
+            return;
+        }
+        int[] skip = SKIP_SIDEBOARD ? sideboardTake(side) : null;
+        if (skip != null && !SideboardReach.anyIn(origGame) && !leftToSideboard()) {
+            AbilityIdCounters.advance(newGame, skip);
+            SIDEBOARD_SKIPPED.increment();
+            return;
+        }
+        SIDEBOARD_COPIED.increment();
+        for (Card card : side) {
+            int[] before = AbilityIdCounters.read(newGame);
+            addCard(newGame, ZoneType.Sideboard, card, aiPlayer);
+            if (card.getPaperCard() != null && !card.isToken()) {
+                SIDEBOARD_IDS.putIfAbsent(card.getPaperCard(), AbilityIdCounters.delta(before, AbilityIdCounters.read(newGame)));
+            }
+        }
+    }
+
+    /** What the sideboard cards together take, or null if a card's take is not known yet (or it is no plain card). */
+    private static int[] sideboardTake(List<Card> side) {
+        int[] sum = new int[AbilityIdCounters.KINDS];
+        for (Card c : side) {
+            if (c.getPaperCard() == null || c.isToken() || c.isImmutable()) {
+                return null;
+            }
+            int[] d = SIDEBOARD_IDS.get(c.getPaperCard());
+            if (d == null) {
+                return null;
+            }
+            for (int k = 0; k < sum.length; k++) {
+                sum[k] += d[k];
+            }
+        }
+        return sum;
+    }
+
+    /** A card that left the battlefield or a graveyard this turn and is in a sideboard now: its history needs the card. */
+    private boolean leftToSideboard() {
+        for (List<Card> l : List.of(origGame.getLeftBattlefieldThisTurn(), origGame.getLeftGraveyardThisTurn())) {
+            for (Card lki : l) {
+                Card now = origGame.findById(lki.getId());
+                if (now != null && now.isInZone(ZoneType.Sideboard)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    /** Measurement only ({@link CopyCost}): the zone whose cards are being copied. */
+    private String costZone = "";
 
     /**
      * What left the battlefield and the graveyard this turn: revolt (Fatal Push, Narnam Renegade), morbid and the like
@@ -612,6 +724,20 @@ public class GameCopier {
     private static final boolean PRUNE_HIDDEN_INFO = false;
     private static final boolean USE_FROM_PAPER_CARD = true;
     private Card createCardCopy(Game newGame, Player newOwner, Card c, Player aiPlayer) {
+        if (!CopyCost.ON) {
+            return createCardCopy0(newGame, newOwner, c, aiPlayer);
+        }
+        final long t0 = CopyCost.t(), b0 = CopyCost.b();
+        try {
+            return createCardCopy0(newGame, newOwner, c, aiPlayer);
+        } finally {
+            String part = "c02.card." + costZone + (c.isToken() && !c.isImmutable() ? ".token" : "");
+            CopyCost.add(part, t0, b0);
+            CopyCost.cards("c02.zone." + costZone, 1);
+        }
+    }
+
+    private Card createCardCopy0(Game newGame, Player newOwner, Card c, Player aiPlayer) {
         if (c.isToken() && !c.isImmutable()) {
             Card result = new TokenInfo(c).makeOneToken(newOwner, c.getId());
             new CardCopyService(c).copyCopiableCharacteristics(result, null, null);

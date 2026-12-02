@@ -101,6 +101,11 @@ Phase-3 baseline for ⑥–⑧ (computed 2026-11-30 from existing logs only): th
 validation: `E:/magicdosa-runs/metrics/mana-waste-baseline-1130.md`. No network-alone seat exists in those logs;
 the gate's one-step value-greedy side is the closest to it and has its own row.
 
+Protocol-30 rows (2026-12-02, mana payment A′): the last four. Since protocol 30 mana abilities are no longer
+PRIORITY candidates, so ④'s denominator is almost every priority request with a castable alternative (59.8% → 98.7% of
+them); ④ values from protocol 29 or earlier use another denominator and are not comparable with these. The search
+rows are small check runs (±3 points on ④; pooled 71.3%, 4295/6025). Report: `E:/magicdosa-runs/metrics/mana-payment-a-prime-1201.md`.
+
 One row for each run and seat mode, over all matchups. The per-matchup tables are in `E:/magicdosa-runs/metrics/<run>.md`.
 
 | run (generation, date) | mode | games | win % | ① kill not closed | ② free damage missed | ③ land not played | ④ pass share | ⑤ mean turns | ⑤ turns from value ≥ 0.9 to end (games, won %) | ⑥ mana burned / turn | ⑦ colour screw | ⑧ mana left (b)+(c) |
@@ -111,3 +116,7 @@ One row for each run and seat mode, over all matchups. The per-matchup tables ar
 | gate1-gumbel-vs-greedy (phase-3 gate 1, gen3-d leaf, protocol 19, Izzet mirror, Gumbel 1× vs value-greedy) | value-greedy | 478 | 26.6 | 52.3% (103/197) | 26.0% (336/1294) | 31.8% (877/2761) | 39.1% (5733/14680) | 17.5 | 10.4 (197, 59%) | 0.285 (4.99/game; U 2.43 R 2.56) | n/a (protocol < 25) | 33.0% (b 14.2%, c 18.9%, a 2.6% of 3438 turns; 0.60 lands) |
 | gen2-c self-play b0021-b0040 (1016 logs, 5 without game over, protocol 15-16, UCB1 search both seats) | search | 2022 | 50.0 | n/a (protocol < 17) | 20.0% (1244/6225) | 41.6% (5660/13615) | 55.0% (45750/83173) | 19.6 | 10.0 (1165, 82%) | 0.302 (5.91/game; U 2.93 R 2.98) | n/a (protocol < 25) | 34.0% (b 19.3%, c 14.8%, a 3.0% of 15984 turns; 0.66 lands) |
 | gen3-d self-play b0041 (48 logs, protocol 17, UCB1 search both seats) | search | 96 | 50.0 | 17.1% (7/41) (approx 1) | 17.0% (45/264) | 28.9% (151/522) | 48.6% (1777/3653) | 16.9 | 8.3 (48, 88%) | 0.292 (4.95/game; U 2.06 R 2.89) | n/a (protocol < 25) | 29.6% (b 13.3%, c 16.3%, a 2.3% of 649 turns; 0.46 lands) |
+| imitation-gen0-10k-ap (fb1ff3b, 2026-12-02, protocol 30, Izzet mirror, Forge AI both seats) | delegated | 20232 | 50.0 | - | 2.5% (1283/50356) | 0.0% (0/76528) | 82.4% (1221075/1481538) | 10.4 | - | 0.000 (0.00/game) | - | 30.6% (b 21.7%, c 8.9%, a 13.0% of 99378 turns; 0.90 lands) |
+| check 548ea3d (2026-12-01, protocol 30, Izzet mirror, Gumbel 1× both seats, no leaf model, shadow on) | search | 46 | 50.0 | 0.0% (0/20) | 4.3% (4/94) | 1.2% (2/169) | 72.3% (1875/2592) | 9.8 | 0.8 (23, 96%) | 0.082 (0.80/game; U 0.43 R 0.37) | 1.4% (36/2619) | 21.1% (b 9.8%, c 11.3%, a 7.4% of 204 turns; 0.41 lands) |
+| check 89e966a (2026-12-02, protocol 30, same settings) | search | 46 | 50.0 | 0.0% (0/18) | 6.4% (7/109) | 0.0% (0/165) | 72.1% (1833/2542) | 9.6 | 1.6 (22, 91%) | 0.059 (0.57/game; U 0.30 R 0.26) | 3.1% (80/2577) | 21.2% (b 5.9%, c 15.3%, a 6.9% of 203 turns; 0.46 lands) |
+| check fb1ff3b (2026-12-02, protocol 30, same settings) | search | 18 | 50.0 | 0.0% (0/7) | 2.4% (1/42) | 0.0% (0/73) | 65.9% (587/891) | 9.7 | 0.0 (7, 100%) | 0.086 (0.83/game; U 0.44 R 0.39) | 3.2% (29/910) | 21.1% (b 7.9%, c 13.2%, a 6.6% of 76 turns; 0.50 lands) |

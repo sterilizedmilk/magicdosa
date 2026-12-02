@@ -335,3 +335,12 @@ def test_selfplay_may_randomize_the_budget_but_the_holdout_never(root):
     holdout = lp.play_plan(10, "holdout-gen0", lp.holdout_dir(), "hgen0-", reserved="holdout")
     assert not league.budget_random_props(holdout["props"])
     assert "-Dmagicdosa.search.gumbelNoise=true" in holdout["props"]
+
+
+def test_agent_gc_args_by_parallel_mode():
+    assert loop.heap_mb("4g") == 4096 and loop.heap_mb("2048m") == 2048
+    run = loop.Loop.__new__(loop.Loop)
+    run.cfg = {"parallel": {"mode": "threads"}, "agent_xmx": "4g"}
+    assert run.agent_gc_args() == "-XX:+UseParallelGC -XX:ParallelGCThreads=4 -Xmn2560m"
+    run.cfg = {"parallel": {"mode": "processes"}, "agent_xmx": "2g"}
+    assert run.agent_gc_args() == "-XX:ParallelGCThreads=2 -XX:ConcGCThreads=1"

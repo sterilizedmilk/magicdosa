@@ -294,6 +294,22 @@ Root-cause analysis of every entry (Forge file:line, minimal repro, scope, fix o
 - **Fix upstream:** a pooled or same-thread evaluation for Forge AI's priority decision when no time limit applies;
   LKI copies made only for the cards an effect reads (or copy-on-write); a way to turn off view upkeep for simulation
   copies (`markAsSimulationCopy` games have no UI); the items of 15.
+- **Copy cost note (2026-12-01, copy-cost study, `E:/magicdosa-runs/metrics/copy-cost-study-1201.md`):** with the
+  network leaf a copy is about 21 ms and 5.9 MB, 80-88% of it `CardFactory.getCard` re-reading every card's script
+  (library 44-49%, sideboard 18-22% of the copy). Our side now leaves unreachable sideboards out (`SideboardReach`,
+  copy -19%). Cloning cards from per-thread prototypes (tried, then removed) gave the same searches but made a copy
+  22% slower: it has to work around Forge's copy path, and `copyFrom` costs about what the script read does. Upstream
+  could offer a cheap **card clone API** (a fresh, game-bound copy of a card as
+  `getCard` would build it, without reading the script):
+  - `CardState.copyFrom(source, lki=false)` leaves traits pointing to the source's card state (`copyHelper` sets
+    `cardState`), resets `mapParams` to `originalMapParams` (parameters added after parsing, e.g. a keyword
+    ability's, are lost), shares the final `SpellAbility.pipsToReduce` list with the source, shares lazy static and
+    replacement effect views, and skips abilities built while the card was made (a land's `landAbility` and
+    `landManaAbilities`, `permanentAbility`, saga/adventure rules effects).
+  - ability IDs come out in another order than `getCard`'s (copy order instead of parse order), and the four per-game
+    ability counters have no public read or advance.
+  A public clone (or read/advance for the counters) would let Forge's own `GameCopier`/`GameSimulator` copy without
+  re-parsing too. Note only; no patch.
 
 ## 18. No public way to score a board without GameStateEvaluator's combat simulation (2026-11-26)
 
@@ -450,3 +466,17 @@ Root-cause analysis of every entry (Forge file:line, minimal repro, scope, fix o
 - **Fix upstream:** move the source-payment sequence from `InputPayMana` into forge-game (e.g. a `ManaPool` or
   `PlaySpellAbility` helper the GUI input calls), and offer an exact `canPay(cost, player, sources)` that does not
   read AI state.
+
+## 25. Headless card views still compute the keyword view properties (2026-12-02, local perf patch 0002)
+
+- **What:** Forge's "skip GUI updates when simulating" design (#11780) gives a game with `setNoGUIUser()` a
+  `DummyCardView`, which skips only the ability text. `CardStateView.updateKeywords` still fills the keyword view,
+  `HasAnnihilator`, `HasWard`, `HasDivideDamage` (each scanning keywords and triggers) and the mana colour background
+  (scanning mana abilities) for every state of every card it creates or changes. Nothing in forge-game or forge-ai
+  reads those properties; only the GUI does. In our search copies (`GameCopier` sets `setNoGUIUser` before it creates
+  cards) this was about 6.5% of a simulation's CPU and 7% of its allocation (SearchReplay JFR, 2026-12-01).
+- **Our side:** local patch `forge-patches/0002-Skip-keyword-view-properties-in-DummyCardView.patch`:
+  `DummyCardStateView.updateKeywords` calls only `c.updateKeywordsCache(state)` (game state) and sets no view property.
+  Same games before and after (self-play shards, SearchReplay searches, determinism harnesses);
+  measurement in `E:/magicdosa-runs/metrics/search-copy-perf-1201.md`.
+- **Fix upstream:** the same override in `DummyCardView` (about ten lines), as an extension of #11780.

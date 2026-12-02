@@ -59,6 +59,8 @@ final class Scenario {
 
     static final class Seat {
         final Map<String, Integer> deck = new LinkedHashMap<>();
+        /** The registered sideboard (outside the game; the game has these cards in its sideboard zone). */
+        final Map<String, Integer> sideboard = new LinkedHashMap<>();
         final List<String> library = new ArrayList<>(); // top first
         final List<String> hand = new ArrayList<>();
         final List<String> battlefield = new ArrayList<>();
@@ -88,6 +90,11 @@ final class Scenario {
 
         Seat deck(String name, int count) {
             deck.merge(name, count, Integer::sum);
+            return this;
+        }
+
+        Seat sideboard(String name, int count) {
+            sideboard.merge(name, count, Integer::sum);
             return this;
         }
 
@@ -153,6 +160,9 @@ final class Scenario {
                 CardCount c = CardCount.newBuilder().setOracleId(oracle(k, e.getKey())).setCount(e.getValue()).build();
                 mp.addMain(c);
                 current.addCards(c);
+            }
+            for (Map.Entry<String, Integer> e : seat.sideboard.entrySet()) {
+                mp.addSideboard(CardCount.newBuilder().setOracleId(oracle(k, e.getKey())).setCount(e.getValue()));
             }
             match.addPlayers(mp);
             h.addCurrentDecks(current);
@@ -250,6 +260,22 @@ final class Scenario {
     final List<magicdosa.protocol.v1.Event> events = java.util.Collections.synchronizedList(new ArrayList<>());
     /** Seat 0's requests in the real game, as agent-core got them. */
     final List<DecisionRequest> requests = java.util.Collections.synchronizedList(new ArrayList<>());
+    /** Seat 0's answers from the live shadow (with the searches' visits and values). */
+    final List<DecisionResponse> responses = java.util.Collections.synchronizedList(new ArrayList<>());
+
+    /** Every search's root as recorded (candidates' visits and values, root value): equal digests, equal searches. */
+    String searchDigest() {
+        StringBuilder b = new StringBuilder();
+        synchronized (responses) {
+            for (DecisionResponse r : responses) {
+                b.append(r.getChosenList()).append(' ');
+                r.getStepsList().forEach(st -> b.append(st.getVisitRatioList()).append(st.getCandidateStatsList())
+                    .append(st.getMethod()).append(' '));
+                b.append('\n');
+            }
+        }
+        return b.toString();
+    }
 
     private class ShadowClient implements DecisionClient {
         final LiveShadow shadow;
@@ -280,12 +306,16 @@ final class Scenario {
             requests.add(r);
             DecisionResponse scripted = script == null ? null : script.apply(r);
             if (scripted == null) {
-                return shadow.decide(r);
+                DecisionResponse out = shadow.decide(r);
+                responses.add(out);
+                return out;
             }
             // the search runs as usual, then the shadow plays the scripted answer (SearchReplay's follow)
             ShadowGame.FOLLOW = scripted;
             try {
-                return shadow.decide(r);
+                DecisionResponse out = shadow.decide(r);
+                responses.add(out);
+                return out;
             } finally {
                 ShadowGame.FOLLOW = null;
             }
