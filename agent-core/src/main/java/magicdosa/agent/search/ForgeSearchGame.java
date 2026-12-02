@@ -15,6 +15,7 @@ import magicdosa.adapter.forge.DelegatingClient;
 import magicdosa.adapter.forge.ForgeGameSession;
 import magicdosa.adapter.forge.ForgeRandom;
 import magicdosa.adapter.forge.LogSink;
+import magicdosa.agent.shadow.AbstractLibrary;
 import magicdosa.agent.shadow.GameCopier;
 import magicdosa.protocol.v1.AdapterMessage;
 import magicdosa.protocol.v1.Candidate;
@@ -656,7 +657,7 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names {
         Game source = anchor == null ? shadow : anchor.game();
         List<?> wl = waitingList(source);
         List<Object> w0 = wl == null ? List.of() : new ArrayList<>(wl);
-        GameCopier copier = new GameCopier(source).withStack(true);
+        GameCopier copier = new GameCopier(source).withStack(true).withAbstractLibrary(AbstractLibrary.ON);
         Game copy = copier.makeCopy();
         if (wl != null && !w0.equals(wl)) {
             List<Object> added = new ArrayList<>(wl);
@@ -678,12 +679,20 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names {
             PhaseState.rewindToCleanup(copy);
         }
         deal(source, copier, rng);
+        AbstractLibrary lazy = copier.abstractLibrary();
+        if (lazy != null) {
+            lazy.afterDeal(shadowSession == null ? Set.of() : shadowSession.knownLibraryCards());
+        }
         magicdosa.agent.Timing.add("search.copy", t0);
         return chooser -> {
             long t1 = magicdosa.agent.Timing.start();
             int p0 = waiting(source);
             try {
-                return play(copy, chooser, rng);
+                double v = play(copy, chooser, rng);
+                if (lazy != null) {
+                    lazy.check(); // a placeholder that leaked fails the simulation, never silently
+                }
+                return v;
             } finally {
                 if (waiting(source) != p0) {
                     count("problem: a simulation changed the source's waiting triggers");

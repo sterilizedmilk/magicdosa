@@ -96,6 +96,7 @@ public class GameCopier {
         origGame = null;
         playerMap = HashBiMap.create();
         cardMap = HashBiMap.create();
+        abstractLibrary = null;
         stackMap.clear();
         gameObjectMap = null;
         snapshot = null;
@@ -525,7 +526,7 @@ public class GameCopier {
                     Player np = playerMap.get(op);
                     List<Card> cards = new ArrayList<>();
                     for (Card card : op.getCardsIn(ZoneType.Library)) {
-                        Card newCard = createCardCopy(newGame, playerMap.get(card.getOwner()), card, aiPlayer);
+                        Card newCard = libraryCard(newGame, card, aiPlayer);
                         cardMap.put(card, newCard);
                         newCard.setTurnInController(np); // as Zone.add does for a card from outside the zone
                         newCard.setTapped(false);
@@ -679,6 +680,38 @@ public class GameCopier {
             }
         }
         return false;
+    }
+
+    /** Lazy library cards ({@link AbstractLibrary}; copy-cost study 2, item B): on for this copy, or null. */
+    private boolean abstractLibraryOn;
+    private AbstractLibrary abstractLibrary;
+
+    /** Leaves unknown library cards placeholders, built in full when something reads them ({@link AbstractLibrary}). */
+    public GameCopier withAbstractLibrary(boolean on) {
+        abstractLibraryOn = on;
+        return this;
+    }
+
+    /** The copy's lazy library, or null when this copy built its libraries in full. */
+    public AbstractLibrary abstractLibrary() {
+        return abstractLibrary;
+    }
+
+    private Card libraryCard(Game newGame, Card card, Player aiPlayer) {
+        Player owner = playerMap.get(card.getOwner());
+        if (!abstractLibraryOn) {
+            return createCardCopy(newGame, owner, card, aiPlayer);
+        }
+        if (abstractLibrary == null) {
+            abstractLibrary = new AbstractLibrary(newGame);
+        }
+        if (AbstractLibrary.mayBePlaceholder(card)) {
+            return abstractLibrary.placeholder(card, owner);
+        }
+        int[] before = AbilityIdCounters.read(newGame);
+        Card newCard = createCardCopy(newGame, owner, card, aiPlayer);
+        AbstractLibrary.learn(newCard, before, AbilityIdCounters.read(newGame));
+        return newCard;
     }
 
     /** Measurement only ({@link CopyCost}): the zone whose cards are being copied. */

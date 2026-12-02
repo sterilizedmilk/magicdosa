@@ -557,4 +557,48 @@ class SearchScenarioTest {
             GameCopier.SKIP_SIDEBOARD = skip;
         }
     }
+
+    /**
+     * Copy-cost study 2, item B ({@link AbstractLibrary}): search copies that leave unknown library cards placeholders
+     * search exactly as full copies (same answers, visits and values), with library reads in the game (a fetch land, a
+     * Preordain, an Ancient Stirrings), and no placeholder leaks.
+     */
+    @Test
+    void searchCopiesWithLazyLibrariesSearchAsFullCopies() throws Exception {
+        boolean on = AbstractLibrary.ON;
+        try {
+            String[] digest = new String[2];
+            long[] made = new long[2];
+            long leaks0 = AbstractLibrary.LEAKS.sum();
+            long materialised0 = AbstractLibrary.MATERIALISED.sum();
+            for (int i = 0; i < 2; i++) {
+                AbstractLibrary.ON = i == 1;
+                long before = AbstractLibrary.PLACEHOLDERS.sum();
+                Scenario s = new Scenario("search-lazy-library", 5, 0);
+                s.seat(0).deck("Mountain", 14).deck("Steam Vents", 8).deck("Scalding Tarn", 8).deck("Preordain", 10)
+                    .deck("Lightning Bolt", 10).deck("Monastery Swiftspear", 10)
+                    .library("Mountain", "Lightning Bolt", "Steam Vents", "Monastery Swiftspear", "Mountain", "Preordain")
+                    .hand("Scalding Tarn", "Preordain", "Lightning Bolt", "Monastery Swiftspear")
+                    .battlefield("Steam Vents", "Mountain");
+                s.seat(1).deck("Forest", 40).deck("Ancient Stirrings", 20)
+                    .library("Forest", "Ancient Stirrings", "Forest", "Forest")
+                    .hand("Ancient Stirrings", "Forest")
+                    .battlefield("Forest", "Forest");
+                s.search = SearchConfig.of(6);
+                ShadowGame.Result r = s.play(2);
+                assertEquals(r.decisions, r.decisionsMatched, s.stats.line());
+                digest[i] = s.searchDigest();
+                made[i] = AbstractLibrary.PLACEHOLDERS.sum() - before;
+            }
+            System.out.println("lazy library: placeholders " + made[1] + ", materialised "
+                + (AbstractLibrary.MATERIALISED.sum() - materialised0) + ", searches " + digest[0].lines().count());
+            assertTrue(digest[0].lines().count() > 0);
+            assertEquals(0, made[0]);
+            assertTrue(made[1] > 0, "no copy left a library card a placeholder");
+            assertEquals(leaks0, AbstractLibrary.LEAKS.sum(), "a placeholder leaked");
+            assertEquals(digest[0], digest[1]);
+        } finally {
+            AbstractLibrary.ON = on;
+        }
+    }
 }
