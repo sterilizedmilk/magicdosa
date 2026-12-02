@@ -715,6 +715,44 @@ public final class ForgeGameSession {
         return ids.cardOfFormer(id);
     }
 
+    /**
+     * Encoder 10 item 1: the spell or ability a decision context names (its source and key), as the source card holds
+     * it: a spell of the card, an activated ability, or a trigger's ability; null when none matches. The ability being
+     * cast is that same object (Forge casts the card's own spell), so a modal spell's chosen modes are on it.
+     */
+    public SpellAbility abilityOf(magicdosa.protocol.v1.DecisionContext ctx) {
+        Card host = cardOf(ctx.getSourceId());
+        if (host == null) {
+            return null;
+        }
+        if (ctx.hasSpell()) {
+            for (SpellAbility sa : host.getAllSpellAbilities()) {
+                if (sa.isSpell() && keys.spellKey(sa).equals(ctx.getSpell())) {
+                    return sa;
+                }
+            }
+            for (SpellAbility sa : host.getAllSpellAbilities()) {
+                if (sa.isSpell()) {
+                    return sa; // an alternative cost's copy names the card's spell with its cast method
+                }
+            }
+            return null;
+        }
+        if (ctx.hasAbility()) {
+            for (SpellAbility sa : host.getAllSpellAbilities()) {
+                if (!sa.isSpell() && ctx.getAbility().equals(keys.abilityKey(sa))) {
+                    return sa;
+                }
+            }
+            for (forge.game.trigger.Trigger t : host.getTriggers()) {
+                if (ctx.getAbility().equals(keys.abilityKey(t))) {
+                    return t.ensureAbility();
+                }
+            }
+        }
+        return null;
+    }
+
     /** The entity ID of a card now, 0 if none (shadow game). */
     public long idOf(Card c) {
         return ids.idOf(c);

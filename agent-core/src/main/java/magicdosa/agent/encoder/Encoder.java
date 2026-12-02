@@ -171,7 +171,10 @@ public final class Encoder {
         // encoder 9 (protocol 30, mana payment A′): a MANA_PAYMENT step's cost left after it (Candidate.cost_after: known,
         // coloured symbols by colour, generic, hybrid or Phyrexian, mana value; /10) and the life it costs (/10)
         "rest_known", "rest_w", "rest_u", "rest_b", "rest_r", "rest_g", "rest_c", "rest_generic", "rest_other",
-        "rest_total", "life_cost", "spends_mana");
+        "rest_total", "life_cost", "spends_mana",
+        // encoder 10 item 1 (protocol 32, CandidateOutlook.target): what the spell or ability being cast does to this
+        // target (known, removed, damage /10, a player's life change /10, stopped, approximate)
+        "e10_tgt_known", "e10_tgt_removed", "e10_tgt_damage", "e10_tgt_life", "e10_tgt_stopped", "e10_tgt_approx");
 
     /**
      * Token kinds. CONTEXT (encoder 7): the spell or ability the decision is about ({@code DecisionContext}).
@@ -868,6 +871,15 @@ public final class Encoder {
             cf[base + C.get("cmb_attacker_dies")] = c.getAttackerDies() ? 1 : 0;
             cf[base + C.get("cmb_blocker_dies")] = c.getBlockerDies() ? 1 : 0;
             cf[base + C.get("cmb_approx")] = c.getApproximate() ? 1 : 0;
+        }
+        if (x.hasTarget()) { // encoder 10 item 1
+            var t = x.getTarget();
+            cf[base + C.get("e10_tgt_known")] = t.getKnown() ? 1 : 0;
+            cf[base + C.get("e10_tgt_removed")] = t.getRemoved() ? 1 : 0;
+            cf[base + C.get("e10_tgt_damage")] = t.getDamage() / 10f;
+            cf[base + C.get("e10_tgt_life")] = t.getLifeChange() / 10f;
+            cf[base + C.get("e10_tgt_stopped")] = t.getStopped() ? 1 : 0;
+            cf[base + C.get("e10_tgt_approx")] = t.getApproximate() ? 1 : 0;
         }
         if (x.hasManaAfter()) {
             AvailableMana m = x.getManaAfter();

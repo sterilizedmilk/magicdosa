@@ -76,6 +76,17 @@ named `e10_*` so one ablation masks them all.
   against its public mana (untapped sources and pool, the payment check `ManaSources.payable`), timing ignored, as for
   potential casts; read without the opponent's controller (a shadow's opponent answers from the record). Approximate
   for delve, convoke, improvise, affinity, X and any cost-changing static on the battlefield. Lands get no entry.
+- **Target outcomes (item 1)**, `CandidateOutlook.target` (`TargetOutcome`), candidate `e10_tgt_known`,
+  `e10_tgt_removed`, `e10_tgt_damage` (/10), `e10_tgt_life` (a player's life change, /10), `e10_tgt_stopped`,
+  `e10_tgt_approx`, on every TARGET candidate (object or player): the spell or ability the context names
+  (`ForgeGameSession.abilityOf`: the card's spell, activated ability or trigger, with the modes being cast) applied to
+  the candidate as it would resolve now (`TargetFeatures`): the parts of its chain that may target it, and parts acting
+  on the parent's targets. DealDamage (after prevention: `ComputerUtilCombat.predictDamageTo`; removed at lethal damage
+  or with deathtouch, not when indestructible; planeswalker loyalty), Destroy (stopped by indestructible), ChangeZone
+  out of its zone (exile, bounce), Pump to toughness 0 or less, LoseLife and GainLife, Counter (stopped when it cannot
+  be countered by it). Other effects: approximate, and not known when no part was recognised. Approximate also for X,
+  divided damage, conditions, regeneration shields and several parts that may take the same target. Protection and
+  hexproof make a target illegal, so it is no candidate (the engine gives the legal targets).
 
 ## Encoder 9 (protocol 30, 2026-12-01)
 

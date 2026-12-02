@@ -181,6 +181,70 @@ class EncoderTenFeaturesTest {
         });
     }
 
+    // ---- item 1: target outcomes ----
+
+    @Test
+    void targetOutcomesFollowTheRules() throws Exception {
+        onGameThread("e10-target", () -> {
+            Board b = new Board(List.of("humanhand=Lightning Bolt;Doom Blade;Swords to Plowshares;Lava Dart",
+                "humanbattlefield=Mountain;Swamp;Plains",
+                "aibattlefield=Grizzly Bears;Craw Wurm;Darksteel Myr;Kor Firewalker;Typhoid Rats"));
+            var bolt = spell(b, "Lightning Bolt");
+            var t = magicdosa.agent.search.TargetFeatures.outcome(bolt, b.card(b.opp, "Grizzly Bears"));
+            assertTrue(t.getKnown() && t.getRemoved() && !t.getApproximate());
+            assertEquals(3, t.getDamage());
+            t = magicdosa.agent.search.TargetFeatures.outcome(bolt, b.card(b.opp, "Craw Wurm"));
+            assertFalse(t.getRemoved(), "6/4 survives 3 damage");
+            assertEquals(3, t.getDamage());
+            t = magicdosa.agent.search.TargetFeatures.outcome(bolt, b.card(b.opp, "Darksteel Myr"));
+            assertFalse(t.getRemoved(), "indestructible");
+            t = magicdosa.agent.search.TargetFeatures.outcome(bolt, b.card(b.opp, "Typhoid Rats"));
+            assertTrue(t.getRemoved());
+            assertEquals(null, magicdosa.agent.search.TargetFeatures.outcome(bolt, b.card(b.opp, "Kor Firewalker")),
+                "protection from red: not a legal target, so no part takes it");
+            t = magicdosa.agent.search.TargetFeatures.outcome(bolt, b.opp);
+            assertEquals(-3, t.getLifeChange());
+            assertFalse(t.getRemoved());
+
+            var doom = spell(b, "Doom Blade");
+            t = magicdosa.agent.search.TargetFeatures.outcome(doom, b.card(b.opp, "Grizzly Bears"));
+            assertTrue(t.getRemoved());
+            t = magicdosa.agent.search.TargetFeatures.outcome(doom, b.card(b.opp, "Darksteel Myr"));
+            assertTrue(t.getStopped() && !t.getRemoved(), "destroy against indestructible");
+
+            t = magicdosa.agent.search.TargetFeatures.outcome(spell(b, "Swords to Plowshares"), b.card(b.opp, "Darksteel Myr"));
+            assertTrue(t.getRemoved(), "exile ignores indestructible");
+
+            // the plumbing: a TARGET request whose context names the Bolt; one outlook per candidate
+            magicdosa.adapter.forge.CardKeys keys = Scenario.keys();
+            Card boltCard = b.card(b.me, "Lightning Bolt");
+            DecisionRequest r = DecisionRequest.newBuilder().setSeat(0)
+                .setType(magicdosa.protocol.v1.DecisionType.DECISION_TYPE_TARGET)
+                .setContext(magicdosa.protocol.v1.DecisionContext.newBuilder().setSourceId(b.s.idOf(boltCard))
+                    .setSpell(keys.spellKey(bolt)))
+                .addCandidates(magicdosa.protocol.v1.Candidate.newBuilder().setTarget(
+                    magicdosa.protocol.v1.ObjectRef.newBuilder().setEntityId(b.s.idOf(b.card(b.opp, "Grizzly Bears")))))
+                .addCandidates(magicdosa.protocol.v1.Candidate.newBuilder().setTarget(
+                    magicdosa.protocol.v1.ObjectRef.newBuilder().setPlayerSeat(1)))
+                .setObservation(b.s.observe(0)).build();
+            DecisionRequest a = magicdosa.agent.search.CombatFeatures.attach(r, b.g, b.s);
+            assertEquals(2, a.getCandidateOutlooksCount());
+            assertTrue(a.getCandidateOutlooks(0).getTarget().getRemoved());
+            assertEquals(-3, a.getCandidateOutlooks(1).getTarget().getLifeChange());
+        });
+    }
+
+    private static forge.game.spellability.SpellAbility spell(Board b, String name) {
+        Card c = b.card(b.me, name);
+        for (var sa : c.getAllSpellAbilities()) {
+            if (sa.isSpell()) {
+                sa.setActivatingPlayer(b.me);
+                return sa;
+            }
+        }
+        throw new AssertionError("no spell on " + name);
+    }
+
     private static boolean casts(Board b, String name) {
         Observation o = b.s.observe(0);
         for (PotentialCast pc : o.getPotentialCastsList()) {
