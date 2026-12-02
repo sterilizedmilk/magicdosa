@@ -66,7 +66,14 @@ class CombatFeaturesTest {
         assertEquals(8, mine.getMaxDamage());
         assertEquals(5, mine.getDefenderLife());
         assertFalse(mine.getApproximate());
-        assertEquals(3, s.getMyNoncombatDamage(), "Lightning Bolt, paid by the Mountain");
+        // encoder 10 item 2: the reach this turn, the Elves' block and Lightning Bolt paid by the Mountain: 2 + 3 >= 5
+        var reach = magicdosa.agent.search.DamageReachFeatures.reach(g, g.getRegisteredPlayers().get(0),
+            g.getRegisteredPlayers().get(1), DecisionType.DECISION_TYPE_PRIORITY,
+            magicdosa.protocol.v1.Observation.getDefaultInstance(), null, false);
+        assertEquals(2, reach.getCombat());
+        assertEquals(3, reach.getBurn(), "Lightning Bolt, paid by the Mountain");
+        assertEquals(5, reach.getTotal());
+        assertTrue(reach.getLethal());
         CombatOutlook theirs = s.getOpponentAttack();
         assertFalse(theirs.getThisTurn(), "the opponent attacks next turn");
         assertEquals(1, theirs.getMaxDamage());
@@ -75,7 +82,11 @@ class CombatFeaturesTest {
         CombatSummary other = CombatFeatures.summary(g, 1, DecisionType.DECISION_TYPE_PRIORITY);
         assertEquals(mine, other.getOpponentAttack());
         assertEquals(theirs, other.getMyAttack());
-        assertEquals(0, other.getMyNoncombatDamage());
+        var otherReach = magicdosa.agent.search.DamageReachFeatures.reach(g, g.getRegisteredPlayers().get(1),
+            g.getRegisteredPlayers().get(0), DecisionType.DECISION_TYPE_PRIORITY,
+            magicdosa.protocol.v1.Observation.getDefaultInstance(), null, false);
+        assertEquals(0, otherReach.getBurn());
+        assertEquals(0, otherReach.getCombat(), "not its turn");
 
         // after combat (main 2): seat 0's next attack is its next turn
         Game after = newGame("MAIN2", "Craw Wurm;Grizzly Bears", "Llanowar Elves", "", 5);

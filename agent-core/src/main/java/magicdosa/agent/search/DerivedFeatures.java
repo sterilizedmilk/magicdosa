@@ -45,7 +45,8 @@ public final class DerivedFeatures {
     }
 
     /** The derived inputs for {@code seat}'s request, or null when nothing could be read. */
-    public static DerivedInputs inputs(Game game, int seat, Observation o, ForgeGameSession session) {
+    public static DerivedInputs inputs(Game game, int seat, magicdosa.protocol.v1.DecisionType type, Observation o,
+                                       ForgeGameSession session) {
         List<Player> players = game.getRegisteredPlayers();
         if (seat < 0 || seat >= players.size()) {
             return null;
@@ -62,6 +63,16 @@ public final class DerivedFeatures {
                 () -> opponentCastable(opp, players.indexOf(opp), o, session));
             if (cast != null) {
                 b.addAllOpponentCastable(cast);
+            }
+        }
+        if (opp != null) { // item 2: damage reach, the opponent's from public information only
+            var mine = timed("features.reach", () -> DamageReachFeatures.reach(game, me, opp, type, o, session, false));
+            if (mine != null) {
+                b.setMyReach(mine);
+            }
+            var theirs = timed("features.reach", () -> DamageReachFeatures.reach(game, opp, me, type, o, session, true));
+            if (theirs != null) {
+                b.setOpponentReach(theirs);
             }
         }
         DerivedInputs out = b.build();

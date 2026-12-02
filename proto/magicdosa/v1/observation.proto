@@ -137,10 +137,10 @@ message ColorSetMana {
 message CombatSummary {
   CombatOutlook my_attack = 1;        // the deciding seat's creatures attacking the opponent
   CombatOutlook opponent_attack = 2;  // the opponent's creatures attacking the deciding seat
-  // Forge AI's estimate of the damage the deciding seat can deal the opponent outside combat now
-  // (ComputerUtil.possibleNonCombatDamage: the largest one spell or ability from hand or battlefield the seat can pay
-  // for, plus life loss from attack triggers). Uses the seat's own hand; the opponent's hand is hidden and not estimated.
-  uint32 my_noncombat_damage = 3;
+  // protocol 21-31: my_noncombat_damage, Forge AI's estimate (ComputerUtil.possibleNonCombatDamage); protocol 32 (encoder
+  // 10 item 2) replaces it with DerivedInputs.my_reach and opponent_reach
+  reserved 3;
+  reserved "my_noncombat_damage";
 }
 
 // One side's attack: this turn's while it is still ahead (the attacker is the active player and combat damage has

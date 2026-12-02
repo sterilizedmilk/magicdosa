@@ -54,13 +54,12 @@ public final class Encoder {
      * {@code magicdosa.agent.search.CombatFeatures}). {@code combat_known} 0: no summary (all zero). Per side
      * ({@code my_atk_} the deciding seat attacking, {@code opp_atk_} the opponent attacking it): this turn's attack (1) or
      * the attacker's next turn (0), least and most damage to the defender (/20, as life), the same over the defender's
-     * life (capped at 2), lethal (least damage >= life), and KillCheck's approximate flag. {@code my_noncombat}: Forge
-     * AI's estimate of the seat's damage outside combat (/20); {@code my_lethal_with_noncombat}: least combat damage of
-     * the seat's attack plus that reaches the opponent's life.
+     * life (capped at 2), lethal (least damage >= life), and KillCheck's approximate flag. (Encoder 6-9 also had
+     * {@code my_noncombat} and {@code my_lethal_with_noncombat}, Forge AI's estimate; encoder 10 has the damage reach,
+     * {@code e10_*_reach_*}, instead.)
      */
     public static final List<String> COMBAT = List.of("combat_known", "my_atk_this_turn", "my_atk_min", "my_atk_max",
-        "my_atk_min_ratio", "my_atk_max_ratio", "my_atk_lethal", "my_atk_approx", "my_noncombat",
-        "my_lethal_with_noncombat", "opp_atk_this_turn", "opp_atk_min", "opp_atk_max", "opp_atk_min_ratio",
+        "my_atk_min_ratio", "my_atk_max_ratio", "my_atk_lethal", "my_atk_approx", "opp_atk_this_turn", "opp_atk_min", "opp_atk_max", "opp_atk_min_ratio",
         "opp_atk_max_ratio", "opp_atk_lethal", "opp_atk_approx");
 
     /**
@@ -110,7 +109,12 @@ public final class Encoder {
      * card known).
      */
     static final List<String> E10_GLOBAL = List.of("e10_lib_known", "e10_lib_cards", "e10_lib_lands", "e10_lib_nonlands",
-        "e10_land_next", "e10_next_known");
+        "e10_land_next", "e10_next_known",
+        // item 2: damage reach this turn, mine and the opponent's (known; combat, burn, total /20; total over the
+        // defender's life, capped at 2; lethal; approximate)
+        "e10_my_reach_known", "e10_my_reach_combat", "e10_my_reach_burn", "e10_my_reach_total", "e10_my_reach_ratio",
+        "e10_my_reach_lethal", "e10_my_reach_approx", "e10_opp_reach_known", "e10_opp_reach_combat", "e10_opp_reach_burn",
+        "e10_opp_reach_total", "e10_opp_reach_ratio", "e10_opp_reach_lethal", "e10_opp_reach_approx");
 
     public static final List<String> GLOBAL = concat(concat(names(List.of("turn", "my_turn", "my_priority",
         "nobody_priority", "day", "night", "sel_min", "sel_max", "ordered", "game_number", "my_games_won", "opp_games_won",
@@ -828,9 +832,6 @@ public final class Encoder {
             f[G.get("combat_known")] = 1;
             outlook(f, "my_atk_", c.getMyAttack());
             outlook(f, "opp_atk_", c.getOpponentAttack());
-            f[G.get("my_noncombat")] = c.getMyNoncombatDamage() / 20f;
-            f[G.get("my_lethal_with_noncombat")] =
-                (long) c.getMyAttack().getMinDamage() + c.getMyNoncombatDamage() >= c.getMyAttack().getDefenderLife() ? 1 : 0;
         }
         if (o.hasAvailableMana()) {
             mana(f, "", o.getAvailableMana());
@@ -847,7 +848,23 @@ public final class Encoder {
             f[G.get("e10_land_next")] = l.getLandNext();
             f[G.get("e10_next_known")] = l.getNextKnown() ? 1 : 0;
         }
+        if (o.getDerivedInputs().hasMyReach()) { // encoder 10 item 2
+            reach(f, "e10_my_reach_", o.getDerivedInputs().getMyReach());
+        }
+        if (o.getDerivedInputs().hasOpponentReach()) {
+            reach(f, "e10_opp_reach_", o.getDerivedInputs().getOpponentReach());
+        }
         return f;
+    }
+
+    private static void reach(float[] f, String p, magicdosa.protocol.v1.DamageReach r) {
+        f[G.get(p + "known")] = 1;
+        f[G.get(p + "combat")] = r.getCombat() / 20f;
+        f[G.get(p + "burn")] = r.getBurn() / 20f;
+        f[G.get(p + "total")] = r.getTotal() / 20f;
+        f[G.get(p + "ratio")] = Math.min(2f, r.getTotal() / (float) Math.max(1, r.getDefenderLife()));
+        f[G.get(p + "lethal")] = r.getLethal() ? 1 : 0;
+        f[G.get(p + "approx")] = r.getApproximate() ? 1 : 0;
     }
 
     private static void mana(float[] f, String p, AvailableMana m) {

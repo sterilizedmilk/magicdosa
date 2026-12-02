@@ -234,6 +234,45 @@ class EncoderTenFeaturesTest {
         });
     }
 
+    // ---- item 2: damage reach ----
+
+    @Test
+    void damageReachCombinesBurnWithinTheManaAndCountsProwess() throws Exception {
+        onGameThread("e10-reach", () -> {
+            Board b = new Board(List.of("humanbattlefield=Monastery Swiftspear;Mountain;Mountain;Island",
+                "humanhand=Lightning Bolt;Lightning Bolt;Lightning Bolt;Counterspell",
+                "aibattlefield=Mountain", "aihand=Lightning Bolt", "aigraveyard=Lava Dart"));
+            Observation o = b.s.observe(0);
+            var mine = magicdosa.agent.search.DamageReachFeatures.reach(b.g, b.me, b.opp,
+                magicdosa.protocol.v1.DecisionType.DECISION_TYPE_PRIORITY, o, b.s, false);
+            assertEquals(1, mine.getCombat(), "Swiftspear unblocked");
+            assertEquals(6, mine.getBurn(), "two Bolts: two red sources (the Island pays nothing red)");
+            assertEquals(1 + 6 + 2, mine.getTotal(), "prowess: +1 for each of the two spells");
+            assertTrue(mine.getApproximate(), "the prowess count is approximate");
+            assertFalse(mine.getLethal());
+
+            // the opponent's reach from public information: its hand is hidden, its graveyard's Lava Dart is not
+            var theirs = magicdosa.agent.search.DamageReachFeatures.reach(b.g, b.opp, b.me,
+                magicdosa.protocol.v1.DecisionType.DECISION_TYPE_PRIORITY, o, b.s, true);
+            assertEquals(0, theirs.getCombat(), "not its turn");
+            assertEquals(1, theirs.getBurn(), "Lava Dart's flashback (its Bolt is not known)");
+            // the viewer knows the Bolt: 3 more, paid by the Mountain the flashback also sacrifices (approximate)
+            Observation.Builder ob = o.toBuilder();
+            ob.addObjects(magicdosa.protocol.v1.GameObject.newBuilder().setId(b.s.idOf(b.card(b.opp, "Lightning Bolt")))
+                .setZone(magicdosa.protocol.v1.Zone.ZONE_HAND).setOwnerSeat(1).setControllerSeat(1).setOracleId("seen"));
+            theirs = magicdosa.agent.search.DamageReachFeatures.reach(b.g, b.opp, b.me,
+                magicdosa.protocol.v1.DecisionType.DECISION_TYPE_PRIORITY, ob.build(), b.s, true);
+            assertEquals(4, theirs.getBurn());
+            assertTrue(theirs.getApproximate());
+
+            // through attach: both reaches in the derived inputs
+            DecisionRequest r = magicdosa.agent.search.CombatFeatures.attach(DecisionRequest.newBuilder().setSeat(0)
+                .setType(magicdosa.protocol.v1.DecisionType.DECISION_TYPE_PRIORITY).setObservation(o).build(), b.g, b.s);
+            assertEquals(mine, r.getObservation().getDerivedInputs().getMyReach());
+            assertTrue(r.getObservation().getDerivedInputs().hasOpponentReach());
+        });
+    }
+
     private static forge.game.spellability.SpellAbility spell(Board b, String name) {
         Card c = b.card(b.me, name);
         for (var sa : c.getAllSpellAbilities()) {

@@ -1,6 +1,5 @@
 package magicdosa.agent.search;
 
-import forge.ai.ComputerUtil;
 import forge.ai.ComputerUtilCombat;
 import forge.game.Game;
 import forge.game.card.Card;
@@ -64,7 +63,7 @@ public final class CombatFeatures {
             () -> CandidateFeatures.outlooks(r, game, session));
         // protocol 32 (encoder 10): library, the opponent's known hand cards, damage reach
         magicdosa.protocol.v1.DerivedInputs d = magicdosa.adapter.forge.IdCounters.keeping(game,
-            () -> DerivedFeatures.inputs(game, r.getSeat(), r.getObservation(), session));
+            () -> DerivedFeatures.inputs(game, r.getSeat(), r.getType(), r.getObservation(), session));
         if (s == null && m == null && om == null && outlooks.isEmpty() && d == null) {
             return r;
         }
@@ -171,8 +170,7 @@ public final class CombatFeatures {
             return CombatSummary.newBuilder()
                 .setMyAttack(outlook(game, me, opp, type))
                 .setOpponentAttack(outlook(game, opp, me, type))
-                .setMyNoncombatDamage(Math.max(0, ComputerUtil.possibleNonCombatDamage(me, opp)))
-                .build();
+                .build(); // protocol 32: Forge AI's noncombat estimate gave way to DerivedInputs.my_reach
         } catch (RuntimeException e) {
             FAILURES.incrementAndGet();
             return null;
