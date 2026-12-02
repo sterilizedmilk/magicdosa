@@ -1,0 +1,27 @@
+#!/bin/bash
+# Check for every change to an anchored search copy's library deal (ForgeSearchGame.deal, Anchor.tops,
+# ShadowGame.departures): SearchReplay with the root-observation check on a fixed set of Izzet imitation logs
+# (reproducible, post trigger-order fix), every simulation's root compared with the real one.
+#   library-deal-check.sh <classes dir: a worktree or a frozen build (__CLASSES__ of cp-template)> [extra -D options]
+# The set (E:/magicdosa-runs/checks/library-deal, seeds 6,851,000+):
+#   trig2-1-g1  a fetch land's search as an anchored root, a land known at the bottom (5d4ce5d regression)
+#   trig2-1-g2  a surveil, then Expressive Iteration's choices from an older anchor (the order 5d4ce5d fixed)
+#   trig2-0-g2, trig2-2-g3  two Expressive Iterations each, fetches and shuffles
+# Pass: every log "matched N ... searchSkipped 0" and "root observations checked=N different=0".
+# Single thread, 2 GB: light enough to run beside training (coordinator, 12-02); takes about 5 minutes.
+set -u
+CLASSES=${1:?usage: library-deal-check.sh <classes dir> [-D options]}
+shift
+SET=/e/magicdosa-runs/checks/library-deal
+OUT=${OUT:-$SET/last.log}
+CP=$(python -c "import sys; print(open(sys.argv[1]).read().strip().replace('__CLASSES__', sys.argv[2]))" \
+  E:/magicdosa-runs/chain/cp-template.txt "$(cygpath -w "$CLASSES")")
+cd /e/workspace/magicdosa/forge/forge-gui
+/e/jdk/jdk17/bin/java -Xmx2g -XX:ParallelGCThreads=1 -Dfile.encoding=UTF-8 -Dfollow=true -Dmagicdosa.search.algorithm=gumbel \
+  -Dmagicdosa.search.checkRootObservation=true "$@" -cp "$CP" magicdosa.agent.shadow.SearchReplay 2 1 0 \
+  $SET/trig2-1-g1.pb.gz $SET/trig2-1-g2.pb.gz $SET/trig2-0-g2.pb.gz $SET/trig2-2-g3.pb.gz > "$OUT" 2>&1
+grep -E "pb.gz: decisions|shadow: decisions|checked=|content diff" "$OUT"
+bad=$(grep -E "shadow: decisions" "$OUT" | grep -cvE "matched ([0-9]+) after recovery \1 searchSkipped 0")
+diff=$(grep -oE "checked=[0-9]+ different=[0-9]+" "$OUT" | sed 's/.*different=//')
+logs=$(grep -cE "pb.gz: decisions" "$OUT")
+if [ "$logs" -eq 4 ] && [ "$bad" -eq 0 ] && [ "${diff:-1}" -eq 0 ]; then echo "RESULT PASS"; else echo "RESULT FAIL (logs $logs, shadow mismatches $bad, root differences ${diff:-?})"; exit 1; fi
