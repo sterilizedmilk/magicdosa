@@ -857,6 +857,29 @@ class SearchScenarioTest {
         }
     }
 
+    /**
+     * Copy fidelity (2026-12-02): Expressive Iteration's play permission ends when the exiled card is cast (its
+     * ForgetOnMoved / ForgetOnCast triggers). A copy anchored before that cast holds the effect card; with its triggers
+     * copied the effect ends in the copy too, so the Channeler's surveil root after the cast shows no effect, as the real
+     * one does (salt -b: the exiled card is the Lightning Bolt cast next). Without them ({@code
+     * GameCopier.COPY_EFFECT_TRIGGERS} off) every copy kept the effect.
+     */
+    @Test
+    void anEffectEndsInACopyWhenItsCardIsCast() throws Exception {
+        boolean before = GameCopier.COPY_EFFECT_TRIGGERS;
+        try {
+            GameCopier.COPY_EFFECT_TRIGGERS = true;
+            java.util.Map<String, Integer> diffs = anchoredLibrary("Preordain", true, "-b");
+            assertTrue(diffs.isEmpty(), "with the effect's triggers: " + diffs);
+            GameCopier.COPY_EFFECT_TRIGGERS = false;
+            java.util.Map<String, Integer> without = anchoredLibrary("Preordain", false, "-b");
+            assertTrue(without.keySet().stream().anyMatch(k -> k.contains("only in copy: Effect")),
+                "without the effect's triggers: " + without);
+        } finally {
+            GameCopier.COPY_EFFECT_TRIGGERS = before;
+        }
+    }
+
     /** The root-observation counts of an Expressive Iteration whose hand pick is {@code handPick}. */
     private static java.util.Map<String, Integer> anchoredLibrary(String handPick, boolean strict, String salt)
             throws Exception {
