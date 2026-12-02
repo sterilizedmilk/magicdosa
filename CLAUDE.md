@@ -137,7 +137,7 @@ vocab 3). 최종 게이트 fin4: 16조합×60 네 가지(순수 Forge AI, 결정
 https://claude.ai/artifact/NRbTKugmT5UTSKjephvyod
 
 3단계(탐색, IS-MCTS) 완료(2026-11-29 승인, main 79c26b4, protocol 20 / encoder 5 / vocab 3 / shard schema 3).
-4단계 준비 중 현재 main(12-02): protocol 31 / encoder 9(A′ 마나 지불 입력) / vocab 7(12-01, 네 덱 구성) / model 3 / shard schema 7, Forge는 최신 master에
+4단계 준비 중 현재 main(12-03): protocol 32 / encoder 10(규칙 계산 입력: 대상별 결과, 이번 턴 최대 피해, 라이브러리 요약, 공개된 상대 손패 시전 가능, 대체 비용; `metrics/encoder10-1202.md`) / vocab 7(12-01, 네 덱 구성) / model 3 / shard schema 7, Forge는 최신 master에
 로컬 패치 커밋 bb13cb2(2.0.17-SNAPSHOT, 게임별 ID 카운터·`AiCache`; `forge-patches/`로 재생성, 로컬 전용이라 `git submodule update`만으로는
 못 받는다). Forge 2.0.16 시절의 기준선·시드 결과는 이어지지 않는다. encoder 6은 전투 계산 특징값
 `CombatSummary`(11-29 지시 2번), encoder 7은 입력 보강(결정 맥락 토큰, 쓸 수 있는 마나, 현재 특성, 속성 목록; `docs/encoder.md`),
