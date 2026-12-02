@@ -808,7 +808,8 @@ public final class ForgeGameSession {
     /**
      * Planning decision 7 (12-01), protocol 30: the cards in the seat's hand it could pay for with the mana it has now
      * (pool and the sources a payment may activate, exact: {@link ManaSources}), timing restrictions ignored, one entry
-     * per card (its first payable spell). Built for every observation, also at blocks, targets and payment steps.
+     * per card (its first payable spell). Protocol 32 (encoder 10 item 5): its graveyard and exile cards too, cast by
+     * the alternative costs the rules give there, and every cost part judged ({@link ManaPayments#payableNow}). Built for every observation, also at blocks, targets and payment steps.
      * Read-only: the abilities' activating player and the game's ability ID counters are put back.
      */
     List<magicdosa.protocol.v1.PotentialCast> potentialCasts(int seat) {
@@ -820,15 +821,15 @@ public final class ForgeGameSession {
         }
         return agent.checkingCosts(() -> IdCounters.keeping(game, () -> {
             List<magicdosa.protocol.v1.PotentialCast> out = new ArrayList<>();
-            for (Card c : p.getCardsIn(ZoneType.Hand)) {
-                for (SpellAbility sa : c.getAllSpellAbilities()) {
-                    if (!sa.isSpell() || sa.isLandAbility()) {
-                        continue;
-                    }
+            for (Card c : castableZones(p)) {
+                for (SpellAbility sa : castsOf(c, p)) {
                     Player was = sa.getActivatingPlayer();
                     try {
                         sa.setActivatingPlayer(p);
-                        if (manaPayable(p, sa)) {
+                        // encoder 10 item 5 (12-02): the zone the cast may come from (flashback, escape, a "may cast
+                        // from the graveyard" bestow), then every cost part: mana with the sources a payment may
+                        // activate, and the others (exile from the graveyard, collect evidence, sacrifice, discard)
+                        if (sa.getRestrictions().checkZoneRestrictions(c, sa) && ManaPayments.payableNow(p, sa)) {
                             out.add(magicdosa.protocol.v1.PotentialCast.newBuilder().setSourceId(ids.idOf(c))
                                 .setSpell(keys.spellKey(sa)).build());
                             break;
@@ -844,10 +845,51 @@ public final class ForgeGameSession {
         }));
     }
 
-    /** Whether the mana cost of {@code sa} (X at its least, cost changes applied) is payable now; other costs ignored. */
-    private static boolean manaPayable(Player p, SpellAbility sa) {
-        forge.game.mana.ManaCostBeingPaid cost = ManaPayments.costNow(p, sa);
-        return cost == null || ManaPayments.payableWithSources(p, cost, sa);
+    /** The seat's cards a spell may be cast from: its hand, then its graveyard and exile (flashback, escape, ...). */
+    private static List<Card> castableZones(Player p) {
+        List<Card> out = new ArrayList<>(p.getCardsIn(ZoneType.Hand));
+        out.addAll(p.getCardsIn(ZoneType.Graveyard));
+        for (Card c : p.getCardsIn(ZoneType.Exile)) {
+            if (c.getOwner() == p) {
+                out.add(c);
+            }
+        }
+        return out;
+    }
+
+    /**
+     * The spells {@code c} may be cast as: its own (hand only), then the alternative costs the rules give it now
+     * ({@code GameActionUtil.getAlternativeCosts}: flashback and escape in the graveyard, evoke, a static "may cast"
+     * with a cost of its own). The alternatives are copies; the card's abilities are not changed.
+     */
+    private static List<SpellAbility> castsOf(Card c, Player p) {
+        List<SpellAbility> out = new ArrayList<>();
+        boolean inHand = c.isInZone(ZoneType.Hand);
+        for (SpellAbility sa : c.getAllSpellAbilities()) {
+            if (!sa.isSpell() || sa.isLandAbility()) {
+                continue;
+            }
+            if (inHand) {
+                out.add(sa);
+            }
+            Player was = sa.getActivatingPlayer();
+            try {
+                sa.setActivatingPlayer(p);
+                out.addAll(forge.game.GameActionUtil.getAlternativeCosts(sa, p, false));
+            } finally {
+                sa.setActivatingPlayer(was);
+            }
+        }
+        if (!inHand) {
+            // a "may cast from this zone" with the card's own cost (no alternative copy): its own spells, if the zone
+            // check allows them
+            for (SpellAbility sa : c.getAllSpellAbilities()) {
+                if (sa.isSpell() && !sa.isLandAbility()) {
+                    out.add(sa);
+                }
+            }
+        }
+        return out;
     }
 
     /** Per agent seat, the opponents' cards it saw in earlier games of the match (observation, match context). */

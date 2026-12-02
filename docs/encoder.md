@@ -51,6 +51,19 @@ vocabulary misses.
   pair limits), pool mana restrictions and persistence, designation kinds, belief, strategy labels, refusal counts;
   Forge AI evaluation values are out (design 관측·행동 "망 입력 목록").
 
+## Encoder 10 (protocol 32, 2026-12-02)
+
+Directive 2026-12-02 "입력 계산값 추가: 인코더 10": values that follow from the rules and are hard for the network to
+work out, no judgements (no combo detection, card roles, threat scores or Forge AI evaluations). New columns are
+named `e10_*` so one ablation masks them all.
+
+- **Potential casts judge every cost part (item 5)**: `potential_casts` (protocol 32) also lists the viewer's graveyard
+  and exile cards it may cast from there (flashback, escape, Detective's Phoenix's bestow, any alternative cost
+  `GameActionUtil.getAlternativeCosts` gives), and a cast counts when the zone allows it and every cost part is
+  payable now (`ManaPayments.payableNow`: mana with the sources a payment may activate, sacrifice, exile from the
+  graveyard, collect evidence without the card itself, discard). Before, only hand cards and their mana. Exact
+  (timing still ignored). No new column: the object token's `potential_cast` flag and the potential-cast tokens.
+
 ## Encoder 9 (protocol 30, 2026-12-01)
 
 Mana payment A′ (directive 2026-12-01 "마나 지불 A′ 구현"; `docs/mana-payment.md`). Mana-only abilities left the priority

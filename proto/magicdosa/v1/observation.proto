@@ -53,7 +53,10 @@ message Observation {
   repeated Effect effects = 9;
   // Protocol 29 and older: the viewer's spells and abilities that needed more mana than the pool held (approximate).
   // Protocol 30 (planning decision 7): the cards in the viewer's hand it could pay for with the mana it has now (pool
-  // and the sources a payment may activate, exact), timing ignored, one entry per card; at every decision
+  // and the sources a payment may activate, exact), timing ignored, one entry per card; at every decision.
+  // Protocol 32 (encoder 10 item 5, 2026-12-02): also the viewer's graveyard and exile cards it may cast from there
+  // (flashback, escape, a "may cast from the graveyard" bestow), and every cost part is judged (the alternative cost's
+  // mana and its other parts: sacrifice, exile from the graveyard, collect evidence, discard), not the mana alone
   repeated PotentialCast potential_casts = 10;
   // protocol 21 (2026-11-29; design 관측·행동 "전투·피해 계산", decided 2026-11-16): combat numbers agent-core derives
   // from its shadow game. Engines never set it (agent-core refuses a request that has it); agent-core sets it on its own
