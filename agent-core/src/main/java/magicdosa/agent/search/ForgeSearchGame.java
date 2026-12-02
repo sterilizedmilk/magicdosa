@@ -361,6 +361,8 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names {
     public static final java.util.concurrent.atomic.LongAdder ROOT_OBSERVATION_DIFFERENT = new java.util.concurrent.atomic.LongAdder();
     /** The first differences found ({@link #CHECK_ROOT_OBSERVATION}). */
     public static final List<String> ROOT_OBSERVATION_SAMPLES = new ArrayList<>();
+    /** The kinds of difference sampled so far ({@link #ROOT_OBSERVATION_SAMPLES} keeps one per new kind). */
+    public static final java.util.Set<String> ROOT_OBSERVATION_KINDS = new java.util.HashSet<>();
 
     /**
      * The copies know what the shadow session knows (2026-11-29 audit B1, default); {@code
@@ -1235,10 +1237,26 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names {
             List<magicdosa.agent.shadow.Fingerprint.Diff> d = magicdosa.agent.shadow.Fingerprint.diff(real, mine);
             String first = d.isEmpty() ? "?" : d.get(0).toString();
             count("root observation differs: " + (first.length() > 100 ? first.substring(0, 100) : first));
+            // what truly differs, with objects matched by content (measurement only)
+            for (String k : new java.util.TreeSet<>(CanonicalKey.contentDiff(root, r))) {
+                count("root observation content diff: " + k);
+            }
+            // every kind of difference (its field path, entity keys and values left out), each sampled once
+            java.util.Set<String> kinds = new java.util.TreeSet<>();
+            for (magicdosa.agent.shadow.Fingerprint.Diff x : d) {
+                String k = x.toString();
+                k = (k.contains(": ") ? k.substring(0, k.indexOf(": ")) : k).replaceAll("#[0-9]+", "#K");
+                kinds.add(k);
+            }
+            for (String k : kinds) {
+                count("root observation diff kind: " + k);
+            }
             synchronized (ROOT_OBSERVATION_SAMPLES) {
-                if (ROOT_OBSERVATION_SAMPLES.size() < 20) {
+                boolean newKind = !ROOT_OBSERVATION_KINDS.containsAll(kinds);
+                ROOT_OBSERVATION_KINDS.addAll(kinds);
+                if (newKind && ROOT_OBSERVATION_SAMPLES.size() < 40) {
                     ROOT_OBSERVATION_SAMPLES.add(root.getType() + " turn " + root.getObservation().getGame().getTurn()
-                        + ": " + d.stream().limit(4).toList()
+                        + ": " + d.stream().limit(8).toList()
                         + (DUMP_ROOT_OBSERVATION ? "\nREAL " + com.google.protobuf.TextFormat.shortDebugString(real)
                             + "\nCOPY " + com.google.protobuf.TextFormat.shortDebugString(mine) : ""));
                 }

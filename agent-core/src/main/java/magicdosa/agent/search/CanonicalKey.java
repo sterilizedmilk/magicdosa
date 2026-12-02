@@ -81,6 +81,97 @@ public final class CanonicalKey {
     }
 
     /**
+     * Measurement only (the root-observation check): what differs between two observations once the objects are matched
+     * by content rather than by number. {@link #observation} numbers objects by the order of their contents, so one
+     * object that differs renumbers the others and they all look different; here objects (game objects, stack items,
+     * effects) with equal content (IDs blanked) are matched first, the rest are paired by kind and name and compared
+     * field by field (IDs blanked), and the observation without its objects is compared as a whole. Each entry is a
+     * kind of difference ("objects.tapped", "only in real: GameObject Monk Token", "players[1].life").
+     */
+    public static List<String> contentDiff(DecisionRequest real, DecisionRequest copy) {
+        Map<String, List<Message>> a = new TreeMap<>();
+        Map<String, List<Message>> b = new TreeMap<>();
+        DecisionRequest ra = stripForContent(real, a);
+        DecisionRequest rb = stripForContent(copy, b);
+        List<String> out = new ArrayList<>();
+        // unmatched objects by kind and name
+        Map<String, List<Message>> onlyA = new TreeMap<>();
+        Map<String, List<Message>> onlyB = new TreeMap<>();
+        for (String c : a.keySet()) {
+            int n = a.get(c).size() - b.getOrDefault(c, List.of()).size();
+            for (int i = 0; i < n; i++) {
+                onlyA.computeIfAbsent(label(a.get(c).get(0)), k -> new ArrayList<>()).add(a.get(c).get(0));
+            }
+        }
+        for (String c : b.keySet()) {
+            int n = b.get(c).size() - a.getOrDefault(c, List.of()).size();
+            for (int i = 0; i < n; i++) {
+                onlyB.computeIfAbsent(label(b.get(c).get(0)), k -> new ArrayList<>()).add(b.get(c).get(0));
+            }
+        }
+        java.util.Set<String> labels = new java.util.TreeSet<>(onlyA.keySet());
+        labels.addAll(onlyB.keySet());
+        for (String l : labels) {
+            List<Message> x = onlyA.getOrDefault(l, List.of());
+            List<Message> y = onlyB.getOrDefault(l, List.of());
+            int pairs = Math.min(x.size(), y.size());
+            for (int i = 0; i < pairs; i++) {
+                for (magicdosa.agent.shadow.Fingerprint.Diff d : magicdosa.agent.shadow.Fingerprint.diff(x.get(i), y.get(i))) {
+                    String k = d.toString();
+                    k = k.contains(": ") ? k.substring(0, k.indexOf(": ")) : k;
+                    out.add(l.substring(0, l.indexOf(' ')) + " " + k.replaceAll("^L[0-9][!~] ", "").replaceAll("#[0-9]+", "#K"));
+                }
+            }
+            for (int i = pairs; i < x.size(); i++) {
+                out.add("only in real: " + l);
+            }
+            for (int i = pairs; i < y.size(); i++) {
+                out.add("only in copy: " + l);
+            }
+        }
+        for (magicdosa.agent.shadow.Fingerprint.Diff d : magicdosa.agent.shadow.Fingerprint.diff(ra, rb)) {
+            String k = d.toString();
+            out.add((k.contains(": ") ? k.substring(0, k.indexOf(": ")) : k).replaceAll("#[0-9]+", "#K"));
+        }
+        return out;
+    }
+
+    /** The request without its objects, stack and effects, which go into {@code into} by their content (IDs blanked). */
+    private static DecisionRequest stripForContent(DecisionRequest r, Map<String, List<Message>> into) {
+        DecisionRequest n = magicdosa.agent.shadow.Fingerprint.normalise(r.toBuilder().clearCandidates().clearConstraints()
+            .clearCandidateOutlooks().setObservation(r.getObservation().toBuilder().clearCombatSummary()
+                .clearAvailableMana().clearOpponentAvailableMana()).build());
+        magicdosa.protocol.v1.Observation o = n.getObservation();
+        // references by what they point at (a game object's name, else the kind), not by number
+        Map<Long, Long> byName = new HashMap<>();
+        for (magicdosa.protocol.v1.GameObject g : o.getObjectsList()) {
+            byName.put(g.getId(), (long) label(g).hashCode() & 0xffffffffL);
+        }
+        for (magicdosa.protocol.v1.StackItem si : o.getStackList()) {
+            byName.putIfAbsent(si.getId(), (long) ("StackItem " + si.getKind()).hashCode() & 0xffffffffL);
+        }
+        List<Message> objects = new ArrayList<>();
+        objects.addAll(o.getObjectsList());
+        objects.addAll(o.getStackList());
+        objects.addAll(o.getEffectsList());
+        for (Message m : objects) {
+            Message blank = renumber(m, byName);
+            into.computeIfAbsent(blank.getDescriptorForType().getName() + ":"
+                + com.google.protobuf.TextFormat.shortDebugString(blank), k -> new ArrayList<>()).add(blank);
+        }
+        DecisionRequest bare = n.toBuilder().setObservation(o.toBuilder().clearObjects().clearStack().clearEffects()).build();
+        return (DecisionRequest) renumber(bare, byName);
+    }
+
+    /** "GameObject Monk Token", "StackItem", "Effect": the kind of an object and, for game objects, its name. */
+    private static String label(Message m) {
+        if (m instanceof magicdosa.protocol.v1.GameObject g) {
+            return "GameObject " + (g.hasCharacteristics() ? g.getCharacteristics().getName() : "(hidden)");
+        }
+        return m.getDescriptorForType().getName() + " -";
+    }
+
+    /**
      * Without what only a session that saw the whole game knows: the mulligans taken, and library cards the seat knows
      * (the cards a mulligan put on the bottom, a scry's); a copy's session starts at the search root and knows neither.
      * The library's size stays in the player states.
