@@ -140,6 +140,15 @@ the entity order salt (B2), and the leak audit matched entity IDs to cards at 18
   `playSaFromPlayEffect`, `orderAndPlaySimultaneousSa`), and while an action event is translated, events are built
   at once but numbered and sent only after the action event. A decision asked in the middle (targets) has
   `applied_seq` before the held-back events; its observation already shows the card on the stack (601.2a).
+- `TriggerOrder` lists the triggers in the order they go on the stack (first = put on first). Forge AI's own
+  controller stacks its ordered list first to last; the decision layer (`AgentPlayerController`) stacks it last to
+  first, so it reports every order it stacks itself, reversed (`ObservedAiController.stacksInListOrder`). Before
+  2026-12-02 an agent seat whose trigger order Forge AI gave (the `forge-ai` policy's supplier, a fallback, or the
+  intended delegation for lists with an entry without a trigger ID) also got Forge AI's list reported first, in the
+  wrong order: from 0f37ebf (2026-11-26, the reversed event) to this fix, logs with agent seats on the `forge-ai`
+  policy (imitation sets among them) carry a wrong `TriggerOrder` before the right one, and a shadow replaying them
+  takes the wrong one ("priority asked; next recorded: TRIGGER_ORDER (skipped)"). Do not use those logs for shadow
+  replay; regenerate them. The replay reader stays strict (no skipping of duplicates).
 - Copies of spells and abilities are `ObjectCreated` (`SPELL_COPY`, `ABILITY_COPY`), not `CastSpell`.
 - A card found in no zone is between zones (Forge fires events in the middle of a move) and keeps its ID; only tokens
   cease to exist. Before this, such a move showed up as the card leaving to `ZONE_NONE` and a new object appearing,

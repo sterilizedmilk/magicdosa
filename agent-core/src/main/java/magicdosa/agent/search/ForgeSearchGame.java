@@ -269,6 +269,11 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names {
     }
     /** Forge card numbers of the cards in hands and libraries the root seat can see at the root (kept when dealing). */
     private final Set<Integer> seenNow = new java.util.HashSet<>();
+    /**
+     * Per seat other than the root seat, the cards in its hand the root seat knows now (a hand a discard spell shows):
+     * an anchor older than the reveal may hold them elsewhere (the shadow's earlier sample), see {@link #deal}.
+     */
+    private final Map<Integer, Set<Integer>> seenInHandNow = new HashMap<>();
     /** Per seat, the library positions of the shadow's cards at the root (Forge card number -> index from the top). */
     private final Map<Integer, Map<Integer, Integer>> libraryPositionsNow = new HashMap<>();
     /** Per seat, the positions of the library cards the root seat sees at the root. */
@@ -361,6 +366,8 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names {
     public static final java.util.concurrent.atomic.LongAdder ROOT_OBSERVATION_DIFFERENT = new java.util.concurrent.atomic.LongAdder();
     /** The first differences found ({@link #CHECK_ROOT_OBSERVATION}). */
     public static final List<String> ROOT_OBSERVATION_SAMPLES = new ArrayList<>();
+    /** The kinds of difference sampled so far ({@link #ROOT_OBSERVATION_SAMPLES} keeps one per new kind). */
+    public static final java.util.Set<String> ROOT_OBSERVATION_KINDS = new java.util.HashSet<>();
 
     /**
      * The copies know what the shadow session knows (2026-11-29 audit B1, default); {@code
@@ -495,6 +502,17 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names {
                         seenNow.add(c.getId());
                     }
                 }
+            }
+        }
+        for (Player p : shadow.getRegisteredPlayers()) {
+            if (p != viewerNow) {
+                Set<Integer> inHand = new java.util.HashSet<>();
+                for (Card c : p.getCardsIn(ZoneType.Hand)) {
+                    if (seenNow.contains(c.getId())) {
+                        inHand.add(c.getId());
+                    }
+                }
+                seenInHandNow.put(shadow.getRegisteredPlayers().indexOf(p), inHand);
             }
         }
         for (Player p : shadow.getRegisteredPlayers()) {
@@ -726,6 +744,29 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names {
                         slotIndex.add(i);
                         pool.add(copied.get(i));
                     }
+                }
+            }
+            // a card the root seat sees in this hand now that the copy holds in its library (the anchor is older than the
+            // reveal: the shadow's sample then put it there) goes to a dealt hand slot, and its library place is dealt
+            // instead (2026-12-02 root-observation check: a discard spell's choice showed other cards in every copy)
+            Set<Integer> toHand = seenInHandNow.getOrDefault(seat, Set.of());
+            if (lists.containsKey(ZoneType.Hand) && !toHand.isEmpty()) {
+                List<Card> lib = lists.get(ZoneType.Library);
+                List<Card> hand = lists.get(ZoneType.Hand);
+                for (int iy = 0; iy < lib.size(); iy++) {
+                    Card y = lib.get(iy);
+                    if (!toHand.contains(y.getId()) || pool.contains(y)) {
+                        continue;
+                    }
+                    int k = slotZone.indexOf(ZoneType.Hand);
+                    if (k < 0) {
+                        count("problem: a card seen in a hand now has no hand slot to go to");
+                        break;
+                    }
+                    hand.set(slotIndex.get(k), y);
+                    slotZone.set(k, ZoneType.Library);
+                    slotIndex.set(k, iy);
+                    count("deal: a card seen in a hand now taken from the copy's library");
                 }
             }
             // cards seen in a library now go where the shadow has them now (an anchor is older: the shadow put the cards a
@@ -1235,10 +1276,26 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names {
             List<magicdosa.agent.shadow.Fingerprint.Diff> d = magicdosa.agent.shadow.Fingerprint.diff(real, mine);
             String first = d.isEmpty() ? "?" : d.get(0).toString();
             count("root observation differs: " + (first.length() > 100 ? first.substring(0, 100) : first));
+            // what truly differs, with objects matched by content (measurement only)
+            for (String k : new java.util.TreeSet<>(CanonicalKey.contentDiff(root, r))) {
+                count("root observation content diff: " + k);
+            }
+            // every kind of difference (its field path, entity keys and values left out), each sampled once
+            java.util.Set<String> kinds = new java.util.TreeSet<>();
+            for (magicdosa.agent.shadow.Fingerprint.Diff x : d) {
+                String k = x.toString();
+                k = (k.contains(": ") ? k.substring(0, k.indexOf(": ")) : k).replaceAll("#[0-9]+", "#K");
+                kinds.add(k);
+            }
+            for (String k : kinds) {
+                count("root observation diff kind: " + k);
+            }
             synchronized (ROOT_OBSERVATION_SAMPLES) {
-                if (ROOT_OBSERVATION_SAMPLES.size() < 20) {
+                boolean newKind = !ROOT_OBSERVATION_KINDS.containsAll(kinds);
+                ROOT_OBSERVATION_KINDS.addAll(kinds);
+                if (newKind && ROOT_OBSERVATION_SAMPLES.size() < 40) {
                     ROOT_OBSERVATION_SAMPLES.add(root.getType() + " turn " + root.getObservation().getGame().getTurn()
-                        + ": " + d.stream().limit(4).toList()
+                        + ": " + d.stream().limit(8).toList()
                         + (DUMP_ROOT_OBSERVATION ? "\nREAL " + com.google.protobuf.TextFormat.shortDebugString(real)
                             + "\nCOPY " + com.google.protobuf.TextFormat.shortDebugString(mine) : ""));
                 }

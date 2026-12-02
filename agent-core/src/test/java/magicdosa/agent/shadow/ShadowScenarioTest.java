@@ -477,4 +477,53 @@ class ShadowScenarioTest {
         assertEquals(spent.size(), added, "mana added in the cast's window that was not spent (it came back to the pool)");
         clean(r);
     }
+
+    /**
+     * 2026-12-02: an agent seat whose trigger order Forge AI gives (a delegated decision) reports one TRIGGER_ORDER
+     * event, in the order the decision layer stacks the triggers (last to first). The Forge AI call used to report its
+     * own list as well, first, so the shadow replaying that seat took the wrong order and left the right one unread.
+     */
+    @Test
+    void aDelegatedTriggerOrderIsReportedOnceAsStacked() throws Exception {
+        Scenario s = new Scenario("delegated-trigger-order", 5, 1);
+        s.seat(0).deck("Mountain", 40).deck("Lightning Bolt", 20)
+            .library("Mountain", "Mountain", "Mountain", "Mountain")
+            .hand("Mountain")
+            .battlefield("Mountain");
+        s.seat(1).deck("Mountain", 30).deck("Monastery Swiftspear", 15).deck("Lightning Bolt", 15)
+            .library("Mountain", "Mountain", "Mountain", "Mountain")
+            .hand("Lightning Bolt")
+            .battlefield("Monastery Swiftspear", "Monastery Swiftspear", "Mountain", "Mountain");
+        boolean[] cast = {false};
+        s.seat1Script = r -> {
+            int pick = -1;
+            switch (r.getType()) {
+                case DECISION_TYPE_PRIORITY -> {
+                    boolean main = r.getObservation().getGame().getStep() == magicdosa.protocol.v1.Step.STEP_MAIN1;
+                    for (int i = 0; i < r.getCandidatesCount() && !cast[0] && main; i++) {
+                        if (r.getCandidates(i).hasCastSpell()) {
+                            pick = i;
+                            cast[0] = true;
+                        }
+                    }
+                }
+                case DECISION_TYPE_TARGET -> {
+                    for (int i = 0; i < r.getCandidatesCount() && pick < 0; i++) {
+                        if (r.getCandidates(i).hasTarget() && r.getCandidates(i).getTarget().hasPlayerSeat()
+                                && r.getCandidates(i).getTarget().getPlayerSeat() == 0) {
+                            pick = i;
+                        }
+                    }
+                }
+                default -> { } // the trigger order (and the rest) is Forge AI's: an intended delegation
+            }
+            return pick < 0 ? null : magicdosa.protocol.v1.DecisionResponse.newBuilder().setGameId(r.getGameId())
+                .setDecisionId(r.getDecisionId()).addChosen(pick).build();
+        };
+        ShadowGame.Result r = s.play(2);
+        assertTrue(cast[0], "seat 1 did not cast Lightning Bolt");
+        long asked = s.events.stream().filter(e -> e.hasTriggerOrder() && e.getTriggerOrder().getSeat() == 1).count();
+        assertEquals(1, asked, "seat 1's TRIGGER_ORDER events: " + asked);
+        clean(r);
+    }
 }

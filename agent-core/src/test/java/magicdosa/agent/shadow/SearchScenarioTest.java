@@ -150,6 +150,86 @@ class SearchScenarioTest {
     }
 
     /**
+     * 2026-12-02 (copy fidelity): Thoughtseize shows the other seat's hand, which the shadow had sampled before the cast;
+     * the choice from that hand is searched from the anchor taken at the cast, and every copy's root shows the hand the
+     * real game shows (the anchor's sample held some of those cards in the library).
+     */
+    @Test
+    void aHandADiscardSpellShowsIsTheRealOneInEveryCopy() throws Exception {
+        boolean check = magicdosa.agent.search.ForgeSearchGame.CHECK_ROOT_OBSERVATION;
+        try {
+            magicdosa.agent.search.ForgeSearchGame.CHECK_ROOT_OBSERVATION = true;
+            Scenario s = new Scenario("search-discard-reveal", 5, 0);
+            s.seat(0).deck("Swamp", 40).deck("Thoughtseize", 20)
+                .library("Swamp", "Swamp", "Swamp", "Swamp")
+                .hand("Thoughtseize", "Swamp")
+                .battlefield("Swamp", "Swamp");
+            s.seat(1).deck("Mountain", 30).deck("Monastery Swiftspear", 15).deck("Lightning Bolt", 15)
+                .library("Mountain", "Mountain", "Mountain", "Mountain")
+                .hand("Lightning Bolt", "Lightning Bolt", "Mountain")
+                .battlefield("Mountain", "Mountain");
+            s.search = SearchConfig.of(4);
+            magicdosa.agent.model.LeafNetwork.use(new FlatNetwork(), "flat");
+            ShadowGame.Result r = s.play(1);
+            LiveShadow.Stats st = s.stats;
+            java.util.Map<String, Integer> diffs = new java.util.TreeMap<>();
+            st.search.forEach((k, v) -> {
+                if (k.startsWith("root observation content diff") || k.startsWith("deal:") || k.startsWith("root ")) {
+                    diffs.put(k, v);
+                }
+            });
+            String why = st.line() + " counts " + diffs + " samples: " + r.samples;
+            System.out.println("discard reveal scenario: " + why);
+            assertTrue(st.search.getOrDefault("root CHOOSE_CARDS", 0) > 0, why);
+            assertTrue(diffs.keySet().stream().noneMatch(k -> k.contains("only in")), why);
+            assertEquals(r.decisions, r.decisionsMatched, why);
+        } finally {
+            magicdosa.agent.search.ForgeSearchGame.CHECK_ROOT_OBSERVATION = check;
+            magicdosa.agent.model.LeafNetwork.use(null, "");
+        }
+    }
+
+    /**
+     * 2026-12-02 (copy fidelity): a token made from a token script (Cori-Steel Cutter's Monk) is the same token in a
+     * search copy: its oracle_id, face and fallback key as the real game shows them.
+     */
+    @Test
+    void aTokenKeepsItsIdentityInACopy() throws Exception {
+        boolean check = magicdosa.agent.search.ForgeSearchGame.CHECK_ROOT_OBSERVATION;
+        try {
+            magicdosa.agent.search.ForgeSearchGame.CHECK_ROOT_OBSERVATION = true;
+            Scenario s = new Scenario("search-token-identity", 5, 0);
+            s.seat(0).deck("Mountain", 30).deck("Lightning Bolt", 26).deck("Cori-Steel Cutter", 4)
+                .library("Mountain", "Lightning Bolt", "Mountain", "Mountain")
+                .hand("Lightning Bolt", "Lightning Bolt", "Lightning Bolt", "Mountain")
+                .battlefield("Mountain", "Mountain", "Mountain", "Cori-Steel Cutter");
+            s.seat(1).deck("Forest", 60)
+                .library("Forest", "Forest", "Forest", "Forest")
+                .hand("Forest")
+                .battlefield("Forest", "Forest");
+            s.search = SearchConfig.of(4);
+            magicdosa.agent.model.LeafNetwork.use(new FlatNetwork(), "flat");
+            ShadowGame.Result r = s.play(2);
+            LiveShadow.Stats st = s.stats;
+            java.util.Map<String, Integer> diffs = new java.util.TreeMap<>();
+            st.search.forEach((k, v) -> {
+                if (k.startsWith("root observation content diff")) {
+                    diffs.put(k, v);
+                }
+            });
+            String why = st.line() + " diffs " + diffs + " samples: " + r.samples;
+            System.out.println("token identity scenario: " + why);
+            assertTrue(st.search.getOrDefault("root observation: same as the real one", 0) > 0, why);
+            assertTrue(diffs.keySet().stream().noneMatch(k -> k.contains("oracle_id") || k.contains("token_fallback")
+                || k.contains("face")), why);
+            assertEquals(r.decisions, r.decisionsMatched, why);
+        } finally {
+            magicdosa.agent.search.ForgeSearchGame.CHECK_ROOT_OBSERVATION = check;
+            magicdosa.agent.model.LeafNetwork.use(null, "");
+        }
+    }
+
+    /**
      * Full P4 (2026-12-02): a triggered ability on the stack (prowess) is copied, so the priority decision above it is
      * searched (not delegated), and every copy's root observes what the real one does (the stack included).
      */

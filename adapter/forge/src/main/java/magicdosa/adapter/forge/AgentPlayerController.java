@@ -2413,7 +2413,10 @@ public class AgentPlayerController extends ObservedAiController {
                     // their new targets after they are on the stack): every order is the same (audit 2026-11-29, S3)
                     return activePlayerSAs;
                 }
-                return super.orderSimultaneousSa(activePlayerSAs); // intended delegation, watched by AllPairings
+                // intended delegation, watched by AllPairings; reported as stacked (last to first)
+                List<SpellAbility> r = super.orderSimultaneousSa(activePlayerSAs);
+                reportTriggerOrder(r, true);
+                return r;
             }
             magicdosa.protocol.v1.TriggerSource.Builder src = magicdosa.protocol.v1.TriggerSource.newBuilder()
                 .setSourceId(session.ids().idOf(sa.getHostCard())); // protocol 25
@@ -2429,7 +2432,9 @@ public class AgentPlayerController extends ObservedAiController {
             () -> indicesOf(activePlayerSAs, forgeAi(() -> super.orderSimultaneousSa(new ArrayList<>(activePlayerSAs)))));
         if (chosen == null) {
             // AiController.orderPlaySa removes entries from the list it is given (upstream candidate): a copy
-            return forgeAi(() -> super.orderSimultaneousSa(new ArrayList<>(activePlayerSAs)));
+            List<SpellAbility> r = forgeAi(() -> super.orderSimultaneousSa(new ArrayList<>(activePlayerSAs)));
+            reportTriggerOrder(r, true); // stacked last to first below (no event before 2026-12-02)
+            return r;
         }
         List<SpellAbility> out = new ArrayList<>();
         for (int i : chosen) {
@@ -2474,6 +2479,12 @@ public class AgentPlayerController extends ObservedAiController {
             }
         }
         return first != null;
+    }
+
+    /** This controller stacks the ordered list last to first and reports the order itself (orderSimultaneousSa). */
+    @Override
+    protected boolean stacksInListOrder() {
+        return false;
     }
 
     /** Puts the seat's simultaneous triggers on the stack as a human player would: ordered, then each one set up. */

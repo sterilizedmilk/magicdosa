@@ -379,18 +379,37 @@ public class ObservedAiController extends PlayerControllerAi {
     public List<SpellAbility> orderSimultaneousSa(List<SpellAbility> activePlayerSAs) {
         List<SpellAbility> r = super.orderSimultaneousSa(activePlayerSAs);
         delegated("orderSimultaneousSa", DecisionType.DECISION_TYPE_TRIGGER_ORDER);
-        if (r != null && r.size() > 1) {
-            // the order triggers go on the stack in is public (protocol 9); entries without a trigger ID are left out
-            TriggerOrderChoice.Builder t = TriggerOrderChoice.newBuilder().setSeat(session.seat(player));
-            for (SpellAbility sa : r) {
-                long id = session.triggerId(sa);
-                if (id != 0) {
-                    t.addAbilityIds(id);
-                }
-            }
-            session.reportAction(b -> b.setTriggerOrder(t));
+        if (r != null && stacksInListOrder()) {
+            reportTriggerOrder(r, false);
         }
         return r;
+    }
+
+    /**
+     * Whether this controller puts the list {@link #orderSimultaneousSa} returns on the stack first to last (Forge AI
+     * does). A controller that stacks it otherwise reports the order itself: this one reporting Forge AI's list for it
+     * gave a second, wrong TRIGGER_ORDER event (2026-12-02, the decision layer stacks last to first).
+     */
+    protected boolean stacksInListOrder() {
+        return true;
+    }
+
+    /**
+     * Reports the order triggers go on the stack in (public, protocol 9; first = put on the stack first) given a list
+     * stacked first to last, or last to first when {@code reversed}; entries without a trigger ID are left out.
+     */
+    protected final void reportTriggerOrder(List<SpellAbility> list, boolean reversed) {
+        if (list.size() < 2) {
+            return;
+        }
+        TriggerOrderChoice.Builder t = TriggerOrderChoice.newBuilder().setSeat(session.seat(player));
+        for (int k = 0; k < list.size(); k++) {
+            long id = session.triggerId(list.get(reversed ? list.size() - 1 - k : k));
+            if (id != 0) {
+                t.addAbilityIds(id);
+            }
+        }
+        session.reportAction(b -> b.setTriggerOrder(t));
     }
 
     @Override
