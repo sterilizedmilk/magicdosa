@@ -143,6 +143,12 @@ final class Scenario {
 
     private long nextId = 1;
 
+    /**
+     * Library IDs in a salted order (protocol 26, as in a real game): the IDs of a library are not in its order, so the
+     * shadow cannot read a hidden library's order off its IDs. Off (default): IDs in library order, as before.
+     */
+    boolean saltedLibraryIds;
+
     /** The turn-start state as seat 0 sees it and the hidden state (every library in order, the hidden hand). */
     private TurnStartSnapshot snapshot;
     private Privileged hidden;
@@ -186,8 +192,16 @@ final class Scenario {
             });
             o.getPlayersBuilder(s).setLibrarySize(library.size());
             LibraryOrder.Builder lib = LibraryOrder.newBuilder().setSeat(s);
+            List<Long> libraryIds = new ArrayList<>();
+            for (int i = 0; i < library.size(); i++) {
+                libraryIds.add(nextId++);
+            }
+            if (saltedLibraryIds) {
+                java.util.Collections.shuffle(libraryIds, new java.util.Random((name + "-salt-" + s).hashCode()));
+            }
+            java.util.Iterator<Long> nextLibraryId = libraryIds.iterator();
             for (String c : library) {
-                long id = nextId++;
+                long id = nextLibraryId.next();
                 lib.addIds(id);
                 h.addIdentities(HiddenIdentity.newBuilder().setId(id).setOracleId(oracle(k, c)).setFace(1));
             }
