@@ -376,6 +376,8 @@ public final class ShadowGame {
     private Game anchorGame;
     private int anchorAt = -1;
     private int anchorRecoveries = -1;
+    /** The event the anchor's priority decision was asked after (the library tops since are taken from the record). */
+    private long anchorSeq;
 
     /**
      * An anchor taken since the last recovery (a recovery may have corrected the state the anchor copied) in the step
@@ -387,6 +389,28 @@ public final class ShadowGame {
         return anchorGame != null && anchorRecoveries == result.recoveries1 + result.recoveries2
             && anchorGame.getPhaseHandler().getTurn() == game.getPhaseHandler().getTurn()
             && anchorGame.getPhaseHandler().getPhase() == game.getPhaseHandler().getPhase();
+    }
+
+    /**
+     * Copy fidelity (2026-12-02): per seat, the cards on top of its library at the anchor as the record shows them to the
+     * viewer since ({@link #departures}: taken or looked at from the top, in that order), as the shadow's Forge card
+     * numbers now; -1 for a card whose ID is hidden (put on the bottom by a scry) or that has no card now.
+     */
+    private java.util.Map<Integer, List<Integer>> anchorTops() {
+        java.util.Map<Integer, List<Integer>> out = new java.util.HashMap<>();
+        for (int s = 0; s < game.getRegisteredPlayers().size(); s++) {
+            List<Integer> top = new ArrayList<>();
+            Set<Long> listed = new java.util.HashSet<>();
+            for (long id : departures(s, anchorSeq)) {
+                if (id != UNKNOWN && !listed.add(id)) {
+                    continue; // looked at again (a dig shows its cards at each of its choices): one place
+                }
+                Card c = id == UNKNOWN ? null : session.cardOfFormer(id);
+                top.add(c == null ? -1 : c.getId());
+            }
+            out.put(s, top);
+        }
+        return out;
     }
 
     /** Tree reuse ({@link magicdosa.agent.search.TreeReuse}): the seat's previous search, and where it stood. */
@@ -547,6 +571,7 @@ public final class ShadowGame {
             anchorGame = magicdosa.agent.search.ForgeSearchGame.anchorCopy(game);
             anchorAt = rec.decisions.size(); // this decision joins the record there once answered
             anchorRecoveries = result.recoveries1 + result.recoveries2;
+            anchorSeq = real.getAppliedSeq();
             magicdosa.agent.Timing.add("search.anchorCopy", ta);
         }
         magicdosa.protocol.v1.DecisionStep.Builder step = magicdosa.protocol.v1.DecisionStep.newBuilder()
@@ -593,7 +618,7 @@ public final class ShadowGame {
             for (int i = anchorAt; i < rec.decisions.size(); i++) {
                 replay.add(rec.decisions.get(i).record());
             }
-            anchor = new magicdosa.agent.search.ForgeSearchGame.Anchor(anchorGame, replay);
+            anchor = new magicdosa.agent.search.ForgeSearchGame.Anchor(anchorGame, replay, anchorTops());
         }
         magicdosa.agent.search.ForgeSearchGame g = new magicdosa.agent.search.ForgeSearchGame(game, session, real, keys,
             decks, gamesWon, rec.header.getMatchId(), rec.header.getGameNumber(), anchor).withSettings(live.search())
