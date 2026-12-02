@@ -181,6 +181,13 @@ public final class SearchReplay {
                     }
                     if (!mine.getChosenList().equals(r.getDecision().getResponse().getChosenList())) {
                         different++;
+                        if (Boolean.getBoolean("magicdosa.search.debug")) {
+                            // with follow, an answer other than the log's takes the shadow off the real game's path
+                            System.out.println("  answer differs: D" + id + " " + r.getDecision().getRequest().getType()
+                                + " turn " + r.getDecision().getRequest().getObservation().getGame().getTurn() + " log "
+                                + r.getDecision().getResponse().getChosenList() + " mine " + mine.getChosenList()
+                                + " steps " + mine.getStepsList().stream().map(s -> s.getDecider().name()).toList());
+                        }
                     }
                 }
                 default -> { }

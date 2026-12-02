@@ -748,4 +748,83 @@ class SearchScenarioTest {
             magicdosa.agent.model.LeafNetwork.use(null, "");
         }
     }
+
+    /**
+     * Full P4 (2026-12-02): a prowess trigger whose Monk token was killed in response (the token ceased to exist) is
+     * copied with the token's last known information, so the priority decision above it is searched, not delegated.
+     * Seat 0 casts two spells (Cori-Steel Cutter's flurry makes the Monk), a third (the Monk's prowess triggers), and in
+     * response a fourth at the Monk.
+     */
+    @Test
+    void aTriggerWhoseSourceLeftTheGameIsCopied() throws Exception {
+        Scenario s = new Scenario("search-gone-source", 5, 0);
+        s.seat(0).deck("Mountain", 30).deck("Lightning Bolt", 26).deck("Cori-Steel Cutter", 4)
+            .library("Mountain", "Mountain", "Mountain", "Mountain")
+            .hand("Lightning Bolt", "Lightning Bolt", "Lightning Bolt", "Lightning Bolt", "Lightning Bolt")
+            .battlefield("Mountain", "Mountain", "Mountain", "Mountain", "Mountain", "Cori-Steel Cutter");
+        s.seat(1).deck("Forest", 60)
+            .library("Forest", "Forest", "Forest", "Forest")
+            .hand("Forest")
+            .battlefield("Forest", "Forest");
+        s.seat(1).life = 40;
+        s.search = SearchConfig.of(4);
+        int[] bolts = {0};
+        boolean[] atMonk = {false};
+        s.script = r -> {
+            var o = r.getObservation();
+            if (o.getGame().getStep() != magicdosa.protocol.v1.Step.STEP_MAIN1) {
+                return null;
+            }
+            long monk = o.getObjectsList().stream()
+                .filter(g -> g.getZone() == magicdosa.protocol.v1.Zone.ZONE_BATTLEFIELD
+                    && g.getCharacteristics().getName().startsWith("Monk"))
+                .mapToLong(magicdosa.protocol.v1.GameObject::getId).findFirst().orElse(0);
+            boolean prowessWaiting = o.getStackList().stream()
+                .anyMatch(x -> x.getAbility().hasKeyword() && x.getAbility().getKeyword().getName().equals("prowess"));
+            int pick = -1;
+            if (r.getType() == magicdosa.protocol.v1.DecisionType.DECISION_TYPE_PRIORITY) {
+                // two spells with an empty stack (the second makes the Monk), a third once the Monk is there, then one
+                // at the Monk while its prowess trigger waits
+                boolean cast = bolts[0] < 2 && o.getStackCount() == 0
+                    || bolts[0] == 2 && monk != 0 && o.getStackCount() == 0
+                    || bolts[0] == 3 && monk != 0 && prowessWaiting;
+                for (int i = 0; i < r.getCandidatesCount() && cast && pick < 0; i++) {
+                    if (r.getCandidates(i).hasCastSpell()) {
+                        pick = i;
+                        bolts[0]++;
+                        atMonk[0] = bolts[0] == 4;
+                    }
+                }
+                for (int i = 0; i < r.getCandidatesCount() && pick < 0 && bolts[0] < 4; i++) {
+                    if (r.getCandidates(i).hasPass()) {
+                        pick = i; // let the stack resolve until the next step of the script
+                    }
+                }
+            } else if (r.getType() == magicdosa.protocol.v1.DecisionType.DECISION_TYPE_TARGET) {
+                for (int i = 0; i < r.getCandidatesCount() && pick < 0; i++) {
+                    var t = r.getCandidates(i).getTarget();
+                    if (atMonk[0] ? t.getEntityId() == monk && monk != 0 : t.hasPlayerSeat() && t.getPlayerSeat() == 1) {
+                        pick = i;
+                    }
+                }
+            }
+            return pick < 0 ? null : magicdosa.protocol.v1.DecisionResponse.newBuilder().setGameId(r.getGameId())
+                .setDecisionId(r.getDecisionId()).addChosen(pick).build();
+        };
+        magicdosa.agent.model.LeafNetwork.use(new FlatNetwork(), "flat");
+        try {
+            ShadowGame.Result r = s.play(1);
+            LiveShadow.Stats st = s.stats;
+            java.util.Map<String, Integer> out = new java.util.TreeMap<>(st.search);
+            st.delegated.forEach((k, v) -> out.put("delegated " + k, v));
+            String why = "bolts " + bolts[0] + " " + st.line() + " counts " + out + " samples: " + r.samples;
+            System.out.println("gone source scenario: " + why);
+            assertEquals(4, bolts[0], why);
+            assertTrue(out.keySet().stream().noneMatch(k -> k.contains("left the game")), why);
+            assertEquals(0, out.getOrDefault("delegated: stack holds what a copy cannot", 0), why);
+            assertEquals(r.decisions, r.decisionsMatched, why);
+        } finally {
+            magicdosa.agent.model.LeafNetwork.use(null, "");
+        }
+    }
 }
