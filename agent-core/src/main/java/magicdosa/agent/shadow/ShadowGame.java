@@ -396,12 +396,27 @@ public final class ShadowGame {
      * viewer since ({@link #departures}: taken or looked at from the top, in that order), as the shadow's Forge card
      * numbers now; -1 for a card whose ID is hidden (put on the bottom by a scry) or that has no card now.
      */
+    /** {@link #anchorTops} leaves the looks still open at the root out (default; off for the regression test only). */
+    public static volatile boolean OPEN_LOOKS_OUT = true;
+
     private java.util.Map<Integer, List<Integer>> anchorTops() {
+        // the looks still open at the root (the run of looked-at library cards at the end of the record, and the root's
+        // own request) are left out: whether they are a dig's top cards or a search's (whose shuffle comes after the
+        // choice) is not known yet; those cards are seen now, where they are now (trig2-1-g1: a fetch land's search
+        // listed its lands as top cards, and a land known at the bottom moved to the top in every copy)
+        long untilSeq = OPEN_LOOKS_OUT ? anchorSeq : Long.MAX_VALUE;
+        for (Event e : OPEN_LOOKS_OUT ? rec.events.tailMap(anchorSeq, false).values() : List.<Event>of()) {
+            boolean look = e.getBodyCase() == Event.BodyCase.CARD_REVEALED
+                && e.getCardRevealed().getZone() == magicdosa.protocol.v1.Zone.ZONE_LIBRARY;
+            if (!look) {
+                untilSeq = e.getSeq();
+            }
+        }
         java.util.Map<Integer, List<Integer>> out = new java.util.HashMap<>();
         for (int s = 0; s < game.getRegisteredPlayers().size(); s++) {
             List<Integer> top = new ArrayList<>();
             Set<Long> listed = new java.util.HashSet<>();
-            for (long id : departures(s, anchorSeq)) {
+            for (long id : departures(s, anchorSeq, untilSeq)) {
                 if (id != UNKNOWN && !listed.add(id)) {
                     continue; // looked at again (a dig shows its cards at each of its choices): one place
                 }
@@ -1254,17 +1269,23 @@ public final class ShadowGame {
      * a search (the whole library), not the top. Public: which object a draw takes is known, not what it is.
      */
     private List<Long> departures(int seat, long fromSeq) {
+        return departures(seat, fromSeq, Long.MAX_VALUE);
+    }
+
+    /** {@link #departures(int, long)} from the record up to event {@code untilSeq} (decisions applied by then). */
+    private List<Long> departures(int seat, long fromSeq, long untilSeq) {
         List<Long> leaving = new ArrayList<>();
         int keptLeft = 0;
         int bottomed = 0;
-        List<Event> after = new ArrayList<>(rec.events.tailMap(fromSeq, false).values());
+        List<Event> after = new ArrayList<>(rec.events.subMap(fromSeq, false, untilSeq, true).values());
         // cards the viewer looks at in its own library without a reveal event (a dig: "look at the top N") are the
         // library cards among a real request's candidates, at the point of that request
         TreeMap<Long, List<Long>> looked = new TreeMap<>();
         if (seat == viewer) {
             for (GameRecord.Decision d : rec.decisions) {
                 var r = d.record().getRequest();
-                if (r.getAppliedSeq() < fromSeq || r.getType() != magicdosa.protocol.v1.DecisionType.DECISION_TYPE_CHOOSE_CARDS) {
+                if (r.getAppliedSeq() < fromSeq || r.getAppliedSeq() > untilSeq
+                        || r.getType() != magicdosa.protocol.v1.DecisionType.DECISION_TYPE_CHOOSE_CARDS) {
                     continue;
                 }
                 Set<Long> inLibrary = new java.util.HashSet<>();

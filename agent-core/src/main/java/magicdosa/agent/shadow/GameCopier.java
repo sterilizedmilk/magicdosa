@@ -807,9 +807,27 @@ public class GameCopier {
                 System.err.println(sa.toString());
             }
         }
+        if (c.isImmutable() && COPY_EFFECT_TRIGGERS) {
+            // an effect's own triggers and replacements (copy fidelity 2026-12-02): Expressive Iteration's play
+            // permission ends when the exiled card leaves exile (its ForgetOnMoved / ForgetOnCast triggers); without
+            // them a copy kept the effect after the card was cast, and its root showed an effect the real one had not
+            for (forge.game.trigger.Trigger t : c.getTriggers()) {
+                newCard.addTrigger(t.copy(newCard, false));
+            }
+            for (forge.game.replacement.ReplacementEffect re : c.getReplacementEffects()) {
+                newCard.addReplacementEffect(re.copy(newCard, false));
+            }
+        }
 
         return newCard;
     }
+
+    /**
+     * Effect cards keep their triggers and replacement effects in a copy (default); {@code
+     * -Dmagicdosa.copy.effectTriggers=false}: only their static and spell abilities, as before.
+     */
+    public static volatile boolean COPY_EFFECT_TRIGGERS =
+        Boolean.parseBoolean(System.getProperty("magicdosa.copy.effectTriggers", "true"));
 
     private void addCard(Game newGame, ZoneType zone, Card c, Player aiPlayer) {
         final Player owner = playerMap.get(c.getOwner());

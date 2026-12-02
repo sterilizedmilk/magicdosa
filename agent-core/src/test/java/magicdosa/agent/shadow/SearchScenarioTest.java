@@ -857,6 +857,29 @@ class SearchScenarioTest {
         }
     }
 
+    /**
+     * Copy fidelity (2026-12-02): Expressive Iteration's play permission ends when the exiled card is cast (its
+     * ForgetOnMoved / ForgetOnCast triggers). A copy anchored before that cast holds the effect card; with its triggers
+     * copied the effect ends in the copy too, so the Channeler's surveil root after the cast shows no effect, as the real
+     * one does (salt -b: the exiled card is the Lightning Bolt cast next). Without them ({@code
+     * GameCopier.COPY_EFFECT_TRIGGERS} off) every copy kept the effect.
+     */
+    @Test
+    void anEffectEndsInACopyWhenItsCardIsCast() throws Exception {
+        boolean before = GameCopier.COPY_EFFECT_TRIGGERS;
+        try {
+            GameCopier.COPY_EFFECT_TRIGGERS = true;
+            java.util.Map<String, Integer> diffs = anchoredLibrary("Preordain", true, "-b");
+            assertTrue(diffs.isEmpty(), "with the effect's triggers: " + diffs);
+            GameCopier.COPY_EFFECT_TRIGGERS = false;
+            java.util.Map<String, Integer> without = anchoredLibrary("Preordain", false, "-b");
+            assertTrue(without.keySet().stream().anyMatch(k -> k.contains("only in copy: Effect")),
+                "without the effect's triggers: " + without);
+        } finally {
+            GameCopier.COPY_EFFECT_TRIGGERS = before;
+        }
+    }
+
     /** The root-observation counts of an Expressive Iteration whose hand pick is {@code handPick}. */
     private static java.util.Map<String, Integer> anchoredLibrary(String handPick, boolean strict, String salt)
             throws Exception {
@@ -923,6 +946,108 @@ class SearchScenarioTest {
             assertTrue(st.search.getOrDefault("root CHOOSE_CARDS", 0) > 0, why);
             if (strict) {
                 assertTrue(st.search.getOrDefault("root observation: same as the real one", 0) > 0, why);
+                assertEquals(r.decisions, r.decisionsMatched, why);
+            }
+            return diffs;
+        } finally {
+            magicdosa.agent.search.ForgeSearchGame.CHECK_ROOT_OBSERVATION = check;
+            magicdosa.agent.model.LeafNetwork.use(null, "");
+        }
+    }
+
+    /**
+     * Copy fidelity (2026-12-02): a fetch land's search is searched from the anchor at the activation, with a land known
+     * at the bottom of the library (Expressive Iteration put it there). The search's looks are still open at the root
+     * (its shuffle comes after the choice): they are not top cards, so the known land stays at the bottom in every copy
+     * (trig2-1-g1: with them counted as top cards, the copies moved it to the top). {@code ShadowGame.OPEN_LOOKS_OUT}
+     * off: the looks counted, the copies' roots show the land elsewhere.
+     */
+    @Test
+    void aSearchesLooksAreNotTopCardsOfTheAnchor() throws Exception {
+        boolean before = ShadowGame.OPEN_LOOKS_OUT;
+        try {
+            ShadowGame.OPEN_LOOKS_OUT = true;
+            java.util.Map<String, Integer> diffs = searchAfterBottom(true);
+            assertTrue(diffs.keySet().stream().noneMatch(k -> k.contains("library_position")), "open looks out: " + diffs);
+            ShadowGame.OPEN_LOOKS_OUT = false;
+            java.util.Map<String, Integer> counted = searchAfterBottom(false);
+            assertTrue(counted.keySet().stream().anyMatch(k -> k.contains("library_position")), "open looks counted: " + counted);
+        } finally {
+            ShadowGame.OPEN_LOOKS_OUT = before;
+        }
+    }
+
+    /** The root-observation content diffs of a fetch land's search after Expressive Iteration bottomed a Steam Vents. */
+    private static java.util.Map<String, Integer> searchAfterBottom(boolean strict) throws Exception {
+        boolean check = magicdosa.agent.search.ForgeSearchGame.CHECK_ROOT_OBSERVATION;
+        try {
+            magicdosa.agent.search.ForgeSearchGame.CHECK_ROOT_OBSERVATION = true;
+            Scenario s = new Scenario("search-open-looks", 5, 0);
+            s.saltedLibraryIds = true;
+            s.seat(0).deck("Steam Vents", 30).deck("Expressive Iteration", 10).deck("Bloodstained Mire", 8)
+                .deck("Lightning Bolt", 6).deck("Monastery Swiftspear", 6)
+                .library("Steam Vents", "Lightning Bolt", "Steam Vents", "Monastery Swiftspear", "Lightning Bolt")
+                .hand("Expressive Iteration")
+                .battlefield("Steam Vents", "Steam Vents", "Bloodstained Mire");
+            s.seat(1).deck("Mountain", 60)
+                .library("Mountain", "Mountain", "Mountain", "Mountain")
+                .hand("Mountain")
+                .battlefield("Mountain", "Mountain");
+            s.search = SearchConfig.of(4);
+            int[] step = {0}; // 0: cast EI, 1: hand pick, 2: bottom pick, 3: activate the Mire, 4: done
+            s.script = r -> {
+                var o = r.getObservation();
+                java.util.function.Function<String, Integer> named = name -> {
+                    for (int i = 0; i < r.getCandidatesCount(); i++) {
+                        var c = r.getCandidates(i);
+                        long id = c.hasCastSpell() ? c.getCastSpell().getCardId() : c.hasActivateAbility()
+                            ? c.getActivateAbility().getSourceId() : c.hasTarget() ? c.getTarget().getEntityId() : c.getCardId();
+                        if (c.hasActivateAbility() && c.getActivateAbility().getManaAbility()) {
+                            continue;
+                        }
+                        if (o.getObjectsList().stream().anyMatch(g -> g.getId() == id && g.getCharacteristics().getName().equals(name))) {
+                            return i;
+                        }
+                    }
+                    return -1;
+                };
+                int pick = -1;
+                if (r.getType() == magicdosa.protocol.v1.DecisionType.DECISION_TYPE_PRIORITY && step[0] < 4) {
+                    boolean free = o.getGame().getStep() == magicdosa.protocol.v1.Step.STEP_MAIN1 && o.getStackCount() == 0;
+                    if (free && step[0] == 0) {
+                        pick = named.apply("Expressive Iteration");
+                    } else if (free && step[0] == 3) {
+                        pick = named.apply("Bloodstained Mire");
+                    }
+                    for (int i = 0; i < r.getCandidatesCount() && pick < 0; i++) {
+                        if (r.getCandidates(i).hasPass()) {
+                            return magicdosa.protocol.v1.DecisionResponse.newBuilder().setGameId(r.getGameId())
+                                .setDecisionId(r.getDecisionId()).addChosen(i).build(); // nothing else before the search
+                        }
+                    }
+                } else if (r.getType() == magicdosa.protocol.v1.DecisionType.DECISION_TYPE_CHOOSE_CARDS
+                        && (step[0] == 1 || step[0] == 2)) {
+                    pick = named.apply(step[0] == 1 ? "Lightning Bolt" : "Steam Vents");
+                }
+                if (pick >= 0) {
+                    step[0]++;
+                }
+                return pick < 0 ? null : magicdosa.protocol.v1.DecisionResponse.newBuilder().setGameId(r.getGameId())
+                    .setDecisionId(r.getDecisionId()).addChosen(pick).build();
+            };
+            magicdosa.agent.model.LeafNetwork.use(new FlatNetwork(), "flat");
+            ShadowGame.Result r = s.play(1);
+            LiveShadow.Stats st = s.stats;
+            java.util.Map<String, Integer> diffs = new java.util.TreeMap<>();
+            st.search.forEach((k, v) -> {
+                if (k.startsWith("root observation content diff") || k.startsWith("problem")) {
+                    diffs.put(k, v);
+                }
+            });
+            String why = "step " + step[0] + " " + st.line() + " diffs " + diffs + " samples: " + r.samples;
+            System.out.println("open looks scenario: " + why);
+            assertTrue(step[0] >= 4, why);
+            if (strict) {
                 assertEquals(r.decisions, r.decisionsMatched, why);
             }
             return diffs;
