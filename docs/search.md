@@ -44,6 +44,16 @@ This file records how the code does it and what is not done yet. It changes no d
     answered by the policy head instead of the shadow's Forge AI, its steps marked search skipped with cause
     `NO_ANCHOR` or `STACK_NOT_COPYABLE` (value target only), counted as "policy head: CAUSE: TYPE". Other decision
     types (trigger order, damage assignment, mana payment, ...) are unchanged. Under `networkAlone` it does nothing.
+    Full P4 (2026-12-02, gen0 waits for it): the copier copies triggered abilities on the stack (rebuilt on the
+    copied source: the wrapped ability for the copy's player, its trigger, the optional-trigger decider, triggering
+    objects, targets down the sub-ability chain and paid lists mapped to the copy; the stack instance keeps its id, so
+    the copy's session shows it under the same entity ID; switch `-Dmagicdosa.copy.stackTriggers`, default on). A
+    triggered ability whose source, triggering object, target or paid card left the game, a kind of triggering object
+    not mapped, triggers waiting to be put on the stack and copies of spells or abilities still make the stack not
+    copyable, counted as "stack not copyable: CAUSE". Inner roots are copied from their anchor, which was copied whole
+    at the priority decision, so the stack at the inner root no longer keeps them from being searched
+    (`-Dmagicdosa.search.innerRootsFromAnchor`, default on). "stack not in the way with a triggered ability on it"
+    counts the requests searched (or handled as before) with a triggered ability on the stack.
     Cards the viewer sees at the root (a scry's) keep their identity when the copy is dealt. The root's candidates
     are matched by name in the searched order: cards from a hidden zone (a library search) come in that zone's
     order, which differs between the shadow and a copy.

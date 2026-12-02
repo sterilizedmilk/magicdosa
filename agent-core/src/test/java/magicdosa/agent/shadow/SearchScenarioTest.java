@@ -133,6 +133,8 @@ class SearchScenarioTest {
         if (on) {
             System.setProperty("magicdosa.search.policyWhereUnsearchable", "true");
         }
+        // since full P4 a copy holds the prowess trigger: P4′ is tested on a stack the copier is told not to hold
+        System.setProperty("magicdosa.copy.stackTriggers", "false");
         try {
             ShadowGame.Result r = s.play(1);
             LiveShadow.Stats st = s.stats;
@@ -142,6 +144,52 @@ class SearchScenarioTest {
             return out;
         } finally {
             System.clearProperty("magicdosa.search.policyWhereUnsearchable");
+            System.clearProperty("magicdosa.copy.stackTriggers");
+            magicdosa.agent.model.LeafNetwork.use(null, "");
+        }
+    }
+
+    /**
+     * Full P4 (2026-12-02): a triggered ability on the stack (prowess) is copied, so the priority decision above it is
+     * searched (not delegated), and every copy's root observes what the real one does (the stack included).
+     */
+    @Test
+    void aTriggeredAbilityOnTheStackIsCopied() throws Exception {
+        boolean check = magicdosa.agent.search.ForgeSearchGame.CHECK_ROOT_OBSERVATION;
+        try {
+            magicdosa.agent.search.ForgeSearchGame.CHECK_ROOT_OBSERVATION = true;
+            magicdosa.agent.search.ForgeSearchGame.ROOT_OBSERVATION_CHECKED.reset();
+            magicdosa.agent.search.ForgeSearchGame.ROOT_OBSERVATION_DIFFERENT.reset();
+            magicdosa.agent.search.ForgeSearchGame.ROOT_OBSERVATION_SAMPLES.clear();
+            Scenario s = new Scenario("search-stack-trigger", 5, 0);
+            s.seat(0).deck("Mountain", 30).deck("Lightning Bolt", 26).deck("Monastery Swiftspear", 4)
+                .library("Mountain", "Lightning Bolt", "Mountain", "Mountain")
+                .hand("Lightning Bolt", "Lightning Bolt", "Mountain")
+                .battlefield("Mountain", "Mountain", "Monastery Swiftspear");
+            s.seat(1).deck("Forest", 60)
+                .library("Forest", "Forest", "Forest", "Forest")
+                .hand("Forest")
+                .battlefield("Forest", "Forest");
+            s.search = SearchConfig.of(6);
+            magicdosa.agent.model.LeafNetwork.use(new FlatNetwork(), "flat");
+            ShadowGame.Result r = s.play(1);
+            LiveShadow.Stats st = s.stats;
+            long checked = magicdosa.agent.search.ForgeSearchGame.ROOT_OBSERVATION_CHECKED.sum();
+            long different = magicdosa.agent.search.ForgeSearchGame.ROOT_OBSERVATION_DIFFERENT.sum();
+            String why = st.line() + " checked=" + checked + " different=" + different + " "
+                + magicdosa.agent.search.ForgeSearchGame.ROOT_OBSERVATION_SAMPLES.stream().limit(2).toList()
+                + " counts " + new java.util.TreeMap<>(st.search) + " samples: " + r.samples;
+            System.out.println("stack trigger copy scenario: " + why);
+            assertTrue(st.search.keySet().stream().noneMatch(k -> k.startsWith("stack not copyable")), why);
+            assertTrue(st.search.getOrDefault("stack not in the way with a triggered ability on it", 0) > 0, why);
+            assertEquals(0, st.search.getOrDefault("delegated: stack holds what a copy cannot", 0), why);
+            assertEquals(0, st.delegated.getOrDefault("PRIORITY", 0), why);
+            assertTrue(checked > 0, why);
+            assertEquals(0, different, why);
+            assertTrue(st.backedUp * 2 > st.simulations, why);
+            assertEquals(r.decisions, r.decisionsMatched, why);
+        } finally {
+            magicdosa.agent.search.ForgeSearchGame.CHECK_ROOT_OBSERVATION = check;
             magicdosa.agent.model.LeafNetwork.use(null, "");
         }
     }
