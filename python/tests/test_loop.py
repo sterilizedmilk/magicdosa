@@ -1,4 +1,5 @@
 """Generation loop state machine with a fake executor: steps, resume after a failure or STOP, retries, dry run."""
+import importlib.util
 import io
 import json
 from pathlib import Path
@@ -6,6 +7,9 @@ from pathlib import Path
 import pytest
 
 from magicdosa import league, league_report, loop
+
+# tests whose generation step trains (magicdosa.pretrain imports torch); skipped without torch like the other torch tests
+needs_torch = pytest.mark.skipif(importlib.util.find_spec("torch") is None, reason="torch not installed")
 
 
 class Fake(loop.Executor):
@@ -124,6 +128,7 @@ def root(tmp_path):
     return r
 
 
+@needs_torch
 def test_full_generation_and_rerun_is_a_no_op(root):
     f = Fake()
     lp = loop.Loop(root, executor=f)
@@ -172,6 +177,7 @@ def test_selfplay_refuses_the_policy_prior_without_prior_health(root):
     assert "-Dmagicdosa.search.prior=policy" in loop.Loop(root, executor=Fake()).selfplay_plan()["props"]
 
 
+@needs_torch
 def test_failure_then_resume_skips_finished_steps(root):
     f = Fake(fail={"magicdosa.finetune"})
     with pytest.raises(loop.StepFailed, match="training"):
@@ -184,6 +190,7 @@ def test_failure_then_resume_skips_finished_steps(root):
     assert len(league.League(root).state["selfplay"]) == 1  # collect not repeated
 
 
+@needs_torch
 def test_stop_file_halts_at_the_next_step_boundary(root):
     f = Fake()
     lp = loop.Loop(root, executor=f)
@@ -293,6 +300,7 @@ def test_selfplay_units_with_problems_hold_the_step(root):
     assert "selfplay" in st["steps"] and st["accepted"][0]["reason"] == "looked at the two fallbacks"
 
 
+@needs_torch
 def test_promote_step_after_an_applied_promotion_is_not_repeated(root):
     f = Fake()
     lp = loop.Loop(root, executor=f)
