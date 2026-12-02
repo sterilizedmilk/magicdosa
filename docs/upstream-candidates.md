@@ -480,3 +480,15 @@ Root-cause analysis of every entry (Forge file:line, minimal repro, scope, fix o
   Same games before and after (self-play shards, SearchReplay searches, determinism harnesses);
   measurement in `E:/magicdosa-runs/metrics/search-copy-perf-1201.md`.
 - **Fix upstream:** the same override in `DummyCardView` (about ten lines), as an extension of #11780.
+
+## 26. Collect evidence's canPay counts the spell's own card (2026-12-02)
+
+- **What:** `CostCollectEvidence.canPay` sums the mana values of every graveyard card the ability may exile. A spell
+  cast from the graveyard with a collect-evidence cost (Detective's Phoenix's bestow, "collect evidence 6") counts its
+  own card, but the card is on the stack while its costs are paid. With exactly enough evidence counting itself the
+  cast looks castable; `ComputerUtil.chooseCollectEvidence` then finds too little and the cast fails. Forge AI tries
+  the cast itself and fails the same way (1448ff8, Yawgmoth vs Rakdos, Forge AI policy: 9 refusals in 20 games).
+- **Our side:** `ManaPayments.evidenceWithoutItself` leaves the spell's own card out when it is cast from the
+  graveyard (18c01f3, `FourDeckCastTest`).
+- **Fix upstream:** in `canPay`, leave the ability's host out of the graveyard list when the ability is a spell cast
+  from the graveyard.
