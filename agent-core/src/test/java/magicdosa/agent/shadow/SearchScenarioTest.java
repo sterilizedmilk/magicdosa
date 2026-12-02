@@ -832,25 +832,39 @@ class SearchScenarioTest {
      * Copy fidelity (2026-12-02): Expressive Iteration's choices are searched from the anchor at the cast, after a
      * Dragon's Rage Channeler surveil milled the top card and the hand pick took one of the three cards looked at. Each
      * copy deals those cards where they were at the anchor (ForgeSearchGame, Anchor.tops from the record), so its root
-     * shows what the real one does. A regression guard for the anchored deal: the scenario's library IDs follow the
-     * library order, so the earlier guess was right here too; the case it missed (IDs in the salted order of a real
-     * game) is the replay of trig2-1-g2, 4 root differences before, 0 after.
+     * shows what the real one does. The library IDs are salted, as in a real game: with the earlier guess (the cards
+     * that left on top in the shadow's sampled order, {@code ForgeSearchGame.ANCHOR_ORDER} off) the copies' roots show
+     * other cards (trig2-1-g2: 4 roots).
      */
     @Test
     void anAnchoredCopyDealsTheLibraryAsItWasAtTheAnchor() throws Exception {
-        for (String handPick : java.util.List.of("Preordain", "Monastery Swiftspear", "Lightning Bolt")) {
-            java.util.Map<String, Integer> diffs = anchoredLibrary(handPick);
-            assertTrue(diffs.keySet().stream().noneMatch(k -> k.contains("zone") || k.contains("position")
-                || k.contains("only in") || k.contains("oracle_id")), handPick + ": " + diffs);
+        boolean before = magicdosa.agent.search.ForgeSearchGame.ANCHOR_ORDER;
+        try {
+            java.util.Map<String, java.util.Map<String, Integer>> guessed = new java.util.TreeMap<>();
+            // two hand picks, each with a salt where the earlier guess put the cards that left in another order
+            for (String[] c : java.util.List.of(new String[] {"Preordain", "-d"}, new String[] {"Lightning Bolt", "-b"})) {
+                magicdosa.agent.search.ForgeSearchGame.ANCHOR_ORDER = true;
+                java.util.Map<String, Integer> diffs = anchoredLibrary(c[0], true, c[1]);
+                assertTrue(diffs.isEmpty(), c[0] + c[1] + ": " + diffs);
+                magicdosa.agent.search.ForgeSearchGame.ANCHOR_ORDER = false;
+                guessed.put(c[0] + c[1], anchoredLibrary(c[0], false, c[1]));
+            }
+            // the earlier guess shows other cards in both (the cards that left go on top in the sampled order)
+            assertTrue(guessed.values().stream().allMatch(d -> d.keySet().stream().anyMatch(k -> k.contains("zone"))),
+                "the guess matched: " + guessed);
+        } finally {
+            magicdosa.agent.search.ForgeSearchGame.ANCHOR_ORDER = before;
         }
     }
 
     /** The root-observation counts of an Expressive Iteration whose hand pick is {@code handPick}. */
-    private static java.util.Map<String, Integer> anchoredLibrary(String handPick) throws Exception {
+    private static java.util.Map<String, Integer> anchoredLibrary(String handPick, boolean strict, String salt)
+            throws Exception {
         boolean check = magicdosa.agent.search.ForgeSearchGame.CHECK_ROOT_OBSERVATION;
         try {
             magicdosa.agent.search.ForgeSearchGame.CHECK_ROOT_OBSERVATION = true;
-            Scenario s = new Scenario("search-anchor-order-" + handPick.replace(' ', '-'), 5, 0);
+            Scenario s = new Scenario("search-anchor-order-" + handPick.replace(' ', '-') + salt, 5, 0);
+            s.saltedLibraryIds = true;
             s.seat(0).deck("Steam Vents", 24).deck("Expressive Iteration", 12).deck("Lightning Bolt", 8)
                 .deck("Monastery Swiftspear", 8).deck("Preordain", 4).deck("Dragon's Rage Channeler", 4)
                 .library("Steam Vents", "Steam Vents", "Lightning Bolt", "Monastery Swiftspear", "Preordain", "Steam Vents")
@@ -899,7 +913,7 @@ class SearchScenarioTest {
             LiveShadow.Stats st = s.stats;
             java.util.Map<String, Integer> diffs = new java.util.TreeMap<>();
             st.search.forEach((k, v) -> {
-                if (k.startsWith("root observation content diff")) {
+                if (k.startsWith("root observation content diff") || k.startsWith("problem")) {
                     diffs.put(k, v);
                 }
             });
@@ -907,8 +921,10 @@ class SearchScenarioTest {
             System.out.println("anchor order scenario: " + why);
             assertTrue(cast[0], why);
             assertTrue(st.search.getOrDefault("root CHOOSE_CARDS", 0) > 0, why);
-            assertTrue(st.search.getOrDefault("root observation: same as the real one", 0) > 0, why);
-            assertEquals(r.decisions, r.decisionsMatched, why);
+            if (strict) {
+                assertTrue(st.search.getOrDefault("root observation: same as the real one", 0) > 0, why);
+                assertEquals(r.decisions, r.decisionsMatched, why);
+            }
             return diffs;
         } finally {
             magicdosa.agent.search.ForgeSearchGame.CHECK_ROOT_OBSERVATION = check;

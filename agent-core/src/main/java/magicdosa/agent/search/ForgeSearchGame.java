@@ -268,7 +268,7 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names {
      * Anchored deals put the cards the root seat knows at their anchor positions ({@link Anchor#tops}, default);
      * {@code -Dmagicdosa.search.anchorOrder=false}: the earlier guess (cards that left on top, the rest where they are).
      */
-    public static final boolean ANCHOR_ORDER =
+    public static volatile boolean ANCHOR_ORDER =
         Boolean.parseBoolean(System.getProperty("magicdosa.search.anchorOrder", "true"));
 
     /**
