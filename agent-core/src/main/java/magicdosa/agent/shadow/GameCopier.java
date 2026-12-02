@@ -750,7 +750,12 @@ public class GameCopier {
 
     private Card createCardCopy0(Game newGame, Player newOwner, Card c, Player aiPlayer) {
         if (c.isToken() && !c.isImmutable()) {
-            Card result = new TokenInfo(c).makeOneToken(newOwner, c.getId());
+            // a token made from a token script keeps that script (its PaperToken): the copy's session identifies it
+            // by it, as the real game's does (oracle_id, face); without it a copy showed every such token by its
+            // fallback key (2026-12-02 root-observation check: Monk, Food tokens)
+            Card result = c.getPaperCard() instanceof forge.item.PaperToken token
+                ? CardFactory.getCard(token, newOwner, c.getId(), newGame)
+                : new TokenInfo(c).makeOneToken(newOwner, c.getId());
             new CardCopyService(c).copyCopiableCharacteristics(result, null, null);
             // a token copy of a transforming (or otherwise multi-faced) permanent has its other faces too, and may be
             // showing one of them: without them it cannot be put back in the state it is in
