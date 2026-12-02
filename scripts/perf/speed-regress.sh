@@ -8,6 +8,7 @@
 #                   */target/classes dirs); <build label>: the commit, e.g. c896875
 #   --wait:      wait for the machine lock (E:/magicdosa-runs/perf/lock, perf/LOCK-RULES.md) instead of giving up
 #   --baseline:  mark the row as the new baseline for later comparisons
+#   GEN0_QUEUE=<perf/gen0-queue file>: removed once the lock is held (a gen0-blocker run, LOCK-RULES.md)
 # exit: 0 done (also when slower: the report says so), 2 setup problem or roots that no longer replay (no row),
 #       3 locked (without --wait)
 set -u
@@ -23,7 +24,7 @@ while [ $# -gt 0 ]; do
     *) break ;;
   esac
 done
-[ $# -eq 2 ] || { sed -n 2,12p "$0"; exit 2; }
+[ $# -eq 2 ] || { sed -n 2,14p "$0"; exit 2; }
 B=$1; LABEL=$2
 HERE=$(cd "$(dirname "$0")" && pwd)
 
@@ -44,6 +45,8 @@ until mkdir "$P/lock" 2>/dev/null; do
   sleep 60
 done
 trap 'rm -rf "$P/lock"' EXIT
+# a gen0-blocker run waits with a file in perf/gen0-queue (LOCK-RULES.md); it goes once the lock is held
+[ -n "${GEN0_QUEUE:-}" ] && rm -f "$GEN0_QUEUE"
 echo "timed: speed-regress $LABEL (${SPEED_REGRESS_BY:-by hand}, $(basename "$B")): searching $ROOTS, started $(date '+%F %T'), expected end $(date -d "+5 min" '+%T')" > "$P/lock/owner.txt"
 
 # other heavy jobs at the start (recorded in the row; the bench does not wait for them)
