@@ -64,6 +64,9 @@ public final class CopyCostStudy {
                 + " max " + OBJECTS.stream().mapToLong(x -> x).max().orElse(0));
         }
         MISMATCH.forEach((k, v) -> System.out.println("proto mismatch " + k + " = " + v));
+        graphReport();
+        LibraryTouch.report();
+        GraphFidelity.report();
     }
 
     private static void onCopy(Game source) {
@@ -118,9 +121,59 @@ public final class CopyCostStudy {
             GameCopier.LIBRARY_LIMIT = limit;
         }
 
+        if (LIBRARY) {
+            LibraryTouch.study(source);
+        }
+        if (GRAPH) {
+            graphClone(source);
+        }
+        if (FIDELITY) {
+            GraphFidelity.study(source);
+        }
+        if (LIBRARY || GRAPH || FIDELITY) {
+            return;
+        }
         Game g = new GameCopier(source).withStack(true).makeCopy();
         prototypes(g);
         memento(g);
+    }
+
+    /** {@code -DcopyStudy.graph=true}: time the generic deep copy ({@link GraphClone}) instead of prototypes / memento. */
+    private static final boolean GRAPH = Boolean.getBoolean("copyStudy.graph");
+    /** {@code -DcopyStudy.library=true}: library touches per playout to the horizon ({@link LibraryTouch}). */
+    private static final boolean LIBRARY = Boolean.getBoolean("copyStudy.library");
+    /** {@code -DcopyStudy.fidelity=true}: playouts from a graph copy against a getCard copy ({@link GraphFidelity}). */
+    private static final boolean FIDELITY = Boolean.getBoolean("copyStudy.fidelity");
+    private static final Map<String, Integer> GRAPH_SHARED = new TreeMap<>();
+    private static final Map<String, Integer> GRAPH_LEAKS = new TreeMap<>();
+    private static final Map<String, Integer> GRAPH_REBUILT = new TreeMap<>();
+    private static final List<long[]> GRAPH_COUNTS = new ArrayList<>();
+
+    private static void graphClone(Game source) {
+        long[] full = median3(() -> GraphClone.copy(source, true, new GraphClone(false)));
+        CopyCost.addValue("side.graph", full[0], full[1]);
+        long[] noLib = median3(() -> GraphClone.copy(source, false, new GraphClone(false)));
+        CopyCost.addValue("side.graph.noLibrary", noLib[0], noLib[1]);
+        GraphClone d = new GraphClone(true);
+        GraphClone.copy(source, true, d);
+        GRAPH_COUNTS.add(new long[] {d.objects, d.rebuildChecked, d.rebuilt});
+        d.shared.forEach((k, v) -> GRAPH_SHARED.merge(k, v, Integer::sum));
+        d.leaks.forEach((k, v) -> GRAPH_LEAKS.merge(k, v, Integer::sum));
+        d.rebuiltByClass.forEach((k, v) -> GRAPH_REBUILT.merge(k, v, Integer::sum));
+    }
+
+    private static void graphReport() {
+        if (GRAPH_COUNTS.isEmpty()) {
+            return;
+        }
+        System.out.printf("graph clone: states %d, objects mean %.0f, containers checked mean %.0f, rebuilt mean %.1f%n",
+            GRAPH_COUNTS.size(), GRAPH_COUNTS.stream().mapToLong(x -> x[0]).average().orElse(0),
+            GRAPH_COUNTS.stream().mapToLong(x -> x[1]).average().orElse(0),
+            GRAPH_COUNTS.stream().mapToLong(x -> x[2]).average().orElse(0));
+        GRAPH_REBUILT.forEach((k, v) -> System.out.println("graph rebuilt " + v + " " + k));
+        GRAPH_LEAKS.forEach((k, v) -> System.out.println("graph leak " + v + " " + k));
+        GRAPH_SHARED.entrySet().stream().sorted((a, b) -> b.getValue() - a.getValue()).limit(150)
+            .forEach(e -> System.out.println("graph shared " + e.getValue() + " " + e.getKey()));
     }
 
     private static void prototypes(Game g) {
