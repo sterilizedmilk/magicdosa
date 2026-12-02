@@ -11,7 +11,7 @@ nothing goes to training or the league.
 | Piece | Where |
 | --- | --- |
 | Root set `roots-v1` (until 12-02; protocol 29, does not replay on 31) | `E:/magicdosa-runs/perf/roots-v1/`: two logs of the 12-01 throughput correctness run (`rp-1-g1`, `rp-2-g1`: Izzet mirror, gen0 self-play settings, reproducible mode, e89ecbf, protocol 29); seat 0's 153 decisions. `SHA256SUMS` is checked before each run |
-| Root set `roots-v2` (default since 12-02) | `E:/magicdosa-runs/perf/roots-v2/`: the first games of two Izzet mirror matches recorded by `record-roots.sh` on cee4ffb (protocol 31, encoder 9, reproducible, gen0 search settings, leaf `g1k-off-e9-v7`, seeds 6460000..); seat 0's 86 decisions, 77 searched (2760 simulations, about 35 s). Baseline: the cee4ffb row of 12-02 18:26 |
+| Root set `roots-v2` (default since 12-02) | `E:/magicdosa-runs/perf/roots-v2/`: the first games of two Izzet mirror matches recorded by `record-roots.sh` on b80bb11 (protocol 31, encoder 9, reproducible, gen0 search settings, leaf `g1k-off-e9-v7`, seeds 6461000..); seat 0's 76 decisions, 68 searched (2436 simulations, about 30 s). Baseline: the b80bb11 row of 12-02 18:55. A first recording on cee4ffb is kept as `roots-v2-cee4ffb` |
 | Leaf model | g1k-off (pre-gen0 imitation, encoder 8, 128x3), fixed. `perf/leaf/g1k-off-e<encoder>-v<vocab>.onnx` per encoder and vocabulary version (the build's `AgentCore.ENCODER_VERSION` read with javap), all the same weights |
 | Bench | `scripts/perf/speed-regress.sh [--wait] [--baseline] [--note t] <classes root> <label>` |
 | Row and comparison | `scripts/perf/speed_regress.py` (any python 3; `--compare <tsv>` repeats the last comparison) |
