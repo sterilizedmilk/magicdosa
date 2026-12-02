@@ -329,6 +329,27 @@ public final class ForgeGameSession {
      * card, not by entity ID: the copy issues its own IDs (protocol 26's salted order and shuffle re-issue included). Without it a copy's observations know less than the real game's of the same state.
      * Call after {@link #attachToCopy()}, before the copy plays.
      */
+    /**
+     * Forge card numbers of the library cards some seat has seen or knows the place of. A search copy builds these in
+     * full when it leaves the other library cards as placeholders (copy-cost study B, {@code AbstractLibrary}).
+     */
+    public Set<Integer> knownLibraryCards() {
+        Set<Integer> out = new HashSet<>();
+        facts.knownLibraryCards(out);
+        ids.forEachCurrent((c, id) -> {
+            if (c.getZone() != null && c.getZone().is(ZoneType.Library)) {
+                for (Set<Long> v : visibleIds.values()) {
+                    if (v.contains(id)) {
+                        out.add(c.getId());
+                        break;
+                    }
+                }
+            }
+        });
+        staleLook.values().forEach(out::addAll);
+        return out;
+    }
+
     public void inheritKnowledge(ForgeGameSession from) {
         Map<Integer, Card> byNumber = new HashMap<>();
         for (Card c : EntityIds.allCards(game)) {

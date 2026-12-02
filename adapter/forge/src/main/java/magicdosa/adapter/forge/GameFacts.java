@@ -69,6 +69,12 @@ final class GameFacts {
         this.session = session;
     }
 
+    /** Adds the Forge card numbers of the library cards some seat knows the place of (or chose the order of). */
+    void knownLibraryCards(Set<Integer> out) {
+        library.values().forEach(m -> m.keySet().forEach(c -> out.add(c.getId())));
+        orderedBySeat.values().forEach(cs -> cs.forEach(c -> out.add(c.getId())));
+    }
+
     // ---- effects ----
 
     record EffectChanges(List<Effect> created, List<Long> ended) {}
