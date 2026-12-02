@@ -6,6 +6,7 @@ import forge.game.card.CardCollection;
 import forge.game.card.CardCollectionView;
 import forge.game.card.CardLists;
 import forge.game.card.CardPredicates;
+import forge.game.cost.CostCollectEvidence;
 import forge.game.cost.CostDiscard;
 import forge.game.cost.CostExile;
 import forge.game.cost.CostPart;
@@ -124,6 +125,20 @@ final class AgentCostDecision extends AiCostDecision {
         CardCollection list = CardLists.getValidCards(player.getCardsIn(ZoneType.Battlefield), type.split(";"), player, source, ability);
         list = CardLists.filter(list, ability.isCrew() ? CardPredicates.CAN_CREW : CardPredicates.CAN_TAP);
         return choose(cost, list, cost.getAbilityAmount(ability), () -> super.visit(cost));
+    }
+
+    /**
+     * Collect evidence N (12-02, Detective's Phoenix's bestow): the cards are chosen by a total mana value, which the
+     * protocol's card choices cannot state yet (a "total MV >= N" constraint is a stage-2 design change, with convoke).
+     * Until then Forge AI chooses them as a recorded intended delegation, never a silent answer.
+     */
+    @Override
+    public PaymentDecision visit(CostCollectEvidence cost) {
+        if (cost.getAbilityAmount(ability) <= 0) {
+            return super.visit(cost);
+        }
+        agent.costDelegated("CostCollectEvidence");
+        return super.visit(cost);
     }
 
     @Override

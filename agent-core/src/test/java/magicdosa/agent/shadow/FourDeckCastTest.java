@@ -93,5 +93,8 @@ class FourDeckCastTest {
         Scenario s = phoenix("fourdeck-phoenix-enough-0", "Detective's Phoenix", "Lightning Bolt", "Lightning Bolt",
             "Lightning Bolt", "Lightning Bolt", "Lightning Bolt", "Lightning Bolt");
         assertTrue(castPhoenix(s), "not offered with 6 evidence besides itself");
+        // the evidence cards are Forge AI's choice until the protocol can state a total mana value: recorded, not silent
+        assertEquals(1, s.sessionStats.delegated().getOrDefault("cost:CostCollectEvidence", 0),
+            "evidence choice not recorded as an intended delegation: " + s.sessionStats.delegated());
     }
 }
