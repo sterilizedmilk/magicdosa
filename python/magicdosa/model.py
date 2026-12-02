@@ -147,9 +147,11 @@ class Encoder(nn.Module):
         self.rel_bias = nn.Embedding(N_REL_KINDS, c.n_heads)           # PLACEHOLDER: relations as attention bias
         self.blocks = nn.ModuleList(Block(c) for _ in range(c.n_layers))
         self.norm = nn.LayerNorm(d)
-        # ablations (not persistent: state dicts stay the same as an unablated net's)
+        # ablations (not persistent: state dicts stay the same as an unablated net's). Registered only when used, so an
+        # unablated net, its training and its ONNX graph are exactly what they were before ablations existed.
         self.ablate_cols = bool(c.zero_token_cols)
-        self.register_buffer("token_keep", _keep(c.token_width, c.zero_token_cols), persistent=False)
+        if self.ablate_cols:
+            self.register_buffer("token_keep", _keep(c.token_width, c.zero_token_cols), persistent=False)
         self.drop_kinds = list(c.drop_token_kinds)
 
     def visible(self, x: Mapping[str, Tensor]) -> Tensor:
@@ -185,10 +187,9 @@ class Encoder(nn.Module):
         for blk in self.blocks:
             h = blk(h, bias, key_mask)
         h = self.norm(h)
-        tokens = h[:, 1:1 + n_tok]
         if self.drop_kinds:                                            # hidden tokens read as zero by references
-            tokens = tokens * visible.unsqueeze(-1).to(tokens.dtype)
-        return h[:, 0], tokens                                         # pooled (global slot), entity tokens
+            return h[:, 0], h[:, 1:1 + n_tok] * visible.unsqueeze(-1).to(h.dtype)
+        return h[:, 0], h[:, 1:1 + n_tok]                              # pooled (global slot), entity tokens
 
 
 class PolicyHead(nn.Module):
@@ -222,7 +223,8 @@ class PlayNet(nn.Module):
         self.cand_string = nn.Embedding(max(c.rows("string"), c.rows("card")), d, padding_idx=0)
         self.cand_feat = nn.Linear(c.candidate_width, d)
         self.ablate_cand = bool(c.zero_candidate_cols)
-        self.register_buffer("cand_keep", _keep(c.candidate_width, c.zero_candidate_cols), persistent=False)
+        if self.ablate_cand:
+            self.register_buffer("cand_keep", _keep(c.candidate_width, c.zero_candidate_cols), persistent=False)
         self.ref0 = nn.Linear(d, d)
         self.ref1 = nn.Linear(d, d)
         self.type_emb = nn.Embedding(N_DECISION_TYPES, d)
