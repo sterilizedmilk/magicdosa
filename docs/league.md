@@ -293,7 +293,7 @@ change gen0's own `passed`.
 | part | what | counts |
 | --- | --- | --- |
 | sampling | the `sample-vs-random` run above (`gen0-sample80`, match score >= 0.80 over 200 games) | PASS on an accepted run |
-| entropy | policy entropy per decision type on the holdout (`policy_stats`, the rows the policy trains on) | flat if above `alarms.entropy_flat_ratio` (0.95) x the uniform entropy; types with `alarms.min_rows` (50)+ rows |
+| entropy | policy entropy per decision type on the generation's own search decisions in `search-vs-random` and `search-vs-forge-ai` (1x; its `shards-<name>` folders, rows with `search_status` COMPLETED; `prior_health.entropy_runs`). Not the holdout: an imitation holdout has no search rows (12-03) | flat if above `alarms.entropy_flat_ratio` (0.95) x the uniform entropy; types with `alarms.min_rows` (50)+ rows |
 | argmax | the `argmax-vs-random` run | reported only |
 
 - Gen0 has no reference generation, so only the flat check applies (no entropy-change or KL check).

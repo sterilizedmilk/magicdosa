@@ -630,6 +630,23 @@ def test_prior_health_combines_the_sampling_run_and_the_entropy_check(lg, tmp_pa
     lg.config["alarms"]["min_rows"] = 1
     fake = lambda ck, tables: {"auc": 0.80, "ece": 0.05, "bce": 0.5, "brier": 0.17}  # noqa: E731
     by = {p["accept"]: Path(p["dir"]) for p in plan}
+    # no search-run shards yet: entropy not measured, whatever the sampling run says
+    _chunk(by["sample-vs-random"], 0, [(0, 2)] * 85 + [(2, 0)] * 15)
+    other = by["search-vs-random"] / "c0" / "shards-random"  # the opponent's shards never count
+    other.mkdir(parents=True)
+    shutil.copy(SAMPLE_SHARD, other / "x.arrow")
+    ph = league.gen0_acceptance(lg, "gen3", runs, value_fn=fake, policy_fn=_peaked)["prior_health"]
+    assert ph["passed"] is None and any("policy entropy not measured" in n for n in ph["notes"])
+    shutil.rmtree(by["sample-vs-random"])
+    for key in ("search-vs-random", "search-vs-forge-ai"):
+        own = by[key] / "c0" / "shards-gen3"
+        own.mkdir(parents=True, exist_ok=True)
+        shutil.copy(SAMPLE_SHARD, own / "x.arrow")
+    crashed = by["search-vs-random"] / "c2.crashed.1" / "shards-gen3"
+    crashed.mkdir(parents=True)
+    shutil.copy(SAMPLE_SHARD, crashed / "x.arrow")
+    plan_ = league.gen0_runs(lg, "gen3", runs)
+    assert len(league.entropy_shards(lg, "gen3", plan_)) == 2
     # sampling run still short of its 200 games: not decided, whatever the entropy says
     _chunk(by["sample-vs-random"], 0, [(0, 2)] * 40)
     _chunk(by["argmax-vs-random"], 0, [(0, 2)] * 30)
@@ -642,6 +659,7 @@ def test_prior_health_combines_the_sampling_run_and_the_entropy_check(lg, tmp_pa
     _chunk(by["sample-vs-random"], 0, [(0, 2)] * 85 + [(2, 0)] * 15)
     a = league.gen0_acceptance(lg, "gen3", runs, value_fn=fake, policy_fn=_peaked)
     assert a["prior_health"]["passed"] is True and a["prior_health"]["entropy"]["checked_types"] == ["1"]
+    assert any("policy entropy on 2 shards" in n for n in a["prior_health"]["notes"])
     assert json.loads((lg.gen_dir("gen3") / "prior-health.json").read_text())["passed"] is True
     assert "Prior health" in league.gen0_acceptance_table(a) and league.prior_healthy(lg, "gen3")[0]
     # ...and fails with a flat one (entropy above 0.95 x uniform), without changing gen0's own verdict
