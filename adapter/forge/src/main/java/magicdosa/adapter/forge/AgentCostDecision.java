@@ -47,7 +47,7 @@ final class AgentCostDecision extends AiCostDecision {
         if (options.size() == amount) {
             return PaymentDecision.card(options);
         }
-        List<Card> chosen = agent.chooseCostCards(cost.getClass().getSimpleName(), options, amount, ability, () -> {
+        List<Card> chosen = agent.costOrder.chooseCostCards(cost.getClass().getSimpleName(), options, amount, ability, () -> {
             PaymentDecision d = forgeAi.get(); // Forge AI's payment, when the decision is delegated to it
             return d == null ? null : d.cards;
         });
@@ -55,7 +55,7 @@ final class AgentCostDecision extends AiCostDecision {
     }
 
     private PaymentDecision delegated(CostPart cost, Supplier<PaymentDecision> forgeAi) {
-        agent.costDelegated(cost.getClass().getSimpleName() + "(" + cost.getType() + ")");
+        agent.costOrder.costDelegated(cost.getClass().getSimpleName() + "(" + cost.getType() + ")");
         return forgeAi.get();
     }
 
@@ -137,7 +137,7 @@ final class AgentCostDecision extends AiCostDecision {
         if (cost.getAbilityAmount(ability) <= 0) {
             return super.visit(cost);
         }
-        agent.costDelegated("CostCollectEvidence");
+        agent.costOrder.costDelegated("CostCollectEvidence");
         return super.visit(cost);
     }
 

@@ -105,13 +105,14 @@ public class AgentPlayerController extends ObservedAiController {
     // collaborators: each holds the state and logic of one family (see checkpointParts())
     final CastPlan castPlan = new CastPlan(this);
     final ManaPayment manaPayment = new ManaPayment(this);
+    final CostOrder costOrder = new CostOrder(this);
 
     @Override
     protected List<Object> checkpointParts() {
-        return List.of(castPlan, manaPayment);
+        return List.of(castPlan, manaPayment, costOrder);
     }
 
-    private static final SelectionConstraints ONE = SelectionConstraints.newBuilder().setMin(1).setMax(1).build();
+    static final SelectionConstraints ONE = SelectionConstraints.newBuilder().setMin(1).setMax(1).build();
     /** Engine refusals of one decision before it counts as an unintended fallback (Q15). */
     private static final int MAX_REJECTIONS = 3;
 
@@ -891,12 +892,12 @@ public class AgentPlayerController extends ObservedAiController {
         return null;
     }
 
-    private static SelectionConstraints between(int min, int max) {
+    static SelectionConstraints between(int min, int max) {
         return SelectionConstraints.newBuilder().setMin(min).setMax(max).build();
     }
 
     /** An option naming a spell or ability: its source and key (protocol 25, audit B4). */
-    private Candidate option(int index, String label, SpellAbility sa) {
+    Candidate option(int index, String label, SpellAbility sa) {
         OptionCandidate.Builder o = option(index, label).getOption().toBuilder();
         if (sa != null && sa.getHostCard() != null) {
             o.setSourceId(session.ids().idOf(sa.getHostCard()));
@@ -913,7 +914,7 @@ public class AgentPlayerController extends ObservedAiController {
     }
 
     /** An option with typed content (protocol 25, audit B4). */
-    private static Candidate option(int index, String label, java.util.function.Consumer<OptionCandidate.Builder> typed) {
+    static Candidate option(int index, String label, java.util.function.Consumer<OptionCandidate.Builder> typed) {
         OptionCandidate.Builder o = option(index, label).getOption().toBuilder();
         typed.accept(o);
         return Candidate.newBuilder().setOption(o).build();
@@ -931,7 +932,7 @@ public class AgentPlayerController extends ObservedAiController {
         return n.replaceAll("([a-z])([A-Z])", "$1_$2").toLowerCase(java.util.Locale.ROOT);
     }
 
-    private static Candidate option(int index, String label) {
+    static Candidate option(int index, String label) {
         // engine text names cards with Forge's own card number, "Name (45)": not part of the label (the number
         // differs between two games of the same state, e.g. a shadow game)
         return Candidate.newBuilder().setOption(OptionCandidate.newBuilder().setIndex(index)
@@ -971,49 +972,10 @@ public class AgentPlayerController extends ObservedAiController {
         return b;
     }
 
-    // ---- costs (2026-11-06: costs are paid from the pool; the cards a cost uses are chosen by agent-core) ----
-
-    /** Cards for a non-mana cost, asked by {@link AgentCostDecision}; null when agent-core gave no usable answer. */
-    List<Card> chooseCostCards(String costPart, CardCollectionView options, int amount, SpellAbility sa) {
-        return chooseCostCards(costPart, options, amount, sa, null);
-    }
-
-    List<Card> chooseCostCards(String costPart, CardCollectionView options, int amount, SpellAbility sa,
-                               java.util.function.Supplier<? extends java.util.Collection<Card>> forgeAiCards) {
-        List<Card> cards = byEntityId(options);
-        List<Candidate> candidates = new ArrayList<>();
-        for (Card c : cards) {
-            candidates.add(Candidate.newBuilder().setCardId(session.ids().idOf(c)).build());
-        }
-        List<Integer> chosen = decide(DecisionType.DECISION_TYPE_CHOOSE_CARDS, "cost:" + costPart, candidates,
-            between(amount, amount), context(sa).setEnginePrompt(costPart).build(),
-            () -> forgeAiCards == null ? null : indicesOf(cards, forgeAiCards.get()));
-        if (chosen == null) {
-            return null;
-        }
-        List<Card> out = new ArrayList<>();
-        chosen.forEach(i -> out.add(cards.get(i)));
-        return out;
-    }
-
-    void costDelegated(String costPart) {
-        session.delegated(player, "cost:" + costPart, DecisionType.DECISION_TYPE_CHOOSE_CARDS, null);
-    }
-
     @Override
     public CostDecisionMakerBase getCostDecisionMaker(Player p, SpellAbility ability, boolean effect, String prompt) {
         return new AgentCostDecision(this, p, ability, effect);
     }
-
-    // ---- the order cost reductions apply in (601.2f; 2026-11-10 decision) ----
-
-    /** Set while Forge adjusts the mana cost of a real payment (PlaySpellAbility.payManaCost, before the payment). */
-    private boolean realCostAdjust;
-    /** The order the reductions of the current real payment apply in; null when no order was planned. */
-    private List<StaticAbility> costOrderPlan;
-    /** While probing the final cost of one apply order: the order, and the reductions the first call listed. */
-    private List<StaticAbility> probeOrder;
-    private List<StaticAbility> probeSeen;
 
     /**
      * Cost increases apply first; the player orders the reductions (601.2f). Calls outside a real payment (castability
@@ -1023,18 +985,18 @@ public class AgentPlayerController extends ObservedAiController {
      */
     @Override
     public StaticAbility chooseSingleStaticAbility(List<StaticAbility> possible) {
-        if (probeOrder != null) {
-            if (probeSeen == null) {
-                probeSeen = new ArrayList<>(possible);
+        if (costOrder.probeOrder != null) {
+            if (costOrder.probeSeen == null) {
+                costOrder.probeSeen = new ArrayList<>(possible);
             }
-            for (StaticAbility s : probeOrder) {
+            for (StaticAbility s : costOrder.probeOrder) {
                 if (possible.contains(s)) {
                     return s;
                 }
             }
             return possible.get(0);
         }
-        if (!realCostAdjust || checkingCosts) {
+        if (!costOrder.realCostAdjust || checkingCosts) {
             session.stats().costOrderComputations++;
             return possible.get(0); // Forge AI's own pick (PlayerControllerAi: the first)
         }
@@ -1042,8 +1004,8 @@ public class AgentPlayerController extends ObservedAiController {
         if (possible.size() == 1) {
             return possible.get(0);
         }
-        if (costOrderPlan != null) {
-            for (StaticAbility s : costOrderPlan) {
+        if (costOrder.costOrderPlan != null) {
+            for (StaticAbility s : costOrder.costOrderPlan) {
                 if (possible.contains(s)) {
                     return s;
                 }
@@ -1052,108 +1014,6 @@ public class AgentPlayerController extends ObservedAiController {
         // not foreseen by the plan (should not happen): Forge AI orders, recorded as an intended delegation
         session.delegated(player, "chooseSingleStaticAbility(unplanned)", DecisionType.DECISION_TYPE_CHOOSE_OPTION, null);
         return possible.get(0); // Forge AI's pick
-    }
-
-    /**
-     * Before a real payment: the final mana cost of every order the reductions can apply in (Forge's own cost
-     * adjustment in test mode, the order scripted here). One reduction, or all orders with the same final cost: no
-     * choice. Different final costs: CHOOSE_OPTION over the distinct final costs (orders with the same result are one
-     * candidate); Forge is then answered with an order that gives the chosen cost.
-     */
-    private void planCostOrder(ManaCost realCost, CostPartMana mc, SpellAbility ability, boolean effect) {
-        costOrderPlan = null;
-        if (effect) {
-            return; // Forge applies no reductions to a cost paid while resolving
-        }
-        List<StaticAbility> all = probe(realCost, mc, ability, List.of());
-        if (all == null || all.size() < 2) {
-            return;
-        }
-        session.stats().costOrderMulti++;
-        if (all.size() > 6) {
-            costOrderPlan = null; // 720+ orders: not planned (none in the decks); Forge AI orders, recorded
-            return;
-        }
-        Map<String, List<StaticAbility>> byCost = new java.util.LinkedHashMap<>();
-        for (List<StaticAbility> order : permutations(all)) {
-            String cost = finalCost(realCost, mc, ability, order);
-            byCost.putIfAbsent(cost, order);
-        }
-        List<String> costs = new ArrayList<>(byCost.keySet());
-        if (costs.size() == 1) {
-            costOrderPlan = byCost.get(costs.get(0));
-            return;
-        }
-        session.stats().costOrderDiffered++;
-        session.stats().note("cost change order changes the cost: " + ability.getHostCard().getName() + " " + costs);
-        List<Candidate> candidates = new ArrayList<>();
-        for (int i = 0; i < costs.size(); i++) {
-            candidates.add(option(i, costs.get(i)));
-        }
-        List<Integer> chosen = decide(DecisionType.DECISION_TYPE_CHOOSE_OPTION, "chooseSingleStaticAbility", candidates, ONE,
-            context(ability).setEnginePrompt("cost change order: final cost").build(),
-            () -> List.of(0) /* Forge applies the reductions in its own order: the first one listed */);
-        costOrderPlan = chosen == null ? null : byCost.get(costs.get(chosen.get(0)));
-    }
-
-    /** Runs Forge's cost adjustment in test mode with the reductions applied in {@code order}; the reductions seen. */
-    private List<StaticAbility> probe(ManaCost realCost, CostPartMana mc, SpellAbility ability, List<StaticAbility> order) {
-        probeOrder = order;
-        probeSeen = null;
-        boolean wasChecking = checkingCosts;
-        checkingCosts = true;
-        try {
-            forge.game.cost.CostAdjustment.adjust(toPayLike(realCost, mc, ability), ability, player, new CardCollection(),
-                true, false);
-            return probeSeen;
-        } finally {
-            probeOrder = null;
-            checkingCosts = wasChecking;
-        }
-    }
-
-    private String finalCost(ManaCost realCost, CostPartMana mc, SpellAbility ability, List<StaticAbility> order) {
-        probeOrder = order;
-        probeSeen = null;
-        boolean wasChecking = checkingCosts;
-        checkingCosts = true;
-        try {
-            ManaCostBeingPaid m = toPayLike(realCost, mc, ability);
-            forge.game.cost.CostAdjustment.adjust(m, ability, player, new CardCollection(), true, false);
-            return m.toString();
-        } finally {
-            probeOrder = null;
-            checkingCosts = wasChecking;
-        }
-    }
-
-    /** The cost PlaySpellAbility.payManaCost adjusts: the real cost with the announced or computed X. */
-    private static ManaCostBeingPaid toPayLike(ManaCost realCost, CostPartMana mc, SpellAbility ability) {
-        ManaCostBeingPaid toPay = new ManaCostBeingPaid(realCost);
-        String xInCard = ability.getParamOrDefault("XAlternative", ability.getSVar("X"));
-        if (mc != null && mc.getAmountOfX() > 0 && !"Count$xPaid".equals(xInCard)) {
-            toPay.setXManaCostPaid(AbilityUtils.calculateAmount(ability.getHostCard(), xInCard, ability), ability.getXColor());
-        } else if (ability.getXManaCostPaid() != null) {
-            toPay.setXManaCostPaid(ability.getXManaCostPaid(), ability.getXColor());
-        }
-        return toPay;
-    }
-
-    private static List<List<StaticAbility>> permutations(List<StaticAbility> items) {
-        List<List<StaticAbility>> out = new ArrayList<>();
-        if (items.size() <= 1) {
-            out.add(new ArrayList<>(items));
-            return out;
-        }
-        for (int i = 0; i < items.size(); i++) {
-            List<StaticAbility> rest = new ArrayList<>(items);
-            StaticAbility first = rest.remove(i);
-            for (List<StaticAbility> p : permutations(rest)) {
-                p.add(0, first);
-                out.add(p);
-            }
-        }
-        return out;
     }
 
     @Override
@@ -1166,13 +1026,13 @@ public class AgentPlayerController extends ObservedAiController {
         if (effect) {
             ObservedAiController.forgetCastPayment(sa);
         }
-        planCostOrder(toPay, costPartMana, sa, effect);
-        realCostAdjust = true; // until applyManaToCost starts: Forge adjusts the cost of this payment in between
+        costOrder.planCostOrder(toPay, costPartMana, sa, effect);
+        costOrder.realCostAdjust = true; // until applyManaToCost starts: Forge adjusts the cost of this payment in between
         try {
             return PlaySpellAbility.payManaCost(this, toPay, costPartMana, sa, player, prompt, matrix, effect);
         } finally {
-            realCostAdjust = false;
-            costOrderPlan = null;
+            costOrder.realCostAdjust = false;
+            costOrder.costOrderPlan = null;
         }
     }
 
@@ -1186,7 +1046,7 @@ public class AgentPlayerController extends ObservedAiController {
     @Override
     public boolean applyManaToCost(ManaCostBeingPaid toPay, SpellAbility ability, String prompt,
                                    ManaConversionMatrix matrix, boolean effect) {
-        realCostAdjust = false; // the cost is adjusted; what follows is the payment itself
+        costOrder.realCostAdjust = false; // the cost is adjusted; what follows is the payment itself
         player.pushPaidForSA(ability);
         ability.setManaCostBeingPaid(toPay);
         int lifeToPay = 0;
@@ -1415,7 +1275,7 @@ public class AgentPlayerController extends ObservedAiController {
         if (optionList.size() <= amount && !isOptional) {
             return optionList;
         }
-        List<Card> chosen = chooseCostCards(cpl.getClass().getSimpleName(), optionList, amount, sa,
+        List<Card> chosen = costOrder.chooseCostCards(cpl.getClass().getSimpleName(), optionList, amount, sa,
             () -> forgeAi(() -> super.answerChooseCardsForCost(optionList, sa, cpl, amount, isOptional, prompt)));
         return chosen == null ? forgeAi(() -> super.answerChooseCardsForCost(optionList, sa, cpl, amount, isOptional, prompt)) : new CardCollection(chosen);
     }
@@ -3312,7 +3172,7 @@ public class AgentPlayerController extends ObservedAiController {
      * which cannot know Forge's order of equal cards it has not seen created, lists them the same way. Lists whose order
      * means something (the top of a library, a hand) keep the engine's order ({@link #toList}).
      */
-    private List<Card> byEntityId(CardCollectionView view) {
+    List<Card> byEntityId(CardCollectionView view) {
         List<Card> out = toList(view);
         out.sort(java.util.Comparator.comparingLong((Card c) -> session.ids().idOf(c)).thenComparingInt(Card::getId));
         return out;
