@@ -2709,6 +2709,8 @@ public final class ForgeGameSession {
             substitution = null;
         }
         List<Integer> chosen = null;
+        java.util.function.UnaryOperator<DecisionResponse> annotate = forgeAi == null ? null
+            : ((DelegatingClient) client).beforeDelegation(this, game, req);
         if (forgeAi != null) {
             forgeAiDepth++;
             Map<Player, List<forge.game.mana.Mana>> pools = nested ? null : pools();
@@ -2728,6 +2730,9 @@ public final class ForgeGameSession {
             .setDecisionId(req.getDecisionId()).addAllChosen(chosen)
             .addSteps(DecisionStep.newBuilder().setDecider(Decider.DECIDER_INTENDED_DELEGATION).setSubstituted(substituted))
             .build();
+        if (resp != null && annotate != null) {
+            resp = annotate.apply(resp);
+        }
         if (nested) {
             return resp == null || !valid(req, resp) ? new Asked(req, null, FallbackReason.FALLBACK_REASON_ILLEGAL_ACTION)
                 : new Asked(req, resp, null);
