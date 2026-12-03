@@ -108,7 +108,7 @@ public final class ForgeMatchRunner {
      * {@code AiController.setFlatMonteCarloOverride(true)} on that player only; its settings stay the AI profile's.
      */
     public ForgeMatchRunner flatMonteCarloSeats(Set<Integer> seats) {
-        this.flatMonteCarloSeats = Set.copyOf(seats);
+        this.flatMonteCarloSeats = java.util.Collections.unmodifiableSet(new java.util.TreeSet<>(seats)); // seat order
         return this;
     }
 

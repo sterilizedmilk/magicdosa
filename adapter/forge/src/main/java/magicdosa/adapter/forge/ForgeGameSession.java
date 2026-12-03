@@ -270,7 +270,10 @@ public final class ForgeGameSession {
         this.gameNumber = gameNumber;
         this.registeredDecks = registeredDecks;
         this.gamesWon = gamesWon;
-        this.agentSeats = Set.copyOf(agentSeats);
+        // in seat order: every per-viewer loop (event streams, snapshots, privileged records, the header's seats) runs
+        // the same way in every JVM (Set.copyOf's order is randomised per JVM start: the log's record order and
+        // header agent_seats changed between runs of the same seed, check (i) 2026-12-03)
+        this.agentSeats = java.util.Collections.unmodifiableSet(new java.util.TreeSet<>(agentSeats));
         this.client = client;
         this.keys = keys;
         this.log = log;

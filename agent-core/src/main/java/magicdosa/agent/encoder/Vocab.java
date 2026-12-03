@@ -121,6 +121,6 @@ public final class Vocab {
     }
 
     public Map<String, Long> oovValues() {
-        return Map.copyOf(oovValues);
+        return java.util.Collections.unmodifiableMap(new java.util.TreeMap<>(oovValues)); // sorted: stable in reports
     }
 }

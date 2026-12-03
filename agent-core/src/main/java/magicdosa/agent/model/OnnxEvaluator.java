@@ -77,8 +77,10 @@ public final class OnnxEvaluator implements Evaluator {
         expected.put("vocab_version", String.valueOf(vocab.version()));
         expected.put("inputs", String.join(",", INPUTS));
         // feature names are optional in the metadata; when present they must be the encoder's
-        Map<String, String> features = Map.of("global_features", String.join(",", Encoder.GLOBAL),
-            "token_features", String.join(",", Encoder.TOKEN), "candidate_features", String.join(",", Encoder.CANDIDATE));
+        Map<String, String> features = new java.util.LinkedHashMap<>(); // in this order in a refusal's text
+        features.put("global_features", String.join(",", Encoder.GLOBAL));
+        features.put("token_features", String.join(",", Encoder.TOKEN));
+        features.put("candidate_features", String.join(",", Encoder.CANDIDATE));
         List<String> wrong = new ArrayList<>();
         expected.forEach((k, v) -> {
             if (!v.equals(meta.get(k))) {
