@@ -96,10 +96,21 @@ message LibrarySummary {
   bool next_known = 5;                // the top card is known
 }
 
+// protocol 36 (encoder 11 item E2): also the opponent's graveyard and exile cards it may cast or activate from there
+// (flashback, escape, a "may cast from the graveyard" bestow, a plotted card from a later turn, an exiled card an effect
+// lets it play, an adventurer on an adventure, an ability that works from the graveyard), one entry per card, every
+// cost part judged on public resources only (its battlefield, graveyard, exile and pool; a cost on hidden cards, such
+// as a discard, makes the entry approximate).
 message OpponentCastable {
-  uint64 id = 1;                      // the card in the opponent's hand
-  bool castable = 2;                  // its mana cost (printed, X at 0) is payable from the opponent's public mana
-  bool approximate = 3;               // cost changes left out (delve, convoke, affinity, cost-changing statics)
+  uint64 id = 1;                      // the card in the opponent's hand, graveyard or exile
+  bool castable = 2;                  // hand: its mana cost (printed, X at 0) is payable from the opponent's public mana;
+                                      // graveyard and exile: one of the ways is payable now (timing ignored)
+  bool approximate = 3;               // cost changes left out (delve, convoke, affinity, cost-changing statics), or a
+                                      // cost part that depends on hidden cards
+  oneof key {                         // protocol 36, graveyard and exile: the first payable way, else the first way
+    SpellKey spell = 4;
+    AbilityKey ability = 5;
+  }
 }
 
 // Damage one player can deal the other this turn by the rules on the board as it is, with the mana available now.
@@ -177,6 +188,9 @@ message GameGlobal {
   // protocol 25 (2026-11-29 directive "input check"): what passing priority now leads to, by the rules (read from the
   // engine); set while someone holds priority
   PassOutcome pass_outcome = 6;
+  // protocol 36 (encoder 11 item E5): additional combat phases an effect has added to this turn that have not begun
+  // (Fear of Missing Out); optional engine-provided field
+  optional uint32 extra_combats_pending = 7;
 }
 
 enum PassOutcome {
@@ -216,6 +230,10 @@ message PlayerState {
   // permanent this player controlled left the battlefield). Not a general event history (deferred).
   optional uint32 cards_drawn_this_turn = 14;
   optional bool permanent_left_battlefield_this_turn = 15;
+  // protocol 36 (encoder 11 item E8): how many cards on top of this player's library this player has looked at since
+  // the library was last shuffled (scry, surveil), counted down from the top while each one is still there. A public
+  // count (the arrangement's numbers are public); which cards they are stays hidden. Optional engine-provided field.
+  optional uint32 library_top_known_to_owner = 16;
 }
 
 // Mana in a pool (Q6).
@@ -284,6 +302,16 @@ message GameObject {
   // protocol 25 (2026-11-29 user decision): values the object chose as it entered or resolved, as public (Cavern of
   // Souls' creature type, Disruptor Flute's card name, a chosen colour); a secretly chosen value is left out until revealed
   repeated ChosenValue chosen = 26;
+  // protocol 36 (encoder 11), public facts on visible objects:
+  bool plotted = 27;                // E1: a plotted card in exile (castable without paying its mana cost from a later
+                                    // turn than entered_turn, at sorcery speed)
+  // E5: a creature on the battlefield attacked this turn (Fear of Missing Out's "attacks for the first time each turn");
+  // optional engine-provided field
+  optional bool attacked_this_turn = 28;
+  // E6: an exiled card that returns when this battlefield object leaves (Seam Rip, "until ~ leaves the battlefield")
+  uint64 exiled_until_leaves_id = 29;
+  // E7: a planeswalker on the battlefield had a loyalty ability activated this turn; optional engine-provided field
+  optional bool loyalty_activated_this_turn = 30;
 }
 
 message ChosenValue {
@@ -345,6 +373,11 @@ message StackItem {
   optional int64 x = 9;
   uint64 copy_of_id = 10;           // for copies: the copied spell / ability
   uint64 effect_id = 11;            // for a delayed trigger: the Effect it was registered as
+  // protocol 36 (encoder 11 item E3): optional costs the spell was cast with, lower-case snake_case: "kicker",
+  // "kicker_2" (a second kicker cost), "multikicker" once per payment, "buyback", "entwine", "bargain", "retrace",
+  // "jump_start", "gift", "offering", "flash" (paid extra for flash), "generic"
+  repeated string optional_costs = 12;
+  bool cant_be_countered = 13;      // E4: the spell can't be countered (a rule or effect says so; public)
 }
 
 enum StackItemKind {

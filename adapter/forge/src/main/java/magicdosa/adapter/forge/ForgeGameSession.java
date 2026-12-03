@@ -392,6 +392,7 @@ public final class ForgeGameSession {
         // are the copy's too)
         from.staleLook.forEach((s, cards) -> staleLook.put(s, new HashSet<>(cards)));
         facts.inherit(from.facts, c -> byNumber.get(c.getId()));
+        lookedTop.putAll(from.lookedTop); // protocol 36 (E8)
         // copy fidelity (2026-12-02): an ability on the stack and an effect whose source has left its zone since name
         // it by an ID no object has (a fetch land's ability, the land sacrificed; an instant's effect); the copy names
         // it the same way, not by the card's object of now (one new ID per such ID of from's)
@@ -502,6 +503,9 @@ public final class ForgeGameSession {
         visibleIds.get(viewer).addAll(seenIds);
         for (magicdosa.protocol.v1.PlayerState ps : o.getPlayersList()) {
             mulligans.put(ps.getSeat(), ps.getMulligans());
+            if (ps.getLibraryTopKnownToOwner() > 0) { // protocol 36 (E8): the real game's count
+                lookedTop.put(ps.getSeat(), ps.getLibraryTopKnownToOwner());
+            }
         }
         magicdosa.protocol.v1.PlayerState me = o.getPlayers(viewer);
         facts.restore(viewer, known, me.getManaPoolList(), me.getDesignationsList());
@@ -1980,6 +1984,87 @@ public final class ForgeGameSession {
         }
     }
 
+    /**
+     * Protocol 36 (encoder 11 item E8): per seat, how many cards on top of its library it has looked at (scry, surveil)
+     * since the library was last shuffled, still there. Kept from public events only (the arrangement's counts, cards
+     * leaving or entering the library), so a shadow game whose hidden cards are samples, which it reorders to follow the
+     * real game, keeps the same count.
+     */
+    private final Map<Integer, Integer> lookedTop = new HashMap<>();
+
+    /**
+     * A scry ({@code before}: Forge announces it before it moves the cards; the {@code toBottom} moves that follow each
+     * take one off, so they are added here) or a surveil (announced after its moves: the cards put into the graveyard
+     * have been taken off already) that kept {@code toTop} of the cards it looked at on top.
+     */
+    private void lookedAtTop(Player p, int toTop, int toBottom, int toGraveyard, boolean before) {
+        if (p == null) {
+            return;
+        }
+        int k = lookedTop.getOrDefault(seat(p), 0);
+        int below = before ? Math.max(0, k - toTop - toBottom - toGraveyard) + toBottom : Math.max(0, k - toTop);
+        lookedTop.put(seat(p), toTop + below);
+    }
+
+    /** E8: the events that change the count. */
+    private void lookedTopEvent(GameEvent event) {
+        if (event instanceof GameEventScry e) {
+            // Forge announces a scry before it moves the cards
+            lookedAtTop(game.getPlayer(e.player()), e.toTop(), e.toBottom(), 0, true);
+        } else if (event instanceof GameEventSurveil e) {
+            // and a surveil after
+            lookedAtTop(game.getPlayer(e.player()), e.toLibrary(), 0, e.toGraveyard(), false);
+        } else if (event instanceof GameEventShuffle e) {
+            Player p = game.getPlayer(e.player());
+            if (p != null) {
+                lookedTop.remove(seat(p));
+            }
+        } else if (event instanceof forge.game.event.GameEventCardChangeZone e) {
+            lookedTopMove(e);
+        }
+    }
+
+    /**
+     * E8: a card moved out of a library (drawn, milled, exiled from the top: a search shuffles after), to the bottom of
+     * its library (a scry's bottom, a look whose rest goes to the bottom), or into a library at a place inside the known
+     * top (it is not one the owner looked at: the count stops there). A move to the top inside the library is a scry's
+     * or surveil's kept card, already counted.
+     */
+    private void lookedTopMove(forge.game.event.GameEventCardChangeZone e) {
+        boolean fromLib = e.from() != null && e.from().zoneType() == ZoneType.Library;
+        boolean toLib = e.to() != null && e.to().zoneType() == ZoneType.Library;
+        if (fromLib && !(toLib && e.from().equals(e.to()))) {
+            Player owner = game.getPlayer(e.from().player());
+            if (owner != null) {
+                lookedTop.computeIfPresent(seat(owner), (s, k) -> Math.max(0, k - 1));
+            }
+        }
+        if (!toLib) {
+            return;
+        }
+        Player owner = game.getPlayer(e.to().player());
+        Card c = game.findByView(e.card());
+        if (owner == null || c == null || c.getZone() == null || !c.getZone().is(ZoneType.Library)) {
+            return;
+        }
+        List<Card> lib = new ArrayList<>();
+        c.getZone().getCards().forEach(lib::add);
+        int idx = lib.indexOf(c);
+        int k = lookedTop.getOrDefault(seat(owner), 0);
+        if (fromLib && e.from().equals(e.to())) {
+            if (idx > 0 && idx == lib.size() - 1) {
+                lookedTop.put(seat(owner), Math.max(0, k - 1)); // to the bottom: out of the top part
+            }
+        } else if (idx >= 0 && idx < k) {
+            lookedTop.put(seat(owner), idx);
+        }
+    }
+
+    /** Protocol 36 (E8): the count for {@code p}, at most its library's size. */
+    public int libraryTopKnownToOwner(Player p) {
+        return Math.min(lookedTop.getOrDefault(seat(p), 0), p.getCardsIn(ZoneType.Library).size());
+    }
+
     /** A seat arranged the top of a library (scry, surveil): kept for the LibraryArranged event of its stream. */
     void arranged(Player decider, List<Card> top, List<Card> bottom) {
         int s = seat(decider);
@@ -2295,6 +2380,7 @@ public final class ForgeGameSession {
     }
 
     private void translate(GameEvent event) {
+        lookedTopEvent(event); // protocol 36 (E8): game state, kept also before the stream starts
         if (event instanceof GameEventGameStarted e) {
             firstPlayer = game.getPlayer(e.firstTurn()); // the play/draw choice is made: the match context shows it
             snapshot();
