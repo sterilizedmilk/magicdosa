@@ -161,6 +161,18 @@ message DecisionContext {
   uint32 paid_mana_units = 14;
   uint32 paid_life = 15;
   uint32 paid_convoke = 16;
+  // protocol 33 (CHOOSE_OPTION "payUnlessCost", 2026-12-03): a cost paid while something resolves ("unless", 605.3a;
+  // a shock land's life, a discard to stop a loss of life) that has a part other than mana: those parts, in cost order
+  // (its mana, if any, is mana_cost). Paying or not is asked before any part is paid.
+  repeated UnlessCostPart unless_cost = 17;
+}
+
+// protocol 33: one non-mana part of an unless cost. kind: lower-case engine-neutral name ("pay_life", "discard",
+// "sacrifice", "exile", "return", "reveal", "tap", "mill", "pay_energy", "remove_counter", "put_counter", "other");
+// amount: how many (life, cards, counters, energy).
+message UnlessCostPart {
+  string kind = 1;
+  uint32 amount = 2;
 }
 
 // One step of dividing a source's combat damage (DAMAGE_ASSIGNMENT; source_id is the damage source).

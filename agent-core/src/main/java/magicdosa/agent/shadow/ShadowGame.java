@@ -1338,6 +1338,82 @@ public final class ShadowGame {
         return departures(seat, fromSeq, Long.MAX_VALUE);
     }
 
+    /**
+     * The viewer's card choices the shadow answered while a library search resolved (Forge ChangeZone from a library):
+     * their cards are not the library's top. The record shows a search by the shuffle that follows it, but a root inside
+     * the search's resolution (a fetched shock land's payUnlessCost, 2026-12-03) comes before that shuffle.
+     */
+    private final Set<Long> searchLooks = java.util.concurrent.ConcurrentHashMap.newKeySet();
+    /** Off: a search is known only by the shuffle that follows it (before 12-03; tests). */
+    public static volatile boolean SEARCH_LOOKS_OUT = true;
+    /** The applied seq of each of {@link #searchLooks} (the viewer's stream). */
+    private final java.util.concurrent.ConcurrentSkipListSet<Long> searchSeqs = new java.util.concurrent.ConcurrentSkipListSet<>();
+
+    /**
+     * Whether event {@code e} belongs to a library search the shadow saw resolve before its shuffle: a reveal run that
+     * leads into a search's card choice, or a choice or move from the library at most 8 events after it and before that
+     * library's shuffle.
+     */
+    private boolean nearSearch(int seat, Event e, boolean revealRunEnd) {
+        if (!SEARCH_LOOKS_OUT || seat != viewer) {
+            return false; // the searches noted are the viewer's, of its own library
+        }
+        if (revealRunEnd) {
+            Long a = searchSeqs.ceiling(e.getSeq());
+            return a != null && rec.events.subMap(e.getSeq(), false, a, true).values().stream()
+                .allMatch(x -> x.getBodyCase() == Event.BodyCase.CARD_REVEALED);
+        }
+        Long a = searchSeqs.lower(e.getSeq());
+        if (a == null) {
+            return false;
+        }
+        java.util.Collection<Event> between = rec.events.subMap(a, false, e.getSeq(), false).values();
+        // the search ends with the library's shuffle: a draw after it is a top card again
+        return between.size() <= 8 && between.stream().noneMatch(x -> x.getBodyCase() == Event.BodyCase.LIBRARY_SHUFFLED
+            && x.getLibraryShuffled().getSeat() == seat);
+    }
+
+    /**
+     * Whether a card choice's candidates are cards of the viewer's own library: a search of another library (Surgical
+     * Extraction's of the opponent's) is shuffled away from the viewer's, so its window would stay open on the viewer's
+     * own draws (12-03 review of 65aa2d3).
+     */
+    private boolean inOwnLibrary(DecisionRequest real) {
+        Set<Long> own = new java.util.HashSet<>();
+        for (var g : real.getObservation().getObjectsList()) {
+            if (g.getZone() == magicdosa.protocol.v1.Zone.ZONE_LIBRARY && g.getOwnerSeat() == viewer) {
+                own.add(g.getId());
+            }
+        }
+        boolean any = false;
+        for (var c : real.getCandidatesList()) {
+            long id = c.hasTarget() ? c.getTarget().getEntityId() : c.getCardId();
+            if (id == 0) {
+                continue; // "done"
+            }
+            if (!own.contains(id)) {
+                return false;
+            }
+            any = true;
+        }
+        return any;
+    }
+
+    /** Whether the stack is resolving a search of a library (a ChangeZone from a library, not of named cards). */
+    static boolean searchingLibrary(Game g) {
+        for (forge.game.spellability.SpellAbility s = g.getStack().getResolvingAbility(); s != null; s = s.getSubAbility()) {
+            forge.game.spellability.SpellAbility x = s instanceof forge.game.trigger.WrappedAbility w ? w.getWrappedAbility() : s;
+            if ((x.getApi() == forge.game.ability.ApiType.ChangeZone || x.getApi() == forge.game.ability.ApiType.ChangeZoneAll)
+                    && x.hasParam("Origin") && x.getParam("Origin").contains("Library") && !x.hasParam("Defined")) {
+                return true;
+            }
+            if (x != s) {
+                break; // a wrapped trigger: its own chain was looked at
+            }
+        }
+        return false;
+    }
+
     /** {@link #departures(int, long)} from the record up to event {@code untilSeq} (decisions applied by then). */
     private List<Long> departures(int seat, long fromSeq, long untilSeq) {
         List<Long> leaving = new ArrayList<>();
@@ -1367,7 +1443,9 @@ public final class ShadowGame {
                         ids.add(id);
                     }
                 }
-                boolean search = false; // a search: a shuffle of that library follows at once
+                // a search: a shuffle of that library follows at once, or (before the shuffle: a root inside the
+                // search's resolution, a shock land's payUnlessCost) the shadow saw a library search resolve there
+                boolean search = SEARCH_LOOKS_OUT && searchLooks.contains(r.getDecisionId());
                 int n = 0;
                 for (Event f : rec.events.tailMap(r.getAppliedSeq(), false).values()) {
                     if (++n > 12) {
@@ -1405,8 +1483,8 @@ public final class ShadowGame {
                 while (k < after.size() && after.get(k).getBodyCase() == Event.BodyCase.CARD_REVEALED) {
                     k++;
                 }
-                boolean search = false;
-                for (int f = k; f < Math.min(after.size(), k + 8); f++) {
+                boolean search = nearSearch(seat, after.get(k - 1), true); // before its shuffle (12-03)
+                for (int f = k; f < Math.min(after.size(), k + 8) && !search; f++) {
                     if (after.get(f).getBodyCase() == Event.BodyCase.LIBRARY_SHUFFLED && after.get(f).getLibraryShuffled().getSeat() == seat) {
                         search = true;
                         break;
@@ -1420,8 +1498,8 @@ public final class ShadowGame {
             if (e.getBodyCase() == Event.BodyCase.ZONE_MOVE && e.getZoneMove().getFrom() == magicdosa.protocol.v1.Zone.ZONE_LIBRARY
                     && e.getZoneMove().getOwnerSeat() == seat) {
                 // a card searched for (a shuffle of that library follows at once) does not come from the top
-                boolean searched = false;
-                for (int k = i + 1; k < Math.min(after.size(), i + 6); k++) {
+                boolean searched = nearSearch(seat, e, false); // before its shuffle (12-03)
+                for (int k = i + 1; k < Math.min(after.size(), i + 6) && !searched; k++) {
                     Event f = after.get(k);
                     if (f.getBodyCase() == Event.BodyCase.LIBRARY_SHUFFLED && f.getLibraryShuffled().getSeat() == seat) {
                         searched = true;
@@ -1440,8 +1518,8 @@ public final class ShadowGame {
             } else if (e.getBodyCase() == Event.BodyCase.RESOLUTION_CHOICE && e.getResolutionChoice().getChosenCount() > 0) {
                 // cards chosen from among the top cards (Expressive Iteration's card for the bottom): library cards of
                 // this seat named by a public choice, unless the choice is a search (a shuffle follows)
-                boolean search = false;
-                for (int k = i + 1; k < Math.min(after.size(), i + 8); k++) {
+                boolean search = nearSearch(seat, e, false); // before its shuffle (12-03)
+                for (int k = i + 1; k < Math.min(after.size(), i + 8) && !search; k++) {
                     Event f = after.get(k);
                     if (f.getBodyCase() == Event.BodyCase.LIBRARY_SHUFFLED && f.getLibraryShuffled().getSeat() == seat) {
                         search = true;
@@ -2743,6 +2821,11 @@ public final class ShadowGame {
                     + request.getRejectionsList());
             }
             long id = real.getDecisionId();
+            if (real.getType() == magicdosa.protocol.v1.DecisionType.DECISION_TYPE_CHOOSE_CARDS && searchingLibrary(game)
+                    && inOwnLibrary(real)) {
+                searchLooks.add(id);
+                searchSeqs.add(real.getAppliedSeq());
+            }
             // verification ①: hidden cards take their real values at every decision (library order is hidden; a
             // card put into a library in an order the stream does not show is placed as it really is)
             if (!beliefSamples) {
@@ -3334,6 +3417,21 @@ public final class ShadowGame {
         @Override
         public Event takeChoice(int seat, String method) {
             return takeChoice(seat, method, r -> true);
+        }
+
+        @Override
+        public boolean hasChoice(int seat, String method) {
+            peek(seat);
+            for (int i = opponentIdx; i < opponentRecord.size(); i++) {
+                Event e = opponentRecord.get(i);
+                if (e.getBodyCase() != Event.BodyCase.RESOLUTION_CHOICE) {
+                    return false; // the seat's next action ends the window
+                }
+                if (!opponentUsed.contains(i) && e.getResolutionChoice().getEnginePrompt().equals(method)) {
+                    return true;
+                }
+            }
+            return false;
         }
 
         @Override

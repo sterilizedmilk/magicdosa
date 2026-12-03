@@ -330,7 +330,7 @@ public class ReplayAiController extends ObservedAiController {
                 preparedLife = null;
             }
             if (played && payment != null) {
-                settlePayment(sa, payment);
+                settlePayment(paidVersion(sa), payment);
             }
             return played;
         }
@@ -597,6 +597,24 @@ public class ReplayAiController extends ObservedAiController {
             }
         }
         return false;
+    }
+
+    /**
+     * The spell or ability as it was paid: a cast with a keyword cost chosen (replicate) is paid as another SpellAbility
+     * object, the one on the stack, so the chosen one spent nothing ("payment of Consign to Memory: recorded [U/118,
+     * U/119], spent []", 12-03 audit D).
+     */
+    private SpellAbility paidVersion(SpellAbility sa) {
+        if (!sa.getPayingMana().isEmpty()) {
+            return sa;
+        }
+        for (var si : player.getGame().getStack()) {
+            SpellAbility x = si.getSpellAbility();
+            if (x != sa && x.getHostCard() == sa.getHostCard() && !x.getPayingMana().isEmpty()) {
+                return x;
+            }
+        }
+        return sa;
     }
 
     private void settlePayment(SpellAbility sa, List<magicdosa.protocol.v1.ManaPayment> payment) {
@@ -986,6 +1004,9 @@ public class ReplayAiController extends ObservedAiController {
         if (scripted && "X".equals(announce)) {
             Long x = pendingX;
             if (x != null) {
+                // the cast names X; an agent seat also recorded its X announcement (Forge AI does not ask): taken, so the
+                // record has nothing left over (12-03, Wrath of the Skies: "next recorded: choice announceRequirements")
+                source.takeChoice(seat, "announceRequirements");
                 return (int) (long) x;
             }
         }
@@ -1389,6 +1410,11 @@ public class ReplayAiController extends ObservedAiController {
             // verification 2): a cost of life alone (a shock land's 2 life) is paid as recorded
             return true;
         }
+        if (!paid && r != null && flag(r, false)) {
+            // 12-03 audit (payUnlessCost): an agent seat chooses to pay costs Forge AI declines (Wrath of the Skies'
+            // energy, a behold): paid as the agent seat pays it, its questions answered from the record
+            return forge.game.player.PlaySpellAbility.payCostDuringAbilityResolve(this, player, cost, sa, null);
+        }
         return paid;
     }
 
@@ -1440,6 +1466,61 @@ public class ReplayAiController extends ObservedAiController {
             out.put(e instanceof Card c ? c : null, amount);
         }
         return out;
+    }
+
+    /**
+     * gen0 acceptance c4 (2026-12-03): copies stacked by an agent seat (replicate: Consign to Memory's) are stacked here
+     * the way that seat did it, so each copy takes its recorded new targets. Forge AI's own stacking
+     * (PlayerControllerAi.orderAndPlaySimultaneousSa) retargets a copy inside chooseNewTargetsForCopy without asking, so
+     * the replay ignored the record and Forge AI picked another trigger as the copy's target (real 622, shadow 623). A
+     * Forge AI seat (no such choice recorded, a trigger order recorded) keeps Forge AI's stacking.
+     */
+    @Override
+    public void orderAndPlaySimultaneousSa(List<SpellAbility> activePlayerSAs) {
+        if (stackedAsAgent(activePlayerSAs)) {
+            // 12-03 audit A-C: as AgentPlayerController.orderAndPlaySimultaneousSa does it: identical copies take no
+            // order (none recorded), go on the stack last to first, and each copy's new targets are chosen as it goes
+            // on (a later copy may target an earlier one; each takes its own recorded choice in turn)
+            List<SpellAbility> entries = List.copyOf(activePlayerSAs);
+            session.beginStacking(entries);
+            try {
+                for (int i = entries.size() - 1; i >= 0; i--) {
+                    SpellAbility next = entries.get(i);
+                    if (next.isSpell()) {
+                        if (!next.getHostCard().isInZone(ZoneType.Stack)) {
+                            next.setHostCard(player.getGame().getAction().moveToStack(next.getHostCard(), next));
+                        } else {
+                            player.getGame().getStackZone().add(next.getHostCard());
+                        }
+                    }
+                    if (next.isMayChooseNewTargets()) {
+                        next.setupNewTargets(player); // chooseNewTargetsFor: the recorded targets
+                    }
+                    player.getGame().getStack().add(next);
+                }
+            } finally {
+                session.endStacking(entries);
+            }
+            return;
+        }
+        super.orderAndPlaySimultaneousSa(activePlayerSAs);
+    }
+
+    /**
+     * Whether the seat stacked these entries as an agent seat: copies (an agent seat's copy that may choose new targets
+     * records chooseNewTargetsFor; identical copies record no trigger order, which a Forge AI seat always records for two
+     * or more entries).
+     */
+    private boolean stackedAsAgent(List<SpellAbility> entries) {
+        if (entries.isEmpty() || entries.stream().anyMatch(sa -> !sa.isCopied())) {
+            return false;
+        }
+        if (entries.size() == 1) {
+            return source.hasChoice(seat, "chooseNewTargetsFor");
+        }
+        Event next = source.peek(seat);
+        return AgentPlayerController.sameCopies(session, entries)
+            && (next == null || next.getBodyCase() != Event.BodyCase.TRIGGER_ORDER);
     }
 
     @Override

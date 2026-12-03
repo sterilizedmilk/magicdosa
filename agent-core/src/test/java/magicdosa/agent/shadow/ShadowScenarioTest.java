@@ -22,6 +22,7 @@ class ShadowScenarioTest {
         assertEquals(r.decisions, r.decisionsMatched, why);
         assertEquals(r.snapshots, r.snapshotsMatched, why);
         assertEquals(0, r.searchSkipped, why);
+        assertEquals(List.of(), r.replayMismatches, "the other seat's replay: " + why);
     }
 
     /** Both seats have Geier Reach Sanitarium ({2}, {T}: each player draws a card, then discards a card). */
@@ -524,6 +525,182 @@ class ShadowScenarioTest {
         assertTrue(cast[0], "seat 1 did not cast Lightning Bolt");
         long asked = s.events.stream().filter(e -> e.hasTriggerOrder() && e.getTriggerOrder().getSeat() == 1).count();
         assertEquals(1, asked, "seat 1's TRIGGER_ORDER events: " + asked);
+        clean(r);
+    }
+
+    /**
+     * 2026-12-03 (forge-ai-weakness finding): a shock land's "pay 2 life or it enters tapped" was paid by the adapter with
+     * no decision, so a seat paid its last life. It is now CHOOSE_OPTION "payUnlessCost" naming the life, answered here
+     * by the shadow's Forge AI (TapAi: pays at 20 life to cast the Cutter this turn, not at 3), and the shadow matches every decision.
+     */
+    @Test
+    void aShockLandsLifeIsADecision() throws Exception {
+        for (int life : new int[] {20, 3}) {
+            Scenario s = new Scenario("shock-life-" + life, 5, 0);
+            s.seat(0).deck("Mountain", 20).deck("Steam Vents", 20).deck("Cori-Steel Cutter", 20)
+                .library("Cori-Steel Cutter", "Cori-Steel Cutter", "Cori-Steel Cutter") // no other land to play
+                .hand("Steam Vents", "Cori-Steel Cutter") // the land untapped casts the Cutter this turn
+                .battlefield("Mountain");
+            s.seat(0).life = life;
+            s.seat(1).deck("Mountain", 60).library("Mountain", "Mountain", "Mountain").hand("Mountain");
+            ShadowGame.Result r = s.play(1);
+            List<magicdosa.protocol.v1.DecisionRequest> asked = s.requests.stream()
+                .filter(q -> q.getType() == magicdosa.protocol.v1.DecisionType.DECISION_TYPE_CHOOSE_OPTION)
+                .filter(q -> q.getContext().getUnlessCostCount() > 0).toList();
+            assertEquals(1, asked.size(), s.name + ": unless-cost requests " + asked);
+            magicdosa.protocol.v1.DecisionRequest q = asked.get(0);
+            assertEquals("pay_life", q.getContext().getUnlessCost(0).getKind(), s.name);
+            assertEquals(2, q.getContext().getUnlessCost(0).getAmount(), s.name);
+            assertEquals(2, q.getCandidatesCount(), s.name);
+            assertTrue(q.getContext().hasAbility(), s.name + ": the request names the shock land's ability");
+            assertTrue(Scenario.keys().unmapped().stream().noneMatch(u -> u.contains("Steam Vents")),
+                s.name + ": unmapped " + Scenario.keys().unmapped());
+            int chosen = s.responses.stream().filter(a -> a.getDecisionId() == q.getDecisionId())
+                .findFirst().orElseThrow().getChosen(0);
+            assertEquals(life == 20 ? 1 : 0, q.getCandidates(chosen).getOption().getIndex(),
+                s.name + ": Forge AI pays 2 life at 20, not at 3");
+            clean(r);
+        }
+    }
+
+    /**
+     * gen0 acceptance c4 (2026-12-03): a replicate copy's new targets, chosen by an agent seat (the decision layer asks
+     * chooseNewTargetsFor while stacking the copy), are replayed from the record. The replayed seat stacked copies with
+     * Forge AI's own retargeting, which never reads the record, so the shadow's copy targeted another trigger (real
+     * 622, shadow 623) and every later decision of the turn differed. Seat 1 counters one of seat 0's three triggers
+     * (two prowess, Dragon's Rage Channeler's surveil, from a noncreature spell seat 0's Forge AI casts) with Consign to Memory, replicate once, and gives the copy each
+     * other trigger in turn.
+     */
+    @Test
+    void aReplicateCopysNewTargetIsReplayed() throws Exception {
+        for (int v = 0; v < 5; v++) {
+            Scenario s = new Scenario("replicate-retarget-" + v, 5, 0);
+            s.seat(0).deck("Mountain", 30).deck("Cori-Steel Cutter", 16).deck("Monastery Swiftspear", 10)
+                .deck("Dragon's Rage Channeler", 4)
+                .library("Mountain", "Mountain", "Mountain", "Mountain")
+                .hand("Cori-Steel Cutter") // a noncreature spell Forge AI casts in its main phase
+                .battlefield("Monastery Swiftspear", "Monastery Swiftspear", "Dragon's Rage Channeler", "Mountain", "Mountain");
+            s.seat(1).deck("Island", 50).deck("Consign to Memory", 10)
+                .library("Island", "Island", "Island", "Island")
+                .hand("Consign to Memory")
+                .battlefield("Island", "Island", "Island", "Island");
+            int variant = v;
+            boolean[] cast = {false};
+            int replicate = v < 3 ? 1 : 2; // 12-03 audit A: two identical copies, each given its own trigger
+            int[] copies = {0};
+            long[] retargeted = {0};
+            s.seat1Script = r -> {
+                int pick = -1;
+                List<Long> triggers = r.getObservation().getStackList().stream()
+                    .filter(g -> g.getKind() == magicdosa.protocol.v1.StackItemKind.STACK_ITEM_KIND_TRIGGERED && g.getControllerSeat() == 0)
+                    .map(magicdosa.protocol.v1.StackItem::getId).toList();
+                switch (r.getType()) {
+                    case DECISION_TYPE_PRIORITY -> {
+                        for (int i = 0; i < r.getCandidatesCount() && pick < 0 && !cast[0] && triggers.size() == 3; i++) {
+                            if (r.getCandidates(i).hasCastSpell()) {
+                                pick = i;
+                                cast[0] = true;
+                            }
+                        }
+                    }
+                    case DECISION_TYPE_CHOOSE_OPTION -> {
+                        for (int i = 0; i < r.getCandidatesCount() && pick < 0; i++) {
+                            if (r.getContext().getEnginePrompt().contains("Replicate") && r.getCandidates(i).getOption().getX() == replicate) {
+                                pick = i;
+                            }
+                        }
+                    }
+                    case DECISION_TYPE_TARGET -> {
+                        // the spell: seat 0's first trigger; its copy: another one, a different one per variant
+                        List<Long> others = triggers.stream().filter(t -> !r.getContext().getNewTargets()
+                            || r.getContext().getTargetsList().stream().noneMatch(o -> o.getEntityId() == t)).toList();
+                        long want = r.getContext().getNewTargets() ? others.get((variant + copies[0]) % others.size()) : triggers.get(0);
+                        for (int i = 0; i < r.getCandidatesCount() && pick < 0; i++) {
+                            if (r.getCandidates(i).getTarget().getEntityId() == want) {
+                                pick = i;
+                            }
+                        }
+                        if (r.getContext().getNewTargets()) {
+                            retargeted[0] = want;
+                            copies[0]++;
+                        }
+                    }
+                    default -> { }
+                }
+                return pick < 0 ? null : magicdosa.protocol.v1.DecisionResponse.newBuilder().setGameId(r.getGameId())
+                    .setDecisionId(r.getDecisionId()).addChosen(pick).build();
+            };
+            ShadowGame.Result r = s.play(1);
+            assertTrue(cast[0], s.name + ": seat 1 did not cast Consign to Memory");
+            assertEquals(replicate, copies[0], s.name + ": copies given new targets");
+            clean(r);
+        }
+    }
+
+    /**
+     * 12-03 audit B1/B2: an agent seat casts Wrath of the Skies (X=2, pays 2 energy). Its unless cost is
+     * PayEnergy<Y>, whose Cost.toSimpleString threw (Integer.parseInt("Y")) and killed the game; after "pay", Forge's
+     * payment asked confirmPayment again (an UnlessCost is never mandatory). The payment is now asked once.
+     */
+    @Test
+    void wrathOfTheSkiesEnergyIsAskedOnce() throws Exception {
+        Scenario s = new Scenario("wrath-energy", 5, 1);
+        s.seat(0).deck("Mountain", 40).deck("Monastery Swiftspear", 10).deck("Dragon's Rage Channeler", 10)
+            .library("Mountain", "Mountain", "Mountain")
+            .hand("Mountain")
+            .battlefield("Monastery Swiftspear", "Dragon's Rage Channeler", "Mountain");
+        s.seat(1).deck("Plains", 50).deck("Wrath of the Skies", 10)
+            .library("Plains", "Plains", "Plains")
+            .hand("Wrath of the Skies")
+            .battlefield("Plains", "Plains", "Plains", "Plains");
+        boolean[] cast = {false};
+        List<magicdosa.protocol.v1.DecisionRequest> asked = java.util.Collections.synchronizedList(new java.util.ArrayList<>());
+        s.seat1Script = r -> {
+            asked.add(r);
+            int pick = -1;
+            switch (r.getType()) {
+                case DECISION_TYPE_PRIORITY -> {
+                    boolean main = r.getObservation().getGame().getStep() == magicdosa.protocol.v1.Step.STEP_MAIN1;
+                    for (int i = 0; i < r.getCandidatesCount() && pick < 0 && main && !cast[0]; i++) {
+                        if (r.getCandidates(i).hasCastSpell()) {
+                            pick = i;
+                            cast[0] = true;
+                        }
+                    }
+                }
+                case DECISION_TYPE_CHOOSE_OPTION -> {
+                    if (r.getContext().getUnlessCostCount() > 0) {
+                        for (int i = 0; i < r.getCandidatesCount() && pick < 0; i++) {
+                            if (r.getCandidates(i).getOption().getIndex() == 1) {
+                                pick = i; // pay
+                            }
+                        }
+                    } else {
+                        for (int i = 0; i < r.getCandidatesCount() && pick < 0; i++) {
+                            if (r.getCandidates(i).getOption().hasX() && r.getCandidates(i).getOption().getX() == 2) {
+                                pick = i; // X = 2, then 2 energy
+                            }
+                        }
+                    }
+                }
+                default -> { }
+            }
+            return pick < 0 ? null : magicdosa.protocol.v1.DecisionResponse.newBuilder().setGameId(r.getGameId())
+                .setDecisionId(r.getDecisionId()).addChosen(pick).build();
+        };
+        ShadowGame.Result r = s.play(1);
+        assertTrue(cast[0], "seat 1 did not cast Wrath of the Skies");
+        List<magicdosa.protocol.v1.DecisionRequest> unless = asked.stream()
+            .filter(q -> q.getContext().getUnlessCostCount() > 0).toList();
+        assertEquals(1, unless.size(), "payUnlessCost requests");
+        assertEquals("pay_energy", unless.get(0).getContext().getUnlessCost(0).getKind());
+        assertEquals(2, unless.get(0).getContext().getUnlessCost(0).getAmount());
+        assertTrue(asked.stream().noneMatch(q -> q.getContext().getEnginePrompt().toLowerCase(java.util.Locale.ROOT).contains("energy")
+            && q.getContext().getUnlessCostCount() == 0 && q.getType() == magicdosa.protocol.v1.DecisionType.DECISION_TYPE_CHOOSE_OPTION
+            && q.getCandidatesCount() == 2 && !q.getCandidates(0).getOption().hasX()), "asked again to spend the energy");
+        long destroyed = s.events.stream().filter(e -> e.hasZoneMove() && e.getZoneMove().getFrom() == magicdosa.protocol.v1.Zone.ZONE_BATTLEFIELD
+            && e.getZoneMove().getTo() == magicdosa.protocol.v1.Zone.ZONE_GRAVEYARD && e.getZoneMove().getOwnerSeat() == 0).count();
+        assertEquals(2, destroyed, "seat 0's two creatures (mana value 1) destroyed");
         clean(r);
     }
 }

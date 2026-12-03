@@ -211,6 +211,19 @@ Forge's decision methods and their handling is `docs/player-controller-methods.m
   unintended fallback and a pass. Since 2026-11-10 every refusal counts as an adapter defect (target 0); the
   2026-11-08 workaround that left a refused action out of the re-ask was removed (candidates must not depend on
   history: fingerprint L3).
+- Unless costs (2026-12-03, protocol 33): a cost paid while something resolves ("unless", 605.3a; Forge's
+  `payCostToPreventEffect`: every `UnlessCost$`, ward, Echo and "pay or sacrifice") that has a part other than mana is
+  CHOOSE_OPTION `payUnlessCost` (do not pay / pay), asked before any part is paid and only when every part can be paid.
+  Before, `answerPayCostToPreventEffect` paid it outright: a shock land always entered untapped, also at 2 life
+  (forge-ai-weakness 12-03). A cost of mana alone stays `payOrNot` (mana payment A′), a zero cost `confirmPayment`.
+  Forge AI's answer (the imitation teacher's label) is `willPayUnlessCost` and `canPayCost`. The request names the
+  replacement or ability by its paragraph key (a replacement effect's own ability is keyed by the replacement's
+  paragraph), the mana part in `mana_cost` and the other parts in `DecisionContext.unless_cost` (kind, amount).
+  Encoder 10 does not read `unless_cost` (kept in the logs for a later encoder): the key fixes the amount for every
+  unless cost of the four decks (shock lands 2 life, Sink into Stupor's land 3 life, Ob Nixilis' discard 1, Theorist's
+  Sanctum's behold 1). **Known limit:** Wrath of the Skies' `PayEnergy<Y>` has a variable amount the key does not carry;
+  the network sees the key and the energy counter only. Imitation sets recorded before this fix have no such
+  decision (the teacher always paid); they were not regenerated (coordinator, 12-03).
 
 ## Not done / approximate
 

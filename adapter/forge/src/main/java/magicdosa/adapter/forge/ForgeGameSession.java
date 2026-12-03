@@ -770,7 +770,9 @@ public final class ForgeGameSession {
         }
         if (ctx.hasAbility()) {
             for (SpellAbility sa : host.getAllSpellAbilities()) {
-                if (!sa.isSpell() && ctx.getAbility().equals(keys.abilityKey(sa))) {
+                // IfNamed: an ability without text (a land's "Play land") has no key to compare, and is not an unmapped
+                // one (12-03: Monumental Henge's Dig context counted its land play as unmapped, failing RandomGames)
+                if (!sa.isSpell() && ctx.getAbility().equals(keys.abilityKeyIfNamed(sa))) {
                     return sa;
                 }
             }

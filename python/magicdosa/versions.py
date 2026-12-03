@@ -1,6 +1,9 @@
 """Versions checked against agent-core. Keep in step with magicdosa.protocol.Versions and AgentCore.ENCODER_VERSION."""
 
-PROTOCOL_VERSION = 33
+PROTOCOL_VERSION = 34
+# 34 (2026-12-03, adapter fix): CHOOSE_OPTION "payUnlessCost", asked before an unless cost with a non-mana part is paid (a
+# shock land's 2 life was always paid, nothing asked); DecisionContext.unless_cost names those parts. Shard columns
+# and the encoder (10) unchanged: the field is logged for a later encoder; protocol 33 shards are read as is.
 # 33 (2026-12-03, user decision "차이가 거의 차이 안나면 그 수도 둘 경우가 있어야해"): SearchRun.q_floor and q_floor_tree, the
 # floors of the search's completed-Q min-max normalizer (root answers / below the root; 0 the plain stretch, the default).
 # Shard schema 8 (search_q_floor, search_q_floor_tree); protocol 32 shards are read as is (no floor).
@@ -19,7 +22,7 @@ PROTOCOL_VERSION = 33
 # Older protocols whose shards have the same tensors, read without being asked for: 15 (protocol 16 only added
 # LEAF_EVALUATION_NETWORK, a new value of the search_leaf_evaluation column, 2026-11-28) and 16 (protocol 17 added the
 # per-candidate search statistics; read_shard fills their columns for older shards).
-COMPATIBLE_PROTOCOLS = (15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32)
+COMPATIBLE_PROTOCOLS = (15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33)
 # Shard layout (schema metadata shard_schema_version; agent-core ShardWriter.SHARD_SCHEMA_VERSION). A shard without it
 # is 1. 2 (protocol 17): search_status, search_root_value, cand_visits, cand_q, cand_prior, search_tree_reuse,
 # search_inherited_visits, kill_check (0 not checked, 1 none, 2 confirmed kill, 3 confirmed death), kill_check_approximate.

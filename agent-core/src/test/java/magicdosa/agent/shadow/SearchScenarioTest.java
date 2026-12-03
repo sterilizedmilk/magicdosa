@@ -965,15 +965,21 @@ class SearchScenarioTest {
     @Test
     void aSearchesLooksAreNotTopCardsOfTheAnchor() throws Exception {
         boolean before = ShadowGame.OPEN_LOOKS_OUT;
+        boolean searchBefore = ShadowGame.SEARCH_LOOKS_OUT;
         try {
             ShadowGame.OPEN_LOOKS_OUT = true;
+            ShadowGame.SEARCH_LOOKS_OUT = true;
             java.util.Map<String, Integer> diffs = searchAfterBottom(true);
             assertTrue(diffs.keySet().stream().noneMatch(k -> k.contains("library_position")), "open looks out: " + diffs);
+            // 12-03: the fetched Steam Vents asks payUnlessCost inside the search's resolution, before its shuffle; the
+            // search's looks are known from the shadow there (SEARCH_LOOKS_OUT), not only while still open
             ShadowGame.OPEN_LOOKS_OUT = false;
+            ShadowGame.SEARCH_LOOKS_OUT = false;
             java.util.Map<String, Integer> counted = searchAfterBottom(false);
             assertTrue(counted.keySet().stream().anyMatch(k -> k.contains("library_position")), "open looks counted: " + counted);
         } finally {
             ShadowGame.OPEN_LOOKS_OUT = before;
+            ShadowGame.SEARCH_LOOKS_OUT = searchBefore;
         }
     }
 
