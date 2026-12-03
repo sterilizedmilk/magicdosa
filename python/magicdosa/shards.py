@@ -123,9 +123,12 @@ def with_schema2_columns(table: pa.Table) -> pa.Table:
         table = table.append_column(pa.field("payment_format", pa.int32(), nullable=False),
                                     pa.array(np.zeros(n, dtype=np.int32)))
     # shard schema 9 (protocol 35): the node key; older shards did not record it (0; they keyed nodes raw)
-    if "search_node_key" not in table.column_names:
-        table = table.append_column(pa.field("search_node_key", pa.int32(), nullable=False),
-                                    pa.array(np.zeros(n, dtype=np.int32)))
+    for name in ("search_node_key", "search_depth_max"):   # 0: not recorded
+        if name not in table.column_names:
+            table = table.append_column(pa.field(name, pa.int32(), nullable=False), pa.array(np.zeros(n, dtype=np.int32)))
+    if "search_depth_mean" not in table.column_names:   # tree steps per simulation, not recorded before
+        table = table.append_column(pa.field("search_depth_mean", pa.float32(), nullable=False),
+                                    pa.array(np.full(n, np.nan, dtype=np.float32)))
     # shard schema 8 (protocol 33): the completed-Q normalizer floors; older searches ran without one (0), no search NaN
     for name in ("search_q_floor", "search_q_floor_tree"):
         if name not in table.column_names:

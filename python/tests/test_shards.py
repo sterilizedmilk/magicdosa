@@ -113,3 +113,5 @@ def test_older_shards_read_no_node_key():
     """Shard schema 9 (protocol 35): search_node_key; an older shard did not record it and reads 0 everywhere."""
     table = shards.read_shard(SAMPLE)
     assert (table.column("search_node_key").to_numpy() == 0).all()
+    assert (table.column("search_depth_max").to_numpy() == 0).all()
+    assert np.isnan(table.column("search_depth_mean").to_numpy(zero_copy_only=False)).all()

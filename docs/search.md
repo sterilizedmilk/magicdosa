@@ -654,6 +654,9 @@ its entity IDs renumbered by the order of the objects' contents.
   and older read 0, meaning raw.
 - With UCB1 and tree reuse on, nodes were already keyed by `CanonicalKey.of`, and that path is unchanged; it is recorded
   as `node_key` 3 (reuse). With reuse measured (`treeReuse=measure`), nodes use the raw key and record 1.
+- `SearchRun.depth_mean` / `depth_max` (shard `search_depth_mean`, `search_depth_max`) record the tree steps per backed-up
+  simulation (the walk's path, the root's steps included), because the node count alone cannot show that the tree grows.
+  The MG scenario: raw 1.0 / 1, canonical 1.875 / 3.
 
 **What the key keeps apart (checked).**
 - **Hidden information.** The key is built from `infoMessage`: the request without candidates and constraints, and

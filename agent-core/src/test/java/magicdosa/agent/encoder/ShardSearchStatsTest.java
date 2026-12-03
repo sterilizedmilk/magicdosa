@@ -73,7 +73,7 @@ class ShardSearchStatsTest {
         Method ran = Method.newBuilder().setRan(SearchRun.newBuilder().setBudget(5).setRootEstimate(0.625f)
             .setGumbelK(2).setCVisit(50).setCScale(0.1f).setQNormalize(true)
             .setCombatLeaf(magicdosa.protocol.v1.CombatLeaf.COMBAT_LEAF_FORGE_AI).setRootArms(true).setCopyKnowledge(true)
-            .setNodeKey(magicdosa.protocol.v1.SearchNodeKey.SEARCH_NODE_KEY_CANONICAL)
+            .setNodeKey(magicdosa.protocol.v1.SearchNodeKey.SEARCH_NODE_KEY_CANONICAL).setDepthMean(2.5f).setDepthMax(4)
             .setLeafModel("m.onnx").setLeafModelSha256("0123456789abcdef")).build();
         Method stopped = Method.newBuilder().setSkipped(SearchSkipReason.SEARCH_SKIP_REASON_SHADOW_STOPPED).build();
         Path file = w.write(Hello.newBuilder().setGameId("g1").setMatchId("m1").setGameNumber(1).build(), List.of(
@@ -118,6 +118,9 @@ class ShardSearchStatsTest {
             assertEquals(magicdosa.protocol.v1.SearchNodeKey.SEARCH_NODE_KEY_CANONICAL_VALUE,
                 ((IntVector) root.getVector("search_node_key")).get(0));
             assertEquals(0, ((IntVector) root.getVector("search_node_key")).get(1));
+            assertEquals(4, ((IntVector) root.getVector("search_depth_max")).get(0));
+            assertEquals(2.5f, ((org.apache.arrow.vector.Float4Vector) root.getVector("search_depth_mean")).get(0));
+            assertTrue(Float.isNaN(((org.apache.arrow.vector.Float4Vector) root.getVector("search_depth_mean")).get(1)));
             assertEquals("m.onnx", root.getVector("search_leaf_model").getObject(0).toString());
             assertEquals("0123456789abcdef", root.getVector("search_leaf_model_sha256").getObject(0).toString());
             assertEquals("", root.getVector("search_leaf_model").getObject(1).toString());

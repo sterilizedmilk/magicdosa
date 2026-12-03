@@ -57,10 +57,10 @@ public final class ShardWriter {
 
     private static final List<String> INT_COLS = List.of("game_number", "seat", "acting_seat", "decision_type", "step",
         "steps", "bundle_step", "decider", "prior", "search_skip_reason", "search_rollout", "search_horizon", "search_leaf_evaluation", "search_status", "search_tree_reuse", "kill_check", "kill_check_approximate", "search_algorithm", "search_gumbel_noise", "not_teacher_choice", "payment_format",
-        "search_gumbel_k", "search_q_normalize", "search_combat_leaf", "search_root_arms", "search_copy_knowledge", "search_node_key", "chosen",
+        "search_gumbel_k", "search_q_normalize", "search_combat_leaf", "search_root_arms", "search_copy_knowledge", "search_node_key", "search_depth_max", "chosen",
         "end_reason", "turns", "oov");
     private static final List<String> FLOAT_COLS = List.of("search_c_visit", "search_c_scale", "search_q_floor",
-        "search_q_floor_tree");
+        "search_q_floor_tree", "search_depth_mean");
     private static final List<String> STRING_COLS = List.of("search_leaf_model", "search_leaf_model_sha256");
     private static final List<String> FLOAT_LISTS = List.of("global", "token_feat", "attr_value", "cand_feat",
         "visit_ratio", "cand_q", "cand_prior");
@@ -87,7 +87,8 @@ public final class ShardWriter {
      * 8 (protocol 33, 2026-12-03 user decision): search_q_floor, search_q_floor_tree (the completed-Q normalizer floors
      * the search ran with; NaN without search). Older shards read 0 where a search ran (no floor existed), else NaN.
      * 9 (protocol 35, 2026-12-03 audit G5): search_node_key (0 not recorded or no search, 1 raw, 2 canonical, 3 tree
-     * reuse's key: how the tree's nodes below the root were keyed). Older shards read 0.
+     * reuse's key: how the tree's nodes below the root were keyed), search_depth_mean and search_depth_max (tree steps per
+     * backed-up simulation; NaN / 0 without search). Older shards read 0 for the key, NaN / 0 for the depths (not recorded).
      */
     public static final int SHARD_SCHEMA_VERSION = 9;
 
@@ -346,6 +347,8 @@ public final class ShardWriter {
         r.put("search_root_arms", run != null && run.getRootArms() ? 1 : 0);
         r.put("search_copy_knowledge", run != null && run.getCopyKnowledge() ? 1 : 0);
         r.put("search_node_key", run == null ? 0 : run.getNodeKeyValue()); // shard schema 9 (protocol 35)
+        r.put("search_depth_mean", run == null ? Float.NaN : run.getDepthMean());
+        r.put("search_depth_max", run == null ? 0 : run.getDepthMax());
         r.put("search_leaf_model", run == null ? "" : run.getLeafModel());
         r.put("search_leaf_model_sha256", run == null ? "" : run.getLeafModelSha256());
         r.put("kill_check", d.response().getKillCheckValue());    // per decision: the same on every step of it

@@ -32,6 +32,9 @@ public final class SearchResult {
     public final long failures;
     /** Tree nodes, the root included. */
     public final long nodes;
+    /** Protocol 35: tree steps per backed-up simulation, mean and maximum (0 without one). */
+    public final double depthMean;
+    public final int depthMax;
     /** Tree reuse: root visits and nodes taken over from the previous search's tree (0 for a fresh tree). */
     public final long inheritedVisits;
     public final long inheritedNodes;
@@ -102,6 +105,8 @@ public final class SearchResult {
         this.rootMismatches = b.rootMismatches;
         this.failures = b.failures;
         this.nodes = b.nodes;
+        this.depthMean = b.depthCount == 0 ? 0 : (double) b.depthSum / b.depthCount;
+        this.depthMax = b.depthMax;
         this.inheritedVisits = b.inheritedVisits;
         this.inheritedNodes = b.inheritedNodes;
         this.gumbelK = b.gumbelK;
@@ -208,7 +213,7 @@ public final class SearchResult {
             .setQFloorTree(config.gumbel() == null ? 0f : (float) config.gumbel().qFloorTree())
             .setCombatLeaf(recordedCombatLeaf(config))
             .setRootArms(ForgeSearchGame.ROOT_ARMS).setCopyKnowledge(ForgeSearchGame.INHERIT_KNOWLEDGE)
-            .setNodeKey(nodeKey(config))
+            .setNodeKey(nodeKey(config)).setDepthMean((float) depthMean).setDepthMax(depthMax)
             .setReducedBudget(reducedBudget()).setFullBudget(fullBudget)
             .setFullBudgetP(randomization == null ? 0f : (float) randomization.fullP())
             .setReducedBudgetFraction(randomization == null ? 0f : (float) randomization.reducedFraction())).build();
@@ -272,6 +277,15 @@ public final class SearchResult {
         long budget, iterations, determinizations, noDeterminization, rootMismatches, failures, nodes;
         long inheritedVisits, inheritedNodes;
         long fullBudget;
+        long depthSum, depthCount;
+        int depthMax;
+
+        /** A backed-up simulation's tree steps (its walk's path, the root's steps included). */
+        void depth(int steps) {
+            depthSum += steps;
+            depthCount++;
+            depthMax = Math.max(depthMax, steps);
+        }
         BudgetRandomization randomization;
         int gumbelK;
         final Map<String, Integer> problems = new TreeMap<>();

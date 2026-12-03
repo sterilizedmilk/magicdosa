@@ -53,7 +53,7 @@ class LifePaymentSearchTest {
     }
 
     /** The first searched root offering both the cast and pass: Q(cast), Q(pass), its nodes and budget. */
-    private record Root(double cast, double pass, long nodes, long budget) {
+    private record Root(double cast, double pass, long nodes, long budget, double depthMean, int depthMax) {
     }
 
     private static Root firstRoot(Scenario s, String spell) {
@@ -80,7 +80,7 @@ class LifePaymentSearchTest {
             }
             if (!Double.isNaN(qCast) && !Double.isNaN(qPass)) {
                 var ran = st.getMethod().getRan();
-                return new Root(qCast, qPass, ran.getNodes(), ran.getSimulations());
+                return new Root(qCast, qPass, ran.getNodes(), ran.getSimulations(), ran.getDepthMean(), ran.getDepthMax());
             }
         }
         throw new AssertionError("no searched root with " + spell + " and pass: " + s.stats.line());
@@ -158,6 +158,9 @@ class LifePaymentSearchTest {
         assertEquals(0.5, raw.cast(), 1e-6, raw.toString());
         Root canonical = search(mutagenicGrowth("life-mg-canonical-nodes"), "Mutagenic Growth", true);
         assertTrue(canonical.nodes() - 1 < canonical.budget(), canonical.toString());
+        // the recorded depth (protocol 35): the raw tree stops one step below the root, the canonical one goes on
+        assertTrue(raw.depthMax() <= 2, raw.toString());
+        assertTrue(canonical.depthMax() > raw.depthMax() && canonical.depthMean() > raw.depthMean(), canonical + " vs " + raw);
     }
 
     /**

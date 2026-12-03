@@ -442,6 +442,10 @@ message SearchRun {
   // protocol 35 (2026-12-03 audit G5): how the tree's nodes below the root were keyed when the tree was not reused
   // (Gumbel). UNSPECIFIED in protocol 34 and older runs, which keyed them RAW.
   SearchNodeKey node_key = 31;
+  // protocol 35 (audit-data): the tree's depth over the simulations backed up: tree steps on each walk (the root's
+  // steps included), their mean and maximum. 0 in older runs. Nodes alone cannot show that the tree grows.
+  float depth_mean = 32;
+  uint32 depth_max = 33;
 }
 
 enum SearchNodeKey {
