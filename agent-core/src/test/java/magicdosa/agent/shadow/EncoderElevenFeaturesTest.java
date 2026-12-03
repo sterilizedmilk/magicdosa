@@ -218,7 +218,8 @@ class EncoderElevenFeaturesTest {
     @Test
     void libraryTopsTheOwnerLookedAtAreCountedFromThePublicArrangement() throws Exception {
         onGameThread("e11-scry", () -> {
-            Board b = new Board(List.of(), List.of("ailibrary=Island;Mountain;Lightning Bolt;Opt;Preordain;Island;Opt"));
+            Board b = new Board(List.of("aihand=Swamp"),
+                List.of("ailibrary=Island;Mountain;Lightning Bolt;Opt;Preordain;Island;Opt"));
             assertEquals(0, playerState(b.s.observe(0), 1).getLibraryTopKnownToOwner());
             // the opponent (Forge AI) scries 2: the cards it keeps on top are counted, the ones it bottoms are not
             Set<Card> looked = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
@@ -239,7 +240,9 @@ class EncoderElevenFeaturesTest {
                 b.opp.drawCard();
                 assertEquals(after - 1, playerState(b.s.observe(0), 1).getLibraryTopKnownToOwner());
             }
-            b.g.getAction().moveToLibrary(b.card(b.opp, "Island"), 0, null, null);
+            // from the hand (the library has no Swamp: a library card moved to the top inside the library is a
+            // scry's or surveil's kept card, which the count keeps)
+            b.g.getAction().moveToLibrary(b.card(b.opp, "Swamp"), 0, null, null);
             assertEquals(0, playerState(b.s.observe(0), 1).getLibraryTopKnownToOwner());
             b.g.getAction().scry(List.of(b.opp), 1, null);
             b.opp.shuffle(null);

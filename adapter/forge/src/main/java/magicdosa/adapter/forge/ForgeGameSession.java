@@ -2113,7 +2113,8 @@ public final class ForgeGameSession {
      * E8: a card moved out of a library (drawn, milled, exiled from the top: a search shuffles after), to the bottom of
      * its library (a scry's bottom, a look whose rest goes to the bottom), or into a library at a place inside the known
      * top (it is not one the owner looked at: the count stops there). A move to the top inside the library is a scry's
-     * or surveil's kept card, already counted.
+     * or surveil's kept card, already counted (Forge moves a library card to the top inside its library only for those
+     * in the four decks; a search that puts a card on top shuffles first, which ends the count).
      */
     private void lookedTopMove(forge.game.event.GameEventCardChangeZone e) {
         boolean fromLib = e.from() != null && e.from().zoneType() == ZoneType.Library;
