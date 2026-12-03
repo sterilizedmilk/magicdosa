@@ -109,10 +109,11 @@ public class AgentPlayerController extends ObservedAiController {
     final PriorityWindow priorityWindow = new PriorityWindow(this);
     final CastChoices castChoices = new CastChoices(this);
     final CardChoices cardChoices = new CardChoices(this);
+    final TargetRequests targetRequests = new TargetRequests(this);
 
     @Override
     protected List<Object> checkpointParts() {
-        return List.of(castPlan, manaPayment, costOrder, priorityWindow, castChoices, cardChoices);
+        return List.of(castPlan, manaPayment, costOrder, priorityWindow, castChoices, cardChoices, targetRequests);
     }
 
     static final SelectionConstraints ONE = SelectionConstraints.newBuilder().setMin(1).setMax(1).build();
@@ -1796,84 +1797,15 @@ public class AgentPlayerController extends ObservedAiController {
         return ordered == null ? forgeAi(() -> super.answerOrderMoveToZoneList(cards, destinationZone, source)) : new CardCollection(ordered);
     }
 
-    // ---- targets ----
-
-    private boolean chooseTargetsOf(SpellAbility s) {
-        TargetRestrictions tgt = s.getTargetRestrictions();
-        s.resetTargets(); // Forge may ask again for the same ability (e.g. after a cost changed it)
-        if (s.isDividedAsYouChoose()) {
-            // dividing damage is an option choice the protocol has no candidates for yet: Forge AI targets it
-            session.delegated(player, "chooseTargetsFor(divided)", DecisionType.DECISION_TYPE_TARGET, null);
-            return getAi().doTrigger(s, true);
-        }
-        List<GameObject> options = targetOptions(s);
-        int min = tgt.getMinTargets(s.getHostCard(), s);
-        int max = Math.min(tgt.getMaxTargets(s.getHostCard(), s), options.size());
-        if (options.isEmpty() || max == 0) {
-            return min == 0;
-        }
-        List<Candidate> candidates = new ArrayList<>();
-        for (GameObject o : options) {
-            candidates.add(Candidate.newBuilder().setTarget(session.ref(o)).build());
-        }
-        SelectionConstraints c = SelectionConstraints.newBuilder().setMin(Math.min(min, max)).setMax(max).build();
-        DecisionContext ctx = DecisionContext.newBuilder().setSourceId(session.ids().idOf(s.getHostCard())).build();
-        ForgeGameSession.Asked asked;
-        SpellAbility wasTargeting = session.targeting(s); // what the request's targets are for (encoder 10 item 1)
-        try {
-            asked = session.resolveDelegation(
-                session.ask(decider, player, DecisionType.DECISION_TYPE_TARGET, candidates, c, ctx, List.of()),
-                () -> {
-                    List<GameObject> plan = castPlan.plannedTargetsOf(s, options, Math.min(min, max), max);
-                    if (plan != null) {
-                        return indicesOf(options, plan);
-                    }
-                    s.resetTargets();
-                    CastPlan.keepingX(s.getRootAbility(), () -> forgeAi(() -> getAi().doTrigger(s, true)));
-                    List<Object> picked = new ArrayList<>(s.getTargets());
-                    s.resetTargets();
-                    return indicesOf(options, picked);
-                }, "chooseTargetsFor");
-        } finally {
-            session.targeting(wasTargeting);
-        }
-        if (!asked.ok()) {
-            session.record(asked, List.of(), "chooseTargetsFor", true, asked.failure());
-            return getAi().doTrigger(s, true);
-        }
-        session.record(asked, asked.response().getChosenList(), "chooseTargetsFor", false, null);
-        for (int i : asked.response().getChosenList()) {
-            s.getTargets().add(options.get(i));
-        }
-        return true;
-    }
-
     @Override
     public boolean chooseTargetsFor(SpellAbility currentAbility) {
         boolean ok = true;
         for (SpellAbility s = currentAbility; s != null; s = s.getSubAbility()) {
             if (s.usesTargeting()) {
-                ok &= chooseTargetsOf(s);
+                ok &= targetRequests.chooseTargetsOf(s);
             }
         }
         return ok;
-    }
-
-    /** What {@code s} may target now (its targets as they are taken into account by its restrictions). */
-    private List<GameObject> targetOptions(SpellAbility s) {
-        TargetRestrictions tgt = s.getTargetRestrictions();
-        List<GameObject> options = new ArrayList<>(tgt.getAllCandidates(s));
-        if (tgt.getZone().contains(ZoneType.Stack)) {
-            // spells and abilities on the stack are targeted as SpellAbility objects, not as cards
-            options.removeIf(o -> o instanceof Card c && c.getZone() != null && c.getZone().is(ZoneType.Stack));
-            for (SpellAbilityStackInstance si : player.getGame().getStack()) {
-                if (s.canTarget(si.getSpellAbility())) {
-                    options.add(si.getSpellAbility());
-                }
-            }
-        }
-        options.removeIf(o -> o == s.getRootAbility() || o == s);
-        return options;
     }
 
     /**
@@ -1899,7 +1831,7 @@ public class AgentPlayerController extends ObservedAiController {
         }
         List<GameObject> current = new ArrayList<>(old);
         s.resetTargets(); // restrictions on other targets of the same ability (TargetUnique) look at the chosen ones
-        List<GameObject> options = targetOptions(s);
+        List<GameObject> options = targetRequests.targetOptions(s);
         if (filter != null) {
             options.removeIf(o -> !filter.test(o));
         }
