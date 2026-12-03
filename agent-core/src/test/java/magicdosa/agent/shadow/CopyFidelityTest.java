@@ -65,6 +65,38 @@ class CopyFidelityTest {
             "extra combat after this one, first combat, attacks this turn, attacked the opponent, the player's list");
     }
 
+    /**
+     * E6: Seam Rip exiles a permanent until it leaves the battlefield. Forge returns the card by a command on Seam Rip
+     * over the original game's objects; the copy has a command of its own: Seam Rip leaving the copy puts the card back.
+     */
+    @Test
+    void aCardExiledUntilTheHostLeavesComesBackInTheCopy() throws Exception {
+        String[] got = new String[1];
+        onGameThread(() -> {
+            Game game = game("turn=3", "activeplayer=human", "activephase=MAIN1", "humanbattlefield=Seam Rip",
+                "aiexile=Monastery Swiftspear");
+            Player human = game.getPlayers().get(0);
+            Player ai = game.getPlayers().get(1);
+            Card rip = human.getCardsIn(ZoneType.Battlefield).get(0);
+            Card exiled = ai.getCardsIn(ZoneType.Exile).get(0);
+            rip.addUntilLeavesBattlefield(exiled);
+            exiled.setExiledWith(rip);
+            exiled.setExiledBy(human);
+
+            Game copy = new GameCopier(game).makeCopy();
+            Player h = copy.getPlayers().get(0);
+            Player a = copy.getPlayers().get(1);
+            Card ripCopy = h.getCardsIn(ZoneType.Battlefield).get(0);
+            Card exiledCopy = a.getCardsIn(ZoneType.Exile).get(0);
+            String linked = (exiledCopy.getExiledWith() == ripCopy) + " " + ripCopy.getUntilLeavesBattlefield().contains(exiledCopy);
+            copy.getAction().moveToGraveyard(ripCopy, null, null);
+            got[0] = linked + " " + a.getCardsIn(ZoneType.Battlefield).size() + " " + a.getCardsIn(ZoneType.Exile).size()
+                + " " + ai.getCardsIn(ZoneType.Exile).size();
+        });
+        assertEquals("true true 1 0 1", got[0],
+            "linked in the copy; after Seam Rip left the copy: the opponent's battlefield, its exile; the original's exile");
+    }
+
     static Game game(String... state) throws Exception {
         Deck deck = DeckFiles.load(new File(System.getProperty("magicdosa.decks", "../../decks"), "IzzetProwess.dck"));
         List<RegisteredPlayer> ps = new ArrayList<>();

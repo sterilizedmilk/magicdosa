@@ -305,6 +305,7 @@ public class GameCopier {
         copyPhaseCommands(newGame);
         copyCastLists(newGame);
         copyCombatHistory(newGame);
+        copyUntilLeaves(newGame);
         CopyCost.add("c11.delayed+phase+castLists", pt, pb);
         CopyCost.add("copy.total", ct0, cb0);
 
@@ -1168,6 +1169,61 @@ public class GameCopier {
             }
         } catch (IllegalAccessException e) {
             throw new IllegalStateException(e);
+        }
+    }
+
+    /**
+     * "Exile ... until this leaves the battlefield" (Seam Rip; encoder-11 survey E6, 2026-12-04): Forge keeps the exiled
+     * cards in the host's until-leaves list and returns them by a command on the host, a closure over the original
+     * game's objects that no copy can take over. The copy's host gets the copied cards in its list and a command of its
+     * own that, when it leaves, puts each card still in exile back where the exiling ability took it from (its Origin,
+     * the battlefield by default) under its owner's control. Their exiled-with links are set too. Before, removing the
+     * host in a copy left the card in exile for good.
+     */
+    private void copyUntilLeaves(Game newGame) {
+        for (Map.Entry<Card, Card> e : cardMap.entrySet()) {
+            Card host = e.getKey();
+            Card hostCopy = e.getValue();
+            if (host.getUntilLeavesBattlefield().isEmpty()) {
+                continue;
+            }
+            List<Card> held = new ArrayList<>();
+            List<ZoneType> origins = new ArrayList<>();
+            for (Card c : host.getUntilLeavesBattlefield()) {
+                Card cq = currentCopy(c);
+                if (cq == null) {
+                    combatHistoryLeftOut++;
+                    continue;
+                }
+                hostCopy.addUntilLeavesBattlefield(cq);
+                Card now = origGame.getCardState(c, null);
+                if (now != null && now.getExiledWith() != null) {
+                    cq.setExiledWith(currentCopy(now.getExiledWith()));
+                    cq.setExiledBy(now.getExiledBy() == null ? null : find(now.getExiledBy()));
+                }
+                forge.game.spellability.SpellAbility by = now == null ? null : now.getExiledSA();
+                String origin = by == null ? null : by.getParam("Origin");
+                ZoneType z = origin == null || origin.contains(",") ? ZoneType.Battlefield : ZoneType.smartValueOf(origin);
+                held.add(cq);
+                origins.add(z == null ? ZoneType.Battlefield : z);
+            }
+            if (held.isEmpty()) {
+                continue;
+            }
+            hostCopy.addLeavesPlayCommand(new forge.GameCommand() {
+                private static final long serialVersionUID = 1L;
+
+                @Override
+                public void run() {
+                    for (int i = 0; i < held.size(); i++) {
+                        Card c = newGame.getCardState(held.get(i), null);
+                        if (c == null || !c.isInZone(ZoneType.Exile) || !hostCopy.getUntilLeavesBattlefield().contains(c)) {
+                            continue;
+                        }
+                        newGame.getAction().moveTo(origins.get(i), c, null, null);
+                    }
+                }
+            });
         }
     }
 
