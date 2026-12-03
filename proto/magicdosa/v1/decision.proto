@@ -458,6 +458,16 @@ message SearchRun {
   // steps included), their mean and maximum. 0 in older runs. Nodes alone cannot show that the tree grows.
   float depth_mean = 32;
   uint32 depth_max = 33;
+  // protocol 37 (2026-12-04 audit-search F1): whose information set the leaf network valued every leaf in (tree exit,
+  // combat leaf, horizon). UNSPECIFIED in protocol 36 and older runs, and without a leaf network: those valued the seat
+  // asked at the leaf (mostly the opponent), as ASKED_SEAT.
+  LeafView leaf_view = 34;
+}
+
+enum LeafView {
+  LEAF_VIEW_UNSPECIFIED = 0;
+  LEAF_VIEW_ASKED_SEAT = 1;  // the seat asked at the leaf, its value flipped for the root seat (protocol 36 and older)
+  LEAF_VIEW_ROOT_SEAT = 2;   // the root seat's own information set at every leaf (default from protocol 37)
 }
 
 enum SearchNodeKey {
