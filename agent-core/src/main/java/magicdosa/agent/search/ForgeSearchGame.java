@@ -1594,7 +1594,9 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names {
                         + root.getObservation().getStackList().stream().map(x -> x.getId() + "<-" + x.getSourceId()).toList()
                         + " copy stack " + r.getObservation().getStackList().stream().map(x -> x.getId() + "<-" + x.getSourceId()
                             + "(" + r.getObservation().getObjectsList().stream().filter(o -> o.getId() == x.getSourceId())
-                            .map(o -> o.getZone() + " " + o.getCharacteristics().getName()).findFirst().orElse("none") + ")").toList());
+                            .map(o -> o.getZone() + " " + o.getCharacteristics().getName()).findFirst().orElse("none") + ")").toList()
+                        + "\n  anchor tops " + anchor.tops() + " placed " + seenLibraryPositions + " at root " + seenAtRoot
+                        + " left known " + knownLeft);
                 }
                 boolean newKind = !ROOT_OBSERVATION_KINDS.containsAll(kinds);
                 ROOT_OBSERVATION_KINDS.addAll(kinds);
