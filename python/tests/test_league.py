@@ -613,6 +613,25 @@ def test_gen0_acceptance_runs_and_decision(lg, tmp_path):
     assert a["passed"] is False and a["failed"] == ["holdout AUC 0.700 < 0.74"]
 
 
+def test_gen0_acceptance_health_held_until_a_person_accepts_it(lg, tmp_path):
+    runs = tmp_path / "runs"
+    plan = league.gen0_runs(lg, "gen3", runs)
+    (lg.root / "holdout.txt").write_text(str(SAMPLE_SHARD) + "\n")
+    good = {"sample-vs-random": [(0, 2)] * 85 + [(2, 0)] * 15, "search-vs-random": [(0, 2)] * 50}
+    for p in plan:
+        _chunk(Path(p["dir"]), 0, good.get(p["accept"], [(1, 2), (2, 1)] * 40))
+    _chunk(Path(plan[0]["dir"]), 200, [(0, 2)] * 2, tail="unintended fallbacks: 0 {}\nRESULT FAIL\n")
+    fake = lambda ck, tables: {"auc": 0.80, "ece": 0.05, "bce": 0.5, "brier": 0.17}  # noqa: E731
+    lg.config["alarms"]["min_rows"] = 1
+    a = league.gen0_acceptance(lg, "gen3", runs, value_fn=fake, policy_fn=_peaked)
+    assert a["passed"] is None and a["runs"][0]["outcome"].startswith("held: ")
+    a = league.gen0_acceptance(lg, "gen3", runs, value_fn=fake, policy_fn=_peaked,
+                               accept_health={"sample-vs-random": "shadow-only error, record untouched"})
+    assert a["passed"] is True and a["runs"][0]["outcome"] == "PASS"
+    assert a["runs"][0]["health_accepted"] == "shadow-only error, record untouched"
+    assert "health accepted: " in league.gen0_acceptance_table(a)
+
+
 def _policy_fn(probs):
     def fn(ck, tables):
         n = sum(t.num_rows for t in tables)
