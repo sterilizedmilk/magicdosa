@@ -695,7 +695,8 @@ public final class ForgeGameSession {
     /**
      * After an identity swap, the links a card keeps itself go with the game object too (audit-adapter P1, 2026-12-03:
      * a card revealed as it is exiled takes its identity in exile): what exiled it (exiledWith and the exiling card's
-     * list of exiled cards, exiledBy, exiledSA: "exiled with" links, an adventure), foretold, and plotted (set directly,
+     * list of exiled cards, exiledBy, exiledSA: "exiled with" links, an adventure), the turn it entered its zone, foretold,
+     * and plotted (set directly,
      * as GameCopier does: setPlotted(true) would fire the plot trigger again).
      */
     private static void swapCardLinks(Card a, Card b) {
@@ -705,6 +706,10 @@ public final class ForgeGameSession {
         Player pb = b.getExiledBy();
         forge.game.spellability.SpellAbility sa = a.getExiledSA();
         forge.game.spellability.SpellAbility sb = b.getExiledSA();
+        // the turn it entered its zone (a plotted card may be cast from exile only on a later turn: audit-adapter T1)
+        int ta = a.getTurnInZone();
+        a.setTurnInZone(b.getTurnInZone());
+        b.setTurnInZone(ta);
         if (wa == null && wb == null && pa == null && pb == null && sa == null && sb == null
                 && a.isForetold() == b.isForetold() && a.isPlotted() == b.isPlotted()) {
             return;

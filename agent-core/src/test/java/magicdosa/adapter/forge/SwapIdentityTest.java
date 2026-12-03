@@ -101,17 +101,18 @@ class SwapIdentityTest {
             island.setExiledBy(human);
             host.addExiledCard(island);
             host.addRemembered(island);
+            island.setTurnInZone(2);
             int r = session.swapIdentity(id, session.keys().oracleIdByName("Mountain"), Set.of(), false);
             Card now = session.cardOf(id);
             ok[0] = r == 1 && now != island && now.getName().equals("Mountain") && now.isInZone(ZoneType.Exile);
-            ok[1] = now.isPlotted() && !island.isPlotted();
+            ok[1] = now.isPlotted() && !island.isPlotted() && now.getTurnInZone() == 2;
             ok[2] = now.getExiledWith() == host && island.getExiledWith() == null && now.getExiledBy() == human;
             ok[3] = host.getExiledCards().contains(now) && !host.getExiledCards().contains(island);
             ok[4] = host.isRemembered(now) && !host.isRemembered(island);
             ok[5] = island.isInZone(ZoneType.Library);
         });
         assertEquals("[true, true, true, true, true, true]", Arrays.toString(ok),
-            "swapped, plotted, exiledWith/by, the exiler's list, remembered, the other card in the library");
+            "swapped, plotted and its turn in zone, exiledWith/by, the exiler's list, remembered, the other card in the library");
     }
 
     private static Game game() throws Exception {
