@@ -103,6 +103,29 @@ class EncoderTest {
         }
     }
 
+    /** Encoder 11: an unless cost's non-mana parts on the context token (protocol 33, "payUnlessCost"). */
+    @Test
+    void encoderElevenUnlessCostColumns() throws Exception {
+        Vocab v = vocab7();
+        DecisionRequest.Builder b = request(1).toBuilder();
+        b.getContextBuilder().setSourceId(20)
+            .addUnlessCost(magicdosa.protocol.v1.UnlessCostPart.newBuilder().setKind("pay_life").setAmount(2))
+            .addUnlessCost(magicdosa.protocol.v1.UnlessCostPart.newBuilder().setKind("discard").setAmount(1))
+            .addUnlessCost(magicdosa.protocol.v1.UnlessCostPart.newBuilder().setKind("behold").setAmount(1));
+        Encoder.Encoded e = new Encoder(v).encode(b.build());
+        int ctx = -1;
+        for (int i = 0; i < e.tokenKind().length; i++) {
+            if (e.tokenKind()[i] == Encoder.CONTEXT) {
+                ctx = i;
+            }
+        }
+        assertTrue(ctx >= 0, "no context token");
+        assertEquals(0.2f, tf(e, ctx, "unless_life"), 1e-6f);
+        assertEquals(0.1f, tf(e, ctx, "unless_discard"), 1e-6f);
+        assertEquals(0f, tf(e, ctx, "unless_sacrifice"));
+        assertEquals(0.1f, tf(e, ctx, "unless_other"), 1e-6f);
+    }
+
     private static Map<Integer, Integer> group(Encoder.Encoded e, Vocab v, int group, String card) {
         Map<Integer, Integer> out = new HashMap<>();
         for (int i = 0; i < e.deckGroup().length; i++) {

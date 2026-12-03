@@ -1054,7 +1054,10 @@ public class AgentPlayerController extends ObservedAiController {
         if (root.isSpell()) {
             b.setSpell(session.keys().spellKey(root));
         } else {
-            AbilityKey k = session.keys().abilityKey(root);
+            // a replacement effect's own ability (a shock land's "enters tapped" unless its life is paid) has only its
+            // stack wording: it is named by the replacement effect's paragraph
+            AbilityKey k = root.isReplacementAbility() && root.getReplacementEffect() != null
+                ? session.keys().abilityKey(root.getReplacementEffect()) : session.keys().abilityKey(root);
             if (k != null) {
                 b.setAbility(k);
             }
@@ -1309,7 +1312,9 @@ public class AgentPlayerController extends ObservedAiController {
         int lifePaidBySources = 0;
         int refusals = 0;
         try {
-            if (effect && !toPay.isPaid()) {
+            boolean decided = unlessCostDecided;
+            unlessCostDecided = false;
+            if (effect && !toPay.isPaid() && !decided) {
                 // 605.3a (planning decision 8, 12-01): "pay or not" is its own decision, asked only when the cost can be
                 // paid; the sources are then chosen with the same steps as while casting
                 int budget = ManaSources.lifeBudget(player, ability, true);
@@ -1793,9 +1798,85 @@ public class AgentPlayerController extends ObservedAiController {
         return session.observationBuilder();
     }
 
+    /**
+     * Set while an unless cost asked "payUnlessCost" is paid: its mana part (applyManaToCost, effect) is then paid without
+     * asking "payOrNot" again.
+     */
+    private boolean unlessCostDecided;
+
+    /**
+     * A cost paid while something resolves (605.3a "unless", a shock land's life; Forge's UnlessCost, Echo). A cost of
+     * mana alone is asked "payOrNot" by {@link #applyManaToCost} and a zero cost by confirmPayment, as before. Any other
+     * cost (2026-12-03 fix: a shock land's 2 life was always paid, nothing asked) is asked "payUnlessCost" (CHOOSE_OPTION,
+     * do not pay / pay) before any part is paid, when every part can be paid; the request names the parts
+     * ({@code DecisionContext.unless_cost}, mana in {@code mana_cost}). Forge AI's answer (the imitation teacher's
+     * label) is its own: {@code willPayUnlessCost} and the cost payable, as {@code PlayerControllerAi.payCostToPreventEffect}.
+     * Once another payer has paid ({@code alreadyPaid}), paying again changes nothing: not asked, not paid.
+     */
     @Override
     protected boolean answerPayCostToPreventEffect(Cost cost, SpellAbility sa, boolean alreadyPaid, FCollectionView<Player> allPayers) {
-        return PlaySpellAbility.payCostDuringAbilityResolve(this, player, cost, sa, null);
+        if (!asksUnlessCost(cost)) {
+            return PlaySpellAbility.payCostDuringAbilityResolve(this, player, cost, sa, null);
+        }
+        if (alreadyPaid) {
+            return false;
+        }
+        for (CostPart part : cost.getCostParts()) {
+            if (!part.canPay(sa, player, true)) {
+                return false; // nothing asked: Forge's own check before paying (payCostDuringAbilityResolve)
+            }
+        }
+        DecisionContext.Builder ctx = context(sa).setEnginePrompt("unless " + cost.toSimpleString());
+        for (CostPart part : cost.getCostParts()) {
+            if (part instanceof CostPartMana) {
+                ctx.setManaCost(((CostPartMana) part).getManaCostFor(sa).toString());
+            } else {
+                ctx.addUnlessCost(magicdosa.protocol.v1.UnlessCostPart.newBuilder().setKind(unlessCostKind(part))
+                    .setAmount(Math.max(0, part.getAbilityAmount(sa))));
+            }
+        }
+        java.util.function.Supplier<Boolean> forgeAiPays = () -> forgeAi(() ->
+            forge.ai.SpellApiToAi.Converter.get(sa).willPayUnlessCost(player, sa, cost, alreadyPaid, allPayers)
+                && ComputerUtilCost.canPayCost(cost, sa, player, true));
+        List<Integer> pay = decide(DecisionType.DECISION_TYPE_CHOOSE_OPTION, "payUnlessCost",
+            List.of(option(0, "do not pay"), option(1, "pay")), ONE, ctx.build(),
+            () -> List.of(forgeAiPays.get() ? 1 : 0));
+        if (pay == null ? !forgeAiPays.get() : pay.get(0) == 0) {
+            return false;
+        }
+        unlessCostDecided = true;
+        try {
+            return PlaySpellAbility.payCostDuringAbilityResolve(this, player, cost, sa, null);
+        } finally {
+            unlessCostDecided = false;
+        }
+    }
+
+    /** Whether an unless cost is asked "payUnlessCost": it has a part other than mana, and is not Forge's zero-cost confirm. */
+    static boolean asksUnlessCost(Cost cost) {
+        List<CostPart> parts = cost.getCostParts();
+        if (parts.isEmpty() || (parts.get(0).getAmount().equals("0") && parts.size() < 2)) {
+            return false; // confirmPayment, already a decision
+        }
+        return parts.stream().anyMatch(p -> !(p instanceof CostPartMana));
+    }
+
+    /** The engine-neutral name of an unless cost's non-mana part (protocol 33, UnlessCostPart.kind). */
+    static String unlessCostKind(CostPart part) {
+        if (part instanceof forge.game.cost.CostPayLife) return "pay_life";
+        if (part instanceof forge.game.cost.CostDiscard) return "discard";
+        if (part instanceof forge.game.cost.CostSacrifice) return "sacrifice";
+        if (part instanceof forge.game.cost.CostExile) return "exile";
+        if (part instanceof forge.game.cost.CostReturn) return "return";
+        if (part instanceof forge.game.cost.CostReveal) return "reveal"; // behold too
+        if (part instanceof forge.game.cost.CostTapType || part instanceof forge.game.cost.CostTap) return "tap";
+        if (part instanceof forge.game.cost.CostMill) return "mill";
+        if (part instanceof forge.game.cost.CostPayEnergy) return "pay_energy";
+        if (part instanceof forge.game.cost.CostRemoveCounter || part instanceof forge.game.cost.CostRemoveAnyCounter) {
+            return "remove_counter";
+        }
+        if (part instanceof forge.game.cost.CostPutCounter) return "put_counter";
+        return "other";
     }
 
     @Override

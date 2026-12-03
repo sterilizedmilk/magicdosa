@@ -104,10 +104,11 @@ def test_ablated_net_exports_its_masking(table, config, tmp_path):
 # state dict after three AdamW steps from seed 0 on the sample shard (one thread), and of the exported ONNX graph with
 # the exporter's source-location metadata (file paths, line numbers) stripped. First anchored on the code before input
 # ablations existed (59213da, encoder-9 shard: b80603d6.../de24d1cf...); re-anchored on main cbef55e for the encoder-10
-# sample shard (wider inputs). The current code on the encoder-9 shard still gives the first values exactly.
+# sample shard (wider inputs), then for the encoder-11 sample shard (five more token columns, 2026-12-03, model code
+# unchanged). The current code on the encoder-9 shard still gives the first values exactly.
 GOLDEN_TORCH = "2.15.0+cpu"
-GOLDEN_STATE = "780d637a737ad240e62d4a696212ca0c5454fa7f8e3a95758de186ca48404a85"
-GOLDEN_GRAPH = "67df92f75fa279833dd8702a23cc283a7f758c8f585e553696c8c363e3f298cb"
+GOLDEN_STATE = "2075fffa6c9401d4017962bff231a26d455778459e72cfce8026fee570e7837c"
+GOLDEN_GRAPH = "0d8bd23888d6e8307c409fc27128559c1def2b08698d4f4960917fceacdeca01"
 
 
 @pytest.mark.skipif(torch.__version__ != GOLDEN_TORCH, reason=f"golden values made with torch {GOLDEN_TORCH}")

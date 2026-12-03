@@ -157,7 +157,11 @@ public final class Encoder {
             "paid_units", "paid_life", "paid_convoke",
             // encoder 10 (protocol 32, DerivedInputs.opponent_castable): on an opponent's hand card the viewer knows,
             // whether the opponent can pay for it now from its public mana (known, castable, approximate)
-            "e10_castable_known", "e10_castable", "e10_castable_approx")));
+            "e10_castable_known", "e10_castable", "e10_castable_approx",
+            // encoder 11 (protocol 33, CHOOSE_OPTION "payUnlessCost"): on the context token, the non-mana parts of the
+            // unless cost asked about (DecisionContext.unless_cost), amounts /10: life, cards discarded, permanents
+            // sacrificed, energy, any other part
+            "unless_life", "unless_discard", "unless_sacrifice", "unless_energy", "unless_other")));
 
     /**
      * Candidate columns. pool_* and pool_amount: the mana a POOL_MANA candidate spends or (encoder 7) a MANA_SOURCE
@@ -500,6 +504,15 @@ public final class Encoder {
             f[T.get("paid_units")] = x.getPaidManaUnits() / 10f; // encoder 9
             f[T.get("paid_life")] = x.getPaidLife() / 10f;
             f[T.get("paid_convoke")] = x.getPaidConvoke() / 10f;
+            for (magicdosa.protocol.v1.UnlessCostPart u : x.getUnlessCostList()) { // encoder 11
+                f[T.get(switch (u.getKind()) {
+                    case "pay_life" -> "unless_life";
+                    case "discard" -> "unless_discard";
+                    case "sacrifice" -> "unless_sacrifice";
+                    case "pay_energy" -> "unless_energy";
+                    default -> "unless_other";
+                })] += u.getAmount() / 10f;
+            }
             for (long id : x.getPaidSourceIdsList()) {
                 mark(feat, ofEntity.get(id), "paid_source"); // encoder 9
             }
@@ -676,7 +689,7 @@ public final class Encoder {
     private static boolean hasContext(DecisionContext x) {
         return x.getSourceId() != 0 || x.getKeyCase() != DecisionContext.KeyCase.KEY_NOT_SET || x.hasDamage()
             || !x.getManaCost().isEmpty() || x.getTargetsCount() > 0 || x.getModesCount() > 0 || x.hasX()
-            || x.getPaidCount() > 0 || x.getNewTargets() || x.getPaidSourceIdsCount() > 0;
+            || x.getPaidCount() > 0 || x.getNewTargets() || x.getPaidSourceIdsCount() > 0 || x.getUnlessCostCount() > 0;
     }
 
     private static final java.util.regex.Pattern SYMBOL = java.util.regex.Pattern.compile("\\{([^}]*)}");

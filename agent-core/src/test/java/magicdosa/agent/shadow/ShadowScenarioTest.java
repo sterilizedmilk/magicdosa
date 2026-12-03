@@ -526,4 +526,39 @@ class ShadowScenarioTest {
         assertEquals(1, asked, "seat 1's TRIGGER_ORDER events: " + asked);
         clean(r);
     }
+
+    /**
+     * 2026-12-03 (forge-ai-weakness finding): a shock land's "pay 2 life or it enters tapped" was paid by the adapter with
+     * no decision, so a seat paid its last life. It is now CHOOSE_OPTION "payUnlessCost" naming the life, answered here
+     * by the shadow's Forge AI (TapAi: pays at 20 life to cast the Cutter this turn, not at 3), and the shadow matches every decision.
+     */
+    @Test
+    void aShockLandsLifeIsADecision() throws Exception {
+        for (int life : new int[] {20, 3}) {
+            Scenario s = new Scenario("shock-life-" + life, 5, 0);
+            s.seat(0).deck("Mountain", 20).deck("Steam Vents", 20).deck("Cori-Steel Cutter", 20)
+                .library("Cori-Steel Cutter", "Cori-Steel Cutter", "Cori-Steel Cutter") // no other land to play
+                .hand("Steam Vents", "Cori-Steel Cutter") // the land untapped casts the Cutter this turn
+                .battlefield("Mountain");
+            s.seat(0).life = life;
+            s.seat(1).deck("Mountain", 60).library("Mountain", "Mountain", "Mountain").hand("Mountain");
+            ShadowGame.Result r = s.play(1);
+            List<magicdosa.protocol.v1.DecisionRequest> asked = s.requests.stream()
+                .filter(q -> q.getType() == magicdosa.protocol.v1.DecisionType.DECISION_TYPE_CHOOSE_OPTION)
+                .filter(q -> q.getContext().getUnlessCostCount() > 0).toList();
+            assertEquals(1, asked.size(), s.name + ": unless-cost requests " + asked);
+            magicdosa.protocol.v1.DecisionRequest q = asked.get(0);
+            assertEquals("pay_life", q.getContext().getUnlessCost(0).getKind(), s.name);
+            assertEquals(2, q.getContext().getUnlessCost(0).getAmount(), s.name);
+            assertEquals(2, q.getCandidatesCount(), s.name);
+            assertTrue(q.getContext().hasAbility(), s.name + ": the request names the shock land's ability");
+            assertTrue(Scenario.keys().unmapped().stream().noneMatch(u -> u.contains("Steam Vents")),
+                s.name + ": unmapped " + Scenario.keys().unmapped());
+            int chosen = s.responses.stream().filter(a -> a.getDecisionId() == q.getDecisionId())
+                .findFirst().orElseThrow().getChosen(0);
+            assertEquals(life == 20 ? 1 : 0, q.getCandidates(chosen).getOption().getIndex(),
+                s.name + ": Forge AI pays 2 life at 20, not at 3");
+            clean(r);
+        }
+    }
 }

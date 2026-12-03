@@ -1,6 +1,9 @@
 """Versions checked against agent-core. Keep in step with magicdosa.protocol.Versions and AgentCore.ENCODER_VERSION."""
 
-PROTOCOL_VERSION = 32
+PROTOCOL_VERSION = 33
+# 33 (2026-12-03, adapter fix): CHOOSE_OPTION "payUnlessCost", asked before an unless cost with a non-mana part is paid (a
+# shock land's 2 life was always paid, nothing asked); DecisionContext.unless_cost names those parts. Shard columns
+# unchanged apart from encoder 11's token width; protocol 32 shards are read as is (their encoder version still has to match).
 # 31 (2026-12-02, P4′): SearchSkipReason STACK_NOT_COPYABLE (8) and NO_ANCHOR (9): a root the search cannot copy, answered
 # by the policy head (switch, default off). New values of search_skip_reason only (skipped: never a policy target);
 # shard schema unchanged, protocol 30 shards are read as is.
@@ -16,7 +19,7 @@ PROTOCOL_VERSION = 32
 # Older protocols whose shards have the same tensors, read without being asked for: 15 (protocol 16 only added
 # LEAF_EVALUATION_NETWORK, a new value of the search_leaf_evaluation column, 2026-11-28) and 16 (protocol 17 added the
 # per-candidate search statistics; read_shard fills their columns for older shards).
-COMPATIBLE_PROTOCOLS = (15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31)
+COMPATIBLE_PROTOCOLS = (15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32)
 # Shard layout (schema metadata shard_schema_version; agent-core ShardWriter.SHARD_SCHEMA_VERSION). A shard without it
 # is 1. 2 (protocol 17): search_status, search_root_value, cand_visits, cand_q, cand_prior, search_tree_reuse,
 # search_inherited_visits, kill_check (0 not checked, 1 none, 2 confirmed kill, 3 confirmed death), kill_check_approximate.
@@ -51,7 +54,9 @@ SHARD_SCHEMA_VERSION = 7
 # player tokens (gy_*), candidate outlooks (cmb_*: attack/block pairing, after_*: mana left after a cast).
 # Encoder 9 (2026-12-01, protocol 30): token column paid_source (an object whose mana the payment has spent), candidate
 # columns rest_* (the cost a payment step leaves) and life_cost.
-ENCODER_VERSION = 10
+# Encoder 11 (2026-12-03, protocol 33): context-token columns unless_life, unless_discard, unless_sacrifice,
+# unless_energy, unless_other (the unless cost a "payUnlessCost" request asks about).
+ENCODER_VERSION = 11
 # 4 (2026-11-29): keyword:, counter: and type: strings for every Forge keyword, counter kind and type word.
 # 5 (2026-11-30): keyword: strings for Forge's internal keywords too (Chapter, etbCounter, ETBReplacement,
 # MayEffectFromOpeningHand, rule sentences): every name the card scripts can give (adapter KeywordNames).
