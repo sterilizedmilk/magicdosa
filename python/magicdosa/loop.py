@@ -50,7 +50,7 @@ from typing import Callable, Dict, List, Optional, Sequence
 
 from . import league
 
-STEPS = ["selfplay", "collect", "input-coverage", "train", "export", "register", "alarms-policy", "promotion-run", "benchmark-runs",
+STEPS = ["selfplay", "search-health", "collect", "input-coverage", "train", "export", "register", "alarms-policy", "promotion-run", "benchmark-runs",
          "bench-summary", "alarms", "bench-recheck", "promote", "cycle", "report"]
 
 DEFAULT_LOOP: Dict = {
@@ -140,8 +140,10 @@ class DryRun(Executor):
 
 class Loop:
     def __init__(self, root: str | Path, gen: Optional[str] = None, executor: Optional[Executor] = None,
-                 dry_run: bool = False, accept_selfplay: Optional[str] = None):
+                 dry_run: bool = False, accept_selfplay: Optional[str] = None,
+                 accept_search_health: Optional[str] = None):
         self.accept_selfplay = accept_selfplay
+        self.accept_search_health = accept_search_health
         self.lg = league.League(root)
         self.root = self.lg.root
         self.cfg = league._merge(DEFAULT_LOOP, self.lg.config.get("loop", {}))
@@ -338,6 +340,29 @@ class Loop:
         units, games = self.play(plan, "self-play")
         self.mark("selfplay", run=str(self.selfplay_dir()), seed=plan["seed"],
                   matches=sum(u[2] for u in units), games=games)
+
+    def step_search_health(self) -> None:
+        """Search health of this generation's self-play (12-03 item 5): stored in league state, the first one is the
+        baseline; an alarm against it stops the loop until a person reruns with --accept-search-health <reason>."""
+        from . import search_health
+        if self.dry:
+            print(f"  search health of {self.selfplay_dir()} (league state search_health; alarms stop the loop)",
+                  file=getattr(self.ex, "out", sys.stdout))
+            self.mark("search-health")
+            return
+        m = search_health.measure_run(self.selfplay_dir())
+        self.dir.mkdir(parents=True, exist_ok=True)
+        (self.dir / "search-health.json").write_text(json.dumps(m, indent=1), encoding="utf-8")
+        alarms = league.record_search_health(self.lg, self.gen, m)
+        self.lg = league.League(self.root)
+        if alarms and not self.accept_search_health:
+            raise StepFailed("search health: " + "; ".join(alarms) + f" ({self.dir / 'search-health.json'}); check, "
+                             "then rerun with --accept-search-health <reason>")
+        if alarms:
+            self.state.setdefault("accepted", []).append({"time": _now(), "what": "search-health", "problems": alarms,
+                                                          "reason": self.accept_search_health})
+        self.mark("search-health", alarms=alarms,
+                  baseline=self.lg.state["search_health_baseline"]["generation"])
 
     def play(self, plan: Dict, what: str) -> tuple:
         """Plays the plan's units, resuming finished ones (summary.txt) and replaying crashed ones; adds a unit when
@@ -616,6 +641,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     r.add_argument("--dry-run", action="store_true")
     r.add_argument("--until", choices=STEPS)
     r.add_argument("--accept-selfplay", help="reason to use self-play units whose summaries report problems")
+    r.add_argument("--accept-search-health", help="reason to go on past search-health alarms (12-03 item 5)")
     s = sub.add_parser("status")
     s.add_argument("root")
     h = sub.add_parser("holdout", help="dedicated holdout run of the champion on its own seed block (once)")
@@ -638,7 +664,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             left = [x for x in STEPS if x not in st["steps"]]
             print(f"{d.name}: champion {st['champion']}, {'finished ' + st['finished'] if st.get('finished') else 'next ' + (left[0] if left else '-')}")
         return 0
-    loop = Loop(a.root, a.gen, dry_run=a.dry_run, accept_selfplay=a.accept_selfplay)
+    loop = Loop(a.root, a.gen, dry_run=a.dry_run, accept_selfplay=a.accept_selfplay,
+                accept_search_health=getattr(a, "accept_search_health", None))
     try:
         res = loop.run(a.until)
     except Stopped as e:

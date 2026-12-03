@@ -442,6 +442,21 @@ The steps run in this order:
    (direction A1), not self-play properties: self-play, promotion, benchmark and gates must search alike. The run is
    `generation.games` games, sized as ceil(games / `loop.games_per_match`) matches, on a fresh league seed block.
    If the games fall short of the target, one more unit is added.
+1a. `search-health` (user decision 12-03 item 5): `magicdosa/search_health.py` reads the self-play shards.
+   - Metrics, over the model's decisions:
+     - depth-1 share and mean depth, from the shard schema 9 columns `search_depth_max` and `search_depth_mean`;
+       shown as "-" before schema 9;
+     - nodes per searched decision, and nodes per depth level;
+     - the rates of search failed, shadow stopped and recovery failed, over search attempts;
+     - skips by reason, over the model's decisions.
+   - Each generation's measurement goes into league state `search_health`, and the progress report has a "Search
+     health" table.
+   - The first measurement, on the fixed build, becomes `search_health_baseline`.
+   - Alarm (`league.json` `search_health`): the depth-1 share is more than 10 points above the baseline, or a rate
+     is above 2× its baseline value and above `rate_floor` (0.1%). The `rate_floor` keeps a baseline of 0 from
+     turning one occurrence into an alarm.
+   - An alarm stops the loop until a person reruns it with `--accept-search-health <reason>`; the reason is recorded
+     in the loop state.
 2. `collect`: `add-selfplay` under the champion.
 2a. `input-coverage` (since 2026-11-29): agent-core's `InputCoverage` on the self-play logs, written to
    `<train dir>/input-coverage.txt`; the state records how many request fields reach no network input without an

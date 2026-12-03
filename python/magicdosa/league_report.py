@@ -243,7 +243,10 @@ def _table_html(rs: List[Dict]) -> str:
 def write(root: str | Path, runs: str | Path) -> List[Dict]:
     lg = league.League(root)
     rs = rows(lg, runs)
-    (lg.root / "progress.md").write_text(markdown(rs), encoding="utf-8")
+    from . import search_health
+    health = search_health.markdown(lg.state.get("search_health", {}),
+                                    lg.state.get("search_health_baseline")) if lg.state.get("search_health") else ""
+    (lg.root / "progress.md").write_text(markdown(rs) + ("\n" + health if health else ""), encoding="utf-8")
     (lg.root / "progress.html").write_text(page(rs), encoding="utf-8")
     return rs
 

@@ -4,6 +4,7 @@ import io
 import json
 from pathlib import Path
 
+import numpy as np
 import pytest
 
 from magicdosa import league, league_report, loop
@@ -151,6 +152,8 @@ def test_full_generation_and_rerun_is_a_no_op(root):
     assert lg.state["generations"]["gen1"]["train_start"]["generation"] == "gen0"
     assert lg.state["champion"] == "gen1" and league.buffer_runs(lg) == [st["steps"]["selfplay"]["run"]]
     assert (root / "progress.md").exists()
+    assert "## Search health" in (root / "progress.md").read_text(encoding="utf-8")  # 12-03 item 5, in the report
+    assert lg.state["search_health_baseline"]["generation"] == "gen1"
     # a new run starts the next generation; the finished one is not touched
     f2 = Fake()
     assert loop.Loop(root, executor=f2).gen == "gen2"
@@ -187,7 +190,7 @@ def test_failure_then_resume_skips_finished_steps(root):
     with pytest.raises(loop.StepFailed, match="training"):
         loop.Loop(root, executor=f).run()
     st = json.loads((root / "loop" / "gen1" / "state.json").read_text())
-    assert list(st["steps"]) == ["selfplay", "collect", "input-coverage"]
+    assert list(st["steps"]) == ["selfplay", "search-health", "collect", "input-coverage"]
     f2 = Fake()
     assert loop.Loop(root, executor=f2).run() == "finished"  # picks up the unfinished gen1
     assert [k for k, _ in f2.calls][0] == "magicdosa.finetune"
@@ -373,3 +376,70 @@ def test_unit_games_sums_the_lanes_of_a_threads_unit(tmp_path):
     (tmp_path / "summary.txt").write_text("x vs y: matches=40 games=97 errors=0\nRESULT PASS\n")
     assert loop.Loop.unit_games(tmp_path) == 97
     assert loop.Loop.unit_games(tmp_path / "none") is None
+
+
+def _health_shard(path, n=40, depth_max=None, skip=(), seed=0):
+    """A shard with the search-health columns: n model rows searched (depth_max per row when given), plus rows
+    lost to the skip reasons listed."""
+    import pyarrow as pa
+    rows = n + len(skip)
+    cols = {"decider": np.ones(rows, np.int32),
+            "search_status": np.array([1] * n + [2 if r in (5, 1) else 3 for r in skip], np.int32),
+            "search_skip_reason": np.array([0] * n + list(skip), np.int32),
+            "search_nodes": np.full(rows, 24, np.int64)}
+    if depth_max is not None:
+        cols["search_depth_max"] = np.array(list(depth_max) + [0] * len(skip), np.int32)
+        cols["search_depth_mean"] = np.array([max(1.0, d - 0.5) for d in depth_max] + [0.0] * len(skip), np.float32)
+    t = pa.table(cols)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with pa.ipc.new_file(str(path), t.schema) as w:
+        w.write_table(t)
+
+
+def test_search_health_metrics_and_alarms(tmp_path):
+    """User decision 12-03 item 5: depth-1 share, depth, nodes, failure and shadow rates, skips by reason; alarms
+    against the baseline (depth-1 share +10 points, rates 2x)."""
+    from magicdosa import search_health
+    _health_shard(tmp_path / "base" / "a.arrow", 40, depth_max=[3] * 36 + [1] * 4, skip=(5, 6, 4))
+    (tmp_path / "base" / "cut.arrow").write_bytes(b"")        # a cut-off shard is counted, not read
+    base = search_health.measure_run(tmp_path / "base")
+    assert base["unreadable_shards"] == 1 and base["attempts"] == 42 and base["searched"] == 40
+    assert base["depth1_share"] == pytest.approx(0.1) and base["failure_rate"] == pytest.approx(1 / 42)
+    assert base["shadow_error_rate"] == pytest.approx(1 / 42) and base["shadow_recovery_failed_rate"] == 0
+    assert base["skipped_by_reason"] == {"search failed": pytest.approx(1 / 43), "shadow stopped": pytest.approx(1 / 43),
+                                         "single candidate": pytest.approx(1 / 43)}
+    assert base["nodes_mean"] == 24 and base["depth_mean"] == pytest.approx(2.35) and base["nodes_per_depth"] > 0
+    same = search_health.measure_run(tmp_path / "base")
+    assert search_health.check(same, None) == [] and search_health.check(same, base) == []
+    _health_shard(tmp_path / "deep1" / "a.arrow", 40, depth_max=[3] * 30 + [1] * 10, skip=(5, 5, 5, 6))
+    worse = search_health.measure_run(tmp_path / "deep1")
+    al = search_health.check(worse, base)
+    assert any("depth-1 share 25.0%" in a for a in al) and any("failure rate" in a for a in al)
+    assert not any("shadow error" in a for a in al)            # 1/44 is not above 2 x 1/42
+    _health_shard(tmp_path / "old" / "a.arrow", 40, skip=(6,))  # shard schema 8: no depth columns
+    old = search_health.measure_run(tmp_path / "old")
+    assert old["depth1_share"] is None and search_health.check(old, old) == []
+    zero = dict(base, failure_rate=0.0)
+    assert search_health.check(dict(base, failure_rate=0.0005), zero) == []  # under the floor: no alarm from a 0 baseline
+    md = search_health.markdown({"gen1": base, "gen2": worse}, {"generation": "gen1"})
+    assert "| gen2 | 44 | 25.0% |" in md and "Baseline: gen1" in md
+
+
+def test_search_health_step_sets_the_baseline_then_stops_on_alarms(root, tmp_path):
+    lp = loop.Loop(root, executor=Fake())
+    _health_shard(lp.selfplay_dir() / "u0" / "shards-x1-A" / "s.arrow", 40, depth_max=[3] * 40)
+    lp.state["steps"]["selfplay"] = {"done": "x"}
+    lp.step_search_health()
+    lg = league.League(root)
+    assert lg.state["search_health_baseline"]["generation"] == "gen1"
+    assert lp.state["steps"]["search-health"]["alarms"] == [] and (lp.dir / "search-health.json").exists()
+    # a later generation whose tree is depth 1 again
+    lp2 = loop.Loop(root, gen="gen2", executor=Fake())
+    _health_shard(lp2.selfplay_dir() / "u0" / "shards-x1-A" / "s.arrow", 40, depth_max=[1] * 40)
+    with pytest.raises(loop.StepFailed, match="depth-1 share 100.0%"):
+        lp2.step_search_health()
+    assert "search-health" not in lp2.state["steps"] and "gen2" in league.League(root).state["search_health"]
+    lp3 = loop.Loop(root, gen="gen2", executor=Fake(), accept_search_health="checked: test")
+    lp3.step_search_health()
+    assert lp3.state["accepted"][-1]["reason"] == "checked: test"
+    assert league.League(root).state["search_health_baseline"]["generation"] == "gen1"  # the baseline stays
