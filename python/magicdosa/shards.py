@@ -145,9 +145,11 @@ def reduced_budget_rows(table: pa.Table) -> np.ndarray:
 
 # shard schema 5 integer columns (search settings that change the targets; agent-core ShardWriter)
 SCHEMA5_INT = ("search_gumbel_k", "search_q_normalize", "search_combat_leaf", "search_root_arms", "search_copy_knowledge")
-# shard schema 9 (protocol 35): how the tree's nodes below the root were keyed (0 not recorded, 1 raw, 2 canonical)
+# shard schema 9 (protocol 35): how the tree's nodes below the root were keyed (0 not recorded, 1 raw, 2 canonical,
+# 3 tree reuse's key)
 NODE_KEY_RAW = 1
 NODE_KEY_CANONICAL = 2
+NODE_KEY_REUSE = 3
 
 
 def feature_names(table: pa.Table, group: str) -> List[str]:

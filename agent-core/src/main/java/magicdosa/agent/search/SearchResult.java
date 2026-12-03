@@ -208,11 +208,24 @@ public final class SearchResult {
             .setQFloorTree(config.gumbel() == null ? 0f : (float) config.gumbel().qFloorTree())
             .setCombatLeaf(recordedCombatLeaf(config))
             .setRootArms(ForgeSearchGame.ROOT_ARMS).setCopyKnowledge(ForgeSearchGame.INHERIT_KNOWLEDGE)
-            .setNodeKey(ForgeSearchGame.NODE_KEY_CANONICAL ? magicdosa.protocol.v1.SearchNodeKey.SEARCH_NODE_KEY_CANONICAL
-                : magicdosa.protocol.v1.SearchNodeKey.SEARCH_NODE_KEY_RAW)
+            .setNodeKey(nodeKey(config))
             .setReducedBudget(reducedBudget()).setFullBudget(fullBudget)
             .setFullBudgetP(randomization == null ? 0f : (float) randomization.fullP())
             .setReducedBudgetFraction(randomization == null ? 0f : (float) randomization.reducedFraction())).build();
+    }
+
+    /**
+     * Protocol 35: how this search's tree keyed its nodes below the root, as ForgeSearchGame does: tree reuse on (UCB1)
+     * by tree reuse's key; reuse off (Gumbel, or the switch) by the node key switch; reuse measured by the raw key.
+     */
+    static magicdosa.protocol.v1.SearchNodeKey nodeKey(SearchConfig config) {
+        TreeReuse.Mode reuse = config.gumbel() != null ? TreeReuse.Mode.OFF : TreeReuse.MODE;
+        return switch (reuse) {
+            case ON -> magicdosa.protocol.v1.SearchNodeKey.SEARCH_NODE_KEY_REUSE;
+            case OFF -> ForgeSearchGame.NODE_KEY_CANONICAL ? magicdosa.protocol.v1.SearchNodeKey.SEARCH_NODE_KEY_CANONICAL
+                : magicdosa.protocol.v1.SearchNodeKey.SEARCH_NODE_KEY_RAW;
+            default -> magicdosa.protocol.v1.SearchNodeKey.SEARCH_NODE_KEY_RAW;
+        };
     }
 
     /** Protocol 29: the budget randomization gave this root less than its full budget (a value-only decision). */

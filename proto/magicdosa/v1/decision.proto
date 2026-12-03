@@ -451,6 +451,8 @@ enum SearchNodeKey {
   SEARCH_NODE_KEY_RAW = 1;
   // the information key with the entity IDs renumbered by content (CanonicalKey.node), actions by canonical names
   SEARCH_NODE_KEY_CANONICAL = 2;
+  // tree reuse on (UCB1): nodes keyed by tree reuse's key (CanonicalKey.of, the same in later searches' copies)
+  SEARCH_NODE_KEY_REUSE = 3;
 }
 
 enum CombatLeaf {

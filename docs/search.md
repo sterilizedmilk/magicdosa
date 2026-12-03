@@ -652,7 +652,8 @@ its entity IDs renumbered by the order of the objects' contents.
 - `-Dmagicdosa.search.nodeKey=raw` restores the old key, for comparison and to reproduce older runs.
 - `SearchRun.node_key` and the shard column `search_node_key` record it: 1 raw, 2 canonical, 0 not recorded. Protocol 34
   and older read 0, meaning raw.
-- With UCB1 and tree reuse on, nodes were already keyed by `CanonicalKey.of`, and that path is unchanged.
+- With UCB1 and tree reuse on, nodes were already keyed by `CanonicalKey.of`, and that path is unchanged; it is recorded
+  as `node_key` 3 (reuse). With reuse measured (`treeReuse=measure`), nodes use the raw key and record 1.
 
 **What the key keeps apart (checked).**
 - **Hidden information.** The key is built from `infoMessage`: the request without candidates and constraints, and

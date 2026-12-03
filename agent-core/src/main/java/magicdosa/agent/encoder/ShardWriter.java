@@ -86,8 +86,8 @@ public final class ShardWriter {
      * kinds of mana source asked while paying; 0 otherwise). Older shards read 0.
      * 8 (protocol 33, 2026-12-03 user decision): search_q_floor, search_q_floor_tree (the completed-Q normalizer floors
      * the search ran with; NaN without search). Older shards read 0 where a search ran (no floor existed), else NaN.
-     * 9 (protocol 35, 2026-12-03 audit G5): search_node_key (0 not recorded or no search, 1 raw, 2 canonical: how the
-     * tree's nodes below the root were keyed). Older shards read 0.
+     * 9 (protocol 35, 2026-12-03 audit G5): search_node_key (0 not recorded or no search, 1 raw, 2 canonical, 3 tree
+     * reuse's key: how the tree's nodes below the root were keyed). Older shards read 0.
      */
     public static final int SHARD_SCHEMA_VERSION = 9;
 

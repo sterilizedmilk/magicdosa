@@ -51,7 +51,7 @@ COMPATIBLE_PROTOCOLS = (15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 
 # 7 (protocol 30, mana payment A′): payment_format (1: a MANA_PAYMENT step of the A′ form). Older shards read 0.
 # 8 (protocol 33): search_q_floor, search_q_floor_tree (the search's completed-Q normalizer floors; NaN without search).
 # Older shards read 0 where a search ran (no floor existed), NaN elsewhere.
-# 9 (protocol 35): search_node_key (0 not recorded or no search, 1 raw, 2 canonical). Older shards read 0.
+# 9 (protocol 35): search_node_key (0 not recorded or no search, 1 raw, 2 canonical, 3 tree reuse's key). Older shards read 0.
 SHARD_SCHEMA_VERSION = 9
 # Encoder 6 (2026-11-29, protocol 21): the combat summary columns at the end of 'global' (combat_known first).
 # Encoder 7 (2026-11-29, protocol 25): decision-context token (kind 5), available-mana 'global' columns, current
