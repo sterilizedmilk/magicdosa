@@ -278,6 +278,8 @@ def test_holdout_run_on_its_own_seed_block_before_the_first_generation(root):
     assert loop.Loop(root, executor=f).run(until="train") == "export"  # the fake checkpoints cannot run the alarms
     train = [j for k, j in f.calls if k == "magicdosa.finetune"][0]["argv"]
     assert "--exclude" in train and str(lp.holdout_dir()) not in train  # never in the buffer
+    assert train[train.index("--league-config") + 1].endswith("league.json")  # each option keeps its value
+    assert train[train.index("--exclude") + 1].endswith("holdout.txt")
     seeds = league.League(root).state["seed_blocks"]
     assert seeds["holdout-gen0"] == 9_000_000 != seeds["selfplay-gen1"]  # the reserved holdout block
 
