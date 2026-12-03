@@ -464,13 +464,17 @@ The steps run in this order:
    - Baseline alarms (`league.json` `search_health`): the depth-1 share is more than 10 points above the baseline,
      or the search-failed or recovery-failed rate is above 2× its baseline value and above `rate_floor` (0.1%). The
      `rate_floor` keeps a baseline of 0 from turning one occurrence into an alarm.
-   - Shadow stops (user decision 12-04; this rule replaced the 2× baseline rule for shadow stops and errors):
+   - Shadow stops (user decision 12-04; this rule overrides C6's 2× baseline rule for shadow stops and errors):
      - Every stop is listed one by one in the report ("Shadow stops" under "Search health") and in league state:
        game, seat, first decision, decisions skipped, and the shard's `shadow_error` line from agent-core's full
        shadow-error logging. The full stack is in the unit's agent-core log (`shadow error game=<game>`).
-     - Each stop stays an open defect until a person records its cause:
-       `league shadow-cause <root> --match <part of the error line> --cause <text>`. The causes are kept in league
-       state `shadow_stop_causes`, and the stops whose line matches count as known from the next measurement on.
+     - Each stop stays an open defect until its cause is on the known-cause list, `<league root>/shadow-stop-causes.tsv`.
+       - The list sits next to the league state and the shadow fix session keeps it.
+       - Format: one `match<TAB>cause` per line, with `#` for comments.
+       - `league shadow-cause <root> --match <part of the error line> --cause <text>` appends a line.
+       - A stop whose line contains a listed `match` counts as known from the next measurement on. Any other stop
+         is unknown.
+     - The report also counts the games stopped per cause.
      - The loop stops only if the open (unknown-cause) stops exceed `shadow_unknown_share` (1%) of the generation's
        games, or if one cause repeats in `shadow_same_cause_games` (3) or more games, known or not. A cause is the
        error line with numbers blanked; stops without a line (older builds) share no cause.

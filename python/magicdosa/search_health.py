@@ -25,7 +25,8 @@ its baseline value (and above `rate_floor`, so that a baseline of 0 does not mak
 Shadow stops (user decision 2026-12-04, replacing the 2x-baseline rule for them): every stop is listed one by one
 (`shadow_stops`: game, seat, first decision, decisions skipped, the shard's `shadow_error` line from agent-core's
 full shadow-error logging; the full stack is in the unit's agent-core log), and each stays an open defect until a
-person records its cause (league state `shadow_stop_causes`, `league shadow-cause`). The loop stops only if the
+person records its cause (the list file `<league root>/shadow-stop-causes.tsv`, kept by the shadow fix session;
+`league shadow-cause` appends to it). The report counts the games stopped per cause. The loop stops only if the
 stops of unknown cause exceed `shadow_unknown_share` (1%) of the generation's games, or if one cause (the error line
 with its numbers blanked) repeats in `shadow_same_cause_games` (3) or more games. The rows after a stop stay skipped
 searches (SHADOW_STOPPED), left out of the policy targets as before.
@@ -123,6 +124,16 @@ def classify_stops(stops: List[Dict], known: Optional[List[Dict]] = None) -> Lis
         hit = next((k for k in (known or []) if k["match"] and k["match"] in s["line"]), None)
         out.append({**s, "status": f"known: {hit['cause']}" if hit else "open", "cause_key": cause_key(s["line"])})
     return out
+
+
+def by_cause(stops: List[Dict]) -> Dict[str, Dict]:
+    """Stops grouped by cause: games, stops and status (the report's per-cause table)."""
+    out: Dict[str, Dict] = {}
+    for s in stops:
+        c = out.setdefault(s["cause_key"], {"games": set(), "stops": 0, "status": s["status"]})
+        c["games"].add(s["game"])
+        c["stops"] += 1
+    return {k: {**v, "games": len(v["games"])} for k, v in sorted(out.items(), key=lambda kv: -len(kv[1]["games"]))}
 
 
 def stop_alarms(m: Dict, cfg: Optional[Dict] = None) -> List[str]:
@@ -249,6 +260,11 @@ def markdown(rows: Dict[str, Dict], baseline: Optional[Dict]) -> str:
     if stop_lines:
         lines += ["| generation | game | seat | first decision | decisions skipped | status | shadow_error line |",
                   "| --- | --- | ---: | ---: | ---: | --- | --- |"] + stop_lines
+        lines += ["", "Games stopped per cause (the error line with numbers blanked):", "",
+                  "| generation | cause | games | stops | status |", "| --- | --- | ---: | ---: | --- |"]
+        for g, m in rows.items():
+            for key, c in by_cause(m.get("shadow_stops", [])).items():
+                lines.append(f"| {g} | {key[:160].replace('|', '/')} | {c['games']} | {c['stops']} | {c['status']} |")
     else:
         lines.append("None.")
     return "\n".join(lines) + "\n"

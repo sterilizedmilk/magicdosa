@@ -504,6 +504,7 @@ def test_shadow_stops_listed_one_by_one_and_their_alarms(tmp_path):
     assert search_health.check(two, None) == []             # 2 unknown of 300 games (<= 1%), one cause in 2 games
     md = search_health.markdown({"gen1": two}, None)
     assert "### Shadow stops" in md and "| gen1 | s-0 | 1 | 5 | 2 | open |" in md
+    assert "| 2 | 2 | open |" in md   # per cause: 2 games, 2 stops
 
     three = search_health.measure_run(run("three", {k: line.format(1000 + k) for k in range(3)}))
     al = search_health.check(three, None)
@@ -540,3 +541,10 @@ def test_shadow_cause_cli_and_stops_on_the_baseline_generation(root):
     lp2.step_search_health()
     stops = league.League(root).state["search_health"]["gen1"]["shadow_stops"]
     assert {s["status"] for s in stops} == {"known: bug 12, fixed"}
+    f = root / "shadow-stop-causes.tsv"     # the list file next to the league state
+    assert f.read_text(encoding="utf-8").splitlines()[-1] == "NullPointerException at Foo.bar\tbug 12, fixed"
+    assert league.shadow_causes(league.League(root)) == [{"match": "NullPointerException at Foo.bar",
+                                                          "cause": "bug 12, fixed"}]
+    with open(f, "a", encoding="utf-8") as h:   # the shadow fix session edits the file directly
+        h.write("# a comment\nIllegalState in Replay.peek\tupstream 24\n")
+    assert [c["cause"] for c in league.shadow_causes(league.League(root))] == ["bug 12, fixed", "upstream 24"]

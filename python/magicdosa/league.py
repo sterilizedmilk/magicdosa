@@ -454,16 +454,36 @@ def release_selfplay(lg: League, name: str, cause: str) -> None:
         lg.save()
 
 
+SHADOW_CAUSES = "shadow-stop-causes.tsv"
+
+
+def shadow_causes(lg: League) -> List[Dict]:
+    """The known shadow-stop causes: <root>/shadow-stop-causes.tsv, next to the league state, kept by the shadow
+    fix session (design-wording-1203 section 3). One cause per line, `match<TAB>cause`, '#' comments; a stop whose
+    shadow_error line contains `match` is known, any other is unknown (open). No file: every stop is unknown."""
+    f = lg.root / SHADOW_CAUSES
+    out = []
+    for line in f.read_text(encoding="utf-8").splitlines() if f.exists() else []:
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        match, _, cause = line.partition("\t")
+        if match.strip():
+            out.append({"match": match.strip(), "cause": cause.strip() or "(no text)"})
+    return out
+
+
 def add_shadow_cause(lg: League, match: str, cause: str) -> Dict:
-    """Records the cause of shadow stops (12-04: each stop is an open defect until its cause is known): stops whose
-    shadow_error line contains `match` count as known from the next measurement on."""
-    if not match.strip():
-        raise SystemExit("--match must not be empty")
-    e = {"time": _now(), "match": match, "cause": cause}
-    lg.state.setdefault("shadow_stop_causes", []).append(e)
+    """Appends a known cause to the list file (12-04: each stop is an open defect until its cause is known)."""
+    if not match.strip() or "\t" in match or "\n" in match + cause:
+        raise SystemExit("--match must be one non-empty line without tabs")
+    f = lg.root / SHADOW_CAUSES
+    head = "" if f.exists() else ("# Known shadow-stop causes (docs/league.md, search health): match<TAB>cause. A stop "
+                                  "whose shadow_error line contains match is known; kept by the shadow fix session.\n")
+    with open(f, "a", encoding="utf-8", newline="\n") as h:
+        h.write(head + f"{match.strip()}\t{cause.strip()}\n")
     lg.event("shadow-cause", None, match=match, cause=cause)
     lg.save()
-    return e
+    return {"match": match.strip(), "cause": cause.strip()}
 
 
 def rebaseline_search_health(lg: League, reason: str) -> Optional[Dict]:

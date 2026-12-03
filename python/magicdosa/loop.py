@@ -350,7 +350,7 @@ class Loop:
                   file=getattr(self.ex, "out", sys.stdout))
             self.mark("search-health")
             return
-        m = search_health.measure_run(self.selfplay_dir(), self.lg.state.get("shadow_stop_causes"))
+        m = search_health.measure_run(self.selfplay_dir(), league.shadow_causes(self.lg))
         self.dir.mkdir(parents=True, exist_ok=True)
         (self.dir / "search-health.json").write_text(json.dumps(m, indent=1), encoding="utf-8")
         alarms = league.record_search_health(self.lg, self.gen, m)
