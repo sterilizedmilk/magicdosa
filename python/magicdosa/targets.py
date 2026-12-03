@@ -7,10 +7,20 @@ against tests/data/completed_q_fixtures.json):
     v_mix    = (v + sum_b N(b) * Q_bar) / (1 + sum_b N(b))
                v = the network's root value (search_root_value), or the visit-weighted mean Q when it is missing;
                Q_bar = the prior-weighted mean Q over the visited candidates (uniform prior: the plain mean)
-    q_tilde  = (q_hat - min) / (max - min + 1e-8) over the row's candidates   (q_normalize, default on)
+    q_tilde  = (q_hat - min) / (max(max - min, q_floor) + 1e-8) over the row's candidates   (q_normalize, default on)
     pi'      = softmax(logits + sigma(q_tilde)),  sigma(q) = (c_visit + max_b N(b)) * c_scale * q
     logits   = the prior logits, all 0 without a prior (uniform prior)
 Q and the root value are the root seat's win probability in [0, 1].
+
+q_floor (user decision 2026-12-03, audit-data-1203 finding 1): "차이가 거의 차이 안나면 그 수도 둘 경우가 있어야해" --
+candidates whose Q are nearly equal must keep near-equal probability. The plain min-max stretch turns any spread,
+however small (leaf-value noise at 12 simulations per candidate), into the full sigma range of about 6 logits, so a
+spread of a few thousandths gave near one-hot targets. With a floor on the normalizer a spread under q_floor is
+stretched only to spread / q_floor of the range; a spread of q_floor or more gives exactly the old target. The floor
+is a training-side choice: 0 (the default here) is the Gumbel MuZero / mctx formula the Java search implements and the
+shared fixtures check; finetune uses Q_FLOOR (metrics/qspread-a59.txt: 0.03 keeps a Q difference of 0.01 under a 0.9
+target for two arms at 12 visits, and leaves every row with spread >= 0.03, 57-67% of the gen0 acceptance rows, as
+it was).
 """
 
 from __future__ import annotations
@@ -22,14 +32,16 @@ import numpy as np
 C_VISIT = 50.0
 C_SCALE = 0.1
 EPSILON = 1e-8
+Q_FLOOR = 0.03      # finetune's default q_floor (see the module notes)
 
 
 def completed_q(n: np.ndarray, q: np.ndarray, root_value: np.ndarray, mask: np.ndarray,
                 logits: Optional[np.ndarray] = None, c_visit: float = C_VISIT, c_scale: float = C_SCALE,
-                q_normalize: bool = True) -> np.ndarray:
+                q_normalize: bool = True, q_floor: float = 0.0) -> np.ndarray:
     """[B, C] target distribution over the candidates of each row (0 on masked candidates).
     n: visit counts [B, C]; q: mean value [B, C] (nan where missing); root_value [B] (nan where missing);
-    mask [B, C] real candidates; logits: prior logits [B, C] (nan or None where there is no prior: treated as 0)."""
+    mask [B, C] real candidates; logits: prior logits [B, C] (nan or None where there is no prior: treated as 0);
+    q_floor: the normalizer's floor (max(hi - lo, q_floor)), 0 for the plain min-max stretch."""
     n = np.asarray(n, np.float64)
     q = np.asarray(q, np.float64)
     mask = np.asarray(mask, bool)
@@ -51,9 +63,7 @@ def completed_q(n: np.ndarray, q: np.ndarray, root_value: np.ndarray, mask: np.n
     v_mix = np.nan_to_num(v_mix, nan=0.5)                                   # no value at all: neutral
     q_hat = np.where(visited, q, v_mix[:, None])
     if q_normalize:
-        lo = np.where(mask, q_hat, np.inf).min(-1, keepdims=True)
-        hi = np.where(mask, q_hat, -np.inf).max(-1, keepdims=True)
-        q_hat = (q_hat - lo) / (hi - lo + EPSILON)
+        q_hat = normalized_q(q_hat, mask, q_floor)
     max_n = np.where(mask, n, 0).max(-1, keepdims=True)
     sigma = (c_visit + max_n) * c_scale * q_hat
     s = np.where(mask, base + sigma, -np.inf)
@@ -62,12 +72,12 @@ def completed_q(n: np.ndarray, q: np.ndarray, root_value: np.ndarray, mask: np.n
     return (e / e.sum(-1, keepdims=True)).astype(np.float32)
 
 
-def normalized_q(q_hat: np.ndarray, mask: np.ndarray) -> np.ndarray:
-    """The min-max stretch alone, for tests and fixtures."""
+def normalized_q(q_hat: np.ndarray, mask: np.ndarray, q_floor: float = 0.0) -> np.ndarray:
+    """The min-max stretch over each row's candidates, the normalizer floored at q_floor."""
     q_hat = np.asarray(q_hat, np.float64)
     lo = np.where(mask, q_hat, np.inf).min(-1, keepdims=True)
     hi = np.where(mask, q_hat, -np.inf).max(-1, keepdims=True)
-    return (q_hat - lo) / (hi - lo + EPSILON)
+    return (q_hat - lo) / (np.maximum(hi - lo, q_floor) + EPSILON)
 
 
 # Root arms (agent-core 3ec6a92): the search merges candidates that are the same action on objects of identical content

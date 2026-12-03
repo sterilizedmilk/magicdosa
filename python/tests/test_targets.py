@@ -28,6 +28,47 @@ def test_normalization():
     assert np.allclose(targets.normalized_q([[0.4, 0.4, 0.4]], m), 0)
 
 
+def test_q_floor_keeps_nearly_equal_q_nearly_equal():
+    """User decision 2026-12-03: a spread far under q_floor gives a near-uniform target, not the full sigma range."""
+    n, m = [[12, 12, 12]], [[True] * 3]
+    q = [[0.990, 0.991, 0.992]]                                   # a decided position, noise-level differences
+    plain = targets.completed_q(n, q, [0.99], m)
+    floored = targets.completed_q(n, q, [0.99], m, q_floor=0.03)
+    assert plain.max() > 0.9                                      # the old stretch: near one-hot
+    assert floored.max() < 0.45 and floored.min() > 0.25          # near uniform over the three
+    assert np.argmax(floored[0]) == 2                             # still ordered by Q
+    # the logit gap is the spread's share of the floor: (50 + 12) * 0.1 * (0.002 / 0.03)
+    assert np.isclose(np.log(floored[0, 2] / floored[0, 0]), 6.2 * 0.002 / 0.03, rtol=1e-4)
+    assert np.allclose(targets.normalized_q(q, m, 0.03), [[0, 0.001 / 0.03, 0.002 / 0.03]], atol=1e-6)
+    # a Q difference of 0.01 between two arms keeps the other arm above 10 % (0.3 % without the floor)
+    two = targets.completed_q([[12, 12]], [[0.60, 0.61]], [0.6], [[True, True]], q_floor=0.03)
+    assert 0.1 < two[0, 0] < 0.2
+
+
+def test_q_floor_leaves_large_spreads_unchanged():
+    """A spread of q_floor or more gives exactly the old target."""
+    rng = np.random.default_rng(3)
+    n = rng.integers(1, 40, (200, 5)).astype(float)
+    q = rng.uniform(0, 1, (200, 5))
+    q[:, 1] = q[:, 0] + rng.choice([-1, 1], 200) * rng.uniform(0.03, 0.5, 200)   # every row spans at least 0.03
+    q = np.clip(q, 0, 1)
+    mask = np.ones((200, 5), bool)
+    mask[::3, 4] = False
+    spread = np.where(mask, q, -np.inf).max(-1) - np.where(mask, q, np.inf).min(-1)
+    assert spread.min() >= 0.03
+    for root in (np.full(200, 0.5), np.full(200, np.nan)):
+        a = targets.completed_q(n, q, root, mask)
+        b = targets.completed_q(n, q, root, mask, q_floor=0.03)
+        assert np.array_equal(a, b)
+    assert np.array_equal(targets.normalized_q(q, mask), targets.normalized_q(q, mask, 0.03))
+
+
+def test_finetune_target_uses_the_floor_by_default():
+    from magicdosa import finetune
+    assert finetune.completed_q_target()["q_floor"] == targets.Q_FLOOR == 0.03
+    assert finetune.completed_q_target(q_floor=0.0)["q_floor"] == 0.0
+
+
 def test_unvisited_candidate_takes_v_mix():
     # v = 0.3, visited Q = 0.7 with N = 10: v_mix = (0.3 + 10 * 0.7) / 11
     v_mix = (0.3 + 10 * 0.7) / 11

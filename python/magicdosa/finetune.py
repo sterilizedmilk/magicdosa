@@ -148,7 +148,8 @@ def league_defaults(path: str | Path) -> Dict[str, object]:
     if g.get("optimizer", "adamw") != "adamw":
         raise ValueError(f"optimizer {g['optimizer']}: finetune only has AdamW")
     out: Dict[str, object] = {}
-    for k in ("lr", "weight_decay", "value_weight", "policy_weight", "balance_matchups", "value_positions_per_game"):
+    for k in ("lr", "weight_decay", "value_weight", "policy_weight", "balance_matchups", "value_positions_per_game",
+              "q_floor"):
         if k in g:
             out[k] = g[k]
     if "passes_per_sample" in g:
@@ -156,8 +157,12 @@ def league_defaults(path: str | Path) -> Dict[str, object]:
     return out
 
 
-def completed_q_target(c_visit: float = 50.0, c_scale: float = 0.1, q_normalize: bool = True) -> Dict[str, object]:
-    return {"kind": "completed-q", "c_visit": c_visit, "c_scale": c_scale, "q_normalize": q_normalize}
+def completed_q_target(c_visit: float = 50.0, c_scale: float = 0.1, q_normalize: bool = True,
+                       q_floor: float | None = None) -> Dict[str, object]:
+    """q_floor: the normalizer floor (targets module notes); None takes targets.Q_FLOOR."""
+    from . import targets
+    return {"kind": "completed-q", "c_visit": c_visit, "c_scale": c_scale, "q_normalize": q_normalize,
+            "q_floor": targets.Q_FLOOR if q_floor is None else q_floor}
 
 
 def _list(table, name: str, rows: np.ndarray, width: int, fill, dtype) -> np.ndarray:
@@ -211,7 +216,8 @@ def batch(table, rows: np.ndarray, value_only: bool = False,
             root = table.column("search_root_value").to_numpy()[rows][pm].astype(np.float64)
             rep = targets.representatives(cls[pm], mask[pm])      # one candidate per root arm
             arm = targets.completed_q(n_all[pm], q_all[pm], root, rep, logits=prior, c_visit=target["c_visit"],
-                                      c_scale=target["c_scale"], q_normalize=target.get("q_normalize", True))
+                                      c_scale=target["c_scale"], q_normalize=target.get("q_normalize", True),
+                                      q_floor=target.get("q_floor", 0.0))
             pt[pm] = targets.split_classes(arm, cls[pm], mask[pm])
     return {"inputs": b["inputs"], "targets": {"policy_target": pt, "visit_ratio": vr, "policy_mask": pm,
                                                 "result": y["result"], "value_mask": y["value_mask"], "turn": turn}}
@@ -481,6 +487,8 @@ def main(argv: Iterable[str] | None = None) -> None:
     p.add_argument("--c-scale", type=float, default=0.1)
     p.add_argument("--q-normalize", choices=("on", "off"), default="on",
                    help="min-max stretch of q_hat over the row's candidates before sigma")
+    p.add_argument("--q-floor", type=float, default=None,
+                   help="floor on the min-max normalizer (targets.Q_FLOOR when not given; 0 = plain min-max)")
     p.add_argument("--reset-policy-head", action="store_true",
                    help="keep the init checkpoint's encoder and value head, re-initialize the policy head")
     p.add_argument("--seed", type=int, default=1)
@@ -489,7 +497,7 @@ def main(argv: Iterable[str] | None = None) -> None:
     a = p.parse_args(argv)
     from .pretrain import _setup_threads
     _setup_threads(a.threads)
-    target = completed_q_target(a.c_visit, a.c_scale, a.q_normalize == "on") if a.policy_target == "completed-q" else VISITS
+    target = completed_q_target(a.c_visit, a.c_scale, a.q_normalize == "on", a.q_floor) if a.policy_target == "completed-q" else VISITS
 
     import torch
     from . import imitation, versions

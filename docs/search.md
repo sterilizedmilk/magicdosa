@@ -282,6 +282,11 @@ comparison switch `-Dmagicdosa.search.algorithm=ucb1`.
   (`-Dmagicdosa.search.gumbelNormalize`); sigma(q) = (c_visit + max_b N(b)) * c_scale * q of q_tilde
   (`-Dmagicdosa.search.cVisit` 50, `.cScale` 0.1); logits all 0 (uniform; no policy head anywhere in the search) unless
   the policy prior is on (below, "Policy prior switch").
+  The training target differs on one point (2026-12-03, user decision, audit-data-1203 finding 1): finetune floors the
+  normalizer, q_tilde = (q_hat - min) / (max(max - min, q_floor) + 1e-8) with q_floor 0.03 (`--q-floor`, league.json
+  `generation.q_floor`; targets.py notes), so nearly equal Q keep nearly equal target probability. The search still
+  stretches any spread to the full range (at the root with Gumbel noise, a spread of a few thousandths decides the
+  played arm almost as surely as a large one); the fixtures stay the unfloored formula.
 - **Root:** k = min(16, actions) (`.gumbelK`) candidates by g + logits, g ~ Gumbel(0, 1) from the seed with
   `-Dmagicdosa.search.gumbelNoise=true` (self-play), else 0 (the default: evaluation and gates; ties by a per-action
   rank drawn from the seed). Budget n = actions x 12 x multiplier, as before. ceil(log2 k) rounds of
