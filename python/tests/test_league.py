@@ -337,17 +337,35 @@ def test_holdout_from_split_and_added_runs(tmp_path):
     assert lg.state["holdout"][1]["definition"]["seed_range"] == "3,000,000-3,000,099"
 
 
-def test_buffer_slides_over_the_last_four_generations(lg, tmp_path):
+def test_buffer_slides_over_the_last_four_batches(lg, tmp_path):
     for k in range(5, 10):
         pt, onnx = _files(tmp_path, f"gen{k}")
         league.register(lg, f"gen{k}", pt, onnx, "b")
     for k in (3, 4, 5, 6, 7):
         league.add_selfplay(lg, f"gen{k}", [f"b{k}a", f"b{k}b"])
     assert league.buffer_runs(lg) == ["b4a", "b4b", "b5a", "b5b", "b6a", "b6b", "b7a", "b7b"]
-    league.add_selfplay(lg, "gen4", ["b4c"])  # gen4 plays again: it moves to the newest end
-    assert league.buffer_runs(lg)[:2] == ["b4a", "b4b"] and "b5a" in league.buffer_runs(lg)
-    league.add_selfplay(lg, "gen8", ["b8"])
-    assert "b5a" not in league.buffer_runs(lg) and "b8" in league.buffer_runs(lg)
+    league.add_selfplay(lg, "gen4", ["b4c"])  # gen4 plays again: a new batch at the newest end
+    assert league.buffer_runs(lg) == ["b5a", "b5b", "b6a", "b6b", "b7a", "b7b", "b4c"]
+
+
+def test_buffer_holds_four_batches_through_a_rejection_streak(lg, tmp_path):
+    """Item 4 with P10 (audit-python-1203): while the champion keeps playing (its candidates rejected, training
+    carried on), the buffer still holds the last 4 batches and the steps per generation stay constant."""
+    from magicdosa import finetune
+    _alarms(lg)
+    lose = [(2, 0), (2, 0), (1, 2)] * 100
+    league.add_selfplay(lg, "gen3", ["sp1"])
+    league.promote(lg, "gen4", lose)
+    for k in range(5, 13):                       # 8 more generations, all rejected, all played by the champion gen3
+        league.add_selfplay(lg, "gen3", [f"sp{k - 3}"])
+        pt, onnx = _files(tmp_path, f"gen{k}")
+        league.register(lg, f"gen{k}", pt, onnx, "b", train_start_gen=league.train_start(lg))
+        _alarms(lg, name=f"gen{k}")
+        league.promote(lg, f"gen{k}", lose)
+    assert lg.state["champion"] == "gen3" and len(lg.state["selfplay"]) == 9
+    assert league.buffer_runs(lg) == ["sp6", "sp7", "sp8", "sp9"] and league.buffer_batches(lg) == 4
+    assert finetune.league_defaults(lg.root / "league.json", league.buffer_batches(lg))["epochs"] == 0.5
+
 
 
 def test_buffer_batches_count_self_play_batches_in_the_window(lg):
@@ -370,7 +388,7 @@ def test_rejected_generations_count_in_the_buffer(lg):
     for k in range(5):
         league.add_selfplay(lg, "gen3", [f"b{k}"])   # the champion gen3 keeps playing: each candidate was rejected
         epochs.append(finetune.league_defaults(f, league.buffer_batches(lg))["epochs"])
-    assert league.buffer_batches(lg) == 5 and epochs == [2.0, 1.0, 2 / 3, 0.5, 0.5]
+    assert league.buffer_batches(lg) == 4 and epochs == [2.0, 1.0, 2 / 3, 0.5, 0.5]   # the window holds 4
     assert sum(epochs[:4]) == pytest.approx(4.17, abs=0.01)
 
 

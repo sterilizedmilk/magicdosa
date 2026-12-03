@@ -410,16 +410,13 @@ def add_selfplay(lg: League, by: str, runs: List[str]) -> List[str]:
 
 
 def buffer_runs(lg: League) -> List[str]:
-    """Self-play runs of the last generation.buffer_generations generations that played (sliding replay buffer).
-    Rejected generations' data stays in: the window counts generations whose self-play was recorded."""
+    """Self-play runs of the last generation.buffer_generations self-play batches, in collection order (sliding
+    replay buffer). One batch per loop generation (an add_selfplay entry), whoever played it and whatever became of
+    its candidate: a rejected generation's data stays in, but the window always holds at most buffer_generations
+    batches. (Before 12-04 the window was keyed by the playing generation, so during a rejection streak, with the
+    champion playing every batch, nothing ever left it: pre-gen0 audit S1 / audit-python-1203 P10.)"""
     sp = lg.state.get("selfplay", [])
-    order: List[str] = []
-    for e in sp:
-        if e["generation"] in order:
-            order.remove(e["generation"])
-        order.append(e["generation"])
-    keep = set(order[-lg.config["generation"]["buffer_generations"]:])
-    return [r for e in sp if e["generation"] in keep for r in e["runs"]]
+    return [r for e in sp[-lg.config["generation"]["buffer_generations"]:] for r in e["runs"]]
 
 
 def record_search_health(lg: League, name: str, m: Dict) -> List[str]:
