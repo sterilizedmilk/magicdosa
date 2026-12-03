@@ -890,16 +890,11 @@ public class ReplayAiController extends ObservedAiController {
             // Forge asks again until the declaration is legal (PhaseHandler.declareAttackersTurnBasedAction): the
             // record's attack (or none, when its next event is no attack) does not fit this game, e.g. a creature that
             // must attack (Dragon's Rage Channeler with delirium). Answering the same again spun forever (sgen1-101-g3,
-            // 2026-12-03: every later decision hit the 10-minute hang guard). Forge AI declares once, as for any
-            // question the record does not answer; if that is not legal either, the replay stops here with an error.
-            if (invalidAttacks > 1) {
-                throw new IllegalStateException("attack declaration invalid again after Forge AI declared (turn "
-                    + player.getGame().getPhaseHandler().getTurn() + ")");
-            }
-            source.mismatch(seat, "the recorded attack is not legal here; next recorded: " + describe(source.peek(seat))
-                + "; Forge AI declares");
-            super.declareAttackers(attacker, combat);
-            return;
+            // 2026-12-03: every later decision hit the 10-minute hang guard). The shadow differs from the real game
+            // here: a critical mismatch, recovered as any other (the replay never declares an attack of its own).
+            source.refused(seat, "the recorded attack is not legal here (turn " + player.getGame().getPhaseHandler().getTurn()
+                + "); next recorded: " + describe(source.peek(seat)));
+            throw new IllegalStateException("the replay went on after a refused attack");
         }
         Event e = take(Event.BodyCase.DECLARE_ATTACKERS);
         if (e == null) {

@@ -50,4 +50,14 @@ public interface ReplaySource {
 
     /** The shadow game asked something the record does not answer, or the record holds something it did not ask. */
     void mismatch(int seat, String what);
+
+    /**
+     * The engine refused the recorded answer and asks again (an attack declaration that is not legal in this game): the
+     * replay cannot go on as recorded. Never returns. The shadow game counts it as a critical mismatch and recovers;
+     * without recovery the replay stops with an error.
+     */
+    default void refused(int seat, String what) {
+        mismatch(seat, what);
+        throw new IllegalStateException("replay refused by the engine: " + what);
+    }
 }

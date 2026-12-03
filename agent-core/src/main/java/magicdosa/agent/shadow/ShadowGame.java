@@ -3135,6 +3135,36 @@ public final class ShadowGame {
         sample(result.samples, "search skipped for the rest of turn " + real.getObservation().getGame().getTurn() + ": " + cause);
     }
 
+    /**
+     * Recovery after the engine refused the other seat's recorded answer (the shadow cannot go on as recorded): ① and ②
+     * as for a critical mismatch at a decision; ③ gives up the rest of the turn (the shadow cannot play past it) and
+     * tracking resumes from the real snapshot of the next turn.
+     */
+    private void escalateReplay(String cause) {
+        int turnNow = game.getPhaseHandler().getTurn();
+        if (turnNow != stageTurn) {
+            stage = 0;
+            stageTurn = turnNow;
+        }
+        String where = "turn " + turnNow + " " + game.getPhaseHandler().getPhase();
+        sample(result.samples, where + ": " + cause);
+        if (stage == 0) {
+            stage = 1;
+            result.recoveries1++;
+            stageCause = cause;
+            throw new Unwind("recovery 1 at " + where, Unwind.Kind.RESTORE);
+        } else if (stage == 1) {
+            stage = 2;
+            result.recoveries2++;
+            result.recovery1Failed.merge(kind(cause), 1, Integer::sum);
+            throw new Unwind("recovery 2 at " + where, Unwind.Kind.RESTORE);
+        }
+        stage = 3;
+        result.recoveries3++;
+        result.recovery2Failed.merge(kind(cause), 1, Integer::sum);
+        throw new Unwind(cause, Unwind.Kind.NEXT_TURN, turnNow);
+    }
+
     /** Live mode: the last real event taken into the other seat's record and the shuffle list. */
     private long ingestedSeq;
 
@@ -3471,6 +3501,12 @@ public final class ShadowGame {
                 result.replayMismatches.add("turn " + game.getPhaseHandler().getTurn() + " "
                     + game.getPhaseHandler().getPhase() + ": " + what);
             }
+        }
+
+        @Override
+        public void refused(int seat, String what) {
+            mismatch(seat, what);
+            escalateReplay("other seat's replay refused: " + what);
         }
     }
 
