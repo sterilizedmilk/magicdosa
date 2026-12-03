@@ -832,15 +832,17 @@ def entropy_shards(lg: League, name: str, plan: Sequence[Dict]) -> List[str]:
 
 
 def gen0_acceptance(lg: League, name: str, runs: str | Path, value_fn=holdout_value,
-                    policy_fn=None) -> Dict:
+                    policy_fn=None, accept_health: Optional[Dict[str, str]] = None) -> Dict:
     """Decides gen0 acceptance into generations/<name>/gen0-acceptance.json: each run's match score, Wilson interval,
     run health and (not report-only) verdict by its kind; the holdout value metrics against the floors, with the old
     gen0 and gen3-d shown beside them. passed = every decided run PASS on an accepted run, and the value within the
     floors; anything running or unhealthy leaves it undecided (passed None). Also writes the prior-health verdict
     (prior_health_verdict; generations/<name>/prior-health.json), which does not change `passed`. `policy_fn`
     (default policy_outputs) gives the policy for the entropy check, on the generation's shards of the prior-health
-    entropy runs (entropy_shards)."""
+    entropy runs (entropy_shards). `accept_health` maps a run key to the reason a person gave for using that run
+    although its summaries report problems (as promote --accept-health); the row keeps the reason."""
     cfg = lg.config["gen0_acceptance"]
+    accept_health = accept_health or {}
     rows, decided, failed = [], True, []
     plan = gen0_runs(lg, name, runs)
     for p in plan:
@@ -853,7 +855,10 @@ def gen0_acceptance(lg: League, name: str, runs: str | Path, value_fn=holdout_va
         if not p["report_only"]:
             v = sprt.run(results, sprt.Settings.of(p["kind"]))
             row["verdict"] = v.line()
-            row["outcome"] = ("held: " + health_line(h)) if not h["ok"] else \
+            healthy = h["ok"] or p["accept"] in accept_health
+            if not h["ok"] and healthy:
+                row["health_accepted"] = accept_health[p["accept"]]
+            row["outcome"] = ("held: " + health_line(h)) if not healthy else \
                 ("running" if v.result == "running" else v.result)
             if row["outcome"] == "FAIL":
                 failed.append(p["accept"])
@@ -913,7 +918,9 @@ def gen0_acceptance_table(a: Dict) -> str:
     for r in a["runs"]:
         lines.append(f"| {r['accept']} | {r['kind']} | {r['matches']} | {100 * r['score']:.1f}% "
                      f"({100 * r['lo']:.1f}-{100 * r['hi']:.1f}%) | "
-                     f"{r.get('outcome', 'report only' + ('' if r['health']['ok'] else ', ' + health_line(r['health'])))} |")
+                     f"{r.get('outcome', 'report only' + ('' if r['health']['ok'] else ', ' + health_line(r['health'])))}"
+                     + (f" (health accepted: {health_line(r['health'])}; {r['health_accepted']})"
+                        if r.get("health_accepted") else "") + " |")
     f = a["value_floors"]
     lines += ["", f"Holdout value (floors {f['status']}: AUC >= {f['auc_min']}, ECE <= {f['ece_max']})", "",
               "| model | AUC | ECE | BCE | Brier |", "| --- | ---: | ---: | ---: | ---: |"]
@@ -1417,6 +1424,8 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
     s = sub.add_parser("gen0-acceptance"); s.add_argument("root"); s.add_argument("name")
     s.add_argument("--runs", default="E:/magicdosa-runs/league-runs")
     s.add_argument("--summary", action="store_true", help="decide from the finished runs and the holdout")
+    s.add_argument("--accept-health", action="append", default=[], metavar="RUN=REASON",
+                   help="use run RUN although its summaries report problems, for REASON (repeatable)")
     s.add_argument("--threads", type=int, default=4)
     s = sub.add_parser("alarms"); s.add_argument("root"); s.add_argument("name")
     s.add_argument("--no-policy", action="store_true"); s.add_argument("--threads", type=int, default=4)
@@ -1448,7 +1457,8 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
         if a.summary:
             from .pretrain import _setup_threads
             _setup_threads(a.threads)
-            print(gen0_acceptance_table(gen0_acceptance(lg, a.name, a.runs)))
+            accepted = dict(x.split("=", 1) for x in a.accept_health)
+            print(gen0_acceptance_table(gen0_acceptance(lg, a.name, a.runs, accept_health=accepted)))
         else:  # one run per line, tab-separated as `plan`: dir, seed base, kind, prefix, label, notes, props
             for p in gen0_runs(lg, a.name, a.runs):
                 print("\t".join([p["dir"], str(p["seed"]), p["kind"], p["prefix"], p["label"], p["notes"],
