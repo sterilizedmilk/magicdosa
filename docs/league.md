@@ -140,6 +140,20 @@ thresholds are in `league.json` under `alarms`.
 
 Decision types with fewer than `min_rows` (50) holdout rows are reported but neither alarmed nor averaged into the KL.
 
+Behaviour alarms (P14, user decision 12-03 "행동 비율 경보"): each behaviour row above fires only if both of these hold:
+- its magnitude rule holds: points for ①–④, 10% relative for ⑥–⑧;
+- the 95% interval of the difference between the two rates lies wholly on the worse side (either side for ④). The
+  interval is Wald for two independent proportions, and Poisson for ⑥'s per-turn rate.
+
+The counts behind the rates come from the BehaviorMetrics cells:
+- `k/n` in the share cells;
+- ⑧'s "of N turns";
+- for ⑥, burned per game × games over games × mean turns.
+
+If either cell's denominator is under `behaviour_min_denominator` (100), or the counts are missing (an older
+`benchmark.json`), the row is not judged. It is listed as "표본 부족" (insufficient sample) under
+`insufficient_sample` in `alarms.json`.
+
 The reference of the entropy-change and KL alarms is `policy_reference` (user decision 2026-12-03, D5;
 `metrics/audit-direction-1203.md` R17):
 - `"target"` (default): the completed-Q training targets of the same holdout rows, built as finetune builds them

@@ -90,6 +90,10 @@ DEFAULT_CONFIG: Dict = {
         # mana waste (user directive 2026-11-30), relative to the champion's same cell: alarm if worse (up) by this
         # fraction or more (a rise from 0 counts); observation only, never a training signal
         "behaviour_worse_ratio": {"⑥ mana burned / turn": 0.10, "⑦ colour screw": 0.10, "⑧ mana left (b)+(c)": 0.10},
+        # P14 (user decision 12-03 "행동 비율 경보"): every behaviour alarm also needs the 95% interval of the difference
+        # between the two rates (Wald; Poisson for ⑥'s per-turn rate) to lie wholly on the worse side, and is not
+        # judged when either cell's denominator is under behaviour_min_denominator ("표본 부족", insufficient sample)
+        "behaviour_min_denominator": 100,
         # benchmark cell match score: alarm if at least this many points below the champion's same cell AND the 95%
         # interval of the difference (Wald, two independent proportions) lies wholly below zero
         "matchup_drop_points": 10.0,
@@ -1199,8 +1203,35 @@ def _num(cell: str) -> Optional[float]:
     return float(m.group(1)) if m else None
 
 
+def behaviour_counts(row: Dict[str, str]) -> Dict[str, List]:
+    """Numerator, denominator and kind ("share" or "rate") of each behaviour column of a BehaviorMetrics row (P14):
+    "x% (k/n)" cells; ⑧ "... of N turns" (k = its share x N); ⑥ per turn, a Poisson rate (k = burned per game x
+    games, n = games x mean turns)."""
+    out: Dict[str, List] = {}
+    for col, cell in row.items():
+        m = re.search(r"\((\d+)/(\d+)\)", cell)
+        if m:
+            out[col] = [int(m.group(1)), int(m.group(2)), "share"]
+    left = next((c for c in row if c.startswith("⑧")), None)
+    if left:
+        m = re.search(r"of (\d+) turns", row[left])
+        v = _num(row[left])
+        if m and v is not None:
+            n = int(m.group(1))
+            out[left] = [round(v / 100 * n), n, "share"]
+    burned = next((c for c in row if c.startswith("⑥")), None)
+    turns = next((c for c in row if c.startswith("⑤ mean turns")), None)
+    if burned and turns and "games" in row:
+        m = re.search(r"\(([\d.]+)/game", row[burned])
+        games, mean = _num(row["games"]), _num(row[turns])
+        if m and games and mean:
+            out[burned] = [round(float(m.group(1)) * games), round(games * mean), "rate"]
+    return out
+
+
 def behaviour_rows(md: str) -> Dict[str, Dict[str, float]]:
-    """BehaviorMetrics table rows keyed "<matchup>|<mode>": column -> leading number of the cell."""
+    """BehaviorMetrics table rows keyed "<matchup>|<mode>": column -> leading number of the cell, plus "_counts"
+    (behaviour_counts: numerator and denominator per column, for P14's significance test)."""
     lines = [l for l in md.splitlines() if l.startswith("|")]
     if len(lines) < 3:
         return {}
@@ -1211,8 +1242,9 @@ def behaviour_rows(md: str) -> Dict[str, Dict[str, float]]:
         if len(cells) != len(head):
             continue
         row = dict(zip(head, cells))
-        out[f"{row.get('matchup')}|{row.get('mode')}"] = {k: v for k, v in ((k, _num(c)) for k, c in row.items()
-                                                          if k not in ("matchup", "mode")) if v is not None}
+        out[f"{row.get('matchup')}|{row.get('mode')}"] = {
+            **{k: v for k, v in ((k, _num(c)) for k, c in row.items() if k not in ("matchup", "mode")) if v is not None},
+            "_counts": behaviour_counts(row)}
     return out
 
 
@@ -1351,23 +1383,52 @@ def effective_cell(c: Dict) -> Dict:
     return r if r and r.get("finished") else c
 
 
-def cell_alarms(a: Dict, cell: str, c: Dict, o: Dict) -> List[str]:
-    """Win-rate and behaviour alarms of one benchmark cell against the champion's same cell."""
+def behaviour_worse_significant(new: List, old: List, either: bool = False, z: float = 1.96) -> bool:
+    """P14: the 95% interval of new rate - old rate lies wholly above 0 (either: wholly on one side). Shares: Wald for
+    two independent proportions; per-turn rates: Poisson."""
+    (k1, n1, kind), (k2, n2, _) = new, old
+    r1, r2 = k1 / n1, k2 / n2
+    if kind == "rate":
+        se = math.sqrt(k1 / n1 ** 2 + k2 / n2 ** 2)
+    else:
+        se = math.sqrt(r1 * (1 - r1) / n1 + r2 * (1 - r2) / n2)
+    d = r1 - r2
+    return (abs(d) if either else d) - z * se > 0
+
+
+def cell_alarms(a: Dict, cell: str, c: Dict, o: Dict, insufficient: Optional[List[str]] = None) -> List[str]:
+    """Win-rate and behaviour alarms of one benchmark cell against the champion's same cell. A behaviour alarm needs
+    its magnitude rule AND a significant difference (P14); with a denominator under behaviour_min_denominator in
+    either cell it is not judged and goes to `insufficient` ("표본 부족")."""
     out = []
     if (min(c["matches"], o["matches"]) >= a["matchup_min_matches"]
             and 100 * (o["score"] - c["score"]) >= a["matchup_drop_points"] and score_drop_significant(c, o)):
         out.append(f"benchmark {cell}: match score {100 * c['score']:.1f}% vs champion {100 * o['score']:.1f}% "
                    f"(down {a['matchup_drop_points']:g}+ points, 95% interval of the drop above zero)")
     nb, ob = c.get("behaviour") or {}, o.get("behaviour") or {}
+    nc, oc = nb.get("_counts") or {}, ob.get("_counts") or {}
+    floor = a.get("behaviour_min_denominator", 100)
+
+    def judged(col: str, line: str, either: bool = False) -> None:
+        if col not in nc or col not in oc or min(nc[col][1], oc[col][1]) < floor:
+            if insufficient is not None:
+                n = f"n {nc[col][1] if col in nc else '?'} / {oc[col][1] if col in oc else '?'}"
+                insufficient.append(f"behaviour {cell} {col}: 표본 부족 (insufficient sample: {n}, under {floor}); "
+                                    f"not judged ({line})")
+            return
+        if behaviour_worse_significant(nc[col], oc[col], either):
+            out.append(f"{line}, 95% interval of the difference above 0")
+
     for col, lim in a["behaviour_worse"].items():
         if col in nb and col in ob and nb[col] - ob[col] >= lim:
-            out.append(f"behaviour {cell} {col}: {nb[col]:g} vs champion {ob[col]:g} (worse by {lim:g}+ points)")
+            judged(col, f"behaviour {cell} {col}: {nb[col]:g} vs champion {ob[col]:g} (worse by {lim:g}+ points)")
     for col, lim in a["behaviour_either"].items():
         if col in nb and col in ob and abs(nb[col] - ob[col]) >= lim:
-            out.append(f"behaviour {cell} {col}: {nb[col]:g} vs champion {ob[col]:g} (changed by {lim:g}+ points)")
+            judged(col, f"behaviour {cell} {col}: {nb[col]:g} vs champion {ob[col]:g} (changed by {lim:g}+ points)",
+                   either=True)
     for col, r in a.get("behaviour_worse_ratio", {}).items():
         if col in nb and col in ob and nb[col] > ob[col] and nb[col] >= ob[col] * (1 + r) - 1e-9:
-            out.append(f"behaviour {cell} {col}: {nb[col]:g} vs champion {ob[col]:g} (worse by {100 * r:g}%+)")
+            judged(col, f"behaviour {cell} {col}: {nb[col]:g} vs champion {ob[col]:g} (worse by {100 * r:g}%+)")
     return out
 
 
@@ -1383,7 +1444,8 @@ def imitation_champion(lg: League) -> bool:
 
 
 def check_alarms(cfg: Dict, policy: Optional[Dict], bench: Optional[Dict], champ_bench: Optional[Dict],
-                 rechecks: Optional[List[Dict]] = None, kl_report_only: Optional[List[str]] = None) -> List[str]:
+                 rechecks: Optional[List[Dict]] = None, kl_report_only: Optional[List[str]] = None,
+                 insufficient: Optional[List[str]] = None) -> List[str]:
     """Triggered alarms. A light benchmark cell (length "light") without a finished recheck does not trigger its
     win-rate and behaviour alarms: they go to `rechecks` ({"cell", "alarms"}) and wait for the full-length recheck,
     whose numbers then stand for the cell (effective_cell). Run-health alarms never wait."""
@@ -1427,7 +1489,7 @@ def check_alarms(cfg: Dict, policy: Optional[Dict], bench: Optional[Dict], champ
             if not o:
                 continue
             eff = effective_cell(c)
-            found = cell_alarms(a, cell, eff, effective_cell(o))
+            found = cell_alarms(a, cell, eff, effective_cell(o), insufficient)
             if found and eff is c and c.get("length") == "light":
                 if rechecks is not None:
                     rechecks.append({"cell": cell, "alarms": found})
@@ -1494,7 +1556,8 @@ def alarms(lg: League, name: str, use_policy: bool = True, policy_fn=policy_outp
     # ("긍정적인 경보": moving away from the Forge AI imitation is the goal); from the first self-play-trained
     # champion on it holds the promotion (C1)
     report_only: Optional[List[str]] = [] if imitation_champion(lg) else None
-    triggered = check_alarms(lg.config, policy, bench, champ_bench, rechecks, report_only)
+    insufficient: List[str] = []
+    triggered = check_alarms(lg.config, policy, bench, champ_bench, rechecks, report_only, insufficient)
     if report_only is not None:
         notes.append("KL vs imitation champion: report only (N6, 12-04)")
     if rechecks:
@@ -1503,7 +1566,8 @@ def alarms(lg: League, name: str, use_policy: bool = True, policy_fn=policy_outp
     out = {"generation": name, "time": _now(), "reference": ref, "kl_reference": champion,
            "parent": lg.gen(name).get("parent"), "train_start": (lg.gen(name).get("train_start") or {}).get("generation"),
            "champion": champ,
-           "triggered": triggered, "report_only": report_only or [], "rechecks": rechecks, "notes": notes,
+           "triggered": triggered, "report_only": report_only or [], "insufficient_sample": insufficient,
+           "rechecks": rechecks, "notes": notes,
            "policy": policy}
     (lg.gen_dir(name) / "alarms.json").write_text(json.dumps(out, indent=1, ensure_ascii=False), encoding="utf-8")
     lg.event("alarms", name, triggered=len(out["triggered"]), rechecks=len(rechecks))

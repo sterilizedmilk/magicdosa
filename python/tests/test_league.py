@@ -269,8 +269,12 @@ def test_kl_alarm_is_the_mean_over_decision_types():
     assert "mean over 2 decision types 0.550" in league.check_alarms(CFG, two, None, None)[0]
 
 
-def _bench(score, matches=200, **behaviour):
-    return {"cells": {"random/search": {"matches": matches, "score": score, "behaviour": behaviour}}}
+def _bench(score, matches=200, n=2000, **behaviour):
+    """A benchmark with one cell; each behaviour value gets counts over n (P14): shares k/n, ⑥ a per-turn rate."""
+    counts = {col: [round(v * n) if col.startswith("⑥") else round(v / 100 * n), n,
+                    "rate" if col.startswith("⑥") else "share"] for col, v in behaviour.items()}
+    return {"cells": {"random/search": {"matches": matches, "score": score,
+                                        "behaviour": {**behaviour, "_counts": counts}}}}
 
 
 def test_win_rate_alarm_needs_drop_and_significance():
@@ -294,16 +298,16 @@ def test_behaviour_alarms_worse_direction_and_pass_share_either_way():
 
 def test_mana_waste_alarms_relative_and_worse_direction_only():
     old = {"⑥ mana burned / turn": 0.100, "⑦ colour screw": 4.0, "⑧ mana left (b)+(c)": 20.0}
-    same = league.check_alarms(CFG, None, _bench(0.7, **old), _bench(0.7, **old))
+    same = league.check_alarms(CFG, None, _bench(0.7, n=50000, **old), _bench(0.7, n=50000, **old))
     assert same == []
     worse = {"⑥ mana burned / turn": 0.110, "⑦ colour screw": 4.3, "⑧ mana left (b)+(c)": 22.5}
-    al = league.check_alarms(CFG, None, _bench(0.7, **worse), _bench(0.7, **old))
+    al = league.check_alarms(CFG, None, _bench(0.7, n=50000, **worse), _bench(0.7, n=50000, **old))
     assert len(al) == 2 and "⑥ mana burned / turn" in al[0] and "⑧ mana left (b)+(c)" in al[1]  # ⑦ +7.5%: no alarm
     better = {k: v / 2 for k, v in old.items()}
-    assert league.check_alarms(CFG, None, _bench(0.7, **better), _bench(0.7, **old)) == []
+    assert league.check_alarms(CFG, None, _bench(0.7, n=50000, **better), _bench(0.7, n=50000, **old)) == []
     zero = {**old, "⑦ colour screw": 0.0}
-    assert len(league.check_alarms(CFG, None, _bench(0.7, **old), _bench(0.7, **zero))) == 1  # a rise from 0
-    assert league.check_alarms(CFG, None, _bench(0.7, **zero), _bench(0.7, **zero)) == []
+    assert len(league.check_alarms(CFG, None, _bench(0.7, n=50000, **old), _bench(0.7, n=50000, **zero))) == 1  # a rise from 0
+    assert league.check_alarms(CFG, None, _bench(0.7, n=50000, **zero), _bench(0.7, n=50000, **zero)) == []
 
 
 def test_behaviour_rows_parse_mana_waste_cells():
@@ -312,7 +316,41 @@ def test_behaviour_rows_parse_mana_waste_cells():
           "| all | value-greedy | 478 | 0.071 (1.23/game; R 1.10 U 0.13) | n/a (protocol < 25) "
           "| 55.6% (b 11.1%, c 44.4%, a 0.0% of 9 turns; 0.89 lands) |\n")
     row = league.behaviour_rows(md)["all|value-greedy"]
+    counts = row.pop("_counts")
     assert row == {"games": 478, "⑥ mana burned / turn": 0.071, "⑧ mana left (b)+(c)": 55.6}
+    assert counts == {"⑧ mana left (b)+(c)": [5, 9, "share"]}   # ⑥ needs the ⑤ mean turns column
+
+
+def test_behaviour_counts_from_a_metrics_row():
+    md = ("| matchup | mode | games | win % | ③ land not played | ④ pass share | ⑤ mean turns | ⑥ mana burned / turn "
+          "| ⑦ colour screw | ⑧ mana left (b)+(c) |\n| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |\n"
+          "| all | search | 109 | 86.2 | 6.6% (30/457) | 30.6% (816/2669) | 12.0 | 0.042 (0.50/game; U 0.30 R 0.20) "
+          "| 9.1% (244/2688) | 14.2% (b 5.3%, c 8.9%, a 1.2% of 583 turns; 0.21 lands) |\n")
+    c = league.behaviour_rows(md)["all|search"]["_counts"]
+    assert c["③ land not played"] == [30, 457, "share"] and c["④ pass share"] == [816, 2669, "share"]
+    assert c["⑦ colour screw"] == [244, 2688, "share"] and c["⑧ mana left (b)+(c)"] == [83, 583, "share"]
+    assert c["⑥ mana burned / turn"] == [54, 1308, "rate"]   # 0.50/game x 109 games; 109 x 12.0 turns
+
+
+def test_behaviour_alarms_need_significance_and_enough_sample():
+    """P14 (user decision 12-03): the magnitude rule AND the 95% interval of the difference above 0; a denominator
+    under 100 in either cell is not judged ("표본 부족")."""
+    old = {"⑦ colour screw": 9.0}
+    worse = {"⑦ colour screw": 10.5}                                   # +16.7% relative
+    assert league.check_alarms(CFG, None, _bench(0.7, n=300, **worse), _bench(0.7, n=300, **old)) == []  # noise
+    al = league.check_alarms(CFG, None, _bench(0.7, n=20000, **worse), _bench(0.7, n=20000, **old))
+    assert len(al) == 1 and "95% interval of the difference above 0" in al[0]
+    low, notes = [], []
+    assert league.check_alarms(CFG, None, _bench(0.7, n=99, **{"⑦ colour screw": 30.0}), _bench(0.7, n=5000, **old),
+                               insufficient=notes) == []
+    assert len(notes) == 1 and "표본 부족" in notes[0] and "n 99 / 5000" in notes[0]
+    assert league.behaviour_worse_significant([60, 1000, "rate"], [30, 1000, "rate"])        # Poisson, 2x
+    assert not league.behaviour_worse_significant([33, 1000, "rate"], [30, 1000, "rate"])
+    assert league.behaviour_worse_significant([300, 1000, "share"], [400, 1000, "share"], either=True)
+    no_counts = {"cells": {"random/search": {"matches": 200, "score": 0.7, "behaviour": {"⑦ colour screw": 30.0}}}}
+    notes = []
+    assert league.check_alarms(CFG, None, no_counts, _bench(0.7, **old), insufficient=notes) == []
+    assert "표본 부족" in notes[0]                                    # an old benchmark.json without counts
 
 SAMPLE_SHARD = Path(__file__).parent / "data" / "sample-shard.arrow"
 
@@ -395,7 +433,7 @@ def test_rejected_generations_count_in_the_buffer(lg):
 def test_behaviour_rows_parse_metrics_table():
     md = ("| matchup | mode | games | win % | ④ pass share | ⑤ mean turns |\n| --- | --- | ---: | ---: | ---: | ---: |\n"
           "| all | search | 956 | 50.0 | 46.1% (15824/34340) | 17.5 |\n")
-    assert league.behaviour_rows(md)["all|search"] == {"games": 956, "win %": 50.0, "④ pass share": 46.1,
+    assert {k: v for k, v in league.behaviour_rows(md)["all|search"].items() if k != "_counts"} == {"games": 956, "win %": 50.0, "④ pass share": 46.1,
                                                        "⑤ mean turns": 17.5}
 
 
@@ -685,7 +723,8 @@ def test_benchmark_cells_are_light_with_a_full_length_every_third_generation(lg,
 
 
 def _light_cell(score, matches, behaviour=None, recheck=None):
-    c = {"matches": matches, "score": score, "behaviour": behaviour or {}, "length": "light"}
+    b = _bench(score, matches, **(behaviour or {}))["cells"]["random/search"]["behaviour"]   # with counts (P14)
+    c = {"matches": matches, "score": score, "behaviour": b, "length": "light"}
     if recheck:
         c["recheck"] = recheck
     return {"cells": {"random/search": c}}
@@ -705,7 +744,8 @@ def test_a_light_cell_alarm_waits_for_its_recheck():
     fine = {"matches": 40, "score": 0.8, "behaviour": {"③ land not played": 22.0}, "finished": True}
     rechecks = []
     assert league.check_alarms(CFG, None, _light_cell(0.8, 12, worse, fine), champ, rechecks) == [] and not rechecks
-    bad = {"matches": 40, "score": 0.8, "behaviour": worse, "finished": True}
+    bad = {"matches": 40, "score": 0.8, "behaviour": _light_cell(0.8, 40, worse)["cells"]["random/search"]["behaviour"],
+           "finished": True}   # the recheck's behaviour with counts (P14)
     al = league.check_alarms(CFG, None, _light_cell(0.8, 12, worse, bad), champ, [])
     assert len(al) == 1 and al[0].endswith("(full-length recheck)")
     # a light cell has 30 matches: its win-rate alarm can fire, and also waits for the recheck
@@ -729,9 +769,9 @@ def test_bench_recheck_end_to_end(lg, tmp_path):
         bad = p.get("cell") == "random/search"
         _chunk(Path(p["dir"]), 0, [(2, 0)] * 30 if bad else [(0, 2)] * 30)  # a light cell: 30 matches
     (metrics / "league-gen4-bench-random-search.md").write_text(
-        "| matchup | mode | ③ land not played |\n| --- | --- | ---: |\n| all | search | 40.0% |\n", encoding="utf-8")
+        "| matchup | mode | ③ land not played |\n| --- | --- | ---: |\n| all | search | 40.0% (400/1000) |\n", encoding="utf-8")
     (metrics / "league-gen3-bench-random-search.md").write_text(
-        "| matchup | mode | ③ land not played |\n| --- | --- | ---: |\n| all | search | 20.0% |\n", encoding="utf-8")
+        "| matchup | mode | ③ land not played |\n| --- | --- | ---: |\n| all | search | 20.0% (200/1000) |\n", encoding="utf-8")
     league.bench_summary(lg, "gen3", runs, metrics)
     b = league.bench_summary(lg, "gen4", runs, metrics)
     assert b["cells"]["random/search"]["length"] == "light" and b["cells"]["random/search"]["finished"]
