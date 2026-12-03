@@ -1376,14 +1376,14 @@ public class AgentPlayerController extends ObservedAiController {
                     Mana m = pick.pool().get(0);
                     payWith(toPay, ability, m);
                     noteSource(paidSources, m.getSourceCard());
-                } else if (activateWhilePaying(toPay, ability, pick.first(), pick.units())) {
-                    noteSource(paidSources, pick.first().card);
-                    lifePaidBySources += pick.first().useFor(pick.color()).life;
+                } else if (activateWhilePaying(toPay, ability, activated(pick), pick.units())) {
+                    noteSource(paidSources, activated(pick).card);
+                    lifePaidBySources += activated(pick).useFor(pick.color()).life;
                 } else {
                     // Forge refused the activation the check allowed: counted as a refusal (target 0), asked again
                     session.stats().rejected("applyManaToCost", DecisionType.DECISION_TYPE_MANA_PAYMENT,
                         DecisionStats.RejectionKind.MISSING_CONSTRAINT);
-                    session.stats().note("mana payment: source activation refused: " + pick.first().card.getName());
+                    session.stats().note("mana payment: source activation refused: " + activated(pick).card.getName());
                     if (++refusals >= MAX_REJECTIONS) {
                         return ComputerUtilMana.payManaCost(toPay, ability, player, effect);
                     }
@@ -1399,6 +1399,32 @@ public class AgentPlayerController extends ObservedAiController {
             ability.setManaCostBeingPaid(null);
             player.popPaidForSA();
         }
+    }
+
+    /** The source of a chosen kind that is activated: the one {@link #sourceInKind} names, else the kind's first. */
+    private ManaSources.Source activated(PayOption pick) {
+        List<Card> cards = new ArrayList<>();
+        for (ManaSources.Source u : pick.sources()) {
+            cards.add(u.card);
+        }
+        Card c = sourceInKind(cards);
+        if (c != null) {
+            for (ManaSources.Source u : pick.sources()) {
+                if (u.card == c) {
+                    return u;
+                }
+            }
+        }
+        return pick.first();
+    }
+
+    /**
+     * Which card of a chosen kind of mana source (its cards in entity ID order) is tapped; null: the first. The sources
+     * of a kind leave the same state, so the decision layer taps the first; a search copy replaying a recorded payment
+     * taps the card the real game tapped, since its own entity IDs may order the kind otherwise (audit G8 (b)).
+     */
+    protected Card sourceInKind(List<Card> kind) {
+        return null;
     }
 
     private void noteSource(List<Long> paid, Card source) {

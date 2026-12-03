@@ -909,6 +909,23 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names {
         return out;
     }
 
+    private Set<Integer> tappedAtRoot;
+
+    /** Forge card numbers of the objects the real request shows tapped (the shadow's cards under their entity IDs). */
+    private Set<Integer> tappedAtRoot() {
+        if (tappedAtRoot == null) {
+            Set<Integer> out = new java.util.HashSet<>();
+            for (magicdosa.protocol.v1.GameObject o : root.getObservation().getObjectsList()) {
+                Card c = o.getTapped() ? shadowSession.cardOf(o.getId()) : null;
+                if (c != null) {
+                    out.add(c.getId());
+                }
+            }
+            tappedAtRoot = out;
+        }
+        return tappedAtRoot;
+    }
+
     /** The copy's decision layer; before the root of an anchored search, its library shuffles keep what the root sees. */
     private AgentPlayerController controller(Game copy, Player p, ForgeGameSession s, Client client) {
         if (anchor == null) {
@@ -916,6 +933,30 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names {
         }
         int seat = copy.getRegisteredPlayers().indexOf(p);
         return new AgentPlayerController(copy, p, p.getLobbyPlayer(), s) {
+            @Override
+            protected Card sourceInKind(List<Card> kind) {
+                int want = client.tappedAsRecorded;
+                client.tappedAsRecorded = -1;
+                if (client.askedRoot) {
+                    return null;
+                }
+                if (want >= 0) {
+                    for (Card c : kind) {
+                        if (c.getId() == want) {
+                            return c;
+                        }
+                    }
+                    count("replay: the recorded source is not in the copy's kind");
+                }
+                // a step the real game did not ask (one option): a card of the kind the root shows tapped
+                for (Card c : kind) {
+                    if (!c.isTapped() && tappedAtRoot().contains(c.getId())) {
+                        return c;
+                    }
+                }
+                return null;
+            }
+
             @Override
             public forge.game.card.CardCollectionView cheatShuffle(forge.game.card.CardCollectionView list) {
                 forge.game.card.CardCollectionView shuffled = super.cheatShuffle(list);
@@ -1175,8 +1216,22 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names {
                     + rec.getRequest().getType() + "/" + rec.getRequest().getCandidatesCount() + ", asked " + r.getType()
                     + "/" + r.getCandidatesCount() + " (recorded decision " + rec.getRequest().getDecisionId() + ")");
             }
-            return out.addAllChosen(sameCards(rec.getRequest(), rec.getResponse().getChosenList(), r)).build();
+            List<Integer> chosen = sameCards(rec.getRequest(), rec.getResponse().getChosenList(), r);
+            tappedAsRecorded = -1;
+            if (r.getType() == DecisionType.DECISION_TYPE_MANA_PAYMENT && rec.getResponse().getChosenCount() == 1) {
+                // a kind of mana source: the real game tapped its first card (entity ID order of the shadow), which
+                // the copy's own IDs may order elsewhere in the kind (audit G8 (b): another land tapped at the root)
+                Candidate c = rec.getRequest().getCandidates(rec.getResponse().getChosen(0));
+                if (c.hasManaSource() && c.getManaSource().getSourceIdsCount() > 0) {
+                    Card tapped = shadowSession.cardOf(c.getManaSource().getSourceIds(0));
+                    tappedAsRecorded = tapped == null ? -1 : tapped.getId();
+                }
+            }
+            return out.addAllChosen(chosen).build();
         }
+
+        /** Before the root: the Forge card number of the source the recorded payment step tapped (-1: none). */
+        private int tappedAsRecorded = -1;
 
         /**
          * The recorded answer in the copy's candidate order: a candidate that names a card (a card choice, a target) is
