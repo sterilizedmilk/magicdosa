@@ -270,7 +270,26 @@ def test_main_with_league_config(table, config, tmp_path):
     assert len(curves) >= 2 and curves[-1]["epoch"] < 1   # half an epoch, rounded up to whole steps
     assert (out / "curves.csv").read_text().splitlines()[0].startswith("step,epoch,")
     metrics = json.loads((out / "metrics.json").read_text())
-    assert metrics["best_by"] == "validation value loss" and "signal" in metrics["capacity_check"]
+    assert metrics["best_by"].startswith("lowest val policy excess within 0.005") and "signal" in metrics["capacity_check"]
+    assert metrics["best_step"] in [c["step"] for c in curves]
+    assert metrics["best_step"] == curves[finetune.select_best(curves)]["step"]
+
+
+def test_select_best_lowest_policy_excess_within_the_value_band():
+    """User decision 12-03 item 2: among points with val value loss <= min + 0.005, the lowest policy excess."""
+    c = [{"step": 1, "val_value_bce": 0.500, "val_policy_excess": 0.90},
+         {"step": 2, "val_value_bce": 0.452, "val_policy_excess": 0.60},
+         {"step": 3, "val_value_bce": 0.450, "val_policy_excess": 0.55},   # lowest value loss
+         {"step": 4, "val_value_bce": 0.454, "val_policy_excess": 0.40},   # within 0.005: lower policy excess
+         {"step": 5, "val_value_bce": 0.456, "val_policy_excess": 0.30}]   # 0.006 above: outside the band
+    assert finetune.select_best(c) == 3
+    assert finetune.select_best(c, value_tol=0.0) == 2          # the old rule: lowest value loss
+    assert finetune.select_best(c, value_tol=0.01) == 4
+    no_policy = [dict(x, val_policy_excess=None) for x in c]
+    assert finetune.select_best(no_policy) == 2                 # no policy rows: lowest value loss
+    assert finetune.select_best([dict(c[0]), dict(c[0], step=9)]) == 0  # ties: the earlier point
+    with pytest.raises(ValueError):
+        finetune.select_best([])
 
 
 def test_value_subsample_caps_rows_per_game():

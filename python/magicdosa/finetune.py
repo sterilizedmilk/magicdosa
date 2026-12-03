@@ -24,7 +24,8 @@ is the checkpoint with the lowest validation VALUE loss (early stopping on the v
 Within-game correlation: `--value-positions-per-game N` trains the value head on at most N rows of each game (drawn
 anew every pass; the policy keeps every row), `--value-weight` scales the value loss.
 
-Writes to --out: `log.jsonl`, `best.pt` (lowest validation value loss), `last.pt`, `split.json`, `metrics.json` (the
+Writes to --out: `log.jsonl`, `best.pt` (lowest val policy excess among the points within
+0.005 of the lowest val value loss), `last.pt`, `split.json`, `metrics.json` (the
 init checkpoint, any `--compare` checkpoints and the best one on validation and test, plus the policy capacity
 check), `curves.csv` / `curves.json` (per evaluation point: train sample and validation, value and policy apart) and
 `curves.png` when matplotlib is installed. `--eval-only` evaluates the init
@@ -471,7 +472,10 @@ def main(argv: Iterable[str] | None = None) -> None:
     p.add_argument("--epochs", type=float, default=8,
                    help="passes over the training rows; may be fractional (league: passes_per_sample / buffer)")
     p.add_argument("--evals", type=int, default=0,
-                   help="evaluation points over the run (0: max(4, ceil(epochs))); best.pt = lowest val value loss")
+                   help="evaluation points over the run (0: max(4, ceil(epochs))); best.pt per --select-value-tol")
+    p.add_argument("--select-value-tol", type=float, default=0.005,
+                   help="best.pt: among the points whose val value loss is within this of the lowest, the one with "
+                        "the lowest val policy excess (user decision 12-03 item 2)")
     p.add_argument("--train-eval-games", type=int, default=-1,
                    help="training games evaluated at each point for the train curves (-1: as many as validation)")
     p.add_argument("--value-positions-per-game", type=int, default=32,
@@ -588,7 +592,7 @@ def main(argv: Iterable[str] | None = None) -> None:
     n_evals = a.evals or max(4, int(np.ceil(a.epochs)))
     eval_at = sorted({max(1, int(round(total_steps * (i + 1) / n_evals))) for i in range(n_evals)})
     curves: List[Dict[str, object]] = []
-    best, best_epoch, best_step = float("inf"), -1.0, 0
+    states: Dict[int, Dict[str, object]] = {}   # eval step -> state dict copy (best.pt is chosen at the end)
     step = 0
     sums = {"policy": 0.0, "value": 0.0, "imit_value": 0.0, "n": 0}
 
@@ -641,13 +645,18 @@ def main(argv: Iterable[str] | None = None) -> None:
         write({"event": "epoch", **point, "train_policy": point["train_running_policy"],
                "train_value": point["train_running_value"], "train_imit_value": sums["imit_value"] / k})
         sums = {"policy": 0.0, "value": 0.0, "imit_value": 0.0, "n": 0}
-        if ev["value_bce"] < best:
-            best, best_epoch, best_step = ev["value_bce"], epoch, step
-            save("best.pt", epoch)
+        states[step] = {k: v.detach().clone() for k, v in net.state_dict().items()}
         write_curves(out, curves)
     save("last.pt", a.epochs)
+    pick = select_best(curves, a.select_value_tol)
+    best_step, best_epoch = int(curves[pick]["step"]), float(curves[pick]["epoch"])
+    last_state = net.state_dict()
+    net.load_state_dict(states[best_step])
+    save("best.pt", best_epoch)
+    net.load_state_dict(last_state)
     best_net, _ = load_net(out / "best.pt", features)
-    metrics.update({"best_epoch": best_epoch, "best_step": best_step, "best_by": "validation value loss",
+    metrics.update({"best_epoch": best_epoch, "best_step": best_step,
+                    "best_by": f"lowest val policy excess within {a.select_value_tol:g} of the lowest val value loss",
                     "overfit_onset_epoch": best_epoch, "capacity_check": capacity_check(curves),
                     "train_seconds": round(time.time() - t0, 1), "threads": a.threads,
                     "best_eval": {k: evaluate(best_net, tables[k], all_rows[k], target) for k in ("val", "test")}})
@@ -655,6 +664,21 @@ def main(argv: Iterable[str] | None = None) -> None:
     write({"event": "done", "best_epoch": best_epoch, "capacity_check": metrics["capacity_check"],
            "test": metrics["best_eval"]["test"],
            "test_init": metrics["init_eval"]["test"]})
+
+
+def select_best(curves: List[Dict[str, object]], value_tol: float = 0.005) -> int:
+    """Index of the evaluation point best.pt keeps (user decision 12-03 item 2, replacing the lowest val value
+    loss): among the points whose val value loss is at most the lowest + value_tol, the one with the lowest val
+    policy excess (KL to the policy target); points without policy rows rank last, by value loss; ties go to the
+    earlier point."""
+    if not curves:
+        raise ValueError("no evaluation points")
+    low = min(float(c["val_value_bce"]) for c in curves)
+    near = [i for i, c in enumerate(curves) if float(c["val_value_bce"]) <= low + value_tol]
+    def key(i):
+        pe = curves[i].get("val_policy_excess")
+        return (pe is None, float(curves[i]["val_value_bce"]) if pe is None else float(pe), i)
+    return min(near, key=key)
 
 
 CURVE_COLUMNS = ("step", "epoch", "train_policy_ce", "val_policy_ce", "train_policy_excess", "val_policy_excess",

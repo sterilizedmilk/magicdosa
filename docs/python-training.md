@@ -350,7 +350,7 @@ Every generation so far kept its first epoch: the value head overfits after abou
 gen1-a 0.79 → 2.01 over 8 epochs, gen2-c 0.60 → 0.77, gen3-d 0.455 → 0.499 over 4), while the policy loss is flat and
 close on train and validation (gen3-d: 0.024 nats above its targets' entropy on validation, 0.026 on train). Changes:
 
-- `best.pt` is the checkpoint with the lowest validation value loss (was policy + value). `--epochs` may be fractional
+- `best.pt` was the checkpoint with the lowest validation value loss (was policy + value). Since 12-03 (user decision item 2), finetune keeps the lowest validation policy excess among the points within `--select-value-tol` (0.005) of the lowest validation value loss; pretrain is unchanged. `--epochs` may be fractional
   and the run is evaluated at `--evals` points (default max(4, ceil(epochs))).
 - Learning curves next to the checkpoint: `curves.csv` and `curves.json` per evaluation point, for a fixed sample of
   training games (as many as validation, evaluated the same way, not running averages) and for validation, value and
