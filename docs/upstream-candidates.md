@@ -492,3 +492,20 @@ Root-cause analysis of every entry (Forge file:line, minimal repro, scope, fix o
   graveyard (18c01f3, `FourDeckCastTest`).
 - **Fix upstream:** in `canPay`, leave the ability's host out of the graveyard list when the ability is a spell cast
   from the graveyard.
+
+## 27. Forge AI never casts Mishra's Bauble without Flat Monte Carlo (2026-12-03, measurement)
+
+- **What:** in 10,137 Forge AI vs Forge AI imitation games (Izzet Prowess mirror, build c305d36, decision layer, Flat
+  MC off) Mishra's Bauble was a legal cast in 182,464 priority decisions across 10,787 seat-games and was cast 0
+  times; from Expressive Iteration's exile 0 of 1,955. Slickshot Show-Off's plot ability was likewise never activated
+  (0 of 28,326 offers). Measured with `python/magicdosa/playaudit.py`; report
+  `E:/magicdosa-runs/metrics/forge-ai-weakness-1203.md` section 5.
+- **Why (Bauble):** the card script carries `AI:RemoveDeck:All`. The heuristics never approve a play of such a card;
+  only Flat MC may offer it as a discovered play (`AiController.isFlatMcOnlyPlay`, `AiCardLists.FLAT_MC_PLAYS`).
+  With Flat MC off the four Baubles stay in hand all game (no delirium, prowess or Cori-Steel Cutter triggers from
+  them). Plot: not traced.
+- **Our side:** nothing to work around (it is the teacher's play, not a rule problem). Imitation cannot teach these
+  plays, so self-play is their only source; the play audit tracks their use per generation.
+- **Fix upstream:** a heuristic for free cantrip artifacts (cast when a spell-cast trigger, delirium or the draw
+  matters, crack at the opponent's end step or in response), or let `FLAT_MC_PLAYS` cards through the heuristics
+  when they cost 0.
