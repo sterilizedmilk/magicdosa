@@ -258,13 +258,13 @@ public final class ShardWriter {
             Encoder.Encoded e = encoder.encode(magicdosa.agent.search.CombatFeatures.asEncoded(d.request(), d.response()));
             int oov = (int) (encoder.vocab().oovCountOnThisThread() - oovStart);
             PrivilegedRecord priv = privileged.get(d.request().getDecisionId() + "/" + d.request().getSeat());
-            List<Integer> selectedTokens = new ArrayList<>();
+            List<Integer> chosen = new ArrayList<>(); // the request's candidates earlier steps chose (Encoder.step)
             List<DecisionStep> steps = d.response().getStepsList();
             for (int s = 0; s < steps.size(); s++) {
-                rows.add(row(hello, d, e, steps.get(s), s, steps.size(), selectedTokens, priv, over, oov));
+                rows.add(row(hello, d, e, steps.get(s), s, steps.size(), chosen, priv, over, oov));
                 StepCandidate picked = steps.get(s).getCandidates(steps.get(s).getChosen());
-                if (picked.hasIndex() && e.candRef0()[picked.getIndex()] >= 0) {
-                    selectedTokens.add(e.candRef0()[picked.getIndex()]);
+                if (picked.hasIndex()) {
+                    chosen.add(picked.getIndex());
                 }
             }
         }
@@ -299,7 +299,7 @@ public final class ShardWriter {
     }
 
     private Map<String, Object> row(Hello hello, Decided d, Encoder.Encoded e, DecisionStep step, int s, int steps,
-                                    List<Integer> selected, PrivilegedRecord priv, GameOver over, int oov) {
+                                    List<Integer> chosen, PrivilegedRecord priv, GameOver over, int oov) {
         DecisionRequest q = d.request();
         Map<String, Object> r = new HashMap<>();
         r.put("game_id", hello.getGameId());
@@ -383,7 +383,7 @@ public final class ShardWriter {
         for (StepCandidate c : step.getCandidatesList()) {
             stepCandidates.add(c.hasIndex() ? c.getIndex() : -1);
         }
-        Encoder.Step st = Encoder.step(e, stepCandidates, selected);
+        Encoder.Step st = Encoder.step(e, stepCandidates, chosen);
         r.put("token_feat", toList(st.tokenFeat()));
         r.put("token_kind", toList(e.tokenKind()));
         r.put("token_card", toList(e.tokenCard()));

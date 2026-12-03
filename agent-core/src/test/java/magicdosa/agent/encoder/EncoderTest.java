@@ -103,6 +103,104 @@ class EncoderTest {
         }
     }
 
+    /**
+     * Encoder 11 item E0 (audit-data finding 5): a later blocker step flags the attacker an earlier step's blocker blocks
+     * ("e11_selected_partner"), not only that blocker ("selected").
+     */
+    @Test
+    void laterBlockerStepsMarkTheBlockedAttacker() throws Exception {
+        DecisionRequest.Builder b = request(1).toBuilder().clearCandidates()
+            .setType(DecisionType.DECISION_TYPE_DECLARE_BLOCKERS);
+        for (long id : new long[] {40, 41, 50, 51}) {
+            b.getObservationBuilder().addObjects(GameObject.newBuilder().setId(id).setZone(Zone.ZONE_BATTLEFIELD)
+                .setOwnerSeat(id < 50 ? 0 : 1).setControllerSeat(id < 50 ? 0 : 1).setOracleId("push"));
+        }
+        // blockers 40, 41 (mine) against attackers 50, 51: four pairs
+        for (long blocker : new long[] {40, 41}) {
+            for (long attacker : new long[] {50, 51}) {
+                b.addCandidates(Candidate.newBuilder().setBlock(magicdosa.protocol.v1.Block.newBuilder()
+                    .setBlockerId(blocker).setAttackerId(attacker)));
+            }
+        }
+        Encoder.Encoded e = new Encoder(vocab7()).encode(b.build());
+        // step 1: the first step chose 40 blocks 50 (candidate 0); the open candidates are 41's pairs and "done"
+        Encoder.Step st = Encoder.step(e, java.util.List.of(2, 3, -1), java.util.List.of(0));
+        int w = Encoder.TOKEN.size();
+        java.util.function.BiFunction<Long, String, Float> at = (id, col) ->
+            st.tokenFeat()[e.tokenOfEntity().get(id) * w + Encoder.tokenColumn(col)];
+        assertEquals(1f, at.apply(40L, "selected"));
+        assertEquals(1f, at.apply(50L, "e11_selected_partner"), "attacker 50 is blocked already");
+        assertEquals(0f, at.apply(51L, "e11_selected_partner"));
+        assertEquals(0f, at.apply(41L, "selected"));
+        assertEquals(0f, at.apply(40L, "e11_selected_partner"));
+        // the first step itself has nothing chosen
+        Encoder.Step first = Encoder.step(e, java.util.List.of(0, 1, 2, 3), java.util.List.of());
+        for (long id : new long[] {40, 41, 50, 51}) {
+            assertEquals(0f, first.tokenFeat()[e.tokenOfEntity().get(id) * w + Encoder.tokenColumn("e11_selected_partner")]);
+        }
+    }
+
+    /** Encoder 11: the observation facts' and reach margins' columns. */
+    @Test
+    void encoderElevenColumns() throws Exception {
+        Vocab v = vocab7();
+        DecisionRequest.Builder b = request(1).toBuilder();
+        b.getObservationBuilder()
+            .setGame(b.getObservation().getGame().toBuilder().setExtraCombatsPending(1))
+            .setPlayers(1, b.getObservation().getPlayers(1).toBuilder().setLibraryTopKnownToOwner(2))
+            .addObjects(GameObject.newBuilder().setId(31).setZone(Zone.ZONE_EXILE).setOwnerSeat(1).setControllerSeat(1)
+                .setOracleId("push").setPlotted(true).setEnteredTurn(2))
+            .addObjects(GameObject.newBuilder().setId(32).setZone(Zone.ZONE_EXILE).setOwnerSeat(1).setControllerSeat(1)
+                .setOracleId("push").setPlotted(true).setEnteredTurn(3))
+            .addObjects(GameObject.newBuilder().setId(33).setZone(Zone.ZONE_BATTLEFIELD).setOwnerSeat(0).setControllerSeat(0)
+                .setOracleId("push").setAttackedThisTurn(true).setLoyaltyActivatedThisTurn(true))
+            .addObjects(GameObject.newBuilder().setId(34).setZone(Zone.ZONE_EXILE).setOwnerSeat(1).setControllerSeat(1)
+                .setOracleId("push").setExiledUntilLeavesId(33))
+            .addStack(magicdosa.protocol.v1.StackItem.newBuilder().setId(35).setControllerSeat(1)
+                .setKind(magicdosa.protocol.v1.StackItemKind.STACK_ITEM_KIND_SPELL)
+                .addOptionalCosts("kicker").addOptionalCosts("buyback").setCantBeCountered(true))
+            .setDerivedInputs(magicdosa.protocol.v1.DerivedInputs.newBuilder()
+                .setMyReach(magicdosa.protocol.v1.DamageReach.newBuilder().setTotalMin(10).setTotalMax(21).setDefenderLife(18))
+                .setOpponentReach(magicdosa.protocol.v1.DamageReach.newBuilder().setTotalMin(3).setTotalMax(3)
+                    .setDefenderLife(60)));
+        Encoder.Encoded e = new Encoder(v).encode(b.build());
+        float[] g = e.global();
+        assertEquals(1f, g[Encoder.globalColumn("e11_extra_combats_known")]);
+        assertEquals(0.5f, g[Encoder.globalColumn("e11_extra_combats")], 1e-6f);
+        assertEquals(-8 / 20f, g[Encoder.globalColumn("e11_my_reach_margin_min")], 1e-6f);
+        assertEquals(3 / 20f, g[Encoder.globalColumn("e11_my_reach_margin_max")], 1e-6f);
+        assertEquals(-1f, g[Encoder.globalColumn("e11_opp_reach_margin_min")], 1e-6f, "clipped");
+        int ready = e.tokenOfEntity().get(31L);
+        int notYet = e.tokenOfEntity().get(32L);
+        assertEquals(1f, tf(e, ready, "e11_plotted"));
+        assertEquals(1f, tf(e, ready, "e11_plot_ready"), "plotted on turn 2, now turn 3");
+        assertEquals(1f, tf(e, notYet, "e11_plotted"));
+        assertEquals(0f, tf(e, notYet, "e11_plot_ready"), "plotted this turn");
+        int creature = e.tokenOfEntity().get(33L);
+        assertEquals(1f, tf(e, creature, "e11_attacked"));
+        assertEquals(1f, tf(e, creature, "e11_attacked_known"));
+        assertEquals(1f, tf(e, creature, "e11_loyalty_used"));
+        int exiled = e.tokenOfEntity().get(34L);
+        assertEquals(1f, tf(e, exiled, "e11_exiled_until"));
+        boolean related = false;
+        for (int i = 0; i < e.relSrc().length; i++) {
+            related |= e.relSrc()[i] == exiled && e.relDst()[i] == creature && e.relKind()[i] == Encoder.SOURCE;
+        }
+        assertTrue(related, "the exiled card is related to its host");
+        int spell = e.tokenOfEntity().get(35L);
+        assertEquals(1 / 3f, tf(e, spell, "e11_kicked"), 1e-6f);
+        assertEquals(2 / 4f, tf(e, spell, "e11_optional_costs"), 1e-6f);
+        assertEquals(1f, tf(e, spell, "e11_cant_be_countered"));
+        int opp = e.tokenOfPlayer().get(1);
+        assertEquals(1f, tf(e, opp, "e11_lib_top_known_set"));
+        assertEquals(2 / 5f, tf(e, opp, "e11_lib_top_known"), 1e-6f);
+        // an engine that leaves the optional fields unset: "known" columns 0
+        Encoder.Encoded plain = new Encoder(v).encode(request(1));
+        assertEquals(0f, plain.global()[Encoder.globalColumn("e11_extra_combats_known")]);
+        assertEquals(0f, tf(plain, plain.tokenOfEntity().get(20L), "e11_attacked_known"));
+        assertEquals(0f, tf(plain, plain.tokenOfPlayer().get(1), "e11_lib_top_known_set"));
+    }
+
     private static Map<Integer, Integer> group(Encoder.Encoded e, Vocab v, int group, String card) {
         Map<Integer, Integer> out = new HashMap<>();
         for (int i = 0; i < e.deckGroup().length; i++) {

@@ -105,9 +105,11 @@ def test_ablated_net_exports_its_masking(table, config, tmp_path):
 # the exporter's source-location metadata (file paths, line numbers) stripped. First anchored on the code before input
 # ablations existed (59213da, encoder-9 shard: b80603d6.../de24d1cf...); re-anchored on main cbef55e for the encoder-10
 # sample shard (wider inputs). The current code on the encoder-9 shard still gives the first values exactly.
+# Re-anchored again for the encoder-11 sample shard (2026-12-04, 6 global and 13 token columns more); the encoder-10
+# shard still gives the encoder-10 values (780d637a.../67df92f7...) with this code.
 GOLDEN_TORCH = "2.15.0+cpu"
-GOLDEN_STATE = "780d637a737ad240e62d4a696212ca0c5454fa7f8e3a95758de186ca48404a85"
-GOLDEN_GRAPH = "67df92f75fa279833dd8702a23cc283a7f758c8f585e553696c8c363e3f298cb"
+GOLDEN_STATE = "4e74d5ca7062b3eb544a6bad60cd9ae0eec3f659d01ad3173c3dc4693b652ff6"
+GOLDEN_GRAPH = "f9bd788de3305f3794d75662f815f81450f0143fb863b297592adbdf4dee7383"
 
 
 @pytest.mark.skipif(torch.__version__ != GOLDEN_TORCH, reason=f"golden values made with torch {GOLDEN_TORCH}")

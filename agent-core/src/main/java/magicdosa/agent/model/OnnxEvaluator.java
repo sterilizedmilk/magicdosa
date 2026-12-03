@@ -114,13 +114,7 @@ public final class OnnxEvaluator implements Evaluator {
             throw new IllegalArgumentException("a step without candidates");
         }
         Encoder.Encoded e = encoder.encode(request);
-        List<Integer> selected = new ArrayList<>();
-        for (int i : chosen) {
-            if (e.candRef0()[i] >= 0) {
-                selected.add(e.candRef0()[i]); // as the shards flag them (ShardWriter)
-            }
-        }
-        Encoder.Step st = Encoder.step(e, candidates, selected);
+        Encoder.Step st = Encoder.step(e, candidates, chosen); // as the shards flag them (ShardWriter)
         float[] logits;
         float value;
         Map<String, OnnxTensor> in = new HashMap<>();
