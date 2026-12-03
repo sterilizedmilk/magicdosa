@@ -77,7 +77,9 @@ final class ForgeAiClient implements DelegatingClient {
         if (!derivedInputs || !LIVE_ATTACHES.test(request.getType())) {
             return null;
         }
-        DecisionRequest attached = magicdosa.agent.search.CombatFeatures.attach(request, game, session);
+        // the reads may make Forge ask a controller (a payment check asks for convoke cards): not the game's decisions,
+        // kept out of the log (check (i) 12-03: otherwise extra "unclassified" records, the game itself unchanged)
+        DecisionRequest attached = session.reading(() -> magicdosa.agent.search.CombatFeatures.attach(request, game, session));
         return attached == request ? null : resp -> magicdosa.agent.search.CombatFeatures.record(attached, resp);
     }
 }

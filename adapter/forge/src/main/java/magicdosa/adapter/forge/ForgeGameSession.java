@@ -2470,6 +2470,23 @@ public final class ForgeGameSession {
         return ids.hasAbilityId(si) ? ids.abilityId(si) : 0;
     }
 
+    /**
+     * Depth of {@link #reading} scopes. A read of the game state (agent-core's derived inputs read on the real game by
+     * the runner's imitation hook, 2026-12-03) may make Forge ask a controller (a payment check asks for convoke cards);
+     * those calls are no decisions of the game and are neither logged nor counted.
+     */
+    private int reading;
+
+    /** Runs a read of the game with the controller calls it makes left out of the log and the counts. */
+    public <T> T reading(java.util.function.Supplier<T> read) {
+        reading++;
+        try {
+            return read.get();
+        } finally {
+            reading--;
+        }
+    }
+
     /** A record of an opponent's choice, or of an agent seat's intended delegation, for the log (no event). */
     void delegated(Player p, String engineDecision, DecisionType type, Collection<? extends GameObject> chosen) {
         delegated(p, isAgent(p), engineDecision, type, chosen);
@@ -2477,6 +2494,9 @@ public final class ForgeGameSession {
 
     /** {@code asAgent} false: an opponent's choice, also when an opponent controls an agent seat (deck item 4). */
     void delegated(Player p, boolean asAgent, String engineDecision, DecisionType type, Collection<? extends GameObject> chosen) {
+        if (reading > 0) {
+            return; // asked by a read of the game, not by the game (see reading)
+        }
         if (asAgent) {
             stats.delegated(engineDecision, type);
             log.write(LogRecord.newBuilder().setDecision(DecisionRecord.newBuilder()
@@ -2492,7 +2512,7 @@ public final class ForgeGameSession {
      * (2026-11-06: no unrecorded decision may remain); logged like an intended delegation.
      */
     void unclassified(Player p, String method) {
-        if (!isAgent(p)) {
+        if (!isAgent(p) || reading > 0) {
             return;
         }
         stats.unclassified(method);
