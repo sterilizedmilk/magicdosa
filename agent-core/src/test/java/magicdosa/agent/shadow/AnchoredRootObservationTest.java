@@ -17,6 +17,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * same kind was tapped (the copy's entity IDs order a kind otherwise; sgen1-62-g2 decisions 37, 38, 80), (c) a stack
  * item's gone source was named by its object of now (sgen1-62-g2 decision 32). The two logs are searched again from
  * every recorded agent request (the shadow plays the recorded answers) with the root observation check on.
+ * sgen1-158-g2 (decision 31): a Dragon's Rage Channeler trigger under an Unholy Heat at the anchor, resolved before the
+ * root, its source gone by then.
  */
 class AnchoredRootObservationTest {
 
@@ -30,7 +32,7 @@ class AnchoredRootObservationTest {
         ForgeSearchGame.ROOT_OBSERVATION_CHECKED.reset();
         ForgeSearchGame.ROOT_OBSERVATION_DIFFERENT.reset();
         try {
-            for (String log : new String[] {"sgen1-62-g2.pb.gz", "sgen1-12-g1.pb.gz"}) {
+            for (String log : new String[] {"sgen1-62-g2.pb.gz", "sgen1-12-g1.pb.gz", "sgen1-158-g2.pb.gz"}) {
                 SearchReplay.replay(Path.of(getClass().getResource(log).toURI()), keys,
                     SearchConfig.fromSystemProperties(1).perCandidate(2, 1), 0);
             }
