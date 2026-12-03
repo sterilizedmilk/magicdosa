@@ -3337,6 +3337,21 @@ public final class ShadowGame {
         }
 
         @Override
+        public boolean hasChoice(int seat, String method) {
+            peek(seat);
+            for (int i = opponentIdx; i < opponentRecord.size(); i++) {
+                Event e = opponentRecord.get(i);
+                if (e.getBodyCase() != Event.BodyCase.RESOLUTION_CHOICE) {
+                    return false; // the seat's next action ends the window
+                }
+                if (!opponentUsed.contains(i) && e.getResolutionChoice().getEnginePrompt().equals(method)) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        @Override
         public Event takeChoice(int seat, String method, java.util.function.Predicate<magicdosa.protocol.v1.ResolutionChoice> fits) {
             peek(seat);
             for (int i = opponentIdx; i < opponentRecord.size(); i++) {

@@ -31,6 +31,11 @@ public interface ReplaySource {
         return takeChoice(seat, method);
     }
 
+    /** Whether {@link #takeChoice(int, String)} would find a choice made by {@code method} now (nothing consumed). */
+    default boolean hasChoice(int seat, String method) {
+        return false;
+    }
+
     /**
      * The seat's library as it really was right after the event {@code seq} (top first, entity IDs), when the source
      * knows hidden cards (verification 1: from the privileged records); empty otherwise.

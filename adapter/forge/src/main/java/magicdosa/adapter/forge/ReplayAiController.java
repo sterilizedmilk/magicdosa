@@ -1442,6 +1442,26 @@ public class ReplayAiController extends ObservedAiController {
         return out;
     }
 
+    /**
+     * gen0 acceptance c4 (2026-12-03): a copy that may choose new targets (replicate: Consign to Memory's copy) gets them
+     * from the record when the seat recorded them. An agent seat stacks copies through setupNewTargets, which asks
+     * chooseNewTargetsFor and records the choice; Forge AI's own stacking (PlayerControllerAi.orderAndPlaySimultaneousSa)
+     * retargets copies inside chooseNewTargetsForCopy without asking, so the replay ignored the record and Forge AI
+     * picked another trigger as the copy's target (real 622, shadow 623). A seat with no such choice recorded (a Forge
+     * AI seat, which retargets the same internal way) keeps Forge AI's stacking.
+     */
+    @Override
+    public void orderAndPlaySimultaneousSa(List<SpellAbility> activePlayerSAs) {
+        for (SpellAbility sa : activePlayerSAs) {
+            if (sa.isCopied() && sa.isMayChooseNewTargets() && !sa.getAllTargetChoices().isEmpty()
+                    && source.hasChoice(seat, "chooseNewTargetsFor")) {
+                sa.setupNewTargets(player); // chooseNewTargetsFor: the recorded targets
+                sa.setMayChooseNewTargets(false); // chosen: Forge AI's stacking must not choose them again
+            }
+        }
+        super.orderAndPlaySimultaneousSa(activePlayerSAs);
+    }
+
     @Override
     protected forge.game.spellability.TargetChoices answerChooseNewTargetsFor(SpellAbility ability, java.util.function.Predicate<GameObject> filter,
                                                                               boolean optional) {

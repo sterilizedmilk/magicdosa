@@ -561,4 +561,75 @@ class ShadowScenarioTest {
             clean(r);
         }
     }
+
+    /**
+     * gen0 acceptance c4 (2026-12-03): a replicate copy's new targets, chosen by an agent seat (the decision layer asks
+     * chooseNewTargetsFor while stacking the copy), are replayed from the record. The replayed seat stacked copies with
+     * Forge AI's own retargeting, which never reads the record, so the shadow's copy targeted another trigger (real
+     * 622, shadow 623) and every later decision of the turn differed. Seat 1 counters one of seat 0's three triggers
+     * (two prowess, Dragon's Rage Channeler's surveil, from a noncreature spell seat 0's Forge AI casts) with Consign to Memory, replicate once, and gives the copy each
+     * other trigger in turn.
+     */
+    @Test
+    void aReplicateCopysNewTargetIsReplayed() throws Exception {
+        for (int v = 0; v < 3; v++) {
+            Scenario s = new Scenario("replicate-retarget-" + v, 5, 0);
+            s.seat(0).deck("Mountain", 30).deck("Cori-Steel Cutter", 16).deck("Monastery Swiftspear", 10)
+                .deck("Dragon's Rage Channeler", 4)
+                .library("Mountain", "Mountain", "Mountain", "Mountain")
+                .hand("Cori-Steel Cutter") // a noncreature spell Forge AI casts in its main phase
+                .battlefield("Monastery Swiftspear", "Monastery Swiftspear", "Dragon's Rage Channeler", "Mountain", "Mountain");
+            s.seat(1).deck("Island", 50).deck("Consign to Memory", 10)
+                .library("Island", "Island", "Island", "Island")
+                .hand("Consign to Memory")
+                .battlefield("Island", "Island", "Island");
+            int variant = v;
+            boolean[] cast = {false};
+            long[] retargeted = {0};
+            s.seat1Script = r -> {
+                int pick = -1;
+                List<Long> triggers = r.getObservation().getStackList().stream()
+                    .filter(g -> g.getKind() == magicdosa.protocol.v1.StackItemKind.STACK_ITEM_KIND_TRIGGERED && g.getControllerSeat() == 0)
+                    .map(magicdosa.protocol.v1.StackItem::getId).toList();
+                switch (r.getType()) {
+                    case DECISION_TYPE_PRIORITY -> {
+                        for (int i = 0; i < r.getCandidatesCount() && pick < 0 && !cast[0] && triggers.size() == 3; i++) {
+                            if (r.getCandidates(i).hasCastSpell()) {
+                                pick = i;
+                                cast[0] = true;
+                            }
+                        }
+                    }
+                    case DECISION_TYPE_CHOOSE_OPTION -> {
+                        for (int i = 0; i < r.getCandidatesCount() && pick < 0; i++) {
+                            if (r.getContext().getEnginePrompt().contains("Replicate") && r.getCandidates(i).getOption().getX() == 1) {
+                                pick = i;
+                            }
+                        }
+                    }
+                    case DECISION_TYPE_TARGET -> {
+                        // the spell: seat 0's first trigger; its copy: another one, a different one per variant
+                        List<Long> others = triggers.stream().filter(t -> !r.getContext().getNewTargets()
+                            || r.getContext().getTargetsList().stream().noneMatch(o -> o.getEntityId() == t)).toList();
+                        long want = r.getContext().getNewTargets() ? others.get(variant % others.size()) : triggers.get(0);
+                        for (int i = 0; i < r.getCandidatesCount() && pick < 0; i++) {
+                            if (r.getCandidates(i).getTarget().getEntityId() == want) {
+                                pick = i;
+                            }
+                        }
+                        if (r.getContext().getNewTargets()) {
+                            retargeted[0] = want;
+                        }
+                    }
+                    default -> { }
+                }
+                return pick < 0 ? null : magicdosa.protocol.v1.DecisionResponse.newBuilder().setGameId(r.getGameId())
+                    .setDecisionId(r.getDecisionId()).addChosen(pick).build();
+            };
+            ShadowGame.Result r = s.play(1);
+            assertTrue(cast[0], s.name + ": seat 1 did not cast Consign to Memory");
+            assertTrue(retargeted[0] != 0, s.name + ": the copy was not given new targets");
+            clean(r);
+        }
+    }
 }
