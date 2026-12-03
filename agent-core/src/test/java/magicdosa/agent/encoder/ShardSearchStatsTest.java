@@ -70,9 +70,10 @@ class ShardSearchStatsTest {
     void searchStatisticsAndStatusAreWritten(@TempDir Path dir) throws Exception {
         Vocab v = Vocab.read(new ByteArrayInputStream("#version 1\ncard\tbolt\n".getBytes(StandardCharsets.UTF_8)));
         ShardWriter w = new ShardWriter(new Encoder(v), dir, ShardWriter.NO_MODEL, "search");
-        Method ran = Method.newBuilder().setRan(SearchRun.newBuilder().setBudget(5).setRootEstimate(0.625f)
+        Method ran = Method.newBuilder().setRan(SearchRun.newBuilder().setBudget(5).setSimulations(6).setFailed(1).setRootEstimate(0.625f)
             .setGumbelK(2).setCVisit(50).setCScale(0.1f).setQNormalize(true)
             .setCombatLeaf(magicdosa.protocol.v1.CombatLeaf.COMBAT_LEAF_FORGE_AI).setRootArms(true).setCopyKnowledge(true)
+            .setNodeKey(magicdosa.protocol.v1.SearchNodeKey.SEARCH_NODE_KEY_CANONICAL).setDepthMean(2.5f).setDepthMax(4)
             .setLeafModel("m.onnx").setLeafModelSha256("0123456789abcdef")).build();
         Method stopped = Method.newBuilder().setSkipped(SearchSkipReason.SEARCH_SKIP_REASON_SHADOW_STOPPED).build();
         Path file = w.write(Hello.newBuilder().setGameId("g1").setMatchId("m1").setGameNumber(1).build(), List.of(
@@ -114,6 +115,15 @@ class ShardSearchStatsTest {
             assertEquals(1, ((IntVector) root.getVector("search_root_arms")).get(0));
             assertEquals(1, ((IntVector) root.getVector("search_copy_knowledge")).get(0));
             assertEquals(0, ((IntVector) root.getVector("search_copy_knowledge")).get(1));
+            assertEquals(magicdosa.protocol.v1.SearchNodeKey.SEARCH_NODE_KEY_CANONICAL_VALUE,
+                ((IntVector) root.getVector("search_node_key")).get(0));
+            assertEquals(0, ((IntVector) root.getVector("search_node_key")).get(1));
+            assertEquals(4, ((IntVector) root.getVector("search_depth_max")).get(0));
+            assertEquals(6L, ((org.apache.arrow.vector.BigIntVector) root.getVector("search_simulations")).get(0));
+            assertEquals(1L, ((org.apache.arrow.vector.BigIntVector) root.getVector("search_failed_sims")).get(0));
+            assertEquals(0L, ((org.apache.arrow.vector.BigIntVector) root.getVector("search_failed_sims")).get(1));
+            assertEquals(2.5f, ((org.apache.arrow.vector.Float4Vector) root.getVector("search_depth_mean")).get(0));
+            assertTrue(Float.isNaN(((org.apache.arrow.vector.Float4Vector) root.getVector("search_depth_mean")).get(1)));
             assertEquals("m.onnx", root.getVector("search_leaf_model").getObject(0).toString());
             assertEquals("0123456789abcdef", root.getVector("search_leaf_model_sha256").getObject(0).toString());
             assertEquals("", root.getVector("search_leaf_model").getObject(1).toString());

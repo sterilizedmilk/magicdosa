@@ -32,6 +32,12 @@ public final class SearchResult {
     public final long failures;
     /** Tree nodes, the root included. */
     public final long nodes;
+    /** Protocol 35: tree steps per backed-up simulation, mean and maximum (0 without one). */
+    public final double depthMean;
+    public final int depthMax;
+    /** Backed-up simulations by tree steps (the debug line's depthHist, for the speed bench); last bucket: that many or more. */
+    private final long[] depthHist;
+    static final int DEPTH_BUCKETS = 12;
     /** Tree reuse: root visits and nodes taken over from the previous search's tree (0 for a fresh tree). */
     public final long inheritedVisits;
     public final long inheritedNodes;
@@ -102,6 +108,9 @@ public final class SearchResult {
         this.rootMismatches = b.rootMismatches;
         this.failures = b.failures;
         this.nodes = b.nodes;
+        this.depthMean = b.depthCount == 0 ? 0 : (double) b.depthSum / b.depthCount;
+        this.depthMax = b.depthMax;
+        this.depthHist = b.depthHist.clone();
         this.inheritedVisits = b.inheritedVisits;
         this.inheritedNodes = b.inheritedNodes;
         this.gumbelK = b.gumbelK;
@@ -208,9 +217,24 @@ public final class SearchResult {
             .setQFloorTree(config.gumbel() == null ? 0f : (float) config.gumbel().qFloorTree())
             .setCombatLeaf(recordedCombatLeaf(config))
             .setRootArms(ForgeSearchGame.ROOT_ARMS).setCopyKnowledge(ForgeSearchGame.INHERIT_KNOWLEDGE)
+            .setNodeKey(nodeKey(config)).setDepthMean((float) depthMean).setDepthMax(depthMax)
             .setReducedBudget(reducedBudget()).setFullBudget(fullBudget)
             .setFullBudgetP(randomization == null ? 0f : (float) randomization.fullP())
             .setReducedBudgetFraction(randomization == null ? 0f : (float) randomization.reducedFraction())).build();
+    }
+
+    /**
+     * Protocol 35: how this search's tree keyed its nodes below the root, as ForgeSearchGame does: tree reuse on (UCB1)
+     * by tree reuse's key; reuse off (Gumbel, or the switch) by the node key switch; reuse measured by the raw key.
+     */
+    static magicdosa.protocol.v1.SearchNodeKey nodeKey(SearchConfig config) {
+        TreeReuse.Mode reuse = config.gumbel() != null ? TreeReuse.Mode.OFF : TreeReuse.MODE;
+        return switch (reuse) {
+            case ON -> magicdosa.protocol.v1.SearchNodeKey.SEARCH_NODE_KEY_REUSE;
+            case OFF -> ForgeSearchGame.NODE_KEY_CANONICAL ? magicdosa.protocol.v1.SearchNodeKey.SEARCH_NODE_KEY_CANONICAL
+                : magicdosa.protocol.v1.SearchNodeKey.SEARCH_NODE_KEY_RAW;
+            default -> magicdosa.protocol.v1.SearchNodeKey.SEARCH_NODE_KEY_RAW;
+        };
     }
 
     /** Protocol 29: the budget randomization gave this root less than its full budget (a value-only decision). */
@@ -247,6 +271,8 @@ public final class SearchResult {
     public String toString() {
         return "search budget=" + budget + (reducedBudget() ? " reduced of " + fullBudget : "") + " (" + config.describe() + ") seed=" + seed + " backedUp=" + determinizations + " noSample="
             + noDeterminization + " rootMismatch=" + rootMismatches + " failures=" + failures + " nodes=" + nodes
+            + String.format(java.util.Locale.ROOT, " depth=%.3f/%d depthHist=%s", depthMean, depthMax,
+                java.util.Arrays.toString(depthHist).replace(" ", ""))
             + (inheritedVisits > 0 || inheritedNodes > 0 ? " inherited=" + inheritedVisits + "/" + inheritedNodes : "")
             + " value=" + rootValue + " visits=" + java.util.Arrays.toString(visits) + " tie=" + rootTie() + (problems.isEmpty() ? "" : " " + problems);
     }
@@ -257,6 +283,18 @@ public final class SearchResult {
         long budget, iterations, determinizations, noDeterminization, rootMismatches, failures, nodes;
         long inheritedVisits, inheritedNodes;
         long fullBudget;
+        long depthSum, depthCount;
+        int depthMax;
+        /** Backed-up simulations by tree steps (index: steps, the last bucket counts that many or more). */
+        final long[] depthHist = new long[DEPTH_BUCKETS];
+
+        /** A backed-up simulation's tree steps (its walk's path, the root's steps included). */
+        void depth(int steps) {
+            depthSum += steps;
+            depthCount++;
+            depthMax = Math.max(depthMax, steps);
+            depthHist[Math.min(steps, DEPTH_BUCKETS - 1)]++;
+        }
         BudgetRandomization randomization;
         int gumbelK;
         final Map<String, Integer> problems = new TreeMap<>();

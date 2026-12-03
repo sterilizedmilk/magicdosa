@@ -63,4 +63,45 @@ class CanonicalKeyTest {
         assertEquals(real.key(), copy.key());
         assertEquals(real.candidates(), copy.candidates());
     }
+
+    /** A library search's request: library cards the seat sees (fetch, scry), each a CHOOSE_CARDS candidate. */
+    private static DecisionRequest librarySearch(GameObject... library) {
+        Observation.Builder o = Observation.newBuilder()
+            .addPlayers(PlayerState.newBuilder().setLife(20)).addPlayers(PlayerState.newBuilder().setLife(17));
+        DecisionRequest.Builder r = DecisionRequest.newBuilder().setSeat(0).setDecisionId(9);
+        for (GameObject g : library) {
+            o.addObjects(g);
+            r.addCandidates(Candidate.newBuilder().setCardId(g.getId()));
+        }
+        return r.setObservation(o).build();
+    }
+
+    /**
+     * audit-search T1 / remark b: tree reuse's key leaves the library out, so a library card a candidate names had no
+     * number and every such candidate was "card_id: 0" (one action). They are named by the card's content now:
+     * different cards stay apart, identical ones share a name (one choice for the seat), and a card the observation
+     * does not show keeps its place among the others.
+     */
+    @Test
+    void libraryCandidatesKeepApartUnderTheReuseKey() {
+        CanonicalKey.Canon c = CanonicalKey.of(librarySearch(card(41, Zone.ZONE_LIBRARY, "mountain"),
+            card(17, Zone.ZONE_LIBRARY, "steam-vents"), card(93, Zone.ZONE_LIBRARY, "mountain")));
+        assertNotEquals(c.candidates().get(0), c.candidates().get(1));
+        assertEquals(c.candidates().get(0), c.candidates().get(2));
+        assertEquals(3, c.outsideRefs());
+        // another session's numbering of the same cards: the same names
+        CanonicalKey.Canon copy = CanonicalKey.of(librarySearch(card(4, Zone.ZONE_LIBRARY, "mountain"),
+            card(2, Zone.ZONE_LIBRARY, "steam-vents"), card(8, Zone.ZONE_LIBRARY, "mountain")));
+        assertEquals(c.candidates(), copy.candidates());
+        // the node key keeps the library: the cards have numbers, nothing is outside
+        CanonicalKey.Canon node = CanonicalKey.node(librarySearch(card(41, Zone.ZONE_LIBRARY, "mountain"),
+            card(17, Zone.ZONE_LIBRARY, "steam-vents"), card(93, Zone.ZONE_LIBRARY, "mountain")));
+        assertEquals(0, node.outsideRefs());
+        assertEquals(3, new java.util.HashSet<>(node.candidates()).size());
+        // cards the observation does not show: apart by their place
+        DecisionRequest hidden = librarySearch(card(41, Zone.ZONE_LIBRARY, "mountain"), card(17, Zone.ZONE_LIBRARY, "steam-vents"));
+        hidden = hidden.toBuilder().setObservation(hidden.getObservation().toBuilder().clearObjects()).build();
+        CanonicalKey.Canon unseen = CanonicalKey.of(hidden);
+        assertNotEquals(unseen.candidates().get(0), unseen.candidates().get(1));
+    }
 }

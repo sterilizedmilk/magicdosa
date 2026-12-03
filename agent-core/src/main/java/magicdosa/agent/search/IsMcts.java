@@ -206,6 +206,7 @@ public final class IsMcts {
                 continue;
             }
             out.determinizations++;
+            out.depth(walk.path.size());
             if (walk.created != null && game.leafIsNetwork()) {
                 walk.created.netValue = walk.created.seat == root.seat ? v : 1 - v; // the network's value of that node
             }

@@ -631,3 +631,89 @@ against a node of four equal children (true value 0.495, 0.50 or 0.505, reward n
 for all 600 seeds with qFloorTree 0, 0.03 and 10. What the floor below the root does change is where the visits go
 (broader, less deep on the noise-best line), which can change search strength in gates as well; switch it on only
 after an SPRT gate against 0.
+
+## Canonical node keys (2026-12-03 audit G5, protocol 35, shard schema 9; `-Dmagicdosa.search.nodeKey`)
+
+**The defect.** Gumbel search does not reuse trees, so below the root a node was keyed by the copy session's raw
+information key (`infoKey`). A copy session numbers its objects in an order of its own (protocol 26: secret start
+order, a library reissued at each shuffle), so one information set got a different key in nearly every simulation (an
+Island was ID 8 in one copy and 99 in the next). Every simulation made a new node, and each walk left the tree at the
+first request after the root. In gen1 u0 (20 shard files), 602 of 817 searches had `search_nodes - 1 >= budget`.
+- Seen as audit G5. Izzet cast Mutagenic Growth at 2 life ({G/P}, paid with its last 2 life; 13 of 497 games).
+  Fiery Islet's "{T}, Pay 1 life" at 1 life did the same (131-g2, 133-g2).
+- The copies pay the life. The walk stopped at the spell's target request, before the payment, and the leaf network
+  valued that request. Q(cast) was above Q(pass).
+
+**The fix.** By default (`canonical`) a node below the root is keyed by `CanonicalKey.node`: the information key with
+its entity IDs renumbered by the order of the objects' contents.
+- Its actions are named the same way.
+- A later step of a multi-step selection is keyed by the chosen candidates' canonical names, sorted unless the order is
+  the answer. Before, it was keyed by candidate index, and a copy may list the candidates in another order. The root's
+  own later steps are keyed by the root's names as well (audit-search remark a).
+- `-Dmagicdosa.search.nodeKey=raw` restores the old key, for comparison and to reproduce older runs.
+- `SearchRun.node_key` and the shard column `search_node_key` record it: 1 raw, 2 canonical, 0 not recorded. Protocol 34
+  and older read 0, meaning raw.
+- With UCB1 and tree reuse on, nodes were already keyed by `CanonicalKey.of`, and that path is unchanged; it is recorded
+  as `node_key` 3 (reuse). With reuse measured (`treeReuse=measure`), nodes use the raw key and record 1.
+  Tree reuse's key leaves the library out. A candidate naming a library card used to become `card_id: 0`, and all such
+  candidates collapsed into one action (audit-search remark b). Such candidates are now named by the card's content as
+  the observation shows it. A card the observation does not show keeps its place among candidates of the same name.
+  `CanonicalKeyTest.libraryCandidatesKeepApartUnderTheReuseKey` covers this.
+- `SearchRun.depth_mean` / `depth_max` (shard `search_depth_mean`, `search_depth_max`) record the tree steps per backed-up
+  simulation (the walk's path, the root's steps included), because the node count alone cannot show that the tree grows.
+  The MG scenario: raw 1.0 / 1, canonical 1.875 / 3.
+
+**What the key keeps apart (checked).**
+- **Hidden information.** The key is built from `infoMessage`: the request without candidates and constraints, and
+  without hand and library objects whose identity the seat does not know.
+  - Unlike `CanonicalKey.of` (reuse across sessions), it keeps the library cards the seat knows (a scry's, a
+    mulligan's bottom) and the mulligan counts. Every copy of one search starts from the same shadow and knows the
+    same (`copy_knowledge`).
+  - Two states that differ only in hidden cards share a node, as an information set should.
+  - A reference to a hidden object becomes 0, so it exposes no per-copy identity. A candidate that names such an object
+    gets an occurrence suffix (`~1`, `~2`), so no candidate is lost to "a key offered twice is one action". The seat
+    cannot tell those objects apart, so their order carries no information.
+  - Counted as "node key: candidates naming objects outside the key". `-Dmagicdosa.search.nodeKeyStats` also counts the
+    tree's requests by type, marking those whose candidates share a name.
+- **Per-copy identities.** Objects are numbered by their content with IDs blanked; ties fall back to the copy's IDs.
+  - Objects of identical content are interchangeable for the seat.
+  - A tie broken differently can only split one information set into two keys (less sharing), never merge two
+    different ones: every field but the IDs stays in the key.
+- **Decision context and step.** The request's type, context (prompt, source, ability, costs paid so far), game step,
+  seat, and the chosen-so-far suffix are all in the key.
+
+**Measured (cheap only; gen1 held the lock, the machine was busy).** SearchReplay of the first 60 decisions of gen1
+`sgen1-96-g1` (50 searches, 12 per candidate, leaf model gen0 713e2826), raw vs canonical:
+- **Depth:** tree decisions per simulation 1.94 → 2.75 (max 3 → 7); simulations reaching the next turn 22.5% → 35.1%.
+- **Key cost:** 0.12 ms raw vs 1.74 ms canonical per non-root request (`search.nodeKey`; 4.4 s of 72.8 s of search).
+- **Search time:** first run 28.5 s → 39.5 s (+38%). A second run measured 72.8 s canonical, with copy time doubled as
+  well, which is noise from the shared machine.
+- The deeper simulations cost more than the key. The roots-v3 speed regression and a strength check against the raw
+  key are still to be run under the lock.
+
+Tests: `LifePaymentSearchTest`.
+- Mutagenic Growth at 2 life: Q 0.042 vs pass 0.458 (raw: 0.5 = 0.5).
+- Fiery Islet + Lightning Bolt at 1 life: Q 0.125 vs pass 0.5 (raw: 0.5 = 0.5).
+- The tree grows past one step: 13 nodes for 24 simulations (raw: 25).
+- audit-search T1: Bloodstained Mire and Preordain (scry 2, a multi-step pick of cards re-dealt in every copy) inside
+  the tree. 140 in-tree CHOOSE_CARDS requests, none with candidates sharing a name. With `CanonicalKey.of`'s
+  library-free key, all 152 had merged names.
+- UCB1 with tree reuse on still keys by `CanonicalKey.of`, so its library candidates collapse as T1 describes. UCB1 is a
+  comparison switch only, and that path is unchanged here.
+
+### Search-health check: copy-invariant keys (2026-12-03 user decision B)
+
+`NodeKeyInvarianceTest` runs the same searches twice. The second time every copy session gets another seed
+(`ForgeSearchGame.COPY_SEED_TWEAK`, tests only), which changes only how the copies number their objects. Every tree key
+and action list (`KEY_TRACE`, tests only) must come out the same.
+- **Coverage:** two Preordains in hand (root arms and multi-step root steps), the scry 2 below the root (multi-step card
+  picks), and Bloodstained Mire's library search.
+- **Raw key:** the same test with the raw key shows different keys below the root, so the check can fail.
+- **Two leaks it found, now fixed:**
+  - A step's candidates were listed in the copy's order, which decides selection ties and rollout picks. Canonical
+    nodes now list them in canonical-name order.
+  - The canonical message kept sets listed in entity-ID order (`PotentialCast`, `OpponentCastable`, `Attack`,
+    `Block`). They are now sorted by content.
+- **Not a key leak, left as it is:** when two sources of one payment kind differ only in observation fields the kind
+  ignores (an Island played this turn beside an old one), the adapter picks the first by entity ID. So copies with
+  different salts can tap different ones. The scenario avoids that case.

@@ -14,7 +14,11 @@ import sys
 COLUMNS = ["date", "build", "baseline", "roots", "vocab", "forge_jar", "other_jobs", "searches", "simulations",
            "wall_s", "ms_per_decision", "ms_per_sim", "play_ms_per_sim", "thread_cpu_ms_per_sim",
            "process_cpu_ms_per_sim", "copy_ms_per_sim", "leaf_ms_per_sim", "observation_ms", "observations_per_sim",
-           "gc_ms", "search_digest", "log", "note"]
+           "gc_ms", "search_digest", "log", "note",
+           # search health (2026-12-03 user decision B), standing columns after the note so older rows still read:
+           # failure_rate and node_per_sim_share from every log; the depth columns from builds whose debug line has
+           # depthHist (claude/gumbel-node-key, after 3de224a), empty before
+           "failure_rate", "node_per_sim_share", "depth1_share", "depth_mean", "visits_per_depth"]
 # headline numbers: a build 10% or more slower than the baseline on any of them is reported (lower is better)
 HEADLINE = ["ms_per_decision", "ms_per_sim", "thread_cpu_ms_per_sim", "process_cpu_ms_per_sim", "copy_ms_per_sim",
             "observation_ms"]
@@ -53,14 +57,34 @@ def parse(path):
     cpu = pcpu = 0
     digest = hashlib.sha256()
     searches = 0
+    started = failed = node_per_sim = 0
+    depth_searches = depth1 = 0
+    depth_sum = depth_walks = 0
+    reach = []   # reach[d]: walks of all searches that reached tree step d + 1
     for line in text.splitlines():
         m = re.match(r"search debug: (.*) ms=\d+ cpu=(\d+) pcpu=(\d+)", line)
         if m:
             searches += 1
             cpu += int(m.group(2))
             pcpu += int(m.group(3))
-            # what the search computed (visits, root value, answer), without its times and the request's candidates
-            digest.update(re.sub(r" seed=\S+", "", m.group(1)).encode())
+            # what the search computed (visits, root value, answer), without its times and the request's candidates;
+            # the depth fields are left out too, so digests compare with rows from before they were printed
+            digest.update(re.sub(r" (seed|depth|depthHist)=\S+", "", m.group(1)).encode())
+            h = health(m.group(1))
+            if h:
+                started += h["started"]
+                failed += h["failed"]
+                node_per_sim += h["node_per_sim"]
+                if h["hist"] is not None:
+                    hist = h["hist"]
+                    depth_searches += 1
+                    depth1 += max((d for d, n in enumerate(hist) if n), default=0) <= 1
+                    depth_sum += sum(d * n for d, n in enumerate(hist))
+                    depth_walks += sum(hist)
+                    for d in range(1, len(hist)):
+                        while len(reach) < d:
+                            reach.append(0)
+                        reach[d - 1] += sum(hist[d:])
     total = re.search(r"total ([\d.]+) s, gc (\d+) ms", text)
     if not searches or "search.simulation" not in timing:
         raise SystemExit(f"{path}: no searches (run with -Dmagicdosa.search.debug=true -Dmagicdosa.timing=true)")
@@ -80,8 +104,28 @@ def parse(path):
         "observations_per_sim": int(obs.group(2)) / sims if obs else "",
         "gc_ms": int(total.group(2)) if total else "",
         "search_digest": digest.hexdigest()[:12],
+        "failure_rate": failed / started if started else "",
+        "node_per_sim_share": node_per_sim / searches,
+        "depth1_share": depth1 / depth_searches if depth_searches else "",
+        "depth_mean": depth_sum / depth_walks if depth_walks else "",
+        # mean walks per search reaching tree step 1, 2, 3, ... (the visits each depth gets), to the deepest reached
+        "visits_per_depth": "/".join(f"{n / depth_searches:.1f}" for n in reach) if depth_searches else "",
     }
     return row
+
+
+def health(line):
+    """One search's health numbers from its debug line: simulations started (backed up, no sample, root mismatch,
+    failed), those not backed up, whether every backed-up simulation made a node (nodes - 1 >= backed up: a tree that
+    never grows, audit G5) and its depth histogram (walks by tree steps; None on builds that do not print it)."""
+    m = re.search(r"backedUp=(\d+) noSample=(\d+) rootMismatch=(\d+) failures=(\d+) nodes=(\d+)", line)
+    if not m:
+        return None
+    backed, no_sample, mismatch, failures, nodes = (int(x) for x in m.groups())
+    h = re.search(r"depthHist=\[([\d,]*)\]", line)
+    return {"started": backed + no_sample + mismatch + failures, "failed": no_sample + mismatch + failures,
+            "node_per_sim": int(backed > 0 and nodes - 1 >= backed),
+            "hist": [int(x) for x in h.group(1).split(",")] if h and h.group(1) else None}
 
 
 def fmt(v):
