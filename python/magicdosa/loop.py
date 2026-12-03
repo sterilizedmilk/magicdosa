@@ -451,7 +451,7 @@ class Loop:
                     "--runs", *self.buffer(), "--init", str(self.lg.model(self.champion, "pt")), "--out", str(out),
                     "--threads", str(self.cfg["train_threads"])]
             if (self.root / "holdout.txt").exists() or self.dry:
-                argv[3:3] = ["--exclude", str(self.root / "holdout.txt")]
+                argv += ["--exclude", str(self.root / "holdout.txt")]
             self._run([self.py(*argv, log="train")], "training")
         self.mark("train", out=str(out))
 
