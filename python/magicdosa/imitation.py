@@ -28,11 +28,35 @@ class NotImitation(ValueError):
     """A shard without the imitation source tag was given to the imitation loader."""
 
 
+class MissingDerivedInputs(ValueError):
+    """An imitation shard whose agent-core derived inputs are absent: written before the runner attached them."""
+
+
+# Set on nearly every row agent-core encodes (live shards: about 99%), absent (0) when no derived inputs were attached.
+DERIVED_KNOWN = ("combat_known", "mana_known")
+
+
+def derived_inputs_missing(table: pa.Table) -> bool:
+    """Whether every row has combat_known and mana_known at 0: agent-core's derived observation inputs (combat summary,
+    available mana, candidate outlooks, encoder 10's values) were never attached. Imitation sets made before 2026-12-03
+    are like that (the real game's Forge AI decided without agent-core, so its logs had none and the converter wrote
+    0), while live play fills them: a net trained on them meets inputs at play time it only saw at 0."""
+    names = shards.feature_names(table, "global")
+    idx = [names.index(n) for n in DERIVED_KNOWN if n in names]
+    if not idx or table.num_rows == 0:
+        return False
+    flat = table.column("global").combine_chunks().flatten().to_numpy(zero_copy_only=False)
+    return not np.any(flat.reshape(table.num_rows, len(names))[:, idx])
+
+
 def read_imitation_shard(path: Path | str, protocols: Optional[Sequence[int]] = None) -> pa.Table:
     table = shards.read_shard(path, protocols)
     source = shards.metadata(table).get("source", "")
     if not source.startswith(IMITATION_PREFIX):
         raise NotImitation(f"{path}: source {source!r}")
+    if derived_inputs_missing(table):
+        raise MissingDerivedInputs(f"{path}: {' and '.join(DERIVED_KNOWN)} are 0 on every row (an imitation set made "
+                                   "before the runner attached agent-core's derived inputs, 2026-12-03); regenerate it")
     return table
 
 
