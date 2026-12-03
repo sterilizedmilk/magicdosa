@@ -63,11 +63,17 @@ DEFAULT_CONFIG: Dict = {
     # Alarms (user directive 2026-11-29 item 3). Any triggered alarm holds the promotion.
     "alarms": {
         # policy entropy per decision type on the holdout: alarm if the mean is above flat_ratio x the uniform entropy
-        # (a flattened policy), or differs from the reference generation's by more than change_ratio (either way)
+        # (a flattened policy), or differs from the reference's by more than change_ratio (either way)
         "entropy_flat_ratio": 0.95,
         "entropy_change_ratio": 0.5,
         # KL(reference || new) on the holdout, the unweighted mean over decision types (nats)
         "kl_max": 0.5,
+        # The reference of the entropy change and KL alarms (user decision 2026-12-03, D5 / audit-direction-1203 R17):
+        # "target", the completed-Q training targets of the same holdout rows, as finetune builds them (the change
+        # alarm then flags a policy that did not learn its targets, flatter or sharper, and KL(target || new) its fit);
+        # "parent", the parent generation's policy (the old rule: a sharp imitation gen0 set it off on intended
+        # learning). With "target", the parent's entropy and KL(parent || new) are still reported, not alarmed.
+        "policy_reference": "target",
         "min_rows": 50,  # decision types with fewer holdout rows are reported, not alarmed nor averaged
         # BehaviorMetrics columns, percentage points against the champion's same cell: these only when worse (up)...
         "behaviour_worse": {"① kill not closed": 10.0, "② free damage missed": 10.0, "③ land not played": 10.0},
@@ -1158,6 +1164,24 @@ def policy_trained_rows(table) -> np.ndarray:
     return shards.policy_target_rows(table) & (table.column("search_status").to_numpy() == shards.STATUS_COMPLETED)
 
 
+def policy_targets(lg: "League", tables) -> tuple:
+    """The completed-Q training targets of the holdout rows (finetune.batch with the league's generation config, so
+    the same q_floor and target settings as training), in policy_outputs' row order: target, has_target. Rows
+    without a target (search not completed, no N/Q per candidate, not a play-policy row) have has_target False."""
+    from . import finetune
+    target = finetune.completed_q_target(q_floor=finetune.league_defaults(lg.root / "league.json").get("q_floor"))
+    pts, has = [], []
+    for t in tables:
+        for j in range(0, t.num_rows, 512):
+            b = finetune.batch(t, np.arange(j, min(j + 512, t.num_rows)), target=target)
+            pts.append(b["targets"]["policy_target"])
+            has.append(b["targets"]["policy_mask"])
+    if not pts:
+        return np.zeros((0, 1)), np.zeros(0, bool)
+    width = max(p.shape[1] for p in pts)
+    return np.concatenate([np.pad(p, ((0, 0), (0, width - p.shape[1]))) for p in pts]), np.concatenate(has)
+
+
 def policy_outputs(checkpoint: str | Path, tables) -> tuple:
     """Softmax policy of a checkpoint over the holdout rows (the PyTorch twin of the ONNX model): prob, mask, dtype,
     and per row whether the policy trains on it (policy_trained_rows)."""
@@ -1259,8 +1283,11 @@ def check_alarms(cfg: Dict, policy: Optional[Dict], bench: Optional[Dict], champ
     return out
 
 
-def alarms(lg: League, name: str, use_policy: bool = True, policy_fn=policy_outputs) -> Dict:
-    ref = lg.gen(name).get("parent") or lg.state["champion"]
+def alarms(lg: League, name: str, use_policy: bool = True, policy_fn=policy_outputs,
+           target_fn=policy_targets) -> Dict:
+    parent = lg.gen(name).get("parent") or lg.state["champion"]
+    by_target = lg.config["alarms"].get("policy_reference", "parent") == "target"
+    ref = "completed-q targets" if by_target else parent
     notes = []
     policy = None
     holdout = lg.root / "holdout.txt"
@@ -1273,14 +1300,29 @@ def alarms(lg: League, name: str, use_policy: bool = True, policy_fn=policy_outp
         tables = [shards.read_shard(p, holdout_protocols(lg)) for p in holdout.read_text(encoding="utf-8").split()]
         p_new, mask, dtype, *rest = policy_fn(lg.model(name, "pt"), tables)
         trained = rest[0] if rest else None
-        p_ref = None
-        if ref and ref != name:
-            p_ref, mask_ref, *_ = policy_fn(lg.model(ref, "pt"), tables)
-            w = min(p_new.shape[1], p_ref.shape[1])
-            p_new, p_ref, mask = p_new[:, :w], p_ref[:, :w], mask[:, :w]
+        p_par = None
+        if parent and parent != name:
+            p_par, *_ = policy_fn(lg.model(parent, "pt"), tables)
+        if by_target:
+            p_tgt, has = target_fn(lg, tables)
+            rows = has if trained is None else np.asarray(trained, bool) & has
+            w = min([p_new.shape[1], p_tgt.shape[1]] + ([p_par.shape[1]] if p_par is not None else []))
+            p_new, p_tgt, mask = p_new[:, :w], p_tgt[:, :w], mask[:, :w]
+            policy = policy_stats(p_new, p_tgt, mask, dtype, rows)
+            if p_par is not None:  # reported beside the target reference, not alarmed
+                par = policy_stats(p_new, p_par[:, :w], mask, dtype, rows)
+                for d, r in policy.items():
+                    r["entropy_parent"] = par[d]["entropy_ref"]
+                    r["kl_parent_new"] = par[d]["kl_ref_new"]
+            if not policy:
+                notes.append("no holdout rows with a completed-Q target: policy alarms not checked")
         else:
-            notes.append("no reference generation: entropy reported, KL and entropy ratio not checked")
-        policy = policy_stats(p_new, p_ref, mask, dtype, trained)
+            if p_par is not None:
+                w = min(p_new.shape[1], p_par.shape[1])
+                p_new, p_par, mask = p_new[:, :w], p_par[:, :w], mask[:, :w]
+            else:
+                notes.append("no reference generation: entropy reported, KL and entropy ratio not checked")
+            policy = policy_stats(p_new, p_par, mask, dtype, trained)
     bf = lg.gen_dir(name) / "benchmark.json"
     bench = json.loads(bf.read_text(encoding="utf-8")) if bf.exists() else None
     champ = lg.state["champion"]
@@ -1295,7 +1337,7 @@ def alarms(lg: League, name: str, use_policy: bool = True, policy_fn=policy_outp
     if rechecks:
         notes.append("light benchmark cells with alarms wait for a full-length recheck (league-at.sh recheck, then "
                      "bench-summary and alarms again): " + ", ".join(r["cell"] for r in rechecks))
-    out = {"generation": name, "time": _now(), "reference": ref, "champion": champ,
+    out = {"generation": name, "time": _now(), "reference": ref, "parent": parent, "champion": champ,
            "triggered": triggered, "rechecks": rechecks, "notes": notes, "policy": policy}
     (lg.gen_dir(name) / "alarms.json").write_text(json.dumps(out, indent=1, ensure_ascii=False), encoding="utf-8")
     lg.event("alarms", name, triggered=len(out["triggered"]), rechecks=len(rechecks))

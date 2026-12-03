@@ -332,8 +332,55 @@ def test_alarms_with_policy_fn_on_holdout(lg, tmp_path, table):
         return p, mask, np.ones(n, int)
 
     lg.config["alarms"]["min_rows"] = 1  # the sample shard has few rows
+    lg.config["alarms"]["policy_reference"] = "parent"  # the pre-12-03 rule
     out = league.alarms(lg, "gen4", policy_fn=fake)
     assert calls == ["gen4", "gen3"] and len(out["triggered"]) == 2
+
+
+def test_policy_alarms_against_the_training_targets(lg, table):
+    """D5 (12-03): the entropy change and KL alarms compare the new policy with the completed-Q targets of the same
+    holdout rows, not with a sharp parent; the parent's numbers stay in the report."""
+    (lg.root / "holdout.txt").write_text(str(SAMPLE_SHARD) + "\n")
+    lg.config["alarms"]["min_rows"] = 1
+    assert lg.config["alarms"]["policy_reference"] == "target"  # the default
+    sharp, soft = [0.98, 0.01, 0.01], [0.6, 0.3, 0.1]
+
+    def policy(new):  # the parent gen3 is sharp, like the imitation gen0
+        def fn(ck, tables):
+            n = sum(t.num_rows for t in tables)
+            p = np.tile(sharp if "gen3" in str(ck) else new, (n, 1))
+            return p, np.ones((n, 3), bool), np.ones(n, int), np.ones(n, bool)
+        return fn
+
+    def target(lg_, tables):
+        n = sum(t.num_rows for t in tables)
+        has = np.ones(n, bool)
+        has[0] = False  # a row without a target is left out
+        return np.tile(soft, (n, 1)), has
+
+    # new = its targets: nothing triggers, though it moved far from the sharp parent (the old rule's false alarm)
+    out = league.alarms(lg, "gen4", policy_fn=policy(soft), target_fn=target)
+    assert out["triggered"] == [] and out["reference"] == "completed-q targets" and out["parent"] == "gen3"
+    r = out["policy"]["1"]
+    assert r["rows"] == table.num_rows - 1 and r["kl_ref_new"] < 1e-6
+    assert r["entropy_parent"] < 0.5 * r["entropy"] and r["kl_parent_new"] > 0.4  # reported, not alarmed
+    # a policy as sharp as the parent, far from its targets: entropy change and KL alarms
+    out = league.alarms(lg, "gen4", policy_fn=policy(sharp), target_fn=target)
+    assert any("change over 50%" in a for a in out["triggered"]) and any("policy KL" in a for a in out["triggered"])
+    # a policy flatter than uniform-ish targets is still caught by the flatten alarm
+    out = league.alarms(lg, "gen4", policy_fn=policy([0.34, 0.33, 0.33]), target_fn=target)
+    assert any("flattened" in a for a in out["triggered"])
+
+
+def test_policy_targets_follow_finetune_rows(lg, table):
+    """The target rows are finetune's completed-Q rows (the sample shard is a random-policy run: none of its rows
+    has a completed search, so this checks the row selection and shapes, not the target values)."""
+    p, has = league.policy_targets(lg, [table])
+    assert len(p) == len(has) == table.num_rows and has.dtype == bool
+    from magicdosa import finetune
+    pm = finetune.policy_mask(table, np.arange(table.num_rows), finetune.completed_q_target())
+    assert (has == pm).all()
+    assert np.allclose(p[has].sum(-1), 1, atol=1e-4)
 
 
 def test_policy_outputs_runs_a_checkpoint(tmp_path, table, config):
