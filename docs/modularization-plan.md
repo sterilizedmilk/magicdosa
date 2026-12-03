@@ -1,145 +1,191 @@
 # Modularization plan (behaviour-preserving split of the three largest classes)
 
-Phase 1 output (2026-12-03, read-only survey on main 917a155). Nothing here changes design or behaviour.
-Line numbers are those of 917a155; they shift once `claude/search-failed-cause-6dd24b`, `claude/gumbel-node-key` and
-`claude/no-delegation-33d5f6` are merged (together they touch all three targets, +657 / +227 / +294 lines). The
-member lists must be taken again from fresh main before each step.
+Decision (user, 2026-12-03): **"B+": split into collaborator objects, with every guard in place first.**
+Phase 1 survey was read-only on main 917a155; line numbers are of that commit and shift once
+`claude/search-failed-cause-6dd24b`, `claude/gumbel-node-key` and `claude/no-delegation-33d5f6` are merged (together
++657 / +227 / +294 lines on the targets). Member lists and the call graph are taken again from fresh main before each
+step. Nothing here changes design or behaviour.
 
-Targets, in order:
-
-| # | Class | Lines | Module |
+| Step | What | Branch | Merge |
 | --- | --- | --- | --- |
-| 1 | `adapter/forge` `AgentPlayerController` | 3,826 | decision layer (extends `ObservedAiController` extends Forge `PlayerControllerAi`) |
-| 2 | `agent-core` `shadow.ShadowGame` | 3,438 | shadow tracking, recovery, search bridge |
-| 3 | `adapter/forge` `ForgeGameSession` | 2,977 | IDs, streams, observations, decision exchange |
+| 0 | Checkpoint guard test (test code only) | `claude/modularize-guard` | first, before any split |
+| 1 | `adapter/forge` `AgentPlayerController` (3,826 lines) | from fresh main after the fix branches | one merge |
+| 2 | `agent-core` `shadow.ShadowGame` (3,438) | from fresh main after step 1 | one merge |
+| 3 | `adapter/forge` `ForgeGameSession` (2,977) | from fresh main after step 2 | one merge |
 
-## 1. One decision to make first: how to split
+## 1. Why the guards come first
 
-Two facts constrain every split.
+`StateCopy.of(target, stopAt)` saves the fields *declared by the target's class and its superclasses*. A field that
+refers to another of our objects keeps the reference; that object's state is **not** saved. Today the turn-start
+checkpoint (recovery ①) covers exactly:
 
-- **Checkpoints copy fields by reflection, per object.** `StateCopy.of(target, stopAt)` walks the *declared fields of
-  the target's class and its superclasses*; a field that holds another of our objects is kept as a reference and that
-  object's state is **not** saved. Today the checkpoint covers exactly:
-  - `ForgeGameSession.checkpoint()`: the session itself, `EntityIds`, `GameFacts`, `ObservationBuilder`;
-  - `ShadowGame.checkpoint()`: each seat's controller, every class below `PlayerControllerAi`
-    (`AgentPlayerController` or `ReplayAiController`, and `ObservedAiController`).
-  So mutable state moved into a new collaborator object silently leaves recovery ① unless the object is added to
-  those lists. Nothing fails loudly; the shadow just diverges after a restore.
-- **`AgentPlayerController` is Forge's controller.** Its ~110 overrides must stay on the object Forge calls, and their
-  bodies call inherited `protected final` plumbing (`forgeAi(..)`, `weighing(..)`, `session`).
+- `ForgeGameSession.checkpoint()`: the session, `EntityIds`, `GameFacts`, `ObservationBuilder`;
+- `ShadowGame.checkpoint()`: each seat's controller, the classes below `PlayerControllerAi`
+  (`AgentPlayerController` or `ReplayAiController`, and `ObservedAiController`);
+- `ShadowGame`'s own cursors, by hand, in the `TurnPoint` record.
 
-Options:
+A collaborator that takes mutable state with it leaves the checkpoint unless it is registered. Nothing fails loudly:
+the shadow diverges after a restore, and only games that hit recovery ① show it. Hence step 0.
 
-- **A. Layer chain (recommended for phase 2).** Each family becomes an abstract package-private class and the classes
-  form one inheritance chain ending in the existing class name. Method and field declarations move verbatim; `this`
-  is the same object; `StateCopy` still sees every field (it walks superclasses); `new`, `instanceof` and
-  `AgentPlayerController.manaOnly(..)`-style static uses compile unchanged. The only edits besides moves are
-  `private` → package-private on members used across layers, an `abstract` declaration of the callee where a lower
-  layer calls upward, and the constructor threading of section 6.3 (MOD2): strictly move-only is not possible. A move-only diff proves the step (`git diff --color-moved`), and the harnesses confirm it.
-  Cost: a 6-9 deep chain is a mechanical seam, not a final architecture.
-- **B. Collaborators.** Helper objects holding a back-reference. Cleaner, but every moved body needs qualifier edits
-  (`session.` → `c.session.`), state either stays behind or must be registered with both checkpoints, and the diff is
-  no longer move-only. Provable only by the harnesses.
+## 2. How a collaborator is built (rules for every step)
 
-Recommendation: A now. B is a later planning item per family, once A has made the families visible and the
-checkpoint registration is designed. **The coordinator should confirm A or B before the GO.**
+1. **Shape.** A collaborator is a `final` package-private class in the owner's package with one constructor taking
+   the owner, held by the owner in a `private final` field created at declaration. It owns its family's mutable
+   state and the logic that works on it. Its constructor reads nothing from the owner (the owner's own constructor
+   has not run yet).
+2. **State.** A moved field keeps its name, type, concrete collection class, initializer, `volatile` and finality
+   (`StateCopy.restore` assigns non-final fields and refills final collections in place; `copy()` dispatches on the
+   concrete class). The field census of step 0 must be equal before and after, ignoring the declaring class.
+3. **Registration.** In the same commit that moves state, the collaborator is added to its owner's checkpoint
+   (section 3). The guard test fails otherwise.
+4. **Bodies.** A moved body keeps its text. What it used from the owner it reaches through the collaborator's back
+   reference, by private forwarders of the same name where that keeps the body unchanged (`session`, `forgeAi(..)`,
+   `weighing(..)`, `decide(..)`), otherwise by a qualifier (`c.`). No call is added, removed or reordered: Forge builds
+   card traits lazily and each takes an ability ID at first use, so even a getter can shift IDs. Each commit message
+   lists its forwarders and qualifier edits; `git diff --color-moved=dimmed-zebra` must show the rest as moved.
+5. **Virtual calls go through the owner.** A method that any subclass overrides (`ReplayAiController`,
+   `ForgeSearchGame`'s anonymous controller) is never copied into a collaborator and is always called on the owner,
+   so the override still applies.
+6. **String literals stay**: `engine_decision` method names, `DecisionStats` keys, `Timing` keys, the `"kill: …"`
+   count keys (record format, or read by harnesses).
+7. **Names used from outside stay**: nested types keep their binary names (`ShadowGame.Result` is `Serializable` and
+   crosses ShadowCheck JVMs; `ShadowGame.Live` / `Unwind`, `ForgeGameSession.Asked` / `Bundle` / `ShufflePlan`),
+   static switches and helpers keep their place (`ShadowGame.FOLLOW`, `FOLLOW_OWN`, `SEARCH_ONLY`, `OPEN_LOOKS_OUT`,
+   `HANG_TEST_AT`, `HANG_TEST_FIRED`, `UNKNOWN_ANSWER`, `stopped`, `departures`, `repairHosts`;
+   `AgentPlayerController.manaOnly`, `onlyMana`, `candidateOf`, `withActionFor`, `delveMinimum`, `optionalCostName`;
+   `ForgeGameSession.entityOrderSalt`, `requestSeed`, `withoutCardNumbers`, `causeText`).
+8. `@Subscribe onEvent` stays on `ForgeGameSession` (Guava finds it by reflection) and forwards.
 
-Rules that hold under A (and are the review checklist of each step):
+## 3. Step 0: the checkpoint guard test (lands first)
 
-1. A field keeps its name, type, concrete collection class, initializer and finality (`StateCopy.restore` assigns
-   non-final fields and refills final collections in place; `copy()` dispatches on the concrete class).
-2. No body is edited or reformatted. No call is added, removed or reordered. Even a getter can matter: Forge builds
-   card traits lazily and each takes an ability ID at first use (copy-cost study, 12-02).
-3. String literals stay as they are: `engine_decision` method names, `DecisionStats` keys, `Timing` keys and the
-   `"kill: …"` count keys are part of the record format or are read by harnesses.
-4. Nested types keep their binary names in phase 2 (`ShadowGame.Result` is `Serializable` and is passed between
-   ShadowCheck JVMs; `ForgeGameSession.Asked` / `Bundle` / `ShufflePlan`, `ShadowGame.Live` / `Unwind` are used outside).
-   A lower layer may refer to them by qualified name.
-5. Static switches read from outside stay reachable under the old name (`ShadowGame.FOLLOW`, `FOLLOW_OWN`,
-   `SEARCH_ONLY`, `OPEN_LOOKS_OUT`, `HANG_TEST_AT`, `HANG_TEST_FIRED`, `UNKNOWN_ANSWER`, `stopped`, `departures`,
-   `repairHosts`).
-6. `@Subscribe onEvent` stays in the final public `ForgeGameSession` (Guava finds it by reflection).
-7. A body that calls `super.x(..)` from a method other than `x` sits in the layer that overrides `x` or below it
-   (section 6.3, MOD1).
-8. A member that is `protected` today stays `protected`, and every override keeps `@Override` (section 6.3, MOD3).
+`agent-core/src/test/java/magicdosa/agent/shadow/CheckpointGuardTest.java` on `claude/modularize-guard` (test code
+only; `Scenario` gets two accessors).
 
-## 2. Target 1: `AgentPlayerController`
+- **Walk.** From the checkpoint roots (a real session after two turns of a scenario game, the controllers of its
+  seats, a `ReplayAiController`) through instance fields, collections, maps and arrays to every object whose class is
+  in `magicdosa.adapter.*` or `magicdosa.agent.*`. Forge objects, protobuf messages, lambdas and JDK types end the walk.
+- **Round trip.** It takes the checkpoint as `ShadowGame.checkpoint()` does (`session.checkpoint()` plus
+  `StateCopy.of(controller, PlayerControllerAi.class)`), changes every mutable field it can (flips primitives, nulls
+  non-final references, clears or adds to collections and maps, changes an element of final arrays), restores, and
+  requires every changed field back (same content; for final collections the same instance). A field that is not
+  back fails the test with its path (`session.payment.outerPhases (ManaPayment.outerPhases)`). Whatever it could not
+  restore it puts back by hand, so a failing run does not poison shared objects.
+- **Allow-lists with reasons.** `NOT_STATE`: classes reached but not game state (`CardKeys`, `DecisionStats`,
+  `DecisionClient`, `LogSink`, `ReplaySource`, `PriorityCheck`). `NOT_RESTORED`: single fields left on purpose.
+- **View census.** Unmodifiable views and synchronized wrappers among the checkpointed fields are collected and
+  compared with a pinned list (today `ForgeGameSession.agentSeats`), audit-search guard 1.
+- **Self-check, proving the guard fails.** A dummy owner holding a dummy collaborator with an `int`, a `String`, a
+  list and a map: with only the owner checkpointed the guard must report exactly the collaborator's four fields;
+  with the collaborator registered it must report none.
+- When step 1 gives controllers their own checkpoint entry point (section 4, commit 1.0), the test's `turnPoint`
+  helper calls that entry point instead of mirroring `ShadowGame`'s line.
 
-Package `magicdosa.adapter.forge` (unchanged; the members are package-private and `AgentCostDecision`,
-`ForgeGameSession`, `ObservationBuilder` call them). Proposed chain, bottom to top, with today's members:
+Result of the first run (2026-12-03, main 917a155): 127 objects of ours reached (the session, `EntityIds` and its
+tracked entries, `GameFacts`, `ObservationBuilder`, the three controller kinds), 92 fields changed. Findings:
 
-| Layer (abstract, package-private) | Members (lines at 917a155) | Mutable state it owns |
-| --- | --- | --- |
-| `AgentDecisionBase` — asking, recording, delegation plumbing | `ONE`, `MAX_REJECTIONS`, `checkingCosts(..)`, `decider`, `pass()`, `indicesOf`/`one`/`indexOf`/`sameElements`/`between`, `option(..)` ×3, `optionalCostName`, `chooseCards`/`chooseEntities`/`yesNo`/`NoAnswer`/`numberFrom`/`nameFrom`/`order`, `rejected`, `kind`, `observations()`, `game()`, `byEntityId`, `toList`, `otherSeatWeighing` | `checkingCosts` |
-| `AgentCastPlan` — what Forge AI planned for the action being played | `planned*`, `rememberPlan`, `plannedTargetsOf`, `forgeAiIntent` + `intent*`, `rememberIntent`, `intentStillOn`, `keepingX`, `HELD_MANA`, `remainingCost` | `planned`, `plannedTargets`, `plannedModes`, `plannedX`, `forgeAiIntent`, `intentTurn/Phase/Stack/Zone` |
-| `AgentCostDecisions` — non-mana costs and cost order | `chooseCostCards`, `costDelegated` (1036-1103), `getCostDecisionMaker`, `chooseSingleStaticAbility`, `planCostOrder`/`probe`/`finalCost`/`toPayLike`/`permutations`, `answerChooseCardsForCost`, delve (`answerChooseCardsToDelve`, `delveMinimum`), `answerChooseNumberForKeywordCost`, `answerChooseNumberForCostReduction` | `realCostAdjust`, `costOrderPlan`, `probeOrder`, `probeSeen` |
-| `AgentManaPayment` — mana payment A′ | `payManaCost`, `PayOption`, `applyManaToCost`, `noteSource`, `later`, `restPayable`, `payOptions`, `paymentColors`, `concat`, `combos` (int), `afterUnits`, `spareUnits`, `kindKey`, `payCandidate`, `colourInPayment`, `activateWhilePaying`, `forgeAiPaymentPlan`/`Step`, `payWith`, `forgePoolPick`, `sameCandidateGroups`, `chooseManaFromPool`, `answerChooseColor`, `specifyManaCombo`, `comboForIntent`, `combos` (byte) | `outerPhases`, `activating`, `paymentUnits` |
-| `AgentCastChoices` — options and unless-cost | announce / X (1881-2056), modes (2058-2166), optional costs (2169-2208), `getAbilityToPlay`, `answerPayCostToPreventEffect`, `answerConfirmPayment`, `answerConfirmAction`, `answerConfirmReplacementEffect`, `answerChooseBinary`, `answerChooseNumber`, `answerChooseCounterType`, card name / type (3598-3686) | — |
-| `AgentCardChoices` — cards and entities for effects | 2630-2783 (effect, zone change, sacrifice / destroy, discard), spells for effect (2854-2890), `answerChooseSingleReplacementEffect`, opening-hand actions, scry / surveil / `arrange` / `inOrderOf`, `answerWillPutCardOnTop`, `answerOrderMoveToZoneList` | `declinedZoneChange` |
-| `AgentTargets` | `chooseTargetsOf`, `chooseTargetsFor`, `targetOptions`, `answerChooseNewTargetsFor` | — |
-| `AgentTriggers` — trigger order and playing without the stack | `orderSimultaneousSa`, `sameCopies`, `stacksInListOrder`, `orderAndPlaySimultaneousSa`, `playTrigger`, `playSpellAbilityNoStack`, `answerConfirmTrigger`, `playSaFromPlayEffect` | — |
-| `AgentCombat` | `declareAttackers`, `declareBlockers`, `answerAssignCombatDamage` | — |
-| `AgentPlayerController` (public, concrete) — priority and pre-game | constructor, priority window state and repeat cap, `legalActions` … `playChosenSpellAbility` (169-911), `manaOnly`/`onlyMana`/`candidateOf`/`withActionFor` (public statics used by agent-core), mana-ability choice for Forge AI's intent (`bestManaAbility`, `scarcity`, `produces`, `pays`, `makesNeeded`, `tapsOwnSource`), `sideboard`, mulligan, tuck, `chooseStartingPlayer` | `pendingPriority`, `pendingChosen`, `priorityRejections`, `forcePass`, `priorityAsks`, `repeatWindow`, `repeats` |
+- On main the session's restore itself throws: `StateCopy.refill` calls `clear()` on the unmodifiable agent-seat set
+  (the bug `search-failed-cause` fixes). The guard test therefore errors on main and lands right after that branch.
+- With that fix applied (uncommitted, for the run only) the guard passes 2/2. The one field not restored is
+  `ForgeGameSession.gamesWon` (the match score before the game, only read), named in `NOT_RESTORED`.
+- The self-check reports exactly the unregistered dummy collaborator's four fields and none once it is registered.
 
-Seams and open points:
+## 4. Step 1: `AgentPlayerController`
 
-- The chain order above is a first cut by expected call direction (payment and targets read the cast plan; costs and
-  card choices use the base's `chooseCards`). The real call graph is computed from fresh main at the start of the
-  step; a call from a lower layer to a higher one gets an `abstract` declaration in the lower layer, and the order is
-  the one with the fewest such declarations.
-- `ObservedAiController` has private helpers with names the layers also use (`one`, `delegated`, `list`, `indices`).
-  They stay private there, so nothing collides. Inside the chain, widening `private` could turn two same-signature
-  private methods into an override: a signature-collision check runs before each commit (see section 6).
-- `no-delegation` is adding answers for today's delegations in this class; the split waits for its merge and takes
-  the new members into the family tables.
+The class is Forge's controller: its ~110 overrides stay on it. Most are thin (ask agent-core, else
+`forgeAi(() -> super.answerX(..))`) and contain ~100 `super.` calls, which a collaborator cannot make. So the
+controller remains the Forge-facing surface (overrides, pre-game decisions, the public statics) and the families'
+state and engines move out. Expected size after the step: about 1,300-1,500 lines.
 
-## 3. Target 2: `ShadowGame`
+Commit 1.0, no state moves: `ObservedAiController` gets `checkpointParts()` (the objects to copy besides itself;
+empty) and `checkpoint()` (itself up to `PlayerControllerAi`, then each part to `Object`); `ShadowGame.checkpoint()` /
+`restore()` call it instead of building the `StateCopy` themselves; the guard test switches to it.
 
-`ShadowGame` is `final` with two non-static inner classes (`Client`, 2470-2976: the session's `DelegatingClient`;
-`Replay`, 3299-3430: the opponent seat's `ReplaySource`). Its own state is not `StateCopy`'d: the turn-start
-checkpoint is the explicit `TurnPoint` record (memento, `MementoGaps`, session checkpoint, controller copies, record
-cursors, `shownIds`). Package `magicdosa.agent.shadow` (unchanged). Proposed chain:
+| Commit | Collaborator | State that moves (registered in `AgentPlayerController.checkpointParts()`) | Logic that moves |
+| --- | --- | --- | --- |
+| 1.1 | `CastPlan` | `planned`, `plannedTargets`, `plannedModes`, `plannedX`, `forgeAiIntent`, `intentTurn`, `intentPhase`, `intentStack`, `intentZone` | `rememberPlan`, `plannedTargetsOf`, `rememberIntent`, `intentStillOn`, `keepingX`, `remainingCost`, `comboForIntent` |
+| 1.2 | `ManaPayment` | `outerPhases`, `activating`, `paymentUnits`; after the fix branches also `unlessCostDecided`, `activated` | `applyManaToCost` body, `PayOption`, `payOptions`, `paymentColors`, `restPayable`, `later`, `afterUnits`, `spareUnits`, `kindKey`, `payCandidate`, `activateWhilePaying`, `forgeAiPaymentPlan` / `Step`, `payWith`, `noteSource`, `forgePoolPick`, `sameCandidateGroups`, both `combos` |
+| 1.3 | `CostOrder` | `realCostAdjust`, `costOrderPlan`, `probeOrder`, `probeSeen` | `planCostOrder`, `probe`, `finalCost`, `toPayLike`, `permutations`, `chooseCostCards`, `costDelegated`, `delveMinimum` body |
+| 1.4 | `PriorityWindow` | `pendingPriority`, `pendingChosen`, `priorityRejections`, `forcePass`, `priorityAsks`, `repeatWindow`, `repeats` | `legalActions`, `exceptionStopSkipped`, `withoutRepeats`, `overRepeatCap`, `payableWithMoreMana`, `potentialCast`, `forgeAiPriority`, `priorityFor`, `bestManaAbility`, `scarcity`, `produces`, `pays`, `makesNeeded`, `tapsOwnSource` |
+| 1.5 | `CastChoices` (stateless) | — | announce / X (`announceNumber`, `feasible`, `announceList`, `laterAnnouncements`, `costPayable`, `cap`), modes (`asOffered`, `weighedModes`, `fits`), optional costs (`payableWith`) |
+| 1.6 | `CardChoices` | `declinedZoneChange` | `chooseGroup`, `arrange`, `inOrderOf`, `order`, `nameFrom`, `numberFrom` |
+| 1.7 | `Targeting` (stateless) | — | `chooseTargetsOf`, `targetOptions`, the body of `answerChooseNewTargetsFor` |
+| 1.8 | `CombatDeclarations` (stateless) | — | the bodies of `declareAttackers`, `declareBlockers`, `answerAssignCombatDamage`, `rejected`, `kind` |
+| 1.9 | `TriggerOrder` (stateless) | — | `orderSimultaneousSa` body, `sameCopies`, `orderAndPlaySimultaneousSa` body |
+| 1.10 | `Asking` — plumbing | `checkingCosts` | `chooseCards`, `chooseEntities`, `yesNo`, `NoAnswer`, `option(..)` ×3, `indicesOf` / `one` / `indexOf` / `sameElements` / `between` |
 
-| Layer | Members | Notes |
-| --- | --- | --- |
-| `ShadowState` — fields and small accessors | `live`, `rec`, `keys`, `result`, `viewer`, `opponent`, `game`, `session`, cursors (`decisionIdx`, `opponentIdx`, `opponentRecord`, `opponentUsed`, `shuffles`, `realShuffles`), `shownIds`, `stage*`, `firstTry`/`lastTry`, `sample`, `text`, `lastSeq`, static switches | every other layer reads these |
-| `ShadowLibrary` — hidden-card bookkeeping | `departuresOnTop`, `shownOnTop`, `noQualifyingDigs`, `departures`, `knownPositions`, `inLibraryOf`, `placeOnTop`, `libraryTop` (1203-1631), `checkLibraries`, `syncLibraries`, `chooseRealShuffle`, `recordedShuffle`, `reorderLibrary` (3154-3297) | uses `session.swapIdentity`, `ShufflePlan` |
-| `ShadowIdentity` — identity swap (verification ②) | `costIdentities`, `identity` ×3, `searchIdentities`, `lookedAtIdentities`, `notQualifying`, `libraryCandidates`, `guessedIdentity`, `reconcile` (1689-1937), reveals (`revealsAhead`, `revealsBetween`, `applyPendingReveals`, 2977-3066) | |
-| `ShadowFingerprints` — request normalisation around `Fingerprint` | `candidateIds`, `poolCandidatesInPoolOrder`, `sortedCandidates` (1632-1688), `eventCounts`, `sameBody`, `replayVerdict`, `kind`, `compared` | the comparisons themselves are inside `Client.decide/event/snapshot` (see below) |
-| `ShadowRecovery` — memento, rebuild, unwind | `Unwind` use, `TurnPoint`, `checkpoint`, `repairHosts`, `restore`, `recover`, `unwind`, `rebuild`, `rebuildTimed` (2171-2360), `plotted`, `seenIds`, `maxId`, `snapshotAfter`/`OfTurn`, `skipDecisions`, `skipped`, `rebuildGaps`, `escalate` | `rebuildTimed` constructs `new Client()`, `new Replay()` and both controllers: see open point |
-| `ShadowSearchBridge` — the search at a real request | `derivedParity`, `judgeCombat`, `attackKillPossible`, `verifyKillCheck`, anchor (`anchorGame` …, `anchorTops`), tree reuse (`reusePrev` …), `searched`, `searchedOnce`, `unsearchable`, `policyWhereUnsearchable`, `stackBlocks` (228-830) | 600 lines; not in the original five but a family of its own |
-| `ShadowGame` (public final) — loop driver and the two record endpoints | constructors, `run`/`runLive`/`run0`/`body`/`loop`/`pregame`, `dump`, `tally`, `stop`, nested `Unwind`/`Result`/`Live`, inner `Client`, inner `Replay` with `extendRecord`, `afterAnswer`, `recordedTriggerTargets`, `answerBearing` | |
+Adapter audit notes (audit-adapter-1203 §11), adapted to B. The audit confirmed on today's code: recording and
+delegation paths are intact, nothing reflects on our controllers' fields, no field initialiser depends on order.
 
-Open points:
+- **MOD1, `super` calls.** A collaborator cannot write `super.x()`, so the compiler enforces what was a checklist rule
+  under a layer chain. Consequences: (a) an override whose body is "ask, else `super`" stays in the controller;
+  (b) logic that needs Forge AI's answer in the middle gets it from a `final` bridge on the controller named
+  `forgeAi<Method>` whose whole body is `return super.<method>(args);` (the call site changes from `super.x(` to
+  `c.forgeAiX(`; listed in the commit). Known sites: the three cross-method calls (`announceNumber` 1928 and
+  `forgeAiAnnounce` 1938 → `answerAnnounceRequirements`; `weighedModes` 2122 → `answerChooseModeForAbility`) and the
+  four in the combat bodies (`super.declareAttackers` ×2, `super.declareBlockers` ×2). Check per commit: a script lists
+  every `super.<m>(` with its enclosing method before and after; each must still exist once, in the controller, either
+  in `<m>`'s override or in `forgeAi<M>`. A bridge must never be called where the original called `this.x()` (that
+  would turn the agent's own answer into Forge AI's, or the reverse: the teacher label would flip).
+- **MOD2, construction.** No constructor threading is needed under B. `private final Player decider` stays in the
+  controller. Collaborators are created by field initialisers, after `ObservedAiController`'s constructor has set
+  `session`, and their constructors only store the owner (rule 1).
+- **MOD3, overrides from another package.** `ForgeSearchGame.controller` creates an anonymous `AgentPlayerController`
+  overriding `cheatShuffle` and, on `search-failed-cause`, `protected sourceInKind`. Both stay methods of the
+  controller, `protected`, with `@Override` in the anonymous class; `ManaPayment` calls `c.sourceInKind(..)` (rule 5).
+  The same holds for what `ReplayAiController` overrides (`colourInPayment`, `stacksInListOrder`, …). Check: grep
+  every subclass of the three targets and every override of a controller method; agent-core compiles in the same step.
+- **MOD4, record-format literals:** rule 6; the method-name strings stay at the call sites they are in.
+- **MOD5, members arriving with the fix branches.** `unlessCostDecided` (no-delegation) is written by the unless-cost
+  answer in the controller and read by `applyManaToCost`: it lives in `ManaPayment` (registered), and the controller
+  writes it through the collaborator. `activated` (search-failed-cause) is `ManaPayment` state; `sourceInKind` stays on
+  the controller (MOD3).
 
-- **`Client.decide` (≈270 lines), `Client.event`, `Client.snapshot` are monoliths** that interleave library sync,
-  identity swap, fingerprint comparison, search and escalation. Splitting them is extract-method work, not a move;
-  phase 2 moves `Client` whole. Cutting them is a later item.
-- `rebuildTimed` instantiates the inner classes. Either `rebuildTimed` stays in the top class next to them, or the
-  recovery layer gets two abstract factory methods (that is one edited expression each, so the first is preferred).
-- `search-failed-cause` and `no-delegation` each add >110 lines here; `gumbel-node-key` changes what the bridge passes
-  to the search. The step starts only after all three.
+## 5. Step 2: `ShadowGame`
 
-## 4. Target 3: `ForgeGameSession`
+`ShadowGame` is `final` with two non-static inner classes (`Client`, 2470-2976, the session's `DelegatingClient`;
+`Replay`, 3299-3430, the opponent seat's `ReplaySource`). Its state is not `StateCopy`'d: `checkpoint()` /
+`restore(TurnPoint)` save and put back chosen fields by hand, in a fixed order, and reset others.
 
-`EntityIds` (297), `ObservationBuilder` (614), `GameFacts` (514) and `SnapshotBuilder` (699) are already separate; what
-is left in the session is the glue. `checkpoint()` uses `StateCopy.of(this, Object.class)`, so a chain keeps every
-field in the checkpoint. Proposed chain (package unchanged):
+Commit 2.0, the guard for this class (test only): a pinned table of every instance field of `ShadowGame` (and later
+of its collaborators) with what a recovery ① does to it (saved in `TurnPoint` / reset to a constant / kept), checked
+against a reflection census, so a new or moved field without a row fails; and a recovery run with
+`-Dmagicdosa.shadowFaultAt=N` on the fixed logs whose counts (recoveries ①/②/③, decisions matched after recovery)
+are part of this step's proof set.
 
-| Layer | Members | Mutable state |
-| --- | --- | --- |
-| `SessionCore` — streams and plumbing | constructor fields, `quiet`/`deaf`, `emit`, `publish`, `emitAction`, `emitNow`, `flushDeferred`, `emitAll`, `send`, `beginAction`/`endAction`/`inAction`, `reportAction`, `reading`, accessors (787-872), hashes (`entityOrderSalt`, `requestSeed`, `keyedHash`, `withoutCardNumbers`) | `seq`, `deferred`, `actionDepth`, `actionEventSeen`, `ended`, `reading` |
-| `SessionEntities` — entity-ID management and what each seat has seen | `seers`, `visibleIds`, `saw`, `seen`, `markSeen`, `visible`, `knownToAgents`, `shownForChoice`/`whileShown`, `staleLook`, `knowsNow`, `identityKnown`, `ref` ×2, `targets`, `cardOf`/`cardOfFormer`/`idOf`, `swapIdentity` ×4 (557-664), shuffle re-issue (`shuffleRound`, `ShufflePlan` use, `recordedShuffle`, `reidentifyLibrary`, `planned`), `entered`/`controlSince`/`trackControl`, `seenOpponentCards`, `seenInEarlierGames`, `inheritKnowledge`, `resume`, `pendingSeen`, `pendingTurns` | all of those maps |
-| `SessionZoneSync` — zone sync and reveals | `syncZones` (1577-1741), `movedWithinLibraries`, `revealFacts`, `syncFacts`, `tapsWithoutEvent`, `tapBaseline`, `arranged`, `libraryArranged`, `revealReason`, `seeing`, `seats`, `seenByAnotherSeat`, `seatsSeeing`, `showTo`, `lookedAtLibrary`, `orderPool`, `snapshot` | `movedInLastSync`, `withinLibrary`, `idsAtActionStart`, `arrangedBy`, `arrangedPositions`, `reportedTapped`, `poolsCleared`, `snapshotTurn` |
-| `SessionEvents` — Forge event translation | `translate` (2156-2272), `counters`, `playerCounters`, `optionalCosts`, `castOrActivate`, `costIds`, `payment`, `manaAbilityActivated`, `playedWithoutStack`, modes (`stackModes`, `modes`, `modeIndices`), triggers (`waitingTriggers`, `triggerSources`, `beingStacked`, `simultaneousEntries`, `pollTriggers`, `triggerSource`, `announceTrigger`, `beginStacking`/`endStacking`, `triggerId`, `recordedTriggerTargets`), `resolvingId` | trigger maps, `stackModes`, `optionalCostsAsked` |
-| `SessionObservations` — observation building glue | `observation`, `observe`, `reask`, timing counters, `potentialCasts`, `castableZones`, `castsOf`, `targeting`, `targetingAbility`, `abilityOf`, `mulligans`/`tookMulligan` | `targeting`, `mulligans` |
-| `ForgeGameSession` (public final) — decision exchange and life cycle | `Bundle`, `Asked`, `ShufflePlan`, `start`, `attachToCopy`, `checkpoint`, `@Subscribe onEvent`, `ask` ×4 (2556-2653), `valid`, `action`, `choice`, `delegated`, `unclassified`, `resolveDelegation`, `record*`, `safetyCap`, pools save / restore, `substituted`, `delegationDetail`, `recordPrivileged`, `finish`, `abort`, `outcome`, `causeText`, `endReason` | `decisions`, `privileged`, `stats`, `substitution`, `delegationDetail`, `forgeAiDepth`, `copyOnly`, `firstPlayer` |
+| Commit | Collaborator | State that moves | Where it is saved for recovery ① |
+| --- | --- | --- | --- |
+| 2.1 | `ShadowSearchBridge` | `anchorGame`, `anchorAt`, `anchorRecoveries`, `anchorSeq`, `reusePrev`, `reusePrevTurn`, `reusePrevRecoveries`, `justSearched`, `justSearchedGame` | kept (invalidated by the recovery counters they compare, as today) |
+| 2.2 | `ShadowLibrary` | `shuffles`, `realShuffles`, `plannedShuffle`, `libraryCorrections` | `shuffles` in `TurnPoint`; `plannedShuffle` cleared; others kept |
+| 2.3 | `ShadowIdentity` | `shownIds`, `pendingReveals`, `heldByEffect`, `revealedThrough`, `revealsAheadAfterRebuild` | `shownIds` in `TurnPoint`; `revealedThrough` reset to -1; others kept |
+| 2.4 | `ShadowRecovery` | `recorder`, `candidate`, `turnStart`, `stage`, `stageCause`, `stageTurn`, `lastComparedTurn`, `rebuiltTurn`, `startSnapshot`, `lastRebuildGaps`, `skipCause`, `reapplyKind`, `reapplyStart`, `controllers`, `pregame` | owns `TurnPoint`, `checkpoint()`, `restore()`: the statements and their order unchanged, reading the other collaborators' fields |
+| 2.5 | `ShadowCompare` (stateless) | — | `candidateIds`, `poolCandidatesInPoolOrder`, `sortedCandidates`, `sameBody`, `kind`, `eventCounts`, `replayVerdict` |
+| stays | `ShadowGame` | record cursors (`decisionIdx`, `opponentRecord`, `opponentIdx`, `opponentUsed`, `ingestedSeq`, `startDecisionIdx`, `lastShadowSeq`, `shadowEvents`), `result`, `firstTry`, `lastTry`, `game`, `session` | as today; driver (`run*`, `body`, `loop`, `pregame`), `Client`, `Replay` |
 
-Seams: `inheritKnowledge(from)` and `ForgeSearchGame` read another session's fields (`from.entered`, `from.visibleIds`,
-`from.facts`, `from.ids`); under A they become package-private fields of a superclass in the same package and the
-expressions compile unchanged. `SIMULTANEOUS_ENTRIES` (reflection on `MagicStack`) moves with the trigger code.
+`Client.decide` (≈270 lines), `Client.event` and `Client.snapshot` interleave library sync, identity swap, fingerprint
+comparison, search and escalation. Cutting them is extract-method work; this step moves nothing out of them and
+only re-points their calls. Cutting them is a later planning item.
 
-## 5. Cross-module contracts (what a split must not disturb)
+## 6. Step 3: `ForgeGameSession`
+
+`EntityIds`, `ObservationBuilder`, `GameFacts` and `SnapshotBuilder` are already separate. Every collaborator below is
+added to the list in `ForgeGameSession.checkpoint()` in its own commit.
+
+| Commit | Collaborator | State that moves (registered in `checkpoint()`) | Logic that moves |
+| --- | --- | --- | --- |
+| 3.1 | `SeatKnowledge` — what each seat has seen | `seers`, `visibleIds`, `shownForChoice`, `staleLook`, `seenOpponentCards`, `seenInEarlierGames`, `pendingSeen`, `pendingTurns`, `entered`, `controlSince`, `mulligans` | `saw`, `seen`, `markSeen`, `visible`, `knownToAgents`, `whileShown`, `knowsNow`, `identityKnown`, `trackControl`, the knowledge part of `inheritKnowledge` and `resume` |
+| 3.2 | `LibraryIdentity` — shuffle re-issue and identity swap | `shuffleRound`, `recordedShuffle` | `swapIdentity` ×4, `reidentifyLibrary`, `planned`, `listed` |
+| 3.3 | `ZoneSync` | `movedInLastSync`, `withinLibrary`, `idsAtActionStart`, `arrangedBy`, `arrangedPositions`, `reportedTapped`, `poolsCleared`, `snapshotTurn` | `syncZones`, `movedWithinLibraries`, `revealFacts`, `syncFacts`, `tapsWithoutEvent`, `tapBaseline`, `arranged`, `libraryArranged`, `revealReason`, `seeing`, `seats`, `seatsSeeing`, `showTo`, `snapshot` |
+| 3.4 | `EventTranslator` | `waitingTriggers`, `triggerSources`, `beingStacked`, `stackModes`, `optionalCostsAsked`, `recordedTriggerTargets` | `translate`, `castOrActivate`, `costIds`, `payment`, `counters`, `playerCounters`, `optionalCosts`, modes, `pollTriggers`, `announceTrigger`, `beginStacking` / `endStacking`, `triggerId`, `manaAbilityActivated`, `playedWithoutStack` (`@Subscribe onEvent` stays and forwards) |
+| 3.5 | `EventStream` | `seq`, `deferred`, `actionDepth`, `actionEventSeen`, `ended`, `quiet`, `deaf`, `reading` | `emit`, `publish`, `emitAction`, `emitNow`, `flushDeferred`, `emitAll`, `send`, `beginAction` / `endAction` |
+| 3.6 | `DecisionExchange` | `decisions`, `privileged`, `substitution`, `delegationDetail`, `forgeAiDepth` | `ask` ×4, `valid`, `resolveDelegation`, `record*`, `safetyCap`, pool order save / restore, `recordPrivileged`, `endBundle` |
+| stays | `ForgeGameSession` | constructor fields, `copyOnly`, `firstPlayer`, `targeting`, `priorityCheck`, `stats` | life cycle (`start`, `attachToCopy`, `resume`, `checkpoint`, `finish`, `abort`, `outcome`), accessors, observation glue (`observe`, `reask`, `potentialCasts`, `abilityOf`), the static hashes |
+
+Seams: `inheritKnowledge(from)` and `ForgeSearchGame` read another session's state (`from.entered`, `from.visibleIds`,
+`from.staleLook`, `from.facts`, `from.ids`); these become `from.knowledge.x`. Search copies never checkpoint, but
+their sessions are the same class: the guard test also runs on an `attachToCopy` session so that its reachable
+field set equals the real one's. `stackModes` is a `WeakHashMap` (final: refilled in place by `StateCopy`, as today).
+
+## 7. Cross-module contracts (what a split must not disturb)
 
 - **ID rules.** Entity IDs come from `EntityIds.issue()` in call order; the first IDs are ordered by a salt of the
   session seed (`entityOrderSalt`), a shuffle re-issues the whole library (`reidentifyLibrary`, protocol 26), stack
@@ -168,126 +214,47 @@ expressions compile unchanged. `SIMULTANEOUS_ENTRIES` (reflection on `MagicStack
   none); `RebuiltDelayedTriggerTest` calls `DelayedTriggers.rebuild` by name. No code looks up our three target
   classes' members by name.
 
-## 6. Risk points and how each step is proved
+## 8. Guards and the proof set
+
+### 8.1 Checks at every commit (seconds to minutes, no lock beyond one unit-test JVM)
+
+| Guard | What fails it |
+| --- | --- |
+| `CheckpointGuardTest` (step 0) | a collaborator with mutable state that the checkpoint does not restore; a changed view census |
+| Field census | a moved field whose name, type, runtime collection class or finality differs from before |
+| Unmodifiable-view census (audit-search 1) | `StateCopy.refill` skips `ImmutableCollections` and, after `search-failed-cause`, `Collections$Unmodifiable*` (the agent seats' set: its `clear()` threw and ended every live recovery ①). A view is safe only while nothing changes the collection behind it: each view is listed with its backing collection and who else holds it; a view over a collection mutated after construction fails the step. Today: `ForgeGameSession.agentSeats` (a private `TreeSet` nobody else holds) |
+| `super`-call list (MOD1) | a `super.<m>(` that is no longer in `<m>`'s override or its `forgeAi<M>` bridge |
+| Override list (MOD3, rule 5) | a method overridden by a subclass that is copied into, or called inside, a collaborator instead of through the owner |
+| Move diff | body lines that are neither moved nor in the commit's list of forwarders and qualifier edits |
+| Copy-varying node-key unit test (audit-search 3; arrives with `claude/gumbel-node-key`) | the key of one information set differs between copies |
+| Iteration-order review (audit-search 3) | for the code the commit moves: every `IdentityHashMap`, identity `Set`, `WeakHashMap`, and `HashMap` / `HashSet` keyed by Forge objects, and `System.identityHashCode` (63 constructions in the three targets today). The review confirms none is iterated into events, IDs or candidates without a sort, keeps class and insertion order, and lists what it finds for the node-key work. Findings are reported, not fixed here |
+
+### 8.2 Proof set of every step (before on the step's base commit, after on its last commit; perf lock; worktree classes or a frozen copy, never `mvn install`)
+
+| Proof | Pass condition |
+| --- | --- |
+| Determinism harness (`mvn -pl agent-core exec:exec`) | `different=0`; the game digests before and after are the same |
+| `AdapterDeterminism`, `LogReplay` on the fixed log set | identical, 100% as before |
+| `ShadowCheck` on the fixed log set (verification ① and ②), plus the `shadowFaultAt` recovery run | 100% as before; same recovery counts |
+| `SearchReplay` with `-Dmagicdosa.search.debug=true -Dmagicdosa.search.checkRootObservation=true` | same search digests; `root observations checked` equal and `different=0` (audit-search 2: this is the coverage of `inheritKnowledge`). The fixed set includes the gen1 library-look logs 6-g1, 77-g3 and 108-g1 of `E:/magicdosa-runs/league-selfplay/gen1-depth1` (known positions, stale looks after a shuffle, cards shown for a choice) |
+| `rootMismatch=0` on the same logs (audit-search 5) | 0 before and after, reported as its own line |
+| Search-health metrics (depth-1 share, reuse) | unchanged |
+| Short same-seed self-play | shards equal seat by seat |
+| Speed-regress (`docs/speed-regress.md`; audit-search 4), before and after each class | within noise; a headline number 10% or more slower than the before row blocks the merge until the cause is found (B adds one indirection per moved call; this is where it is measured) |
+
+### 8.3 Risk summary
 
 | Risk | Guard |
 | --- | --- |
-| A field drops out of a checkpoint or changes finality / collection class | A test prints the `StateCopy` field census (declaring class, name, type, final, runtime class of the value) for a session and for both controller kinds; the set, ignoring the declaring class, must equal the pre-step census |
-| A widened private method becomes an accidental override | Script: no two methods in one chain share name and erased parameter types unless they did before |
-| A body changed during the move | `git diff --color-moved=dimmed-zebra`: everything except class headers, visibility keywords and `abstract` declarations shows as moved; a script checks the multiset of body lines |
-| Call or initialisation order changed | Field initialisers have no cross-field dependence today (check again per step); constructors keep their statements |
-| Hidden behaviour change | Before / after on the same seeds and logs: determinism harness `different=0` (and identical game digests before vs after), `AdapterDeterminism`, `LogReplay` and `ShadowCheck` on a fixed log set at 100% with the same counts, `SearchReplay` with `-Dmagicdosa.search.debug=true -Dmagicdosa.search.checkRootObservation=true` giving the same digests and counts, search-health metrics (depth-1 share, reuse) unchanged, self-play shards equal seat by seat on a short same-seed run |
-| Conflicts with running fix branches | One class per merge; each step branches from fresh main after the three fix branches are in; a family is one commit so a conflict stays small |
+| State leaves the checkpoint | step 0 test, field census, `TurnPoint` table (2.0), recovery run |
+| A `super` call or an overridden method changes target | MOD1 and MOD3 lists |
+| A body changes while moving | move diff with listed edits; all proofs of 8.2 |
+| Call or ID order changes | rule 4; determinism digests, root observations, shards |
+| Hash-order dependence surfaces | iteration review; node-key test |
+| Slower search | speed-regress per class |
+| Conflicts with fix branches | steps start only after the three merges; one collaborator per commit, one class per merge |
 
-Heavy runs take the perf lock; builds are worktree classes or a frozen copy, never `mvn install`.
-
-### 6.1 Additional guards (audit-search review, 2026-12-03)
-
-These join the per-step proof set of every step, under A or B.
-
-1. **Census of unmodifiable views over live collections.** `StateCopy.refill` skips `java.util.ImmutableCollections`
-   and, once `search-failed-cause` is merged, `java.util.Collections$Unmodifiable*` (the agent seats' set: its
-   `clear()` threw and ended every live recovery ①). A skipped view is only safe when nothing changes the collection
-   behind it. The field census therefore also lists, per checkpointed object, every field whose value is an
-   unmodifiable view or a synchronized wrapper, with the backing collection's class and whether another field or any
-   code path still holds the backing collection. Before and after must be equal, and a view over a collection that
-   is mutated after construction fails the step (today: `ForgeGameSession.agentSeats`, a view over a private
-   `TreeSet` nobody else holds; `IdCounters`' synchronized `WeakHashMap` is static and outside the checkpoints).
-2. **`inheritKnowledge` coverage.** `SearchReplay` with `-Dmagicdosa.search.checkRootObservation=true` on the fixed
-   log set must report `root observations … different=0` before and after, with the same `checked` count. The set
-   includes the gen1 library-look logs 6-g1, 77-g3 and 108-g1 of `league-selfplay/gen1-depth1`
-   (`E:/magicdosa-runs`), which exercise the knowledge a copy inherits about looked-at library cards (known
-   positions, stale looks after a shuffle, cards shown for a choice).
-3. **Copy-varying node keys and iteration order.** The node-key unit test coming on `claude/gumbel-node-key` (the key
-   of the same information set must not vary between copies) runs in every step. In addition, each step reviews every
-   identity-hash or hash-ordered iteration in the moved code whose order can reach events, IDs or candidates:
-   `IdentityHashMap`, `Collections.newSetFromMap(new IdentityHashMap<>())`, `WeakHashMap`, `HashMap` / `HashSet`
-   keyed by Forge objects without `equals` (cards, spell abilities) and `System.identityHashCode`. The three targets
-   hold 63 such constructions today (`plannedTargets`, `pendingTurns`, `arrangedPositions`, `stackModes`,
-   `activating`, the per-seat `HashMap`s of the session, …). A move keeps each one's class and insertion order; the
-   review confirms that none is iterated into an ordered output, or that the order was already fixed by a sort, and
-   lists the ones that are for the node-key work. Findings are reported, not fixed, in the modularization steps.
-4. **Speed-regress before and after each class** (`docs/speed-regress.md`: the frozen root set and fixed leaf model,
-   rows in `E:/magicdosa-runs/perf/speed-regress.tsv`), under the perf lock. A headline number 10% or more slower
-   than the before row blocks the merge of that class until the cause is found. Under A the extra virtual dispatch
-   is expected to be invisible; under B the added indirection is measured here.
-5. **`rootMismatch=0` on the fixed log set**, as its own line of the proof set (the search's count of roots whose
-   copy did not reproduce the root request: `IsMcts` / `SearchResult`), before and after, next to the root
-   observation count of guard 2.
-
-### 6.2 Guard test for option B: checkpoint registration
-
-If the split is by collaborators (B), this test is written first, before any collaborator exists, and must fail
-when a collaborator that holds mutable state is not registered for checkpointing.
-
-- **What it walks.** From each checkpoint root (a `ForgeGameSession`; an `AgentPlayerController` and a
-  `ReplayAiController`, classes below `PlayerControllerAi`), the object graph through instance fields whose value's
-  class is in a `magicdosa.` package, transitively. Forge objects, protobuf messages, records of immutable values
-  and JDK types end the walk.
-- **What it requires.** Every object reached that declares at least one mutable instance field (a non-final field,
-  or a final field holding a mutable collection, map, deque, builder or array) must be in the checkpoint's
-  registered set: the list `ForgeGameSession.checkpoint()` builds, and for controllers a list the controller exposes
-  for `ShadowGame.checkpoint()`. An explicit allow-list names the objects that are reached but deliberately not
-  restored (the session from a controller, `CardKeys`, `LogSink`, `DecisionClient`, `DecisionStats`), each with its
-  reason; anything else unregistered fails the test with the path to it (`session.payment.outerPhases`).
-- **Round trip.** For every registered object the test changes each mutable field (replace a non-final value, add an
-  element to a collection), restores the checkpoint, and asserts the original value and, for final collections, the
-  original contents in the same instance. This catches a collaborator registered with the wrong `stopAt` and a
-  field hidden behind an unmodifiable view (guard 1).
-- **Self-check.** The test file carries a fixture collaborator with mutable state that is not registered and asserts
-  that the walk reports it, so the guard cannot pass by walking nothing.
-- The test runs on a real session and real controllers built by `Scenario` (agent-core tests) so that lazily created
-  state exists, and again on a search copy's session (`attachToCopy`), whose checkpoints are not used but whose
-  field set must stay the same as the real one's.
-
-Under A the same test is still worth having with an empty registered-collaborator list: it then asserts that no
-field of ours reachable from a checkpoint root holds unregistered mutable state beyond the allow-list, which is
-today's situation for `EntityIds`, `GameFacts` and `ObservationBuilder`.
-
-### 6.3 Adapter audit notes (audit-adapter-1203 §11, on plan ab588d3)
-
-The audit read today's code and confirmed: the recording and delegation paths (`decide` → `session.ask` /
-`resolveDelegation` / `record`, `forgeAi(..)`, `ObservedAiController`'s reporters and final wrappers) stay intact under
-a chain because `this` is the same object; no code reflects on our controllers' fields by name; no instance field
-initialiser depends on another's order. Its findings, now rules of the controller step:
-
-- **MOD1: `super.x()` changes meaning with the layer it sits in.** `AgentPlayerController` has ~100 `super.` calls.
-  Almost all are inside the override of the same method, so they move with it and still reach `ObservedAiController`
-  (Forge AI, reported). A `super.x(..)` in a *different* method is the danger: placed in a layer above the one that
-  overrides `x`, it would call our own override instead of Forge AI (the teacher label becomes the agent's own
-  answer, or the call recurses), with no compile error. Today there are three, all in the announce / modes family:
-  `announceNumber` (1928) and `forgeAiAnnounce` (1938) → `super.answerAnnounceRequirements`, and `weighedModes`
-  (2122) → `super.answerChooseModeForAbility`. Rule 7: such a body stays in the layer of `x`'s override or below
-  it; with the table of section 2 all three are in `AgentCastChoices` together with both overrides. Check per commit:
-  a script lists every `super.<m>(` whose enclosing method is not `<m>` (lambdas count as their enclosing method)
-  and, for each, the layer of the call and the layer of the chain's override of `<m>`; the list is taken again
-  after the fix branches merge.
-- **MOD2: constructors and `decider`.** `ObservedAiController` has no no-arg constructor
-  (`super(game, player, lobbyPlayer, session, true)`), so every abstract layer needs a constructor that passes the
-  same arguments up: one added constructor per layer, no other statement. `private final Player decider` (157) is
-  assigned in `AgentPlayerController`'s constructor; a final field can only be assigned in its declaring class, so
-  either `decider` stays in the concrete class with an abstract accessor below (edits its readers: rejected), or it
-  moves to `AgentDecisionBase` and that layer's constructor takes over the assignment statement unchanged (chosen;
-  the statement moves, the field keeps name, type and finality, so the `StateCopy` census is unchanged). These are
-  the only non-move edits and are listed in each commit message.
-- **MOD3: overrides from another package.** `ForgeSearchGame.controller` (agent-core) creates an anonymous
-  `AgentPlayerController` that overrides `cheatShuffle`, and on `search-failed-cause` also `protected sourceInKind`.
-  The collision script of section 6 only looks inside the chain. Rule 8: both stay `protected` (never narrowed to
-  package-private, which would silently turn the override into a new method) and the anonymous class keeps
-  `@Override` on both; the check greps every subclass of the three targets outside `adapter/forge`
-  (today only this one) and compiles agent-core in the same step.
-- **MOD4 (information):** record-format string literals are covered by rule 3; confirmed by the audit.
-- **MOD5: members arriving with the fix branches.** `unlessCostDecided` (no-delegation) is written by the
-  unless-cost answer (`answerPayCostToPreventEffect`, cast choices) and read by `applyManaToCost` (mana payment), so
-  it goes in the lower of the two layers or in `AgentDecisionBase`; with the order of section 2 that is
-  `AgentManaPayment` (below `AgentCastChoices`). `activated` and `sourceInKind` (search-failed-cause) belong to
-  `AgentManaPayment`.
-
-Under B the same points apply in another form: a collaborator cannot write `super.x()` at all, so the three
-cross-method calls need a controller-side bridge that calls `super` from the controller class (an edit to list),
-and `cheatShuffle` / `sourceInKind` must stay methods of the controller itself.
-
-## 7. Duplicated "replay what was recorded" logic (listed only; merging is a separate planning item)
+## 9. Duplicated "replay what was recorded" logic (listed only; merging is a separate planning item)
 
 1. **Opponent seat of the shadow:** `ReplayAiController` (adapter, 1,582 lines) replays a seat from its events through
    `ReplaySource`: recorded action → spell ability (`action`, `sameAction`), targets (`setTargets`, `targetOf`),
@@ -308,12 +275,3 @@ and `cheatShuffle` / `sourceInKind` must stay methods of the controller itself.
 7. **Recorded mana payment:** `ReplayAiController.settlePayment` (from `ManaPayment` events), the search's
    `sameSource` (from payment-step requests) and `AgentPlayerController`'s Forge-AI payment plan mapping
    (`forgeAiPaymentStep`) each map "the source that paid" onto current candidates.
-
-## 8. Step order for phase 2 (after GO)
-
-1. `AgentPlayerController`: one commit per family, bottom layer first; full proof set after the last commit, the
-   census and diff checks after each.
-2. `ShadowGame`: same, `Client` moved whole.
-3. `ForgeGameSession`: same.
-
-Each class is one branch from fresh main and one merge by the coordinator.
