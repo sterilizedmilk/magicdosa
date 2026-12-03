@@ -225,3 +225,16 @@ def test_shock_land_at_two_life_is_not_a_missed_land_drop(names):
             row(1, 2, 1, 2, True, 5, players(10, 2), [PASS], 0)]
     m = audit(build(rows, names), names)["mana"]
     assert m["land_not_played"] == 0 and m["land_withheld_shock_lethal"] == 1
+
+
+def test_audit_seats_limits_the_audit_to_one_side(names):
+    vents = card(names, "Steam Vents")
+    rows = [row(1, 1, 1, 1, True, 5, players(), [PASS], 0, winner=1),
+            row(0, 2, 1, 2, True, 5, players(2, 5), [PASS, dict(kind=pa_.K_PLAY_LAND, card=vents)], 1, winner=1)]
+    for seats, kills in (({0}, 1), ({1}, 0)):
+        game = build(rows, names)
+        game.audit_seats = seats
+        a = pa_.Audit(names)
+        a.add(game)
+        s = a.summary(min_offers=1)
+        assert s["totals"]["seat_games"] == 1 and s["self_kill"]["own_turn"] == kills

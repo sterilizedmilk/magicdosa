@@ -123,6 +123,7 @@ class Game:
 
     def __init__(self, table: pa.Table, path: str = ""):
         self.path = path
+        self.audit_seats: Optional[set] = None   # None: every seat; else only these seats are audited
         meta = shards.metadata(table)
         self.match_id = meta.get("match_id", "")
         self.n = table.num_rows
@@ -266,6 +267,8 @@ class Audit:
             self.ex[key].append(item)
 
     def audited(self, game: Game, r: int) -> bool:
+        if game.audit_seats is not None and int(game.seat[r]) not in game.audit_seats:
+            return False
         return self.deciders is None or int(game.decider[r]) in self.deciders
 
     def add(self, game: Game):
@@ -809,7 +812,7 @@ def low_priority():
 
 
 def run(paths: Sequence[Path], deciders=None, examples: int = 5, limit: Optional[int] = None,
-        names: Optional[Names] = None, protocols: Sequence[int] = ()) -> dict:
+        names: Optional[Names] = None, protocols: Sequence[int] = (), side: str = "") -> dict:
     audit = Audit(names or Names(), deciders, examples)
     errors = 0
     groups: Dict[str, List[Path]] = {}
@@ -824,8 +827,15 @@ def run(paths: Sequence[Path], deciders=None, examples: int = 5, limit: Optional
             except Exception as e:  # noqa: BLE001 - a bad shard is counted, not fatal
                 errors += 1
                 print(f"skip {p}: {e}", file=sys.stderr)
+        seats = None
+        if side:
+            seats = {int(shards.metadata(t).get("agent_seat", -1)) for t, p in tables if side in str(p)}
+            if not seats:
+                continue
         for table, label in pair_seats(tables):
-            audit.add(Game(table, label))
+            game = Game(table, label)
+            game.audit_seats = seats
+            audit.add(game)
         done += len(group)
         if done // 500 != (done - len(group)) // 500:
             print(f"{done} shards", file=sys.stderr)
@@ -843,11 +853,13 @@ def main(argv: Optional[Sequence[str]] = None):
     ap.add_argument("--examples", type=int, default=5)
     ap.add_argument("--limit", type=int)
     ap.add_argument("--protocols", default="", help="further protocol versions to accept")
+    ap.add_argument("--side", default="", help="audit only the seats whose shard path contains this text "
+                                               "(one side of a match between two agent settings; games stay joined)")
     a = ap.parse_args(argv)
     low_priority()
     deciders = [int(x) for x in a.deciders.split(",") if x]
     protocols = [int(x) for x in a.protocols.split(",") if x]
-    s = run(shard_paths(a.inputs), deciders or None, a.examples, a.limit, protocols=protocols)
+    s = run(shard_paths(a.inputs), deciders or None, a.examples, a.limit, protocols=protocols, side=a.side)
     text = json.dumps(s, indent=1, ensure_ascii=False)
     if a.out:
         Path(a.out).write_text(text, encoding="utf-8")
