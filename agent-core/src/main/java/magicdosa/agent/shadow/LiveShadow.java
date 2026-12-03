@@ -138,6 +138,8 @@ public final class LiveShadow implements ShadowGame.Live {
         // the engine seed is hidden: the shadow's own random numbers come from the game ID
         LogHeader header = LogHeader.newBuilder().setGameId(hello.getGameId()).setMatchId(hello.getMatchId())
             .setGameNumber(hello.getGameNumber()).setMode(hello.getMode()).addAllAgentSeats(hello.getAgentSeatsList())
+            // the engine's protocol (an older record replayed: its observations lack later fields; 0: the current one)
+            .setProtocolVersion(hello.getProtocolVersion())
             .setGameSeed(hello.getGameId().hashCode() * 0x9E3779B97F4A7C15L).build();
         this.rec = GameRecord.live(header, viewer);
     }

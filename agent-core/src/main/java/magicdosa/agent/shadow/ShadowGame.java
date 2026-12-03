@@ -2833,8 +2833,9 @@ public final class ShadowGame {
                             .setSeat(viewer).build()).getObservation()).build();
                     }
                 }
-                var a = Fingerprint.normalise(real.snapshot());
-                var b = Fingerprint.normalise(s);
+                int protocol = rec.header.getProtocolVersion(); // protocol 36: an older record lacks its fields
+                var a = Fingerprint.forRecord(Fingerprint.normalise(real.snapshot()), protocol);
+                var b = Fingerprint.forRecord(Fingerprint.normalise(s), protocol);
                 if (beliefSamples) {
                     for (Player p : game.getRegisteredPlayers()) {
                         departuresOnTop(game.getRegisteredPlayers().indexOf(p), real.snapshot().getSeq());
@@ -2982,8 +2983,9 @@ public final class ShadowGame {
             }
             compared();
             long tf = magicdosa.agent.Timing.start();
-            DecisionRequest a = Fingerprint.normalise(real);
-            DecisionRequest b = Fingerprint.normalise(reordered ? poolCandidatesInPoolOrder(request) : request);
+            int protocol = rec.header.getProtocolVersion(); // protocol 36: an older record lacks its fields
+            DecisionRequest a = Fingerprint.forRecord(Fingerprint.normalise(real), protocol);
+            DecisionRequest b = Fingerprint.forRecord(Fingerprint.normalise(reordered ? poolCandidatesInPoolOrder(request) : request), protocol);
             if (beliefSamples && real.getType() == magicdosa.protocol.v1.DecisionType.DECISION_TYPE_CHOOSE_CARDS) {
                 // verification ②: cards chosen from a hidden zone (a library search) come in that zone's order,
                 // which is hidden: the candidates are compared as a set (answers are matched by candidate anyway)

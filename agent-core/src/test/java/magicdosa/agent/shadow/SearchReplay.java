@@ -122,7 +122,7 @@ public final class SearchReplay {
             ShadowGame.SEARCH_ONLY = null;
         }
         List<Integer> seats = List.of(seat);
-        Hello hello = Hello.newBuilder().setGameId(h.getGameId()).setMatchId(h.getMatchId())
+        Hello hello = Hello.newBuilder().setGameId(h.getGameId()).setMatchId(h.getMatchId()).setProtocolVersion(h.getProtocolVersion())
             .setGameNumber(h.getGameNumber()).setMode(h.getMode()).addAllAgentSeats(seats).build();
         LiveShadow shadow = new LiveShadow(hello, hello.getAgentSeats(0), keys, new RandomPolicy(), config);
         // the order agent-core received the game in (as LiveReplay)
