@@ -1335,8 +1335,18 @@ def cell_alarms(a: Dict, cell: str, c: Dict, o: Dict) -> List[str]:
     return out
 
 
+def imitation_champion(lg: League) -> bool:
+    """True while the champion is an imitation model: the bootstrap generation (gen0, pretrained to imitate Forge AI)
+    or one marked "imitation" in its generation entry (user decision 12-04 N6)."""
+    champ = lg.state["champion"]
+    if champ is None:
+        return False
+    boot = {e["name"] for e in lg.state.get("events", []) if e["event"] == "bootstrap"}
+    return champ in boot or bool(lg.state["generations"].get(champ, {}).get("imitation"))
+
+
 def check_alarms(cfg: Dict, policy: Optional[Dict], bench: Optional[Dict], champ_bench: Optional[Dict],
-                 rechecks: Optional[List[Dict]] = None) -> List[str]:
+                 rechecks: Optional[List[Dict]] = None, kl_report_only: Optional[List[str]] = None) -> List[str]:
     """Triggered alarms. A light benchmark cell (length "light") without a finished recheck does not trigger its
     win-rate and behaviour alarms: they go to `rechecks` ({"cell", "alarms"}) and wait for the full-length recheck,
     whose numbers then stand for the cell (effective_cell). Run-health alarms never wait."""
@@ -1365,7 +1375,11 @@ def check_alarms(cfg: Dict, policy: Optional[Dict], bench: Optional[Dict], champ
         if kl is not None:
             kls.append(kl)
     if kls and sum(kls) / len(kls) > a["kl_max"]:
-        out.append(f"policy KL vs the champion: mean over {len(kls)} decision types {sum(kls) / len(kls):.3f} > {a['kl_max']}")
+        line = f"policy KL vs the champion: mean over {len(kls)} decision types {sum(kls) / len(kls):.3f} > {a['kl_max']}"
+        if kl_report_only is not None:   # N6 (12-04): an imitation champion: moving away from it is the goal
+            kl_report_only.append("KL vs imitation champion: report only (" + line + ")")
+        else:
+            out.append(line)
     for cell, c in (bench or {}).get("cells", {}).items():
         for what, h in (("", c.get("health")), (" recheck", (c.get("recheck") or {}).get("health"))):
             if h is not None and not h["ok"]:
@@ -1439,14 +1453,21 @@ def alarms(lg: League, name: str, use_policy: bool = True, policy_fn=policy_outp
     elif champ_bench is None:
         notes.append("champion has no benchmark.json: win-rate and behaviour alarms not checked")
     rechecks: List[Dict] = []
-    triggered = check_alarms(lg.config, policy, bench, champ_bench, rechecks)
+    # N6 (user decision 12-04): while the champion is an imitation model the KL-to-champion alarm is report-only
+    # ("긍정적인 경보": moving away from the Forge AI imitation is the goal); from the first self-play-trained
+    # champion on it holds the promotion (C1)
+    report_only: Optional[List[str]] = [] if imitation_champion(lg) else None
+    triggered = check_alarms(lg.config, policy, bench, champ_bench, rechecks, report_only)
+    if report_only is not None:
+        notes.append("KL vs imitation champion: report only (N6, 12-04)")
     if rechecks:
         notes.append("light benchmark cells with alarms wait for a full-length recheck (league-at.sh recheck, then "
                      "bench-summary and alarms again): " + ", ".join(r["cell"] for r in rechecks))
     out = {"generation": name, "time": _now(), "reference": ref, "kl_reference": champion,
            "parent": lg.gen(name).get("parent"), "train_start": (lg.gen(name).get("train_start") or {}).get("generation"),
            "champion": champ,
-           "triggered": triggered, "rechecks": rechecks, "notes": notes, "policy": policy}
+           "triggered": triggered, "report_only": report_only or [], "rechecks": rechecks, "notes": notes,
+           "policy": policy}
     (lg.gen_dir(name) / "alarms.json").write_text(json.dumps(out, indent=1, ensure_ascii=False), encoding="utf-8")
     lg.event("alarms", name, triggered=len(out["triggered"]), rechecks=len(rechecks))
     lg.save()

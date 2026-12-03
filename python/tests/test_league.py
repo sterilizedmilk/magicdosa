@@ -439,10 +439,11 @@ def test_alarms_with_policy_fn_on_holdout(lg, tmp_path, table):
     lg.config["alarms"]["min_rows"] = 1  # the sample shard has few rows
     lg.config["alarms"]["policy_reference"] = "champion"  # the pre-12-03 rule
     out = league.alarms(lg, "gen4", policy_fn=fake)
-    assert calls == ["gen4", "gen3"] and len(out["triggered"]) == 2
+    # the entropy change triggers; the KL one is report-only against the imitation champion gen3 (N6)
+    assert calls == ["gen4", "gen3"] and len(out["triggered"]) == 1 and len(out["report_only"]) == 1
 
 
-def test_policy_alarms_against_the_training_targets(lg, table):
+def test_policy_alarms_against_the_training_targets(lg, table, tmp_path):
     """D5 (12-03): the entropy alarms compare the new policy with the completed-Q targets of the same holdout rows,
     not with a sharp champion; C1: the KL alarm is KL(current champion || new); KL(target || new) is reported."""
     (lg.root / "holdout.txt").write_text(str(SAMPLE_SHARD) + "\n")
@@ -473,9 +474,24 @@ def test_policy_alarms_against_the_training_targets(lg, table):
     out = league.alarms(lg, "gen4", policy_fn=policy(sharp), target_fn=target)
     assert any("sharper than its training targets" in a for a in out["triggered"])
     assert not any("policy KL" in a for a in out["triggered"])
-    # a policy far from the champion: the KL alarm
+    # a policy far from the champion: the KL alarm, report-only while the champion (bootstrap gen3) imitates (N6)
     out = league.alarms(lg, "gen4", policy_fn=policy([0.01, 0.01, 0.98]), target_fn=target)
-    assert any("policy KL vs the champion" in a for a in out["triggered"])
+    assert not any("policy KL" in a for a in out["triggered"])
+    assert out["report_only"][0].startswith("KL vs imitation champion: report only (policy KL vs the champion")
+    assert "KL vs imitation champion: report only (N6, 12-04)" in out["notes"]
+    _alarms(lg)
+    league.promote(lg, "gen4", [(0, 2), (0, 2), (2, 1)] * 100)
+    assert lg.state["champion"] == "gen4" and not league.imitation_champion(lg)
+    pt, onnx = _files(tmp_path, "gen5")
+    league.register(lg, "gen5", pt, onnx, "b")
+
+    def far_from_gen4(ck, tables):
+        n = sum(t.num_rows for t in tables)
+        p = [0.01, 0.01, 0.98] if "gen5" in str(ck) else sharp
+        return np.tile(p, (n, 1)), np.ones((n, 3), bool), np.ones(n, int), np.ones(n, bool)
+
+    out = league.alarms(lg, "gen5", policy_fn=far_from_gen4, target_fn=target)
+    assert any("policy KL vs the champion" in a for a in out["triggered"]) and out["report_only"] == []  # gates (C1)
     # a policy flatter than uniform-ish targets is still caught by the flatten alarm
     out = league.alarms(lg, "gen4", policy_fn=policy([0.34, 0.33, 0.33]), target_fn=target)
     assert any("flattened" in a for a in out["triggered"])
@@ -955,3 +971,15 @@ def test_budget_randomization_is_refused_outside_self_play(lg, tmp_path, monkeyp
         league.plan(lg, "gen4", tmp_path / "runs")
     with pytest.raises(SystemExit, match="gen0 acceptance run .*self-play only"):
         league.gen0_runs(lg, "gen4", tmp_path / "runs")
+
+
+def test_imitation_champion_is_the_bootstrap_or_a_marked_one(lg):
+    """N6 (12-04): the bootstrap champion is an imitation model; a generation can also be marked "imitation"."""
+    assert league.imitation_champion(lg)            # gen3 was registered with --bootstrap
+    _alarms(lg)
+    league.promote(lg, "gen4", [(0, 2), (0, 2), (2, 1)] * 100)
+    assert not league.imitation_champion(lg)        # a self-play-trained champion: the KL alarm gates again
+    lg.gen("gen4")["imitation"] = True
+    assert league.imitation_champion(lg)
+    league.rollback(lg, "gen3", "test")
+    assert league.imitation_champion(lg)            # rolled back to the imitation gen0: report-only again
