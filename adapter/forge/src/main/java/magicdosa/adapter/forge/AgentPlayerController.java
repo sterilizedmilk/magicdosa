@@ -102,6 +102,14 @@ import java.util.function.Predicate;
  * as an unintended fallback; nothing falls back silently.
  */
 public class AgentPlayerController extends ObservedAiController {
+    // collaborators: each holds the state and logic of one family (see checkpointParts())
+    final CastPlan castPlan = new CastPlan(this);
+
+    @Override
+    protected List<Object> checkpointParts() {
+        return List.of(castPlan);
+    }
+
     private static final SelectionConstraints ONE = SelectionConstraints.newBuilder().setMin(1).setMax(1).build();
     /** Engine refusals of one decision before it counts as an unintended fallback (Q15). */
     private static final int MAX_REJECTIONS = 3;
@@ -350,7 +358,7 @@ public class AgentPlayerController extends ObservedAiController {
         // memory, which only a seat whose answers come from Forge AI fills)
         forge.ai.AiCardMemory memory = getAi().getCardMemory();
         Map<forge.ai.AiCardMemory.MemorySet, List<Card>> held = new java.util.EnumMap<>(forge.ai.AiCardMemory.MemorySet.class);
-        for (forge.ai.AiCardMemory.MemorySet m : HELD_MANA) {
+        for (forge.ai.AiCardMemory.MemorySet m : CastPlan.HELD_MANA) {
             java.util.Set<Card> cards = forge.ai.AiCardMemory.getMemorySet(player, m);
             if (cards != null && !cards.isEmpty()) {
                 held.put(m, new ArrayList<>(cards));
@@ -363,26 +371,6 @@ public class AgentPlayerController extends ObservedAiController {
             root.setXManaCostPaid(x);
             targets.forEach(SpellAbility::setTargets);
             held.forEach((m, cards) -> cards.forEach(c -> memory.rememberCard(c, m)));
-        }
-    }
-
-    private static final forge.ai.AiCardMemory.MemorySet[] HELD_MANA = {
-        forge.ai.AiCardMemory.MemorySet.HELD_MANA_SOURCES_FOR_MAIN2, forge.ai.AiCardMemory.MemorySet.HELD_MANA_SOURCES_FOR_DECLBLK,
-        forge.ai.AiCardMemory.MemorySet.HELD_MANA_SOURCES_FOR_ENEMY_DECLBLK,
-        forge.ai.AiCardMemory.MemorySet.HELD_MANA_SOURCES_FOR_NEXT_SPELL};
-
-    /**
-     * Runs Forge AI's logic for a part of a cast in progress with the X the cast announced kept: Forge AI sets X on
-     * the ability while it weighs it (ComputerUtilCost.setMaxXValue), which would change the announced X of the shadow's
-     * cast (Kozilek's Command announced X=0 and was paid as X=5) where the real game's cast, answered by agent-core,
-     * keeps it.
-     */
-    private static <T> T keepingX(SpellAbility root, java.util.function.Supplier<T> forgeAi) {
-        Integer x = root.getXManaCostPaid();
-        try {
-            return forgeAi.get();
-        } finally {
-            root.setXManaCostPaid(x);
         }
     }
 
@@ -524,8 +512,8 @@ public class AgentPlayerController extends ObservedAiController {
      * neither is offered.
      */
     private List<Integer> forgeAiPriority(List<SpellAbility> actions, List<Candidate> candidates) {
-        if (intentStillOn()) {
-            SpellAbility intent = forgeAiIntent;
+        if (castPlan.intentStillOn()) {
+            SpellAbility intent = castPlan.forgeAiIntent;
             List<Integer> r = priorityFor(intent, actions, candidates);
             if (r != null) {
                 return r;
@@ -534,12 +522,12 @@ public class AgentPlayerController extends ObservedAiController {
             session.stats().note("chooseSpellAbilityToPlay(shadow Forge AI): remembered action dropped: "
                 + intent.getHostCard().getName() + " (pool " + poolText() + ")");
         }
-        forgeAiIntent = null;
+        castPlan.forgeAiIntent = null;
         List<SpellAbility> ai = forgeAiAction();
         if (ai == null || ai.isEmpty()) {
             return List.of(0);
         }
-        rememberPlan(ai.get(0));
+        castPlan.rememberPlan(ai.get(0));
         List<Integer> r = priorityFor(ai.get(0), actions, candidates);
         if (r == null) {
             // Forge AI's action cannot be played from what is offered (its castability check counts what this seat
@@ -558,14 +546,14 @@ public class AgentPlayerController extends ObservedAiController {
         session.delegationDetail("Forge AI wants " + want + " [" + want.getApi() + ", cost " + want.getPayCosts() + "]");
         for (int i = 0; i < actions.size(); i++) {
             if (actions.get(i) == want) {
-                forgeAiIntent = null;
+                castPlan.forgeAiIntent = null;
                 return List.of(i + 1);
             }
         }
         Candidate c = candidate(want);
         int same = candidates.indexOf(c);
         if (same > 0) {
-            forgeAiIntent = null;
+            castPlan.forgeAiIntent = null;
             return List.of(same);
         }
         // what the action still needs: its cost (X as Forge AI planned it, cost changes applied) less the pool mana it
@@ -584,7 +572,7 @@ public class AgentPlayerController extends ObservedAiController {
             }
         }
         if (cost.isPaid()) {
-            forgeAiIntent = null;
+            castPlan.forgeAiIntent = null;
             return null; // the pool pays it and the action is not offered: nothing to map it to
         }
         // Forge AI's own sources for the rest first, each with an ability that makes a color the rest needs
@@ -596,7 +584,7 @@ public class AgentPlayerController extends ObservedAiController {
                 if (i > 0) {
                     // Forge AI pays for the action it chose, as it does when it taps while paying: the next priority
                     // asks go on paying for it (asking again with mana floating could choose something else)
-                    rememberIntent(want);
+                    castPlan.rememberIntent(want);
                     return List.of(i);
                 }
             }
@@ -616,7 +604,7 @@ public class AgentPlayerController extends ObservedAiController {
                         if (k.hasActivateAbility() && k.getActivateAbility().getManaAbility() && i - 1 < actions.size()
                                 && actions.get(i - 1).getHostCard() != src && makesNeeded(actions.get(i - 1), input)
                                 && !tapsOwnSource(want, actions.get(i - 1))) {
-                            rememberIntent(want);
+                            castPlan.rememberIntent(want);
                             return List.of(i);
                         }
                     }
@@ -628,7 +616,7 @@ public class AgentPlayerController extends ObservedAiController {
         for (Card src : ComputerUtilMana.getAvailableManaSources(player, false)) {
             int i = bestManaAbility(session.ids().idOf(src), want, cost, actions, candidates);
             if (i > 0) {
-                rememberIntent(want);
+                castPlan.rememberIntent(want);
                 return List.of(i);
             }
         }
@@ -640,40 +628,12 @@ public class AgentPlayerController extends ObservedAiController {
                     && makesNeeded(actions.get(i - 1), cost) && !tapsOwnSource(want, actions.get(i - 1))) {
                 int best = bestManaAbility(k.getActivateAbility().getSourceId(), want, cost, actions, candidates);
                 session.stats().note("chooseSpellAbilityToPlay(shadow Forge AI): mana from a source outside Forge AI's plan");
-                rememberIntent(want);
+                castPlan.rememberIntent(want);
                 return List.of(best > 0 ? best : i);
             }
         }
-        forgeAiIntent = null;
+        castPlan.forgeAiIntent = null;
         return null;
-    }
-
-    // Forge AI's plan for the action it chose: it sets targets, modes and X while it weighs the action; the play path
-    // asks for them again (and resets them first), so the delegated answers take them from here
-    private SpellAbility planned;
-    private final Map<SpellAbility, List<GameObject>> plannedTargets = new java.util.IdentityHashMap<>();
-    private List<AbilitySub> plannedModes;
-    private Integer plannedX;
-
-    private void rememberPlan(SpellAbility want) {
-        planned = want;
-        plannedTargets.clear();
-        for (SpellAbility part = want; part != null; part = part.getSubAbility()) {
-            if (part.usesTargeting() && !part.getTargets().isEmpty()) {
-                plannedTargets.put(part, new ArrayList<>(part.getTargets()));
-            }
-        }
-        plannedModes = want.getChosenList() == null ? null : new ArrayList<>(want.getChosenList());
-        plannedX = want.getXManaCostPaid();
-    }
-
-    /** Forge AI's planned targets of {@code s} when it is a part of the planned action and they are offered. */
-    private List<GameObject> plannedTargetsOf(SpellAbility s, List<GameObject> options, int min, int max) {
-        if (planned == null || s.getRootAbility() != planned.getRootAbility()) {
-            return null;
-        }
-        List<GameObject> t = plannedTargets.get(s);
-        return t != null && t.size() >= min && t.size() <= max && options.containsAll(t) ? t : null;
     }
 
     /**
@@ -770,33 +730,7 @@ public class AgentPlayerController extends ObservedAiController {
         return false;
     }
 
-    /** The action Forge AI chose and is making mana for (priority actions in the same window). */
-    private SpellAbility forgeAiIntent;
-    private int intentTurn;
-    private forge.game.phase.PhaseType intentPhase;
-    private int intentStack;
-    private forge.game.zone.ZoneType intentZone;
-
-    private void rememberIntent(SpellAbility want) {
-        forgeAiIntent = want;
-        intentTurn = game().getPhaseHandler().getTurn();
-        intentPhase = game().getPhaseHandler().getPhase();
-        intentStack = game().getStack().size();
-        intentZone = want.getHostCard().getZone() == null ? null : want.getHostCard().getZone().getZoneType();
-    }
-
-    /** Whether the remembered action is still the one being paid for: same window, its card where it was. */
-    private boolean intentStillOn() {
-        if (forgeAiIntent == null) {
-            return false;
-        }
-        Card host = game().getCardState(forgeAiIntent.getHostCard());
-        return intentTurn == game().getPhaseHandler().getTurn() && intentPhase == game().getPhaseHandler().getPhase()
-            && intentStack == game().getStack().size() && host != null && host.getZone() != null
-            && host.getZone().getZoneType() == intentZone;
-    }
-
-    private forge.game.Game game() {
+    forge.game.Game game() {
         return player.getGame();
     }
 
@@ -2061,7 +1995,7 @@ public class AgentPlayerController extends ObservedAiController {
     private Integer forgeAiAnnounce(SpellAbility ability, int min, int max, String announce, List<Integer> offered) {
         Integer v = forgeAi(() -> super.answerAnnounceRequirements(ability, min, max, announce));
         if (v == null) {
-            Integer x = planned != null && ability.getRootAbility() == planned.getRootAbility() && plannedX != null ? plannedX
+            Integer x = castPlan.planned != null && ability.getRootAbility() == castPlan.planned.getRootAbility() && castPlan.plannedX != null ? castPlan.plannedX
                 : ability.getRootAbility().getXManaCostPaid();
             v = x != null && offered.contains(x) ? x : offered.get(offered.size() - 1);
             session.stats().note("announceRequirements(shadow Forge AI): value from its play logic (" + announce + ")");
@@ -2249,8 +2183,8 @@ public class AgentPlayerController extends ObservedAiController {
         }
         SpellAbility root = sa.getRootAbility();
         List<List<AbilitySub>> tried = new ArrayList<>();
-        if (planned != null && root == planned.getRootAbility() && plannedModes != null) {
-            tried.add(asOffered(possible, plannedModes));
+        if (castPlan.planned != null && root == castPlan.planned.getRootAbility() && castPlan.plannedModes != null) {
+            tried.add(asOffered(possible, castPlan.plannedModes));
         }
         if (root.getChosenList() != null) {
             tried.add(asOffered(possible, new ArrayList<>(root.getChosenList())));
@@ -2261,7 +2195,7 @@ public class AgentPlayerController extends ObservedAiController {
             }
         }
         // weighed now (CharmAi chooses while it weighs the spell)
-        keepingX(root, () -> forgeAi(() -> forge.ai.SpellApiToAi.Converter.get(forge.game.ability.ApiType.Charm).canPlayWithSubs(player, root)));
+        CastPlan.keepingX(root, () -> forgeAi(() -> forge.ai.SpellApiToAi.Converter.get(forge.game.ability.ApiType.Charm).canPlayWithSubs(player, root)));
         List<AbilitySub> fresh = root.getChosenList() == null ? null : asOffered(possible, new ArrayList<>(root.getChosenList()));
         if (fits(fresh, possible, min, num)) {
             return fresh;
@@ -2387,7 +2321,7 @@ public class AgentPlayerController extends ObservedAiController {
                 if (sa != null && sa.isManaAbility()) {
                     List<Map<Byte, Integer>> single = new ArrayList<>();
                     options.forEach(c -> single.add(Map.of(c, 1)));
-                    int forAction = comboForIntent(single);
+                    int forAction = castPlan.comboForIntent(single);
                     if (forAction >= 0) {
                         return List.of(forAction);
                     }
@@ -2431,69 +2365,11 @@ public class AgentPlayerController extends ObservedAiController {
             () -> {
                 // making mana for Forge AI's action (a filter land: Mystic Gate's {W}{W}, {W}{U} or {U}{U}): the
                 // combination that pays most of what that action still needs, as Forge AI's own payment chooses it
-                int forAction = comboForIntent(combos);
+                int forAction = castPlan.comboForIntent(combos);
                 return forAction >= 0 ? List.of(forAction)
                     : indexOf(combos, forgeAi(() -> super.specifyManaCombo(sa, colorSet, manaAmount, different)));
             });
         return chosen == null ? forgeAi(() -> super.specifyManaCombo(sa, colorSet, manaAmount, different)) : combos.get(chosen.get(0));
-    }
-
-    /** The combination that pays most of the remembered action's remaining cost (colored shards first); -1: none. */
-    private int comboForIntent(List<Map<Byte, Integer>> combos) {
-        if (!intentStillOn()) {
-            return -1;
-        }
-        ManaCostBeingPaid rest = remainingCost(forgeAiIntent);
-        if (rest == null || rest.isPaid()) {
-            return -1;
-        }
-        int best = -1;
-        int bestScore = -1;
-        for (int i = 0; i < combos.size(); i++) {
-            List<forge.card.mana.ManaCostShard> shards = new ArrayList<>(rest.getUnpaidShards());
-            int score = 0;
-            for (Map.Entry<Byte, Integer> e : combos.get(i).entrySet()) {
-                for (int k = 0; k < e.getValue(); k++) {
-                    forge.card.mana.ManaCostShard hit = null;
-                    for (forge.card.mana.ManaCostShard sh : shards) {
-                        if (sh != forge.card.mana.ManaCostShard.GENERIC && sh.canBePaidWithManaOfColor(e.getKey())) {
-                            hit = sh;
-                            break;
-                        }
-                    }
-                    if (hit != null) {
-                        score += 10;
-                    } else if (shards.contains(forge.card.mana.ManaCostShard.GENERIC)) {
-                        hit = forge.card.mana.ManaCostShard.GENERIC;
-                        score += 1;
-                    }
-                    if (hit != null) {
-                        shards.remove(hit);
-                    }
-                }
-            }
-            if (score > bestScore) {
-                best = i;
-                bestScore = score;
-            }
-        }
-        return best;
-    }
-
-    /** What the action still needs: its cost as Forge AI computes it less the pool mana it can use; null if unknown. */
-    private ManaCostBeingPaid remainingCost(SpellAbility want) {
-        ManaCostBeingPaid cost;
-        try {
-            cost = ComputerUtilMana.calculateManaCost(want.getPayCosts(), want, player, true, 0, false);
-        } catch (RuntimeException e) {
-            return null;
-        }
-        for (forge.game.mana.Mana m : com.google.common.collect.Lists.newArrayList(player.getManaPool())) {
-            if (!cost.isPaid() && m.meetsManaRestrictions(want) && cost.isNeeded(m, player.getManaPool())) {
-                cost.payMana(m, player.getManaPool());
-            }
-        }
-        return cost;
     }
 
     /** Every multiset of {@code left} mana over {@code colors} (each color at most once when {@code different}). */
@@ -3270,12 +3146,12 @@ public class AgentPlayerController extends ObservedAiController {
             asked = session.resolveDelegation(
                 session.ask(decider, player, DecisionType.DECISION_TYPE_TARGET, candidates, c, ctx, List.of()),
                 () -> {
-                    List<GameObject> plan = plannedTargetsOf(s, options, Math.min(min, max), max);
+                    List<GameObject> plan = castPlan.plannedTargetsOf(s, options, Math.min(min, max), max);
                     if (plan != null) {
                         return indicesOf(options, plan);
                     }
                     s.resetTargets();
-                    keepingX(s.getRootAbility(), () -> forgeAi(() -> getAi().doTrigger(s, true)));
+                    CastPlan.keepingX(s.getRootAbility(), () -> forgeAi(() -> getAi().doTrigger(s, true)));
                     List<Object> picked = new ArrayList<>(s.getTargets());
                     s.resetTargets();
                     return indicesOf(options, picked);
@@ -3373,7 +3249,7 @@ public class AgentPlayerController extends ObservedAiController {
                         return indicesOf(options, current); // Forge AI keeps the targets of a copy it may retarget
                     }
                     // Forge AI picks new targets for a copy whose targets are no longer all legal (chooseNewTargetsForCopy)
-                    keepingX(s.getRootAbility(), () -> forgeAi(() -> getAi().doTrigger(s, true)));
+                    CastPlan.keepingX(s.getRootAbility(), () -> forgeAi(() -> getAi().doTrigger(s, true)));
                     List<Object> picked = new ArrayList<>(s.getTargets());
                     s.resetTargets();
                     return indicesOf(options, picked);
