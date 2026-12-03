@@ -141,6 +141,21 @@ thresholds are in `league.json` under `alarms`.
 | Benchmark win rate | A cell's match score is `matchup_drop_points` (10) or more below the champion's same cell AND significant: the 95% interval of the drop (Wald, two independent proportions) lies wholly above zero. Both cells need at least `matchup_min_matches` (30) matches. |
 
 Decision types with fewer than `min_rows` (50) holdout rows are reported but neither alarmed nor averaged into the KL.
+
+Behaviour alarms (P14, user decision 12-03 "행동 비율 경보"): each behaviour row above fires only if both of these hold:
+- its magnitude rule holds: points for ①–④, 10% relative for ⑥–⑧;
+- the 95% interval of the difference between the two rates lies wholly on the worse side (either side for ④). The
+  interval is Wald for two independent proportions, and Poisson for ⑥'s per-turn rate.
+
+The counts behind the rates come from the BehaviorMetrics cells:
+- `k/n` in the share cells;
+- ⑧'s "of N turns";
+- for ⑥, burned per game × games over games × mean turns.
+
+If either cell's denominator is under `behaviour_min_denominator` (100), or the counts are missing (an older
+`benchmark.json`), the row is not judged. It is listed as "표본 부족" (insufficient sample) under
+`insufficient_sample` in `alarms.json`.
+
 Only decision types the play policy learns count: mulligan, bottom cards, play/draw and sideboard get no policy loss
 (`shards.NOT_PLAY_POLICY`), so their output is left out. Only rows the policy trains on count: model-decided rows
 with a completed search (`league.policy_trained_rows`).
