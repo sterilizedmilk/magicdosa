@@ -359,6 +359,21 @@ def test_buffer_batches_count_self_play_batches_in_the_window(lg):
     assert league.buffer_batches(lg) == 3
 
 
+
+def test_rejected_generations_count_in_the_buffer(lg):
+    """C3 (12-03): a generation whose candidate was rejected keeps its batch in the buffer and in the count, so the
+    epochs keep falling as the buffer fills: a lineage's first samples are trained on up to about 4 times."""
+    import json as _json
+    from magicdosa import finetune
+    f = lg.root / "league.json"
+    epochs = []
+    for k in range(5):
+        league.add_selfplay(lg, "gen3", [f"b{k}"])   # the champion gen3 keeps playing: each candidate was rejected
+        epochs.append(finetune.league_defaults(f, league.buffer_batches(lg))["epochs"])
+    assert league.buffer_batches(lg) == 5 and epochs == [2.0, 1.0, 2 / 3, 0.5, 0.5]
+    assert sum(epochs[:4]) == pytest.approx(4.17, abs=0.01)
+
+
 def test_behaviour_rows_parse_metrics_table():
     md = ("| matchup | mode | games | win % | ④ pass share | ⑤ mean turns |\n| --- | --- | ---: | ---: | ---: | ---: |\n"
           "| all | search | 956 | 50.0 | 46.1% (15824/34340) | 17.5 |\n")
