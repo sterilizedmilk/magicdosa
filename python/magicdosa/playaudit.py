@@ -44,6 +44,10 @@ D_PRIORITY, D_TARGET, D_ATTACK, D_BLOCK, D_MULLIGAN = 1, 2, 3, 4, 9
 S_UPKEEP, S_DRAW, S_MAIN1, S_BEGIN_COMBAT, S_DECLARE_ATTACKERS, S_COMBAT_DAMAGE, S_MAIN2, S_END = 3, 4, 5, 6, 7, 10, 12, 13
 # Token kinds
 T_PLAYER, T_OBJECT, T_CONTEXT = 1, 2, 5
+FETCH_LANDS = {"Scalding Tarn", "Bloodstained Mire", "Arid Mesa", "Polluted Delta", "Flooded Strand", "Windswept Heath",
+               "Wooded Foothills", "Verdant Catacombs", "Misty Rainforest", "Marsh Flats", "Prismatic Vista"}
+# spells whose cast costs (or whose resolution makes the caster lose) this much life in the decks that play them
+LIFE_COST_SPELLS = {"Mutagenic Growth": 2, "Gitaxian Probe": 2, "Gut Shot": 2, "Mental Misstep": 2, "Thoughtseize": 2}
 # lands whose untapped entry costs 2 life (the decision layer pays it whenever it can: at 2 life playing one loses)
 SHOCK_LANDS = {"Steam Vents", "Blood Crypt", "Hallowed Fountain", "Watery Grave", "Godless Shrine", "Sacred Foundry",
                "Overgrown Tomb", "Stomping Ground", "Temple Garden", "Breeding Pool"}
@@ -306,30 +310,55 @@ class Audit:
 
     # 7 ---------------------------------------------------------------------------------------------------------------
     def self_kill(self, game: Game):
-        """The game's last decision belongs to the losing seat and is an action of its own (land, cast, activation,
-        card choice) outside the combat steps that lead to damage, and nothing else is decided before the loss: the
-        action itself lost the game (a shock land or a fetched shock land paid with the last life, a Phyrexian or life
-        cost). A pass is excluded (the opponent's spell resolving)."""
+        """The losing seat's own action whose own cost or effect is at least its life: a shock land played (2 life),
+        a fetch land activated (1), a spell with a life cost (Phyrexian mana paid with life, as in decks without that
+        colour), or its own targeted damage to itself (exact outcome). The action must sit in the loser's final run of
+        decisions (no decision of the other seat after it), so the opponent's combat, burn or a concession in a lost
+        position is not counted (audit-direction R18). Pay-life mana abilities used in a payment are not visible."""
         if not game.n or game.winner is None:
             return
-        r = game.n - 1
         loser = 1 - game.winner
-        if int(game.seat[r]) != loser or not self.audited(game, r):
+        tail = []
+        for r in range(game.n - 1, -1, -1):
+            if int(game.seat[r]) != loser:
+                break
+            tail.append(r)
+        for r in reversed(tail):
+            if not self.audited(game, r):
+                continue
+            kinds = game.ckind.get(r)
+            ch = int(game.chosen[r])
+            if not 0 <= ch < len(kinds):
+                continue
+            me, opp = game.life(r)
+            if me is None:
+                continue
+            kind = int(kinds[ch])
+            cost, label = 0, None
+            if game.dtype[r] == D_PRIORITY and kind == K_PLAY_LAND:
+                name = self.names.card_name(game.ccard.get(r)[ch])
+                if name in SHOCK_LANDS:
+                    cost, label = 2, "play " + name
+            elif game.dtype[r] == D_PRIORITY and kind == K_ACTIVATE and game.cv(r, ch, "mana_ability") < 0.5:
+                tok = int(game.cref0.get(r)[ch])
+                name = self.names.card_name(game.tcard.get(r)[tok]) if tok >= 0 else ""
+                if name in FETCH_LANDS:
+                    cost, label = 1, "activate " + name
+            elif game.dtype[r] == D_PRIORITY and kind == K_CAST:
+                name = self.names.card_name(game.ccard.get(r)[ch])
+                if name in LIFE_COST_SPELLS:
+                    cost, label = LIFE_COST_SPELLS[name], "cast " + name
+            elif game.dtype[r] == D_TARGET and kind == K_TARGET and game.cv(r, ch, "e10_tgt_known") > 0.5                     and game.cv(r, ch, "e10_tgt_approx") < 0.5:
+                tok = int(game.cref0.get(r)[ch])
+                if tok >= 0 and game.tkind.get(r)[tok] == T_PLAYER and game.tv(r, tok, "mine") > 0.5:
+                    cost, label = -round(game.cv(r, ch, "e10_tgt_life") * 10), "target self"
+            if label is None or cost < me:
+                continue
+            own = game.active[r] == loser
+            self.c["self_kill." + ("own_turn" if own else "other_turn")] += 1
+            self.self_kill_actions[label] += 1
+            self.example("self_kill", dict(game.ref(r), action=label, life_cost=cost, my_life=me, opp_life=opp))
             return
-        if S_DECLARE_ATTACKERS <= game.phase_step(r) <= S_COMBAT_DAMAGE:
-            return  # combat damage follows without a further decision: not the action's doing
-        kinds = game.ckind.get(r)
-        ch = int(game.chosen[r])
-        if not (0 <= ch < len(kinds)) or int(kinds[ch]) not in (K_PLAY_LAND, K_CAST, K_ACTIVATE, 9):
-            return
-        me, opp = game.life(r)
-        own = game.active[r] == loser
-        self.c["self_kill." + ("own_turn" if own else "other_turn")] += 1
-        label = {K_PLAY_LAND: "play land", K_CAST: "cast " + self.names.card_name(game.ccard.get(r)[ch]),
-                 K_ACTIVATE: "activate", 9: "choose card"}[int(kinds[ch])]
-        self.self_kill_actions[label] += 1
-        self.example("self_kill", dict(game.ref(r), action=label, my_life=me, opp_life=opp,
-                                       atk_lethal=bool(game.gv(r, "my_atk_lethal") > 0.5 and own)))
 
     # 1 ---------------------------------------------------------------------------------------------------------------
     def lethal(self, game: Game, seat: int, t: int, rows: List[int]):

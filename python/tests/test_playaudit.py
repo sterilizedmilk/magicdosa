@@ -104,7 +104,7 @@ def test_self_kill_by_shock_land(names):
             row(0, 2, 1, 2, True, 5, players(2, 5), [PASS, dict(kind=pa_.K_PLAY_LAND, card=vents)], 1, winner=1)]
     s = audit(build(rows, names), names)
     assert s["self_kill"]["own_turn"] == 1
-    assert s["self_kill"]["actions"] == {"play land": 1}
+    assert s["self_kill"]["actions"] == {"play Steam Vents": 1}
 
 
 def test_no_self_kill_when_combat_damage_follows(names):
@@ -238,3 +238,23 @@ def test_audit_seats_limits_the_audit_to_one_side(names):
         a.add(game)
         s = a.summary(min_offers=1)
         assert s["totals"]["seat_games"] == 1 and s["self_kill"]["own_turn"] == kills
+
+
+def test_self_kill_needs_a_life_cost_of_at_least_the_life(names):
+    """A plain action that is the loser's last decision is not a self-kill (R18); Mutagenic Growth at 2 life is."""
+    urge = dict(kind=pa_.K_CAST, card=card(names, "Violent Urge"))
+    growth = dict(kind=pa_.K_CAST, card=card(names, "Mutagenic Growth"))
+    for cand, kills in ((urge, 0), (growth, 1)):
+        rows = [row(1, 1, 1, 1, True, 5, players(), [PASS], 0, winner=1),
+                row(0, 2, 1, 2, True, 5, players(2, 5), [PASS, cand], 1, winner=1)]
+        s = audit(build(rows, names), names)["self_kill"]
+        assert s["own_turn"] == kills
+
+
+def test_self_burn_to_zero_is_a_self_kill(names):
+    me = dict(kind=pa_.K_TARGET, ref0=0, f=dict(e10_tgt_known=1, e10_tgt_life=-0.3))
+    opp = dict(kind=pa_.K_TARGET, ref0=1, f=dict(e10_tgt_known=1, e10_tgt_life=-0.3))
+    rows = [row(1, 1, 1, 1, True, 5, players(), [PASS], 0, winner=1),
+            row(0, 2, pa_.D_TARGET, 2, True, 5, players(3, 10), [opp, me], 1, winner=1)]
+    s = audit(build(rows, names), names)["self_kill"]
+    assert s["own_turn"] == 1 and s["actions"] == {"target self": 1}
