@@ -145,10 +145,11 @@ public class ReplayAiController extends ObservedAiController {
                             source.takeChoice(seat, "chooseModeForAbility");
                             Event oc = e.getBodyCase() == Event.BodyCase.CAST_SPELL
                                 ? source.takeChoice(seat, "chooseOptionalCosts") : null;
-                            if (oc != null && !optionalCostNames(own.get(0)).equals(optionalCostNames(oc.getResolutionChoice()))) {
+                            ResolutionChoice costs = e.getBodyCase() == Event.BodyCase.CAST_SPELL ? castCosts(e, oc) : null;
+                            if (costs != null && !optionalCostNames(own.get(0)).equals(optionalCostNames(costs))) {
                                 // Forge AI weighed another kicker combination: the recorded cast is played the
                                 // human way, with the recorded optional costs
-                                recordedOptionalCosts = oc.getResolutionChoice();
+                                recordedOptionalCosts = costs;
                                 SpellAbility sa = action(e);
                                 if (sa == null) {
                                     source.cannotApply(seat, "recorded " + describe(e) + " not found among the seat's abilities");
@@ -163,6 +164,24 @@ public class ReplayAiController extends ObservedAiController {
                                 : e.getActivateAbility().getPaymentList();
                             return own;
                         }
+                    }
+                    if (e.getBodyCase() == Event.BodyCase.CAST_SPELL && recordedOptionalCosts == null) {
+                        // the cast's recorded optional costs (recorded right after it) choose the ability: Forge lists
+                        // one ability per optional-cost combination, the one this controller prefers, and spell keys do
+                        // not tell kicker apart (Consult the Star Charts cast without its kicker was replayed kicked;
+                        // Orim's Chant; encoder-11 verification 2026-12-04)
+                        source.consume(seat);
+                        Event oc = source.takeChoice(seat, "chooseOptionalCosts");
+                        recordedOptionalCosts = castCosts(e, oc);
+                        SpellAbility sa = action(e);
+                        if (sa == null) {
+                            recordedOptionalCosts = null;
+                            source.cannotApply(seat, "recorded " + describe(e) + " not found among the seat's abilities");
+                            continue;
+                        }
+                        List<SpellAbility> out = new ArrayList<>();
+                        out.add(sa);
+                        return out;
                     }
                     SpellAbility sa = action(e);
                     if (sa == null) {
@@ -1367,6 +1386,41 @@ public class ReplayAiController extends ObservedAiController {
         }
         r.getOptionsList().forEach(i -> out.add(optionalCostValues.get(i)));
         return out;
+    }
+
+    /**
+     * The optional costs a recorded cast was made with: as the cast's spell shows them on the stack in the record's next
+     * observation (protocol 36 StackItem.optional_costs; an agent seat chooses its kicker while Forge lists the
+     * abilities, so its recorded chooseOptionalCosts says nothing either way: a kicked Consult the Star Charts was
+     * replayed without its kicker, encoder-11 verification 2026-12-04), else the recorded choice ({@code oc}).
+     */
+    private ResolutionChoice castCosts(Event e, Event oc) {
+        List<String> seen = source.castOptionalCosts(seat, e);
+        if (seen == null) {
+            return oc == null ? null : oc.getResolutionChoice();
+        }
+        ResolutionChoice.Builder b = ResolutionChoice.newBuilder().setEnginePrompt("chooseOptionalCosts");
+        for (String n : seen) {
+            String forge = switch (n) {
+                case "kicker" -> "Kicker1";
+                case "kicker_2" -> "Kicker2";
+                case "bargain" -> "Bargain";
+                case "buyback" -> "Buyback";
+                case "entwine" -> "Entwine";
+                case "gift" -> "PromiseGift";
+                case "retrace" -> "Retrace";
+                case "jump_start" -> "Jumpstart";
+                case "offering" -> "Offering";
+                case "teamwork" -> "Teamwork";
+                case "flash" -> "Flash";
+                case "generic" -> "Generic";
+                default -> null; // multikicker: not an optional cost of the listing
+            };
+            if (forge != null) {
+                b.addValues(magicdosa.protocol.v1.ChoiceValue.newBuilder().setText(forge));
+            }
+        }
+        return b.build();
     }
 
     /** The recorded optional costs of a Forge AI seat's cast, taken with it when Forge AI weighed another combination. */

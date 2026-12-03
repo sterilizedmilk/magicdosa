@@ -3694,6 +3694,28 @@ public final class ShadowGame {
         }
 
         @Override
+        public List<String> castOptionalCosts(int seat, Event cast) {
+            long spell = cast.getCastSpell().getSpellId();
+            List<DecisionRequest> after = new ArrayList<>();
+            for (GameRecord.Decision d : rec.decisions) {
+                if (d.record().getRequest().getAppliedSeq() >= cast.getSeq()) {
+                    after.add(d.record().getRequest());
+                }
+            }
+            if (live != null && live.pending() != null) {
+                after.add(live.pending());
+            }
+            for (DecisionRequest q : after) {
+                for (var item : q.getObservation().getStackList()) {
+                    if (item.getId() == spell) {
+                        return item.getOptionalCostsList();
+                    }
+                }
+            }
+            return null;
+        }
+
+        @Override
         public void cannotApply(int seat, String what) {
             mismatch(seat, what);
             escalateReplay("other seat's replay cannot apply: " + what);

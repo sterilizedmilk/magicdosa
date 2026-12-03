@@ -53,6 +53,14 @@ public interface ReplaySource {
         return false;
     }
 
+    /**
+     * The optional costs the recorded cast {@code cast} was made with, as its spell shows them on the stack in the
+     * record's next observation (protocol 36 names: "kicker", ...), or null when no observation shows it.
+     */
+    default List<String> castOptionalCosts(int seat, Event cast) {
+        return null;
+    }
+
     /** The shadow game asked something the record does not answer, or the record holds something it did not ask. */
     void mismatch(int seat, String what);
 

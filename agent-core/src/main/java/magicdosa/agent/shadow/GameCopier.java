@@ -1195,35 +1195,14 @@ public class GameCopier {
                     combatHistoryLeftOut++;
                     continue;
                 }
-                hostCopy.addUntilLeavesBattlefield(cq);
                 Card now = origGame.getCardState(c, null);
-                if (now != null && now.getExiledWith() != null) {
-                    cq.setExiledWith(currentCopy(now.getExiledWith()));
-                    cq.setExiledBy(now.getExiledBy() == null ? null : find(now.getExiledBy()));
-                }
                 forge.game.spellability.SpellAbility by = now == null ? null : now.getExiledSA();
                 String origin = by == null ? null : by.getParam("Origin");
                 ZoneType z = origin == null || origin.contains(",") ? ZoneType.Battlefield : ZoneType.smartValueOf(origin);
                 held.add(cq);
                 origins.add(z == null ? ZoneType.Battlefield : z);
             }
-            if (held.isEmpty()) {
-                continue;
-            }
-            hostCopy.addLeavesPlayCommand(new forge.GameCommand() {
-                private static final long serialVersionUID = 1L;
-
-                @Override
-                public void run() {
-                    for (int i = 0; i < held.size(); i++) {
-                        Card c = newGame.getCardState(held.get(i), null);
-                        if (c == null || !c.isInZone(ZoneType.Exile) || !hostCopy.getUntilLeavesBattlefield().contains(c)) {
-                            continue;
-                        }
-                        newGame.getAction().moveTo(origins.get(i), c, null, null);
-                    }
-                }
-            });
+            magicdosa.adapter.forge.UntilLeaves.link(newGame, hostCopy, held, origins);
         }
     }
 
