@@ -608,11 +608,16 @@ public final class LiveShadow implements ShadowGame.Live {
     private void runShadow() {
         ShadowGame.Result r;
         long t0 = magicdosa.agent.Timing.start(); // measurement only: the shadow thread from start to end
+        String detail = null;
         try {
             r = shadow.runLive();
+            if (r.error != null) {
+                detail = r.errorDetail != null ? r.errorDetail : r.error;
+            }
         } catch (Throwable t) {
             r = null;
-            System.err.println("agent-core: shadow of " + hello.getGameId() + " failed: " + t);
+            detail = "thread=" + Thread.currentThread().getName() + " seat=" + viewer + " (outside the shadow's own handler)\n"
+                + ShadowGame.describe(t);
         }
         magicdosa.agent.Timing.add("shadow.thread", t0);
         synchronized (lock) {
@@ -620,8 +625,38 @@ public final class LiveShadow implements ShadowGame.Live {
             shadowDone = true;
             if (r == null || r.error != null) {
                 stats.shadowErrors++;
+                shadowError(detail);
             }
             lock.notifyAll();
+        }
+    }
+
+    /** The first shadow error of this game, one line (shard metadata {@code shadow_error}); empty when there was none. */
+    private String shadowErrorLine = "";
+    private final List<String> errorDetails = new ArrayList<>();
+
+    /**
+     * Logs a shadow that stopped on an error, once per stop (the shadow thread ends with it): the game, the seat, the
+     * real request waiting for the answer, and the error with its location and stack (bounded by ShadowGame.describe).
+     * In threads mode several games share this JVM, so the thread name and game ID tell interference apart. Holds the lock.
+     */
+    private void shadowError(String detail) {
+        String d = detail == null ? "(no detail)" : detail;
+        String waiting = pending == null ? "none" : pending.getDecisionId() + " " + pending.getType().name().replace("DECISION_TYPE_", "")
+            + " turn " + pending.getObservation().getGame().getTurn();
+        System.err.println("agent-core: shadow error game=" + hello.getGameId() + " seat=" + viewer + " realDecisionsSoFar="
+            + stats.decisions + " waitingRequest=" + waiting + " runningShadows=" + RUNNING.get() + "\n" + d);
+        if (shadowErrorLine.isEmpty()) {
+            String first = d.lines().limit(3).map(String::strip).reduce((a, b) -> a + " | " + b).orElse("");
+            shadowErrorLine = "realDecision=" + waiting + " | " + (first.length() > 400 ? first.substring(0, 400) : first);
+        }
+        errorDetails.add(d); // the per-game stats file (-Dmagicdosa.shadowStats) keeps it too
+    }
+
+    /** One line about the first shadow error of this game (empty when there was none), for the shard metadata. */
+    public String shadowErrorLine() {
+        synchronized (lock) {
+            return shadowErrorLine;
         }
     }
 
@@ -662,6 +697,7 @@ public final class LiveShadow implements ShadowGame.Live {
             + " derived " + magicdosa.agent.search.DerivedFeatures.failures()
             + " mana " + magicdosa.agent.search.ManaFeatures.failures());
         hangDumps.forEach(d -> out.add("hangDump=" + d.replace('\n', '|')));
+        errorDetails.forEach(d -> out.add("shadow.errorDetail=" + d.replace('\n', '|')));
         stats.unmappedSamples.forEach(x -> out.add("unmappedSample=" + x));
         out.add("winner=" + (rec.gameOver == null || !rec.gameOver.hasWinnerSeat() ? "none" : rec.gameOver.getWinnerSeat())
             + " viewer=" + viewer);

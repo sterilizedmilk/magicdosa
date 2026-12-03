@@ -127,6 +127,11 @@ public final class ShadowGame {
         public final List<String> eventSamples = new ArrayList<>();
         public String end = "";
         public String error;
+        /**
+         * The error in full (live mode logs it once per stop): where the shadow was (thread, record decision, turn) and
+         * the exception with its causes and stack traces, bounded in size.
+         */
+        public String errorDetail;
         public long millis;
 
         Result(String game) {
@@ -177,6 +182,7 @@ public final class ShadowGame {
             r.eventSamples.addAll(new ArrayList<>(eventSamples));
             r.end = end;
             r.error = error;
+            r.errorDetail = errorDetail;
             return r;
         }
     }
@@ -1100,7 +1106,47 @@ public final class ShadowGame {
             for (int i = 0; i < Math.min(8, st.length); i++) {
                 result.error += "\n    at " + st[i];
             }
+            result.errorDetail = where() + "\n" + describe(e);
         }
+    }
+
+    /** Where the shadow is: its thread, the record decision it is at, the shadow game's turn. */
+    private String where() {
+        StringBuilder b = new StringBuilder("thread=").append(Thread.currentThread().getName())
+            .append(" seat=").append(viewer).append(" recordDecisionIdx=").append(decisionIdx).append('/').append(rec.decisions.size());
+        try {
+            if (decisionIdx < rec.decisions.size()) {
+                DecisionRequest q = rec.decisions.get(decisionIdx).record().getRequest();
+                b.append(" decisionId=").append(q.getDecisionId()).append(' ').append(q.getType().name().replace("DECISION_TYPE_", ""));
+            }
+            if (game != null) {
+                b.append(" shadowTurn=").append(game.getPhaseHandler().getTurn()).append(' ').append(game.getPhaseHandler().getPhase());
+            }
+        } catch (RuntimeException ignored) {
+            // the location is a best effort: the error itself is what matters
+        }
+        return b.toString();
+    }
+
+    /** Bound of {@link #describe}, in characters. */
+    static final int DESCRIBE_MAX_CHARS = 12_000;
+
+    /** The exception with its causes (at most 5) and their stack traces (at most 40 frames each), bounded in size. */
+    static String describe(Throwable e) {
+        StringBuilder b = new StringBuilder();
+        java.util.Set<Throwable> seen = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
+        int depth = 0;
+        for (Throwable t = e; t != null && depth < 5 && seen.add(t); t = t.getCause(), depth++) {
+            b.append(depth == 0 ? "" : "Caused by: ").append(t.getClass().getName()).append(": ").append(t.getMessage()).append('\n');
+            StackTraceElement[] st = t.getStackTrace();
+            for (int i = 0; i < Math.min(40, st.length); i++) {
+                b.append("    at ").append(st[i]).append('\n');
+            }
+            if (st.length > 40) {
+                b.append("    ... ").append(st.length - 40).append(" more\n");
+            }
+        }
+        return b.length() > DESCRIBE_MAX_CHARS ? b.substring(0, DESCRIBE_MAX_CHARS) + "\n    ... truncated" : b.toString();
     }
 
     /** Handles an unwind of the shadow; true when the shadow ends. May throw another unwind (handled in turn). */
