@@ -78,6 +78,10 @@ DEFAULT_CONFIG: Dict = {
         # policy entropy of a decision type above this x the mean entropy of its completed-Q targets (target
         # reference only: alarms.json policy rows with entropy_target)
         "entropy_over_target_ratio": 1.5,
+        # sharper than its targets (C5, 12-03): with the target reference the D5 alarm is one-sided, mean policy entropy
+        # below this x the target entropy (collapse); the flat side is entropy_over_target_ratio. The symmetric
+        # entropy_change_ratio applies only to the "champion" reference, so no row triggers twice.
+        "entropy_under_target_ratio": 0.5,
         "min_rows": 50,  # decision types with fewer holdout rows are reported, not alarmed nor averaged
         # BehaviorMetrics columns, percentage points against the champion's same cell: these only when worse (up)...
         "behaviour_worse": {"① kill not closed": 10.0, "② free damage missed": 10.0, "③ land not played": 10.0},
@@ -1320,12 +1324,18 @@ def check_alarms(cfg: Dict, policy: Optional[Dict], bench: Optional[Dict], champ
         if r["entropy"] > a["entropy_flat_ratio"] * r["uniform"]:
             out.append(f"policy entropy, decision type {d}: {r['entropy']:.3f} > {a['entropy_flat_ratio']} x uniform "
                        f"{r['uniform']:.3f} (flattened, {r['rows']} rows)")
-        if r.get("entropy_ref", 0) > 0 and abs(r["entropy"] / r["entropy_ref"] - 1) > a["entropy_change_ratio"]:
+        if "entropy_target" in r:   # target reference (D5, C5): one alarm per side, never both
+            t = r["entropy_target"]
+            under, over = a.get("entropy_under_target_ratio", 0.5), a.get("entropy_over_target_ratio", 1.5)
+            if t > 0 and r["entropy"] < under * t:
+                out.append(f"policy entropy, decision type {d}: {r['entropy']:.3f} < {under:g} x target {t:.3f} "
+                           f"(sharper than its training targets, {r['rows']} rows)")
+            elif t > 0 and r["entropy"] > over * t:
+                out.append(f"policy entropy, decision type {d}: {r['entropy']:.3f} > {over:g} x target {t:.3f} "
+                           f"(flatter than its training targets, {r['rows']} rows)")
+        elif r.get("entropy_ref", 0) > 0 and abs(r["entropy"] / r["entropy_ref"] - 1) > a["entropy_change_ratio"]:
             out.append(f"policy entropy, decision type {d}: {r['entropy']:.3f} vs reference {r['entropy_ref']:.3f} "
                        f"(change over {100 * a['entropy_change_ratio']:.0f}%, {r['rows']} rows)")
-        if r.get("entropy_target", 0) > 0 and r["entropy"] > a.get("entropy_over_target_ratio", 1.5) * r["entropy_target"]:
-            out.append(f"policy entropy, decision type {d}: {r['entropy']:.3f} > {a.get('entropy_over_target_ratio', 1.5):g}"
-                       f" x target {r['entropy_target']:.3f} (flatter than its training targets, {r['rows']} rows)")
         kl = r.get("kl_champion_new", r.get("kl_ref_new"))   # KL(current champion || new) (C1)
         if kl is not None:
             kls.append(kl)

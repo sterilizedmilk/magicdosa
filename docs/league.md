@@ -130,9 +130,9 @@ thresholds are in `league.json` under `alarms`.
 | alarm | condition (default) |
 | --- | --- |
 | Flattened policy | Mean policy entropy of a decision type on the holdout is above `entropy_flat_ratio` (0.95) × its uniform entropy. |
-| Entropy change | Mean entropy of a decision type differs from the reference's by more than `entropy_change_ratio` (±50%), in either direction. |
+| Entropy, too sharp (D5, C5) | With the target reference: mean policy entropy of a decision type below `entropy_under_target_ratio` (0.5) × the mean entropy of its completed-Q targets on the same rows (collapse). With the champion reference (`policy_reference` "champion"): the old symmetric rule, entropy differs from the champion's by more than `entropy_change_ratio` (±50%). |
 | KL | KL(current champion ‖ new) on the holdout, as the unweighted mean over decision types, exceeds `kl_max` (0.5 nats). Always the current champion (C1, 12-03): never the parent nor the rejected candidate the generation trained from, so drift over carried-on generations is measured from the champion. `meta.json` records `alarm_reference` and `train_start` apart. |
-| Flatter than its targets (12-03 item 3) | With the target reference: mean policy entropy of a decision type above `entropy_over_target_ratio` (1.5) × the mean entropy of its completed-Q targets on the same rows. |
+| Entropy, too flat (12-03 item 3, C5) | With the target reference: mean policy entropy above `entropy_over_target_ratio` (1.5) × the target entropy (under-learning left after the training budget). One alarm per side: a row triggers the sharp or the flat side, never both. |
 | Behaviour, worse direction only | `① kill not closed`, `② free damage missed` or `③ land not played` rises by `behaviour_worse` (10 points) or more against the champion's same benchmark cell. |
 | Behaviour, either direction | `④ pass share` moves by `behaviour_either` (10 points) or more. |
 | Mana waste, worse direction only (2026-11-30) | `⑥ mana burned / turn`, `⑦ colour screw` or `⑧ mana left (b)+(c)` is higher than the champion's same benchmark cell by `behaviour_worse_ratio` (10% of the champion's value) or more; a rise from 0 counts. Definitions in `docs/behavior-metrics.md`; observation only. |
@@ -145,7 +145,7 @@ The reference of the entropy-change and KL alarms is `policy_reference` (user de
 - `"target"` (default): the completed-Q training targets of the same holdout rows, built as finetune builds them
   (`league.policy_targets`, the league's generation `q_floor`). Only rows with a target count: the search completed
   and recorded N and Q for every candidate.
-  - The entropy change then flags a policy flatter or sharper than what it was trained toward.
+  - The entropy alarms then flag a policy sharper (0.5×) or flatter (1.5×) than what it was trained toward.
   - KL(target ‖ new) (`kl_target_new`) is reported as the fit to the targets.
   - The KL alarm stays KL(current champion ‖ new) (`kl_champion_new`; C1).
   - The flatten check is unchanged.

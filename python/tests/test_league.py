@@ -405,9 +405,10 @@ def test_policy_alarms_against_the_training_targets(lg, table):
     r = out["policy"]["1"]
     assert r["rows"] == table.num_rows - 1 and r["kl_target_new"] < 1e-6 and "kl_ref_new" not in r
     assert r["entropy_champion"] < 0.5 * r["entropy"] and 0.4 < r["kl_champion_new"] < 0.5
-    # a policy as sharp as the champion, far from its targets: entropy alarm, no KL alarm (it is the champion's)
+    # a policy as sharp as the champion, far from its targets: the sharp-side alarm, no KL alarm (it is the champion's)
     out = league.alarms(lg, "gen4", policy_fn=policy(sharp), target_fn=target)
-    assert any("change over 50%" in a for a in out["triggered"]) and not any("policy KL" in a for a in out["triggered"])
+    assert any("sharper than its training targets" in a for a in out["triggered"])
+    assert not any("policy KL" in a for a in out["triggered"])
     # a policy far from the champion: the KL alarm
     out = league.alarms(lg, "gen4", policy_fn=policy([0.01, 0.01, 0.98]), target_fn=target)
     assert any("policy KL vs the champion" in a for a in out["triggered"])
@@ -442,17 +443,22 @@ def test_kl_alarm_is_against_the_current_champion_not_the_training_start(lg, tmp
     assert not any("policy KL" in a for a in out["triggered"])
 
 
-def test_flatter_than_target_alarm():
-    """User decision 12-03 item 3: mean entropy above 1.5 x the target entropy (target reference rows only)."""
+def test_target_entropy_alarms_one_per_side():
+    """Item 3 and C5 (12-03): with the target reference, sharper than 0.5 x or flatter than 1.5 x the target
+    entropy, one alarm per side; the symmetric change alarm is the champion reference's only (no double firing)."""
     def row(h, ht):
-        return {"rows": 100, "entropy": h, "uniform": 1.0, "entropy_ref": ht, "entropy_target": ht, "kl_ref_new": 0.1}
-    cfg = {**CFG, "alarms": {**CFG["alarms"], "entropy_change_ratio": 10.0}}  # isolate the new alarm
+        return {"rows": 100, "entropy": h, "uniform": 1.0, "entropy_ref": ht, "entropy_target": ht, "kl_target_new": 0.1}
+    cfg = CFG
     assert league.check_alarms(cfg, {"1": row(0.52, 0.35)}, None, None) == []          # 1.49x
-    al = league.check_alarms(cfg, {"1": row(0.54, 0.35)}, None, None)                  # 1.54x
+    al = league.check_alarms(cfg, {"1": row(0.54, 0.35)}, None, None)                  # 1.54x: flat side only
     assert len(al) == 1 and "flatter than its training targets" in al[0] and "1.5 x target 0.350" in al[0]
-    assert league.check_alarms(cfg, {"1": row(0.10, 0.35)}, None, None) == []          # sharper: not this alarm
-    parent = {"1": {k: v for k, v in row(0.54, 0.35).items() if k != "entropy_target"}}
-    assert league.check_alarms(cfg, parent, None, None) == []                          # parent reference: not checked
+    assert league.check_alarms(cfg, {"1": row(0.18, 0.35)}, None, None) == []          # 0.51x
+    al = league.check_alarms(cfg, {"1": row(0.17, 0.35)}, None, None)                  # 0.49x: sharp side only
+    assert len(al) == 1 and "sharper than its training targets" in al[0] and "0.5 x target" in al[0]
+    al = league.check_alarms(cfg, {"1": row(0.90, 0.35)}, None, None)                  # far flatter: still one
+    assert len(al) == 1 and "change over" not in al[0]
+    champion_ref = {"1": {k: v for k, v in row(0.54, 0.35).items() if k not in ("entropy_target", "kl_target_new")}}
+    assert "change over 50%" in league.check_alarms(cfg, champion_ref, None, None)[0]  # the old rule, champion ref
     assert league.check_alarms(cfg, {"1": dict(row(0.9, 0.35), rows=10)}, None, None) == []  # few rows
 
 
