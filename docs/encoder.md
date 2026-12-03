@@ -51,6 +51,62 @@ vocabulary misses.
   pair limits), pool mana restrictions and persistence, designation kinds, belief, strategy labels, refusal counts;
   Forge AI evaluation values are out (design 관측·행동 "망 입력 목록").
 
+## Encoder 11 (protocol 36, 2026-12-04)
+
+User decision 12-04 on the survey `metrics/encoder11-survey-1204.md` (every game state of the four decks' 111 cards
+missing from the observation). Rule facts only, no judgements; the opponent side from public information only. New
+columns are named `e11_*`. Shard tensors are unchanged (schema 9: the widths are in the shard metadata); vocabulary 7
+and model 3 are unchanged (no new relation kind, no new string).
+
+- **E0, chosen pairs (audit-data finding 5)**: `Encoder.step` takes the request's candidates chosen in earlier steps of
+  the decision (before: their first references as tokens). Their first reference is flagged `selected` as before and,
+  new, their second reference `e11_selected_partner`: a later DECLARE_BLOCKERS step sees which attackers already have a
+  blocker, a later DECLARE_ATTACKERS step which player or planeswalker is already attacked. Shards (`ShardWriter`) and
+  inference (`OnnxEvaluator`) build their rows through it, so both sides change together. No protocol field.
+- **E1, plotted**: `GameObject.plotted` on a face-up exiled card (plot is a public action); token `e11_plotted` and
+  `e11_plot_ready` (it entered exile on an earlier turn, so it may be cast now: `entered_turn` < turn). The shadow
+  restores the flag after a rebuild from the record (`ShadowGame.plotted`); search copies keep it (`GameCopier`).
+- **E2, the opponent's graveyard and exile**: `DerivedInputs.opponent_castable` also lists the opponent's face-up
+  graveyard and exile cards with a way to cast or activate them there (`ForgeGameSession.zoneCasts`): flashback,
+  escape, a "may cast from the graveyard" bestow, a plotted card (from a later turn; added without Forge's own sorcery
+  timing check, as every castability list here ignores timing), an exiled card an effect lets it play, an adventurer
+  on an adventure, and activated abilities that work from the graveyard (Cauldron Familiar). One entry per card, keyed
+  by its first payable way (else its first way: `OpponentCastable.spell` / `ability`). Every cost part is judged
+  (`ManaPayments.payableFromPublic`) on public resources: the opponent's battlefield, graveyard, exile and pool. Forge's
+  cost adjustment is skipped when it could ask the opponent's controller (delve, convoke, improvise, assist, offering,
+  emerge, a cost-changing static on the battlefield): those are approximate, as are affinity, X and cost parts on
+  hidden cards (discard, reveal or exile from the hand). Lands get no entry. The same token columns as the hand cards
+  (`e10_castable_*`) carry it.
+- **E3, optional costs on the stack**: `StackItem.optional_costs` (`kicker`, `kicker_2`, `multikicker` per payment,
+  `buyback`, `entwine`, `bargain`, `retrace`, `jump_start`, `gift`, `offering`, `teamwork`, `flash`, `generic`; Forge's
+  paid `OptionalCost`s of the spell's root ability); token `e11_kicked` (kicker payments /3) and `e11_optional_costs`
+  (/4). Orim's Chant's and Consult the Star Charts' kicker.
+- **E4, can't be countered**: `StackItem.cant_be_countered`, Forge's own check (`Spell.isCounterableBy`: a "can't be
+  countered" replacement, the card's own or Delighted Halfling's mana); token `e11_cant_be_countered`.
+- **E5, extra combats and attacks this turn**: `GameGlobal.extra_combats_pending` (Forge's added phases that are a
+  beginning of combat not yet begun: Fear of Missing Out), global `e11_extra_combats_known` and `e11_extra_combats`
+  (/2); `GameObject.attacked_this_turn` on battlefield creatures (Forge's attack history), token `e11_attacked` and
+  `e11_attacked_known`. Search copies do not keep either yet (copy gaps, reported to the copy-fidelity work).
+- **E6, exiled until a host leaves**: `GameObject.exiled_until_leaves_id` on an exiled card that returns when a
+  battlefield object leaves (Seam Rip): Forge keeps the cards on the host (`Card.getUntilLeavesBattlefield`), counted
+  while the same object is still in exile. Token `e11_exiled_until` and a SOURCE relation from the card to its host.
+  A rebuild from a turn-start snapshot and search copies do not restore the link yet (audit X1, copy gap).
+- **E7, loyalty used**: `GameObject.loyalty_activated_this_turn` on battlefield planeswalkers (Forge's activations
+  this turn); token `e11_loyalty_used` and `e11_loyalty_known`.
+- **E8, library tops their owner looked at**: `PlayerState.library_top_known_to_owner`, both players, a public count:
+  how many cards on top of the library its owner looked at by a scry or surveil since the last shuffle, still there.
+  Kept from public events only (`ForgeGameSession.lookedTop`): a scry or surveil sets it from its counts (the kept
+  cards plus the known cards below the looked-at ones), a card leaving the library or moved to its bottom takes one
+  off, a card put into the library inside the known top cuts it there, a shuffle ends it. Not by card identity: a
+  shadow's hidden cards are samples it reorders to follow the real game, which an identity count would not survive
+  (`ShadowScenarioTest.kozileksCommandKeepsItsAnnouncedX` caught it). Restored from the snapshot after a rebuild and
+  inherited by search copies. Token `e11_lib_top_known_set` and `e11_lib_top_known` (/5) on player tokens.
+- **E9, the reach's defending life**: `DamageReach.defender_life` was set but never read. It is read now as each
+  reach's margin over that life: global `e11_my_reach_margin_min`, `e11_my_reach_margin_max`,
+  `e11_opp_reach_margin_min`, `e11_opp_reach_margin_max` ((total - life) / 20, clipped to [-1, 1]; positive is lethal).
+  Read rather than dropped: the life is on the player token, but the reach is a global column, and the difference with
+  the life the reach was computed against puts "how far from lethal" in one place (the lethal flags only say yes or no).
+
 ## Encoder 10 (protocol 32, 2026-12-02)
 
 Directive 2026-12-02 "입력 계산값 추가: 인코더 10": values that follow from the rules and are hard for the network to
@@ -340,6 +396,9 @@ Rows of the phase-1 random policy have a uniform prior and no search: `policy_ro
 The encoder version is raised whenever what the encoder is given changes, also when the tensors' layout stays the
 same: a model trained on shards of one version is not fed observations of another.
 
+- **11 (2026-12-04, protocol 36, vocabulary 7, model 3)**: section "Encoder 11". The sample shard was converted from
+  the encoder 10 one (columns appended, new ones zero); the export golden values were re-anchored on it.
+- **10 (2026-12-02, protocol 32, vocabulary 7, model 3)**: section "Encoder 10".
 - **9 (2026-12-01, protocol 30, vocabulary 6, model 3)**: section "Encoder 9". The sample shard was converted from the
   encoder 8 one (columns appended by name, new ones zero).
 - **8 (2026-11-30, protocol 28, vocabulary 6, model 3)**: section "Encoder 8". The sample shard was converted from
