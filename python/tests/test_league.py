@@ -118,12 +118,16 @@ def test_a_promoted_generation_inherits_prior_health_only_after_a_clean_policy_c
     assert [e for e in lg.state["events"] if e["event"] == "prior-health-inherited"][0]["source"] == "gen3"
     # no inheritance: the policy check did not run (no holdout), or a policy alarm was accepted to promote anyway
     for i, (alarms, accept) in enumerate([({"triggered": []}, None),
-                                          ({"triggered": ["policy entropy type 6 flat"], "policy": {"x": 1}}, "ok")]):
+                                          ({"triggered": ["policy entropy, decision type 6: 1.09 > 0.95 x uniform 1.13 (flattened, 100 rows)"],
+                                            "policy": {"x": 1}}, "ok")]):
         n = f"gen{5 + i}"
         pt, onnx = _files(tmp_path, n)
         league.register(lg, n, pt, onnx, "x")
         (lg.gen_dir(n) / "alarms.json").write_text(json.dumps(alarms))
-        d = league.promote(lg, n, win, accept_alarms=accept)
+        if accept:
+            (lg.root / "alarm-waivers.json").write_text(json.dumps(
+                [{"alarm": "policy-flat:6", "reason": accept, "from": n, "to": n}]))
+        d = league.promote(lg, n, win)
         assert d["outcome"] == "promoted" and d["prior_health"]["inherited"] is False, d
         assert "alarms-policy" in d["prior_health"]["reason"]
         assert not (lg.gen_dir(n) / "prior-health.json").exists() and not league.prior_healthy(lg, n)[0]
@@ -158,11 +162,61 @@ def test_promote_waits_for_a_finished_run(lg):
 
 
 def test_alarm_holds_promotion_until_accepted(lg):
-    _alarms(lg, ["policy entropy, decision type 1: 0.1 < 0.5 x reference 0.9"])
+    _alarms(lg, ["policy fit, decision type 1: excess over the training target 0.4 vs reference 0.1 (up over 50% and 0.05 nats, 80 rows)"])
     d = league.promote(lg, "gen4", [(0, 2), (0, 2), (2, 1)] * 100)
     assert d["outcome"] == "held" and lg.state["champion"] == "gen3"
-    d = league.promote(lg, "gen4", [(0, 2), (0, 2), (2, 1)] * 100, accept_alarms="entropy drop is the pass bias fix")
-    assert d["outcome"] == "promoted" and d["alarms_accepted"]
+    (lg.root / "alarm-waivers.json").write_text(json.dumps([{"alarm": "policy-fit-change:1", "from": "gen4",
+                                                              "to": "gen4", "reason": "entropy drop is the pass bias fix"}]))
+    d = league.promote(lg, "gen4", [(0, 2), (0, 2), (2, 1)] * 100)
+    assert d["outcome"] == "promoted" and d["alarms_waived"][0]["reason"] == "entropy drop is the pass bias fix"
+
+
+def test_alarm_names():
+    assert league.alarm_name("policy entropy, decision type 6: 1.091 > 0.95 x uniform 1.127 (flattened, 1268 rows)") \
+        == "policy-flat:6"
+    assert league.alarm_name("policy fit, decision type 2: excess over the training target 0.9 is 0.95 of the uniform "
+                             "policy's 0.95 (> 0.9, target entropy 0.3, 90 rows)") == "policy-fit-share:2"
+    assert league.alarm_name("policy fit, decision type 1: excess over the training target 0.4 vs reference 0.1 "
+                             "(up over 50% and 0.05 nats, 80 rows)") == "policy-fit-change:1"
+    assert league.alarm_name("policy KL vs reference: mean over 6 decision types 0.9 > 0.5") == "policy-kl"
+    assert league.alarm_name("holdout izzet: policy KL vs reference: mean over 6 decision types 0.9 > 0.5") \
+        == "policy-kl@izzet"
+    assert league.alarm_name("run health, benchmark forge-ai/search recheck: 1 problem") == "health:forge-ai/search"
+    assert league.alarm_name("benchmark random/search: match score 60.0% vs champion 75.0% (down)") \
+        == "bench-score:random/search"
+    assert league.alarm_name("behaviour random/search ⑦ colour screw: 10.5 vs champion 9 (worse by 10%+)") \
+        == "behaviour:random/search:⑦ colour screw"
+    assert league.alarm_name("something new") == "other:something new"
+
+
+def test_alarm_waivers_per_named_alarm_and_generation_range(lg, tmp_path):
+    """P18 (user decision 12-03): waivers come only from the user's file, per named alarm (fnmatch patterns), with a
+    reason and a generation range; the rest still hold; no waive-all."""
+    two = ["policy fit, decision type 1: excess over the training target 0.9 is 0.95 of the uniform policy's 0.95 "
+           "(> 0.9, target entropy 0.3, 80 rows)",
+           "policy KL vs reference: mean over 6 decision types 0.9 > 0.5"]
+    _alarms(lg, two)
+    win = [(0, 2), (0, 2), (2, 1)] * 100
+    f = lg.root / "alarm-waivers.json"
+    f.write_text(json.dumps([{"alarm": "policy-fit-share:*", "reason": "sharp prior expected", "from": "gen4", "to": "gen4"},
+                             {"alarm": "policy-kl", "reason": "later range", "from": "gen5"}]))
+    d = league.promote(lg, "gen4", win)
+    assert d["outcome"] == "held" and "[policy-kl]" in d["reason"] and "policy-fit-share" not in d["reason"]
+    assert [w["alarm"] for w in d["alarms_waived"]] == ["policy-fit-share:1"]
+    f.write_text(json.dumps([{"alarm": "policy-fit-share:*", "reason": "sharp prior expected", "from": "gen4", "to": "gen4"},
+                             {"alarm": "policy-kl", "reason": "imitation champion", "from": "gen3"}]))
+    d = league.promote(lg, "gen4", win)
+    assert d["outcome"] == "promoted" and sorted(w["alarm"] for w in d["alarms_waived"]) == ["policy-kl", "policy-fit-share:1"]
+    saved = json.loads((lg.gen_dir("gen4") / "promotion.json").read_text(encoding="utf-8"))
+    assert {w["reason"] for w in saved["alarms_waived"]} == {"sharp prior expected", "imitation champion"}
+    f.write_text(json.dumps([{"alarm": "policy-kl", "from": "gen3"}]))            # no reason: refused
+    pt, onnx = _files(tmp_path, "gen5")
+    league.register(lg, "gen5", pt, onnx, "b")
+    _alarms(lg, two, name="gen5")
+    with pytest.raises(SystemExit, match="needs alarm, reason and from"):
+        league.promote(lg, "gen5", win)
+    with pytest.raises(SystemExit, match="--accept-alarms was removed"):
+        league.main(["promote", str(lg.root), "gen5", "--accept-alarms", "all fine"])
 
 
 def test_missing_alarms_holds(lg):

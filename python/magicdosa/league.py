@@ -7,7 +7,7 @@
     python -m magicdosa.league plan <root> <name> [--runs <runs dir>]   # promotion + benchmark runs, one per line
     python -m magicdosa.league bench-summary <root> <name> [--runs <dir>] [--metrics <dir>]
     python -m magicdosa.league alarms <root> <name> [--no-policy] [--threads 4]
-    python -m magicdosa.league promote <root> <name> [--runs <dir>] [--accept-alarms <reason>]
+    python -m magicdosa.league promote <root> <name> [--runs <dir>]   (alarm waivers: <root>/alarm-waivers.json)
     python -m magicdosa.league rollback <root> [--to <name>] --reason <text>
     python -m magicdosa.league status <root>
 
@@ -2152,13 +2152,86 @@ def alarms(lg: League, name: str, use_policy: bool = True, policy_fn=policy_outp
 
 # ---------------------------------------------------------------- promote / rollback
 
-def promote(lg: League, name: str, results: list, accept_alarms: Optional[str] = None,
-            excluded: Optional[Dict] = None, health: Optional[Dict] = None,
+ALARM_WAIVERS = "alarm-waivers.json"
+
+
+def alarm_name(text: str) -> str:
+    """The name of a triggered alarm (P18: waivers are per named alarm), from its text:
+    policy-flat:<type>, policy-fit-share:<type>, policy-fit-change:<type>, policy-kl, health:<cell>,
+    bench-score:<cell>, behaviour:<cell>:<column>; other:<text> for anything else. An alarm raised on one holdout part
+    ("holdout <label>: ...") gets "@<label>" appended."""
+    part = ""
+    m = re.match(r"holdout (\S+): (.*)", text, flags=re.S)
+    if m:
+        part, text = "@" + m.group(1), m.group(2)
+    m = re.match(r"policy entropy, decision type (\w+): .*\(flattened", text)
+    if m:
+        return f"policy-flat:{m.group(1)}{part}"
+    m = re.match(r"policy fit, decision type (\w+): .*of the uniform policy's", text)
+    if m:
+        return f"policy-fit-share:{m.group(1)}{part}"
+    m = re.match(r"policy fit, decision type (\w+): .* vs reference", text)
+    if m:
+        return f"policy-fit-change:{m.group(1)}{part}"
+    if text.startswith("policy KL vs reference"):
+        return "policy-kl" + part
+    m = re.match(r"run health, benchmark (\S+?)( recheck)?:", text)
+    if m:
+        return f"health:{m.group(1)}"
+    m = re.match(r"benchmark (\S+): match score", text)
+    if m:
+        return f"bench-score:{m.group(1)}"
+    m = re.match(r"behaviour (\S+) (.+?): ", text)
+    if m:
+        return f"behaviour:{m.group(1)}:{m.group(2)}"
+    return "other:" + text
+
+
+def _gen_index(lg: League, name: str) -> Optional[int]:
+    """Position of a generation in the league state (generations are listed in the order they were registered)."""
+    names = list(lg.state["generations"])
+    return names.index(name) if name in names else None
+
+
+def alarm_waivers(lg: League) -> List[Dict]:
+    """The user's alarm waivers (P18, user decision 12-03 "경보 면제"): <root>/alarm-waivers.json, written by the user
+    ahead of time, a list of {"alarm": <name or fnmatch pattern of alarm_name>, "reason": ..., "from": "<generation>",
+    "to": "<generation>"} (generation names; the range follows registration order, both ends included; "to" may be
+    left out for no end). A name not registered yet is fine (waivers are written ahead): a "from" not registered
+    covers nothing yet, a "to" not registered leaves the end open. Entries without an alarm, a reason or a
+    from-generation are refused: a waiver must say what it waives, why and from when."""
+    f = lg.root / ALARM_WAIVERS
+    if not f.exists():
+        return []
+    out = json.loads(f.read_text(encoding="utf-8"))
+    for w in out:
+        if not (w.get("alarm") and str(w.get("reason", "")).strip() and str(w.get("from", "")).strip()):
+            raise SystemExit(f"{f}: a waiver needs alarm, reason and from (a generation name): {w}")
+    return out
+
+
+def waiver_for(lg: League, waivers: List[Dict], alarm: str, gen: str) -> Optional[Dict]:
+    """The first waiver that covers this named alarm for this generation."""
+    import fnmatch
+    n = _gen_index(lg, gen)
+    for w in waivers:
+        lo = _gen_index(lg, w["from"])
+        hi = _gen_index(lg, w["to"]) if w.get("to") else None
+        if n is None or lo is None or n < lo or (hi is not None and n > hi):
+            continue
+        if fnmatch.fnmatchcase(alarm, w["alarm"]):
+            return w
+    return None
+
+
+def promote(lg: League, name: str, results: list, excluded: Optional[Dict] = None, health: Optional[Dict] = None,
             accept_health: Optional[str] = None, accept_value_target: Optional[str] = None,
             by_deck: Optional[Dict] = None) -> Dict:
     """SPRT verdict + alarms + run health (direction A5) -> promoted, rejected or held. `excluded` (matches given up
     on) and `health` (run_health of the promotion run) are recorded in promotion.json; an unhealthy run holds the
-    verdict, whichever way it went, unless `accept_health` gives a reason."""
+    verdict, whichever way it went, unless `accept_health` gives a reason. A triggered alarm holds unless the user's
+    waiver file covers that named alarm for this generation (P18); the waivers applied go into promotion.json.
+    There is no waive-all: a missing alarms.json and pending benchmark rechecks are never waived."""
     g = lg.gen(name)
     if g["status"] not in ("candidate", "held"):
         raise SystemExit(f"{name} is {g['status']}, not a candidate")
@@ -2199,20 +2272,30 @@ def promote(lg: League, name: str, results: list, accept_alarms: Optional[str] =
         return _record(lg, name, decision, event="rejected")
     af = lg.gen_dir(name) / "alarms.json"
     al = json.loads(af.read_text(encoding="utf-8")) if af.exists() else None
-    if al is None and lg.config["alarms"]["require_alarms"] and not accept_alarms:
+    if al is None and lg.config["alarms"]["require_alarms"]:
         g["status"] = "held"
         decision.update(outcome="held", reason=why + "; no alarms.json: run `league alarms` first")
         return _record(lg, name, decision, event="held")
-    if al and al.get("rechecks") and not accept_alarms:
+    if al and al.get("rechecks"):
         decision.update(outcome="not decided", reason=why + "; benchmark rechecks pending (light cells with alarms): "
                         + ", ".join(r["cell"] for r in al["rechecks"]))
         return _record(lg, name, decision)
-    if al and al["triggered"] and not accept_alarms:
+    waivers = alarm_waivers(lg)
+    left, waived = [], []
+    for t in (al or {}).get("triggered", []):
+        n = alarm_name(t)
+        w = waiver_for(lg, waivers, n, name)
+        if w:
+            waived.append({"alarm": n, "text": t, "reason": w["reason"], "waiver": w})
+        else:
+            left.append(t)
+    if waived:
+        decision["alarms_waived"] = waived
+    if left:
         g["status"] = "held"
-        decision.update(outcome="held", reason=why + "; alarms triggered: " + "; ".join(al["triggered"]))
+        decision.update(outcome="held", reason=why + "; alarms triggered: " + "; ".join(
+            f"[{alarm_name(t)}] {t}" for t in left))
         return _record(lg, name, decision, event="held")
-    if accept_alarms:
-        decision["alarms_accepted"] = accept_alarms
     if champ:
         lg.gen(champ)["status"] = "retired"
     g["status"] = "champion"
@@ -2306,7 +2389,7 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
         if c == "bench-summary":
             s.add_argument("--metrics", default="E:/magicdosa-runs/metrics")
         if c == "promote":
-            s.add_argument("--accept-alarms")
+            s.add_argument("--accept-alarms", help="removed (P18): waive alarms one by one in <root>/alarm-waivers.json")
             s.add_argument("--accept-health", help="reason to use a promotion run whose summaries report problems")
             s.add_argument("--accept-value-target",
                            help="reason to promote over a champion whose value head learned another value target")
@@ -2410,8 +2493,11 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
         p = [x for x in plan(lg, a.name, a.runs) if is_promotion_run(x)]
         if not p:
             raise SystemExit("no champion to play against (register with --bootstrap)")
+        if a.accept_alarms is not None:
+            raise SystemExit("--accept-alarms was removed (P18, user decision 12-03): only the user waives, one named "
+                             f"alarm at a time, in {lg.root / ALARM_WAIVERS} (alarm, reason, from/to generation)")
         results, excluded = run_results(lg, p[0]["dir"])
-        d = promote(lg, a.name, results, a.accept_alarms, excluded=excluded, health=run_health(p[0]["dir"]),
+        d = promote(lg, a.name, results, excluded=excluded, health=run_health(p[0]["dir"]),
                     accept_health=a.accept_health, accept_value_target=a.accept_value_target,
                     by_deck=run_by_deck(p[0]["dir"]) if p[0].get("mix") else None)
         print(f"{d['outcome']}: {d['reason']}\n{d['verdict']}")
