@@ -356,9 +356,14 @@ class Loop:
         alarms = league.record_search_health(self.lg, self.gen, m)
         self.lg = league.League(self.root)
         if alarms and not self.accept_search_health:
-            raise StepFailed("search health: " + "; ".join(alarms) + f" ({self.dir / 'search-health.json'}); check, "
-                             "then rerun with --accept-search-health <reason>")
+            # C6: its self-play stays out of the buffer (not collected) until the cause is known
+            league.hold_selfplay(self.lg, self.gen, str(self.selfplay_dir()), alarms)
+            raise StepFailed("search health: " + "; ".join(alarms) + f" ({self.dir / 'search-health.json'}); its "
+                             "self-play is held out of the buffer; find the cause, then rerun with "
+                             "--accept-search-health <cause>")
         if alarms:
+            league.release_selfplay(self.lg, self.gen, self.accept_search_health)
+            self.lg = league.League(self.root)
             self.state.setdefault("accepted", []).append({"time": _now(), "what": "search-health", "problems": alarms,
                                                           "reason": self.accept_search_health})
         self.mark("search-health", alarms=alarms,

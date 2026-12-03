@@ -454,8 +454,18 @@ The steps run in this order:
    - Alarm (`league.json` `search_health`): the depth-1 share is more than 10 points above the baseline, or a rate
      is above 2× its baseline value and above `rate_floor` (0.1%). The `rate_floor` keeps a baseline of 0 from
      turning one occurrence into an alarm.
-   - An alarm stops the loop until a person reruns it with `--accept-search-health <reason>`; the reason is recorded
+   - An alarm stops the loop until a person reruns it with `--accept-search-health <cause>`; the cause is recorded
      in the loop state.
+   - These alarms are the phase-4 per-stage limit on skipped searches (the 폴백 검증 rule), measured against the
+     first fixed-build measurement. They are not league alarms that hold a promotion: they stop the loop (C6,
+     12-03). Skipped searches are still not a reason to void an evaluation.
+   - The stopped generation's self-play stays out of the buffer until the cause is known (C6). It is not collected
+     and is listed in league state `held_selfplay`. `--accept-search-health <cause>` moves it to
+     `released_selfplay` with the cause, and the loop collects it.
+   - The baseline is measured again only after a user-approved merge that changes the search, the shadow, entity
+     IDs or the protocol (C6). `league search-health-rebaseline <root> --reason "<merge>"` moves the current
+     baseline to `search_health_baselines` (history), and the first self-play measurement after it becomes the
+     baseline.
 2. `collect`: `add-selfplay` under the champion.
 2a. `input-coverage` (since 2026-11-29): agent-core's `InputCoverage` on the self-play logs, written to
    `<train dir>/input-coverage.txt`; the state records how many request fields reach no network input without an

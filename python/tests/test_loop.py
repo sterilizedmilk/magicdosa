@@ -439,7 +439,29 @@ def test_search_health_step_sets_the_baseline_then_stops_on_alarms(root, tmp_pat
     with pytest.raises(loop.StepFailed, match="depth-1 share 100.0%"):
         lp2.step_search_health()
     assert "search-health" not in lp2.state["steps"] and "gen2" in league.League(root).state["search_health"]
+    lg = league.League(root)   # C6: held out of the buffer until the cause is known
+    assert lg.state["held_selfplay"]["gen2"]["run"] == str(lp2.selfplay_dir())
+    assert str(lp2.selfplay_dir()) not in league.buffer_runs(lg)
     lp3 = loop.Loop(root, gen="gen2", executor=Fake(), accept_search_health="checked: test")
     lp3.step_search_health()
     assert lp3.state["accepted"][-1]["reason"] == "checked: test"
-    assert league.League(root).state["search_health_baseline"]["generation"] == "gen1"  # the baseline stays
+    lg = league.League(root)
+    assert "gen2" not in lg.state["held_selfplay"] and lg.state["released_selfplay"]["gen2"]["cause"] == "checked: test"
+    assert lg.state["search_health_baseline"]["generation"] == "gen1"  # the baseline stays
+
+
+def test_search_health_rebaseline_after_a_merge(root, tmp_path):
+    """C6 (12-03): after a user-approved merge touching the search, IDs or protocol, the next self-play measurement
+    becomes the baseline; the old one is kept in the history."""
+    lp = loop.Loop(root, executor=Fake())
+    _health_shard(lp.selfplay_dir() / "u0" / "shards-x1-A" / "s.arrow", 40, depth_max=[3] * 40)
+    lp.step_search_health()
+    assert league.main(["search-health-rebaseline", str(root), "--reason", "merge abc: node keys"]) in (None, 0)
+    lg = league.League(root)
+    assert "search_health_baseline" not in lg.state
+    assert lg.state["search_health_baselines"][-1]["generation"] == "gen1"
+    assert lg.state["search_health_baselines"][-1]["reason"] == "merge abc: node keys"
+    lp2 = loop.Loop(root, gen="gen2", executor=Fake())
+    _health_shard(lp2.selfplay_dir() / "u0" / "shards-x1-A" / "s.arrow", 40, depth_max=[1] * 40)
+    lp2.step_search_health()   # depth 1 everywhere, but it is the new baseline: no alarm
+    assert league.League(root).state["search_health_baseline"]["generation"] == "gen2"
