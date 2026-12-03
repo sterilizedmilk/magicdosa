@@ -73,12 +73,23 @@ public record SearchConfig(long budget, double exploration, boolean opponentInTr
      * {@code policyPrior} (2026-11-30 directive "preliminary gen0" item 4, {@code -Dmagicdosa.search.prior=policy}):
      * the prior logits are the leaf network's policy head (log of its softmax) at the root and at every tree node;
      * false (the default, {@code uniform}) keeps them all 0, the search as before the switch.
+     * {@code qFloor} (2026-12-03 user decision, protocol 33, {@code -Dmagicdosa.search.qFloor}): the floor of the min-max
+     * normalizer (GumbelMath) where the root's answer is picked: sequential halving, the final answer and the answers of
+     * the later steps. {@code qFloorTree} ({@code -Dmagicdosa.search.qFloorTree}): the same floor in the completed-Q
+     * selection below the root. Both 0 by default: the plain stretch, the search as before (gates, evaluation).
      */
-    public record Gumbel(boolean noise, int maxK, double cVisit, double cScale, boolean normalize, boolean policyPrior) {
+    public record Gumbel(boolean noise, int maxK, double cVisit, double cScale, boolean normalize, boolean policyPrior,
+                         double qFloor, double qFloorTree) {
         public Gumbel {
-            if (maxK < 1 || cVisit < 0 || cScale <= 0) {
+            if (maxK < 1 || cVisit < 0 || cScale <= 0 || !(qFloor >= 0) || !(qFloorTree >= 0)
+                || Double.isInfinite(qFloor) || Double.isInfinite(qFloorTree)) {
                 throw new IllegalArgumentException("bad Gumbel settings");
             }
+        }
+
+        /** No floor (the plain min-max stretch everywhere). */
+        public Gumbel(boolean noise, int maxK, double cVisit, double cScale, boolean normalize, boolean policyPrior) {
+            this(noise, maxK, cVisit, cScale, normalize, policyPrior, 0, 0);
         }
 
         /** A uniform prior (logits all 0). */
@@ -88,7 +99,12 @@ public record SearchConfig(long budget, double exploration, boolean opponentInTr
 
         /** The same settings with the policy-head prior on or off. */
         public Gumbel withPolicyPrior(boolean on) {
-            return new Gumbel(noise, maxK, cVisit, cScale, normalize, on);
+            return new Gumbel(noise, maxK, cVisit, cScale, normalize, on, qFloor, qFloorTree);
+        }
+
+        /** The same settings with the normalizer floors {@code root} (root answers) and {@code tree} (below the root). */
+        public Gumbel withQFloor(double root, double tree) {
+            return new Gumbel(noise, maxK, cVisit, cScale, normalize, policyPrior, root, tree);
         }
 
         public static final double C_VISIT = GumbelMath.C_VISIT, C_SCALE = GumbelMath.C_SCALE;
@@ -97,7 +113,8 @@ public record SearchConfig(long budget, double exploration, boolean opponentInTr
         /**
          * From {@code magicdosa.search.algorithm} (gumbel, the default, or ucb1: null), {@code .gumbelNoise} (default
          * false: evaluation and gates; self-play sets true), {@code .gumbelK}, {@code .cVisit}, {@code .cScale},
-         * {@code .gumbelNormalize} (default true), {@code .prior} (uniform, the default, or policy).
+         * {@code .gumbelNormalize} (default true), {@code .prior} (uniform, the default, or policy), {@code .qFloor} and
+         * {@code .qFloorTree} (default 0).
          */
         public static Gumbel fromSystemProperties() {
             String a = System.getProperty("magicdosa.search.algorithm", "gumbel");
@@ -115,7 +132,9 @@ public record SearchConfig(long budget, double exploration, boolean opponentInTr
                 Integer.getInteger("magicdosa.search.gumbelK", MAX_K),
                 Double.parseDouble(System.getProperty("magicdosa.search.cVisit", Double.toString(C_VISIT))),
                 Double.parseDouble(System.getProperty("magicdosa.search.cScale", Double.toString(C_SCALE))),
-                Boolean.parseBoolean(System.getProperty("magicdosa.search.gumbelNormalize", "true")), policy);
+                Boolean.parseBoolean(System.getProperty("magicdosa.search.gumbelNormalize", "true")), policy,
+                Double.parseDouble(System.getProperty("magicdosa.search.qFloor", "0")),
+                Double.parseDouble(System.getProperty("magicdosa.search.qFloorTree", "0")));
         }
 
         /** "uniform" (false) or "policy" (true); anything else is refused. */
@@ -166,7 +185,9 @@ public record SearchConfig(long budget, double exploration, boolean opponentInTr
             + rolloutName(rollout) + ", horizon " + horizonName(horizon) + ", leaf " + leafName(leafEvaluation)
             + (gumbel == null ? ", ucb1" : ", gumbel k" + gumbel.maxK() + (gumbel.noise() ? " noise" : "")
                 + " cVisit " + gumbel.cVisit() + " cScale " + gumbel.cScale() + (gumbel.normalize() ? " normalized" : "")
-                + (gumbel.policyPrior() ? " policy prior" : ""));
+                + (gumbel.policyPrior() ? " policy prior" : "")
+                + (gumbel.qFloor() > 0 ? " qFloor " + gumbel.qFloor() : "")
+                + (gumbel.qFloorTree() > 0 ? " qFloorTree " + gumbel.qFloorTree() : ""));
     }
 
     /** "own-turn", "next-turn" or "none". */

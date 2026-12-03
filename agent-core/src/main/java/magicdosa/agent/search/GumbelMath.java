@@ -9,10 +9,15 @@ package magicdosa.agent.search;
  *   v_mix    = (v + sum_b N(b) * Q_bar) / (1 + sum_b N(b))
  *              v = the network's value of the node, or the visit-weighted mean Q when there is none;
  *              Q_bar = the prior-weighted mean Q over the visited candidates (uniform prior: the plain mean)
- *   q_tilde  = (q_hat - min) / (max - min + 1e-8) over the candidates   (normalization, on by default)
+ *   q_tilde  = (q_hat - min) / (max(max - min, q_floor) + 1e-8) over the candidates   (normalization, on by default)
  *   pi'      = softmax(logits + sigma(q_tilde)),  sigma(q) = (c_visit + max_b N(b)) * c_scale * q
  * </pre>
  * Q and v are the deciding seat's win probability in [0, 1]; the logits are all 0 without a prior (uniform).
+ * <p>
+ * q_floor (user decision 2026-12-03, "차이가 거의 차이 안나면 그 수도 둘 경우가 있어야해"): a spread of Q under q_floor is
+ * stretched only to spread / q_floor of the range instead of all of it, so nearly equal candidates keep nearly equal
+ * scores; a spread of q_floor or more gives exactly the plain stretch. 0 is the plain min-max stretch (the default here
+ * and the shared fixtures); targets.py {@code normalized_q} uses the same floor.
  */
 public final class GumbelMath {
     /** Defaults, as targets.py's C_VISIT, C_SCALE and EPSILON. */
@@ -65,6 +70,14 @@ public final class GumbelMath {
 
     /** The min-max stretch of q_hat over the candidates in the mask: 0 for the least, about 1 for the greatest. */
     public static double[] normalized(double[] qHat, boolean[] mask) {
+        return normalized(qHat, mask, 0);
+    }
+
+    /**
+     * The min-max stretch with the normalizer floored at {@code qFloor}: max(max - min, qFloor). 0 is the plain stretch,
+     * computed exactly as before the floor (bit for bit).
+     */
+    public static double[] normalized(double[] qHat, boolean[] mask, double qFloor) {
         double lo = Double.POSITIVE_INFINITY, hi = Double.NEGATIVE_INFINITY;
         for (int i = 0; i < qHat.length; i++) {
             if (in(mask, i)) {
@@ -74,7 +87,7 @@ public final class GumbelMath {
         }
         double[] out = new double[qHat.length];
         for (int i = 0; i < qHat.length; i++) {
-            out[i] = (qHat[i] - lo) / (hi - lo + EPSILON);
+            out[i] = (qHat[i] - lo) / ((qFloor > 0 ? Math.max(hi - lo, qFloor) : hi - lo) + EPSILON);
         }
         return out;
     }
@@ -82,9 +95,15 @@ public final class GumbelMath {
     /** sigma(q_tilde) (or sigma(q_hat) without normalization) for every candidate. */
     public static double[] sigmas(double[] logits, long[] n, double[] q, double v, boolean[] mask, double cVisit,
                                   double cScale, boolean normalize) {
+        return sigmas(logits, n, q, v, mask, cVisit, cScale, normalize, 0);
+    }
+
+    /** sigma(q_tilde) with the normalizer floored at {@code qFloor} (0: the plain stretch). */
+    public static double[] sigmas(double[] logits, long[] n, double[] q, double v, boolean[] mask, double cVisit,
+                                  double cScale, boolean normalize, double qFloor) {
         double[] qHat = completedQ(logits, n, q, v, mask);
         if (normalize) {
-            qHat = normalized(qHat, mask);
+            qHat = normalized(qHat, mask, qFloor);
         }
         long maxN = 0;
         for (int i = 0; i < n.length; i++) {
@@ -102,7 +121,13 @@ public final class GumbelMath {
     /** pi' over the candidates in {@code mask} (0 elsewhere); targets.py {@code completed_q} of one row. */
     public static double[] improvedPolicy(double[] logits, long[] n, double[] q, double v, boolean[] mask,
                                           double cVisit, double cScale, boolean normalize) {
-        double[] s = sigmas(logits, n, q, v, mask, cVisit, cScale, normalize);
+        return improvedPolicy(logits, n, q, v, mask, cVisit, cScale, normalize, 0);
+    }
+
+    /** pi' with the normalizer floored at {@code qFloor} (0: the plain stretch). */
+    public static double[] improvedPolicy(double[] logits, long[] n, double[] q, double v, boolean[] mask,
+                                          double cVisit, double cScale, boolean normalize, double qFloor) {
+        double[] s = sigmas(logits, n, q, v, mask, cVisit, cScale, normalize, qFloor);
         double top = Double.NEGATIVE_INFINITY;
         double[] z = new double[n.length];
         for (int i = 0; i < n.length; i++) {

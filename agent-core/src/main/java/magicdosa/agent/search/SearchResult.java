@@ -204,6 +204,8 @@ public final class SearchResult {
             .setCVisit(config.gumbel() == null ? 0f : (float) config.gumbel().cVisit())
             .setCScale(config.gumbel() == null ? 0f : (float) config.gumbel().cScale())
             .setQNormalize(config.gumbel() != null && config.gumbel().normalize())
+            .setQFloor(config.gumbel() == null ? 0f : (float) config.gumbel().qFloor())
+            .setQFloorTree(config.gumbel() == null ? 0f : (float) config.gumbel().qFloorTree())
             .setCombatLeaf(recordedCombatLeaf(config))
             .setRootArms(ForgeSearchGame.ROOT_ARMS).setCopyKnowledge(ForgeSearchGame.INHERIT_KNOWLEDGE)
             .setReducedBudget(reducedBudget()).setFullBudget(fullBudget)

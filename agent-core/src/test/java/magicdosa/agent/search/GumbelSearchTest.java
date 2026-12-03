@@ -174,4 +174,52 @@ class GumbelSearchTest {
             .addCandidates(magicdosa.protocol.v1.Candidate.newBuilder().setCardId(3)).build();
         assertTrue(ForgeSearchGame.forced(one), "ShadowGame answers it before any search starts");
     }
+
+    /**
+     * 2026-12-03 user decision ("차이가 거의 차이 안나면 그 수도 둘 경우가 있어야해"): with Gumbel noise on, two arms 0.002 apart
+     * are both played. Without the floor the stretch puts them about 6 logits apart (the better arm nearly always); with
+     * a 0.03 floor about 0.4 (sigmoid 0.6). Three arms 0.001 apart likewise share the answers.
+     */
+    @Test
+    void theFloorPlaysNearlyEqualArmsUnderNoise() {
+        double[] two = {0.500, 0.502};
+        int plain = 0, floored = 0, seeds = 600;
+        for (long seed = 1; seed <= seeds; seed++) {
+            plain += new IsMcts(oneX(SELF_PLAY)).search(new Values(two), seed).chosen();
+            floored += new IsMcts(oneX(SELF_PLAY.withQFloor(0.03, 0))).search(new Values(two), seed).chosen();
+        }
+        assertTrue(plain > 0.97 * seeds, "no floor: the better arm " + plain + " of " + seeds);
+        assertTrue(floored > 0.5 * seeds && floored < 0.7 * seeds, "floor 0.03: the better arm " + floored + " of " + seeds);
+        int[] three = new int[3];
+        for (long seed = 1; seed <= seeds; seed++) {
+            three[new IsMcts(oneX(SELF_PLAY.withQFloor(0.03, 0))).search(new Values(new double[] {0.500, 0.501, 0.502}),
+                seed).chosen()]++;
+        }
+        for (int c : three) {
+            assertTrue(c > 0.2 * seeds && c < 0.47 * seeds, "near uniform over three: " + java.util.Arrays.toString(three));
+        }
+        // a clear gap is still decided by the values
+        int clear = 0;
+        for (long seed = 1; seed <= 200; seed++) {
+            clear += new IsMcts(oneX(SELF_PLAY.withQFloor(0.03, 0))).search(new Values(new double[] {0.40, 0.60}), seed)
+                .chosen();
+        }
+        assertTrue(clear > 195, "0.2 apart: " + clear);
+    }
+
+    /** The floors are recorded on the run (protocol 33); 0 without the property, the search otherwise the same. */
+    @Test
+    void theFloorsAreRecordedAndZeroChangesNothing() {
+        for (SearchConfig.Gumbel g : List.of(EVAL, SELF_PLAY)) {
+            SearchResult a = new IsMcts(oneX(g)).search(new Values(flat(9, 2, 0.401)), 77);
+            SearchResult b = new IsMcts(oneX(g.withQFloor(0, 0))).search(new Values(flat(9, 2, 0.401)), 77);
+            assertEquals(a.toString(), b.toString());
+            assertEquals(a.method(), b.method());
+            assertEquals(0f, a.method().getRan().getQFloor(), 0);
+            magicdosa.protocol.v1.SearchRun run = new IsMcts(oneX(g.withQFloor(0.03, 0.02)))
+                .search(new Values(flat(9, 2, 0.401)), 77).method().getRan();
+            assertEquals(0.03f, run.getQFloor(), 0);
+            assertEquals(0.02f, run.getQFloorTree(), 0);
+        }
+    }
 }

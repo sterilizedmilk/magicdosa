@@ -489,7 +489,8 @@ public final class IsMcts {
                     lg[i] = x == null ? Double.NaN : x;
                 }
             }
-            double[] s = GumbelMath.sigmas(lg, n, q, rootValue, null, gumbel.cVisit(), gumbel.cScale(), gumbel.normalize());
+            double[] s = GumbelMath.sigmas(lg, n, q, rootValue, null, gumbel.cVisit(), gumbel.cScale(), gumbel.normalize(),
+                gumbel.qFloor());
             java.util.Map<String, Double> out = new java.util.HashMap<>();
             for (int i = 0; i < n.length; i++) {
                 out.put(edges.get(i).action, s[i]);
@@ -643,7 +644,8 @@ public final class IsMcts {
         for (int j = 0; j < visits.length; j++) {
             q[j] = visits[j] > 0 ? mean[j] : Double.NaN;
         }
-        double[] s = GumbelMath.sigmas(logits, visits, q, netValue, null, gm.cVisit(), gm.cScale(), gm.normalize());
+        double[] s = GumbelMath.sigmas(logits, visits, q, netValue, null, gm.cVisit(), gm.cScale(), gm.normalize(),
+            gm.qFloor());
         if (logits != null) {
             for (int j = 0; j < s.length; j++) {
                 s[j] += Double.isNaN(logits[j]) ? 0 : logits[j];
@@ -842,7 +844,7 @@ public final class IsMcts {
             }
             // v_mix from the node's network value (its visit-weighted mean without one), q_tilde over the sample's actions
             double[] pi = GumbelMath.improvedPolicy(lg, n, q, node.netValue, null, gm.cVisit(), gm.cScale(),
-                gm.normalize());
+                gm.normalize(), gm.qFloorTree());
             List<Integer> top = new ArrayList<>();
             double best = Double.NEGATIVE_INFINITY;
             for (int j = 0; j < m; j++) {

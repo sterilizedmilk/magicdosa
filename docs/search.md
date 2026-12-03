@@ -284,9 +284,9 @@ comparison switch `-Dmagicdosa.search.algorithm=ucb1`.
   the policy prior is on (below, "Policy prior switch").
   The training target differs on one point (2026-12-03, user decision, audit-data-1203 finding 1): finetune floors the
   normalizer, q_tilde = (q_hat - min) / (max(max - min, q_floor) + 1e-8) with q_floor 0.03 (`--q-floor`, league.json
-  `generation.q_floor`; targets.py notes), so nearly equal Q keep nearly equal target probability. The search still
-  stretches any spread to the full range (at the root with Gumbel noise, a spread of a few thousandths decides the
-  played arm almost as surely as a large one); the fixtures stay the unfloored formula.
+  `generation.q_floor`; targets.py notes), so nearly equal Q keep nearly equal target probability. The search takes the
+  same floor behind a switch (protocol 33, shard schema 8; below, "Normalizer floor in the search"); by default it still
+  stretches any spread to the full range. The fixtures stay the unfloored formula.
 - **Root:** k = min(16, actions) (`.gumbelK`) candidates by g + logits, g ~ Gumbel(0, 1) from the seed with
   `-Dmagicdosa.search.gumbelNoise=true` (self-play), else 0 (the default: evaluation and gates; ties by a per-action
   rank drawn from the seed). Budget n = actions x 12 x multiplier, as before. ceil(log2 k) rounds of
@@ -605,3 +605,29 @@ Offline bench (2026-11-30, `SearchReplay 12 1 40` with `-Dfollow=true`, reproduc
 alongside, so wall times are noisy): off 1596 simulations, search thread CPU 165.8 s; p = f = 0.25: 534 simulations
 (0.335 of full; 5 of 37 roots drew full, fewer than the expected quarter), CPU 57.9 s (0.35), replay total 301 s ->
 112 s. The search's CPU scales with the simulations; self-play throughput was not measured (self-play is on hold).
+
+## Normalizer floor in the search (2026-12-03 user decision, protocol 33, shard schema 8)
+
+"차이가 거의 차이 안나면 그 수도 둘 경우가 있어야해": moves whose completed Q are nearly equal must sometimes be played.
+`GumbelMath.normalized` takes the floor of the training target, q_tilde = (q_hat - min) / (max(max - min, floor) + 1e-8):
+- `-Dmagicdosa.search.qFloor` (default 0): where the root's answer is picked, i.e. sequential halving and the final
+  answer (g + logits + sigma), and the answers of a multi-step decision's later steps. Self-play sets 0.03, the
+  training target's floor.
+- `-Dmagicdosa.search.qFloorTree` (default 0): the completed-Q selection below the root.
+- 0 computes the plain stretch exactly as before (bit for bit, `GumbelMathTest`), so gates and evaluation are unchanged.
+  With the noise off and a uniform prior the root floor changes nothing either: it scales every sigma by the same
+  factor, and the halving order and the answer are argmaxes. It matters with the Gumbel noise (self-play) or the policy
+  prior.
+- Recorded per search: `SearchRun.q_floor`, `q_floor_tree`; shard columns `search_q_floor`, `search_q_floor_tree`
+  (protocol 32 and older shards read 0 where a search ran).
+
+Toy search (`Values`, 12 per candidate, noise on, 2000 seeds): two arms 0.002 apart are played 0.997 / 0.003 without
+the floor and 0.62 / 0.38 with 0.03; 0.005 apart 0.75, 0.01 apart 0.89, 0.03 apart unchanged (0.997); three arms 0.001
+apart 0.96 / 0.04 / 0.00 against 0.41 / 0.34 / 0.25.
+
+Below the root the floor is off by default. A node's value is the mean of the samples backed up through it, so
+spreading visits over nearly equal children leaves it nearly where it was: a toy tree with a sure 0.50 at the root
+against a node of four equal children (true value 0.495, 0.50 or 0.505, reward noise 0.01) gave the same root answer
+for all 600 seeds with qFloorTree 0, 0.03 and 10. What the floor below the root does change is where the visits go
+(broader, less deep on the noise-best line), which can change search strength in gates as well; switch it on only
+after an SPRT gate against 0.

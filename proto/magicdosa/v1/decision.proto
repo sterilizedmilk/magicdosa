@@ -433,6 +433,12 @@ message SearchRun {
   uint64 full_budget = 26;
   float full_budget_p = 27;
   float reduced_budget_fraction = 28;
+  // protocol 33 (2026-12-03 user decision, "차이가 거의 차이 안나면 그 수도 둘 경우가 있어야해"): the floor of the completed-Q
+  // min-max normalizer, q_tilde = (q_hat - min) / (max(max - min, floor) + 1e-8). q_floor where the root's answer is
+  // picked (sequential halving, the final answer, the later steps' answers), q_floor_tree in the selection below the
+  // root. 0: the plain stretch (the default, and every protocol 32 and older run).
+  float q_floor = 29;
+  float q_floor_tree = 30;
 }
 
 enum CombatLeaf {

@@ -96,3 +96,14 @@ def test_value_targets_draws_half_and_fallback_games_dropped():
     dtype = t.column("decision_type").to_numpy()
     assert (rows[game == "g1"] == ~np.isin(dtype[game == "g1"], shards.NOT_PLAY_VALUE)).all()
     assert rows[:2].any() or np.isin(dtype[:2], shards.NOT_PLAY_VALUE).all()   # draws are value rows
+
+
+def test_older_shards_read_no_normalizer_floor():
+    """Shard schema 8 (protocol 33): search_q_floor and search_q_floor_tree; an older shard reads 0 where a search ran
+    (no floor existed) and NaN where none did, like search_c_scale."""
+    table = shards.read_shard(SAMPLE)
+    c_scale = table.column("search_c_scale").to_numpy(zero_copy_only=False)
+    for name in ("search_q_floor", "search_q_floor_tree"):
+        floor = table.column(name).to_numpy(zero_copy_only=False)
+        assert np.array_equal(np.isnan(floor), np.isnan(c_scale))
+        assert (floor[~np.isnan(floor)] == 0).all()

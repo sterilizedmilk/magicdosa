@@ -59,7 +59,8 @@ public final class ShardWriter {
         "steps", "bundle_step", "decider", "prior", "search_skip_reason", "search_rollout", "search_horizon", "search_leaf_evaluation", "search_status", "search_tree_reuse", "kill_check", "kill_check_approximate", "search_algorithm", "search_gumbel_noise", "not_teacher_choice", "payment_format",
         "search_gumbel_k", "search_q_normalize", "search_combat_leaf", "search_root_arms", "search_copy_knowledge", "chosen",
         "end_reason", "turns", "oov");
-    private static final List<String> FLOAT_COLS = List.of("search_c_visit", "search_c_scale");
+    private static final List<String> FLOAT_COLS = List.of("search_c_visit", "search_c_scale", "search_q_floor",
+        "search_q_floor_tree");
     private static final List<String> STRING_COLS = List.of("search_leaf_model", "search_leaf_model_sha256");
     private static final List<String> FLOAT_LISTS = List.of("global", "token_feat", "attr_value", "cand_feat",
         "visit_ratio", "cand_q", "cand_prior");
@@ -83,8 +84,10 @@ public final class ShardWriter {
      * search_full_budget (the root's full budget; search_budget is the budget it got, 0 without search).
      * 7 (protocol 30, mana payment A′, docs/mana-payment.md): payment_format (1: a MANA_PAYMENT step of the A′ form, the
      * kinds of mana source asked while paying; 0 otherwise). Older shards read 0.
+     * 8 (protocol 33, 2026-12-03 user decision): search_q_floor, search_q_floor_tree (the completed-Q normalizer floors
+     * the search ran with; NaN without search). Older shards read 0 where a search ran (no floor existed), else NaN.
      */
-    public static final int SHARD_SCHEMA_VERSION = 7;
+    public static final int SHARD_SCHEMA_VERSION = 8;
 
     /** {@code search_status}: no search decision on this step (another decider, or no method recorded). */
     public static final int STATUS_NONE = 0;
@@ -334,6 +337,9 @@ public final class ShardWriter {
         r.put("search_c_visit", run == null ? Float.NaN : run.getCVisit());
         r.put("search_c_scale", run == null ? Float.NaN : run.getCScale());
         r.put("search_q_normalize", run != null && run.getQNormalize() ? 1 : 0);
+        // shard schema 8: the completed-Q normalizer floors (protocol 33)
+        r.put("search_q_floor", run == null ? Float.NaN : run.getQFloor());
+        r.put("search_q_floor_tree", run == null ? Float.NaN : run.getQFloorTree());
         r.put("search_combat_leaf", run == null ? 0 : run.getCombatLeafValue());
         r.put("search_root_arms", run != null && run.getRootArms() ? 1 : 0);
         r.put("search_copy_knowledge", run != null && run.getCopyKnowledge() ? 1 : 0);
