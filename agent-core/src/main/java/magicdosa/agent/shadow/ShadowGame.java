@@ -1373,6 +1373,32 @@ public final class ShadowGame {
             && x.getLibraryShuffled().getSeat() == seat);
     }
 
+    /**
+     * Whether a card choice's candidates are cards of the viewer's own library: a search of another library (Surgical
+     * Extraction's of the opponent's) is shuffled away from the viewer's, so its window would stay open on the viewer's
+     * own draws (12-03 review of 65aa2d3).
+     */
+    private boolean inOwnLibrary(DecisionRequest real) {
+        Set<Long> own = new java.util.HashSet<>();
+        for (var g : real.getObservation().getObjectsList()) {
+            if (g.getZone() == magicdosa.protocol.v1.Zone.ZONE_LIBRARY && g.getOwnerSeat() == viewer) {
+                own.add(g.getId());
+            }
+        }
+        boolean any = false;
+        for (var c : real.getCandidatesList()) {
+            long id = c.hasTarget() ? c.getTarget().getEntityId() : c.getCardId();
+            if (id == 0) {
+                continue; // "done"
+            }
+            if (!own.contains(id)) {
+                return false;
+            }
+            any = true;
+        }
+        return any;
+    }
+
     /** Whether the stack is resolving a search of a library (a ChangeZone from a library, not of named cards). */
     static boolean searchingLibrary(Game g) {
         for (forge.game.spellability.SpellAbility s = g.getStack().getResolvingAbility(); s != null; s = s.getSubAbility()) {
@@ -2795,7 +2821,8 @@ public final class ShadowGame {
                     + request.getRejectionsList());
             }
             long id = real.getDecisionId();
-            if (real.getType() == magicdosa.protocol.v1.DecisionType.DECISION_TYPE_CHOOSE_CARDS && searchingLibrary(game)) {
+            if (real.getType() == magicdosa.protocol.v1.DecisionType.DECISION_TYPE_CHOOSE_CARDS && searchingLibrary(game)
+                    && inOwnLibrary(real)) {
                 searchLooks.add(id);
                 searchSeqs.add(real.getAppliedSeq());
             }
