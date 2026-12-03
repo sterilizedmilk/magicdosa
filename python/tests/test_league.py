@@ -480,6 +480,7 @@ def test_policy_alarms_against_the_training_targets(lg, table, tmp_path):
     assert out["report_only"][0].startswith("KL vs imitation champion: report only (policy KL vs the champion")
     assert "KL vs imitation champion: report only (N6, 12-04)" in out["notes"]
     _alarms(lg)
+    lg.gen("gen4")["selfplay_trained"] = True   # as register records for a generation trained on self-play
     league.promote(lg, "gen4", [(0, 2), (0, 2), (2, 1)] * 100)
     assert lg.state["champion"] == "gen4" and not league.imitation_champion(lg)
     pt, onnx = _files(tmp_path, "gen5")
@@ -973,13 +974,19 @@ def test_budget_randomization_is_refused_outside_self_play(lg, tmp_path, monkeyp
         league.gen0_runs(lg, "gen4", tmp_path / "runs")
 
 
-def test_imitation_champion_is_the_bootstrap_or_a_marked_one(lg):
-    """N6 (12-04): the bootstrap champion is an imitation model; a generation can also be marked "imitation"."""
-    assert league.imitation_champion(lg)            # gen3 was registered with --bootstrap
+def test_imitation_champion_is_one_trained_without_self_play(lg, tmp_path):
+    """N6: an imitation champion is one whose training data had no self-play shards (from league state, not the
+    name): the bootstrap gen3 here; gen4 was registered with no self-play data either."""
+    assert league.imitation_champion(lg) and not lg.gen("gen3")["selfplay_trained"]
     _alarms(lg)
     league.promote(lg, "gen4", [(0, 2), (0, 2), (2, 1)] * 100)
-    assert not league.imitation_champion(lg)        # a self-play-trained champion: the KL alarm gates again
-    lg.gen("gen4")["imitation"] = True
-    assert league.imitation_champion(lg)
+    assert lg.state["champion"] == "gen4" and league.imitation_champion(lg)   # gen4's data had no self-play runs
+    league.add_selfplay(lg, "gen4", ["E:/sp/gen5"])
+    pt, onnx = _files(tmp_path, "gen5")
+    league.register(lg, "gen5", pt, onnx, "b", data="E:/imitation/x E:/sp/gen5")
+    assert lg.gen("gen5")["selfplay_trained"]
+    _alarms(lg, name="gen5")
+    league.promote(lg, "gen5", [(0, 2), (0, 2), (2, 1)] * 100)
+    assert not league.imitation_champion(lg)          # the first self-play-trained champion: KL gates again
     league.rollback(lg, "gen3", "test")
-    assert league.imitation_champion(lg)            # rolled back to the imitation gen0: report-only again
+    assert league.imitation_champion(lg)               # rolled back to the imitation gen3: report-only again

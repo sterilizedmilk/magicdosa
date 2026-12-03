@@ -538,6 +538,9 @@ def register(lg: League, name: str, checkpoint: str, onnx: str, build: str, data
     lg.state["generations"][name] = {"status": "candidate", "parent": lg.state["champion"], "registered": meta["registered"]}
     if meta["train_start"]:
         lg.state["generations"][name]["train_start"] = meta["train_start"]
+    # N6: whether its training data had self-play shards of this league (else an imitation model)
+    played = {r for e in lg.state.get("selfplay", []) for r in e["runs"]}
+    lg.state["generations"][name]["selfplay_trained"] = any(r in played for r in str(meta["training_data"]).split())
     lg.event("registered", name, parent=lg.state["champion"], build=build, holdout_overlap=len(overlap))
     if bootstrap:
         if lg.state["champion"] is not None:
@@ -1349,13 +1352,14 @@ def cell_alarms(a: Dict, cell: str, c: Dict, o: Dict) -> List[str]:
 
 
 def imitation_champion(lg: League) -> bool:
-    """True while the champion is an imitation model: the bootstrap generation (gen0, pretrained to imitate Forge AI)
-    or one marked "imitation" in its generation entry (user decision 12-04 N6)."""
+    """True while the champion is an imitation model (user decision N6): its training data had no self-play shards
+    of this league. Read from league state: register records `selfplay_trained` (any of its training runs is a
+    recorded self-play run); a generation without it (the bootstrap gen0, registered before) counts as imitation.
+    Not from the name."""
     champ = lg.state["champion"]
     if champ is None:
         return False
-    boot = {e["name"] for e in lg.state.get("events", []) if e["event"] == "bootstrap"}
-    return champ in boot or bool(lg.state["generations"].get(champ, {}).get("imitation"))
+    return not lg.state["generations"].get(champ, {}).get("selfplay_trained", False)
 
 
 def check_alarms(cfg: Dict, policy: Optional[Dict], bench: Optional[Dict], champ_bench: Optional[Dict],
