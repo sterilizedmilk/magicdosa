@@ -50,6 +50,9 @@ first rows).
 | `leaf_ms_per_sim` | network leaf and boundary values per simulation |
 | `observation_ms`, `observations_per_sim` | time per observation build (`ForgeGameSession.observation`, all sessions, `-Dmagicdosa.timing=true`) and builds per simulation (headline). Builds before this bench have no counter: blank |
 | `search_digest` | hash of every search's printed result (visits, root value, answer) without times and seeds. Equal digests: the build computes the same searches. A different digest means the build changed what is searched, so its times measure other work. Look at the change before calling it slower |
+| `failure_rate` | search health (2026-12-03 decision B): simulations not backed up (no sample, root mismatch, failure) / simulations started |
+| `node_per_sim_share` | search health: share of searches where every backed-up simulation made a new node (nodes − 1 ≥ backed up), a tree that never grows (audit G5: 81% with the raw key, 37% canonical on roots-v3) |
+| `depth1_share`, `depth_mean`, `visits_per_depth` | search health: share of searches whose deepest walk was one tree step; mean tree steps per walk; mean walks per search reaching tree step 1/2/3/.... From the debug line's `depthHist` (builds after 3de224a on claude/gumbel-node-key); empty for older builds. These columns come after `note`, so older rows read them empty. The digest leaves `depth` and `depthHist` out |
 | `forge_jar` | first 10 hex of the Forge `forge-game` jar's SHA-256 from the shared Maven repository: Forge changes show here |
 | `other_jobs` | other java/python processes when the run started (the lock does not stop runs already going). Wall times suffer first; CPU per simulation much less |
 | `vocab`, `roots`, `log`, `note` | the leaf's vocabulary, the root set, the run output, free text |
