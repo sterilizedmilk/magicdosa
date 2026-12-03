@@ -115,3 +115,28 @@ def test_older_shards_read_no_node_key():
     assert (table.column("search_node_key").to_numpy() == 0).all()
     assert (table.column("search_depth_max").to_numpy() == 0).all()
     assert np.isnan(table.column("search_depth_mean").to_numpy(zero_copy_only=False)).all()
+
+
+def test_search_health_over_new_and_old_columns():
+    """search_health (decision B): an older shard has no depth or simulation counts (NaN); new columns give the shares."""
+    table = shards.read_shard(SAMPLE)
+    n = table.num_rows
+    status = np.where(np.arange(n) < n // 2, shards.STATUS_COMPLETED, shards.STATUS_NONE).astype(np.int32)
+    table = table.set_column(table.column_names.index("search_status"), "search_status", pa.array(status))
+    old = shards.search_health(table)
+    assert old["searches"] == n // 2 > 0
+    assert np.isnan(old["depth1_share"]) and np.isnan(old["node_per_sim_share"]) and np.isnan(old["failed_sim_rate"])
+    ran = status == shards.STATUS_COMPLETED
+    k = int(ran.sum())
+    depth_max = np.where(ran, np.arange(n) % 2 + 1, 0).astype(np.int32)          # alternately 1 and 2
+    depth_mean = np.where(ran, depth_max.astype(np.float32), np.nan).astype(np.float32)
+    sims = np.where(ran, 10, 0).astype(np.int64)
+    failed = np.where(ran, 1, 0).astype(np.int64)
+    for name, col in (("search_depth_max", pa.array(depth_max)), ("search_depth_mean", pa.array(depth_mean)),
+                      ("search_simulations", pa.array(sims)), ("search_failed_sims", pa.array(failed))):
+        table = table.set_column(table.column_names.index(name), name, col)
+    new = shards.search_health(table)
+    assert new["searches"] == k
+    assert abs(new["failed_sim_rate"] - 0.1) < 1e-9
+    assert abs(new["depth1_share"] - float((depth_max[ran] <= 1).mean())) < 1e-9
+    assert 1.0 <= new["depth_mean"] <= 2.0

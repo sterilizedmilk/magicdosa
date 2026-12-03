@@ -126,6 +126,9 @@ def with_schema2_columns(table: pa.Table) -> pa.Table:
     for name in ("search_node_key", "search_depth_max"):   # 0: not recorded
         if name not in table.column_names:
             table = table.append_column(pa.field(name, pa.int32(), nullable=False), pa.array(np.zeros(n, dtype=np.int32)))
+    for name in ("search_simulations", "search_failed_sims"):   # 0: not recorded
+        if name not in table.column_names:
+            table = table.append_column(pa.field(name, pa.int64(), nullable=False), pa.array(np.zeros(n, dtype=np.int64)))
     if "search_depth_mean" not in table.column_names:   # tree steps per simulation, not recorded before
         table = table.append_column(pa.field("search_depth_mean", pa.float32(), nullable=False),
                                     pa.array(np.full(n, np.nan, dtype=np.float32)))
@@ -153,6 +156,47 @@ SCHEMA5_INT = ("search_gumbel_k", "search_q_normalize", "search_combat_leaf", "s
 NODE_KEY_RAW = 1
 NODE_KEY_CANONICAL = 2
 NODE_KEY_REUSE = 3
+
+
+SKIP_REASON_SEARCH_FAILED = 5
+
+
+def search_health(table: pa.Table) -> Dict[str, object]:
+    """Search-health numbers of a shard table (2026-12-03 user decision B; the generation report reads them).
+
+    Over the rows where a search ran (search_status completed or reduced budget):
+    - searches: their number
+    - node_per_sim_share: share where every simulation made a new node (search_nodes - 1 >= search_simulations), the
+      symptom of a tree that never grows (audit G5)
+    - depth1_share: share whose deepest walk was one tree step (search_depth_max <= 1); NaN without depth columns
+    - depth_mean: mean of search_depth_mean; NaN without depth columns
+    - failed_sim_rate: failed simulations / simulations started
+    And over every row: skip_reasons (search_skip_reason value -> count, skipped rows only), search_failed_rows
+    (rows skipped because every simulation failed). Shards before schema 9 read their depth and counts as not
+    recorded: depth NaN, and the counts 0, so node_per_sim_share and failed_sim_rate are then NaN.
+    """
+    table = with_schema2_columns(table)
+    status = table.column("search_status").to_numpy()
+    ran = (status == STATUS_COMPLETED) | (status == STATUS_REDUCED_BUDGET)
+    sims = table.column("search_simulations").to_numpy()[ran].astype(np.float64)
+    nodes = table.column("search_nodes").to_numpy()[ran].astype(np.float64)
+    failed = table.column("search_failed_sims").to_numpy()[ran].astype(np.float64)
+    depth_max = table.column("search_depth_max").to_numpy()[ran]
+    depth_mean = table.column("search_depth_mean").to_numpy(zero_copy_only=False)[ran].astype(np.float64)
+    recorded = sims > 0
+    known_depth = ~np.isnan(depth_mean)
+    skip = table.column("search_skip_reason").to_numpy()
+    skipped = status == STATUS_SKIPPED
+    reasons, counts = np.unique(skip[skipped], return_counts=True)
+    return {
+        "searches": int(ran.sum()),
+        "node_per_sim_share": float((nodes[recorded] - 1 >= sims[recorded]).mean()) if recorded.any() else float("nan"),
+        "depth1_share": float((depth_max[known_depth] <= 1).mean()) if known_depth.any() else float("nan"),
+        "depth_mean": float(depth_mean[known_depth].mean()) if known_depth.any() else float("nan"),
+        "failed_sim_rate": float(failed[recorded].sum() / sims[recorded].sum()) if recorded.any() else float("nan"),
+        "skip_reasons": {int(r): int(c) for r, c in zip(reasons, counts)},
+        "search_failed_rows": int((skipped & (skip == SKIP_REASON_SEARCH_FAILED)).sum()),
+    }
 
 
 def feature_names(table: pa.Table, group: str) -> List[str]:

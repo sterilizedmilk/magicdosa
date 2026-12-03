@@ -88,7 +88,9 @@ public final class ShardWriter {
      * the search ran with; NaN without search). Older shards read 0 where a search ran (no floor existed), else NaN.
      * 9 (protocol 35, 2026-12-03 audit G5): search_node_key (0 not recorded or no search, 1 raw, 2 canonical, 3 tree
      * reuse's key: how the tree's nodes below the root were keyed), search_depth_mean and search_depth_max (tree steps per
-     * backed-up simulation; NaN / 0 without search). Older shards read 0 for the key, NaN / 0 for the depths (not recorded).
+     * backed-up simulation; NaN / 0 without search), search_simulations and search_failed_sims (simulations started and not
+     * backed up; 0 without search). Older shards read 0 for the key, NaN / 0 for the depths, 0 for the counts (not
+     * recorded); shards.search_health summarizes them.
      */
     public static final int SHARD_SCHEMA_VERSION = 9;
 
@@ -322,6 +324,9 @@ public final class ShardWriter {
         r.put("search_inherited_visits", step.getMethod().hasRan() ? step.getMethod().getRan().getInheritedVisits() : 0L);
         r.put("search_nodes", step.getMethod().hasRan() ? step.getMethod().getRan().getNodes() : 0L);
         r.put("search_budget", step.getMethod().hasRan() ? step.getMethod().getRan().getBudget() : 0L);
+        // shard schema 9 (search health): simulations started and those not backed up (failed), 0 without search
+        r.put("search_simulations", step.getMethod().hasRan() ? step.getMethod().getRan().getSimulations() : 0L);
+        r.put("search_failed_sims", step.getMethod().hasRan() ? step.getMethod().getRan().getFailed() : 0L);
         // shard schema 6: the full budget (protocol 28 and older runs recorded none: their budget was the full one)
         r.put("search_full_budget", !step.getMethod().hasRan() ? 0L : step.getMethod().getRan().getFullBudget() != 0
             ? step.getMethod().getRan().getFullBudget() : step.getMethod().getRan().getBudget());
@@ -465,6 +470,8 @@ public final class ShardWriter {
         fields.add(new Field("search_inherited_visits", FieldType.notNullable(I64), null));
         fields.add(new Field("search_nodes", FieldType.notNullable(I64), null));
         fields.add(new Field("search_budget", FieldType.notNullable(I64), null));
+        fields.add(new Field("search_simulations", FieldType.notNullable(I64), null));
+        fields.add(new Field("search_failed_sims", FieldType.notNullable(I64), null));
         fields.add(new Field("search_full_budget", FieldType.notNullable(I64), null));
         fields.add(new Field("search_seed", FieldType.notNullable(I64), null));
         for (String c : INT_COLS) {
@@ -497,6 +504,8 @@ public final class ShardWriter {
                 ((BigIntVector) root.getVector("search_inherited_visits")).setSafe(i, (Long) r.get("search_inherited_visits"));
                 ((BigIntVector) root.getVector("search_nodes")).setSafe(i, (Long) r.get("search_nodes"));
                 ((BigIntVector) root.getVector("search_budget")).setSafe(i, (Long) r.get("search_budget"));
+                ((BigIntVector) root.getVector("search_simulations")).setSafe(i, (Long) r.get("search_simulations"));
+                ((BigIntVector) root.getVector("search_failed_sims")).setSafe(i, (Long) r.get("search_failed_sims"));
                 ((BigIntVector) root.getVector("search_full_budget")).setSafe(i, (Long) r.get("search_full_budget"));
                 ((BigIntVector) root.getVector("search_seed")).setSafe(i, (Long) r.get("search_seed"));
                 for (String c : INT_COLS) {
