@@ -27,6 +27,16 @@ import java.util.function.UnaryOperator;
  * game as it was. {@code -Dmagicdosa.forgeAiClient.derivedInputs=false} turns it off (the reproducibility check).
  */
 final class ForgeAiClient implements DelegatingClient {
+    /**
+     * The decision types live agent-core attaches on (audit 2026-12-03, finding 4): not PLAY_OR_DRAW and SIDEBOARD,
+     * asked before its shadow exists (LiveShadow pregame / withoutShadowLocked). Live rows whose shadow recovery
+     * failed (search skipped, stage 3, about 0.3 %) have none either; an imitation game has no shadow to fail, so
+     * those stay attached here.
+     */
+    static final java.util.function.Predicate<magicdosa.protocol.v1.DecisionType> LIVE_ATTACHES = t ->
+        t != magicdosa.protocol.v1.DecisionType.DECISION_TYPE_PLAY_OR_DRAW
+            && t != magicdosa.protocol.v1.DecisionType.DECISION_TYPE_SIDEBOARD;
+
     private final boolean derivedInputs =
         !"false".equals(System.getProperty("magicdosa.forgeAiClient.derivedInputs"));
 
@@ -64,7 +74,7 @@ final class ForgeAiClient implements DelegatingClient {
     @Override
     public UnaryOperator<DecisionResponse> beforeDelegation(ForgeGameSession session, forge.game.Game game,
             DecisionRequest request) {
-        if (!derivedInputs) {
+        if (!derivedInputs || !LIVE_ATTACHES.test(request.getType())) {
             return null;
         }
         DecisionRequest attached = magicdosa.agent.search.CombatFeatures.attach(request, game, session);
