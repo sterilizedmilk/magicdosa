@@ -705,7 +705,22 @@ public final class ShadowGame {
             for (int i = anchorAt; i < rec.decisions.size(); i++) {
                 replay.add(rec.decisions.get(i).record());
             }
-            anchor = new magicdosa.agent.search.ForgeSearchGame.Anchor(anchorGame, replay, anchorTops());
+            // the other seat's actions since the anchor (its passes, casts, activations and land plays, in order): the copy
+            // replays them too, or a spell it cast in response is missing at the root (audit G8 (a))
+            List<Event> others = new ArrayList<>();
+            for (Event e : rec.events.subMap(anchorSeq, false, real.getAppliedSeq(), true).values()) {
+                int seat = switch (e.getBodyCase()) {
+                    case PASS_PRIORITY -> e.getEngineHandled() ? -1 : (int) e.getPassPriority().getSeat();
+                    case CAST_SPELL -> (int) e.getCastSpell().getSeat();
+                    case ACTIVATE_ABILITY -> (int) e.getActivateAbility().getSeat();
+                    case PLAY_LAND -> (int) e.getPlayLand().getSeat();
+                    default -> -1;
+                };
+                if (seat >= 0 && seat != viewer) {
+                    others.add(e);
+                }
+            }
+            anchor = new magicdosa.agent.search.ForgeSearchGame.Anchor(anchorGame, replay, anchorTops(), others);
         }
         magicdosa.agent.search.ForgeSearchGame g = new magicdosa.agent.search.ForgeSearchGame(game, session, real, keys,
             decks, gamesWon, rec.header.getMatchId(), rec.header.getGameNumber(), anchor).withSettings(live.search())

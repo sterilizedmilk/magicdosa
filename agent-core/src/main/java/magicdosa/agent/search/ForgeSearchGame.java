@@ -143,9 +143,14 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names {
      * them to the root seat since (taken or looked at from the top; the shadow's Forge card numbers now, -1 for a card
      * whose ID is hidden).
      */
-    public record Anchor(Game game, List<magicdosa.protocol.v1.DecisionRecord> replay, Map<Integer, List<Integer>> tops) {
+    public record Anchor(Game game, List<magicdosa.protocol.v1.DecisionRecord> replay, Map<Integer, List<Integer>> tops,
+                         List<magicdosa.protocol.v1.Event> others) {
         public Anchor(Game game, List<magicdosa.protocol.v1.DecisionRecord> replay) {
-            this(game, replay, Map.of());
+            this(game, replay, Map.of(), List.of());
+        }
+
+        public Anchor(Game game, List<magicdosa.protocol.v1.DecisionRecord> replay, Map<Integer, List<Integer>> tops) {
+            this(game, replay, tops, List.of());
         }
     }
 
@@ -298,6 +303,8 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names {
      * an anchor older than the reveal may hold them elsewhere (the shadow's earlier sample), see {@link #deal}.
      */
     private final Map<Integer, Set<Integer>> seenInHandNow = new HashMap<>();
+    /** Forge card numbers of the cards the other seat cast or played from its hand since the anchor. */
+    private final Set<Integer> playedSinceAnchor = new java.util.HashSet<>();
     /** Per seat, the library positions of the shadow's cards at the root (Forge card number -> index from the top). */
     private final Map<Integer, Map<Integer, Integer>> libraryPositionsNow = new HashMap<>();
     /** Per seat, the positions of the library cards the root seat sees at the root. */
@@ -539,6 +546,18 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names {
                     }
                 }
                 seenInHandNow.put(shadow.getRegisteredPlayers().indexOf(p), inHand);
+                if (this.anchor != null) {
+                    // the cards it cast or played since the anchor (shown now): in its hand at the anchor, so the copy can
+                    // replay the action (audit G8 (a): a Lightning Bolt cast in response, missing in every copy)
+                    for (magicdosa.protocol.v1.Event e : this.anchor.others()) {
+                        long id = e.hasCastSpell() ? e.getCastSpell().getCardId() : e.hasPlayLand() ? e.getPlayLand().getCardId() : 0;
+                        Card c = id == 0 ? null : shadowSession.cardOfFormer(id);
+                        if (c != null && c.getOwner() == p) {
+                            inHand.add(c.getId());
+                            playedSinceAnchor.add(c.getId());
+                        }
+                    }
+                }
             }
         }
         for (Player p : shadow.getRegisteredPlayers()) {
@@ -827,6 +846,23 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names {
                     slotZone.set(k, ZoneType.Library);
                     slotIndex.set(k, iy);
                     count("deal: a card seen in a hand now taken from the copy's library");
+                }
+            }
+            // a card the other seat played since the anchor that the deal would put anywhere: into a dealt hand slot
+            if (lists.containsKey(ZoneType.Hand)) {
+                for (Card y : new ArrayList<>(pool)) {
+                    if (!playedSinceAnchor.contains(y.getId())) {
+                        continue;
+                    }
+                    int k = slotZone.indexOf(ZoneType.Hand);
+                    if (k < 0) {
+                        count("problem: a card played since the anchor has no hand slot to go to");
+                        break;
+                    }
+                    lists.get(ZoneType.Hand).set(slotIndex.get(k), y);
+                    pool.remove(y);
+                    slotZone.remove(k);
+                    slotIndex.remove(k);
                 }
             }
             // cards seen in a library now go where the shadow has them now (an anchor is older: the shadow put the cards a
@@ -1197,12 +1233,9 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names {
          */
         private DecisionResponse replay(DecisionRequest r, DecisionResponse.Builder out) {
             if (r.getSeat() != rootSeat) {
-                if (r.getType() == DecisionType.DECISION_TYPE_PRIORITY) {
-                    for (int i = 0; i < r.getCandidatesCount(); i++) {
-                        if (r.getCandidates(i).hasPass()) {
-                            return out.addChosen(i).build();
-                        }
-                    }
+                DecisionResponse other = replayOther(r, out);
+                if (other != null) {
+                    return other;
                 }
                 throw new IllegalStateException("replay: the other seat asked " + r.getType());
             }
@@ -1228,6 +1261,140 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names {
                 }
             }
             return out.addAllChosen(chosen).build();
+        }
+
+        /** Before the root: the next of the other seat's recorded actions ({@link Anchor#others}). */
+        private int otherNext;
+        /** The other seat's recorded cast or activation under way (its targets and payment answer its next requests). */
+        private magicdosa.protocol.v1.Event otherAction;
+        private int otherPayment;
+
+        /**
+         * Before the root, the other seat as the record shows it since the anchor (audit G8 (a)): at a priority decision
+         * its next recorded action (a pass; a cast, activation or land play, matched by the card's Forge card number and
+         * the spell or ability key), then that action's recorded targets and mana payment. Null: not answerable here.
+         */
+        private DecisionResponse replayOther(DecisionRequest r, DecisionResponse.Builder out) {
+            List<magicdosa.protocol.v1.Event> others = anchor.others();
+            switch (r.getType()) {
+                case DECISION_TYPE_PRIORITY -> {
+                    otherAction = null;
+                    magicdosa.protocol.v1.Event next = otherNext < others.size() ? others.get(otherNext) : null;
+                    if (next != null && !next.hasPassPriority()) {
+                        int j = sameAction(next, r);
+                        if (j >= 0) {
+                            otherNext++;
+                            otherAction = next;
+                            otherPayment = 0;
+                            return out.addChosen(j).build();
+                        }
+                        count("replay: the other seat's recorded action is not among its candidates");
+                    }
+                    if (next != null) {
+                        otherNext++;
+                    }
+                    for (int i = 0; i < r.getCandidatesCount(); i++) {
+                        if (r.getCandidates(i).hasPass()) {
+                            return out.addChosen(i).build();
+                        }
+                    }
+                    return null;
+                }
+                case DECISION_TYPE_TARGET -> {
+                    List<magicdosa.protocol.v1.ObjectRef> targets = otherAction == null ? List.of()
+                        : otherAction.hasCastSpell() ? otherAction.getCastSpell().getTargetsList()
+                        : otherAction.getActivateAbility().getTargetsList();
+                    List<Integer> chosen = new ArrayList<>();
+                    for (magicdosa.protocol.v1.ObjectRef t : targets) {
+                        for (int i = 0; i < r.getCandidatesCount(); i++) {
+                            if (!chosen.contains(i) && r.getCandidates(i).hasTarget() && sameRef(t, r.getCandidates(i).getTarget())) {
+                                chosen.add(i);
+                                break;
+                            }
+                        }
+                    }
+                    if (chosen.isEmpty() || chosen.size() > r.getConstraints().getMax()) {
+                        return null;
+                    }
+                    return out.addAllChosen(chosen).build();
+                }
+                case DECISION_TYPE_MANA_PAYMENT -> {
+                    List<magicdosa.protocol.v1.ManaPayment> pay = otherAction == null ? List.of()
+                        : otherAction.hasCastSpell() ? otherAction.getCastSpell().getPaymentList()
+                        : otherAction.getActivateAbility().getPaymentList();
+                    while (otherPayment < pay.size()) {
+                        magicdosa.protocol.v1.ManaPayment piece = pay.get(otherPayment++);
+                        int j = samePayment(piece, r);
+                        if (j >= 0) {
+                            return out.addChosen(j).build();
+                        }
+                    }
+                    for (int i = 0; i < r.getCandidatesCount(); i++) {
+                        if (r.getCandidates(i).getPayLife()) {
+                            return out.addChosen(i).build(); // Phyrexian life (no mana piece recorded for it)
+                        }
+                    }
+                    return null;
+                }
+                default -> {
+                    return null;
+                }
+            }
+        }
+
+        /** The candidate of {@code r} that takes the recorded action {@code e}, -1 if none. */
+        private int sameAction(magicdosa.protocol.v1.Event e, DecisionRequest r) {
+            for (int i = 0; i < r.getCandidatesCount(); i++) {
+                Candidate c = r.getCandidates(i);
+                if (e.hasCastSpell() && c.hasCastSpell() && c.getCastSpell().getSpell().equals(e.getCastSpell().getSpell())
+                        && sameCard(e.getCastSpell().getCardId(), c.getCastSpell().getCardId())) {
+                    return i;
+                }
+                if (e.hasActivateAbility() && c.hasActivateAbility()
+                        && c.getActivateAbility().getAbility().equals(e.getActivateAbility().getAbility())
+                        && sameCard(e.getActivateAbility().getSourceId(), c.getActivateAbility().getSourceId())) {
+                    return i;
+                }
+                if (e.hasPlayLand() && c.hasPlayLand() && sameCard(e.getPlayLand().getCardId(), c.getPlayLand().getCardId())) {
+                    return i;
+                }
+            }
+            return -1;
+        }
+
+        /** Whether the shadow's object {@code shadowId} (followed to what it is now) is the copy's {@code copyId}. */
+        private boolean sameCard(long shadowId, long copyId) {
+            Card was = shadowSession.cardOfFormer(shadowId);
+            Card mine = session.cardOf(copyId);
+            return was != null && mine != null && was.getId() == mine.getId();
+        }
+
+        private boolean sameRef(magicdosa.protocol.v1.ObjectRef recorded, magicdosa.protocol.v1.ObjectRef asked) {
+            if (recorded.hasPlayerSeat() || asked.hasPlayerSeat()) {
+                return recorded.hasPlayerSeat() && asked.hasPlayerSeat() && recorded.getPlayerSeat() == asked.getPlayerSeat();
+            }
+            return sameCard(recorded.getEntityId(), asked.getEntityId());
+        }
+
+        /** The payment step of {@code r} that spends the recorded piece (its source's kind, or the pool's colour), -1 if none. */
+        private int samePayment(magicdosa.protocol.v1.ManaPayment piece, DecisionRequest r) {
+            for (int i = 0; i < r.getCandidatesCount(); i++) {
+                Candidate c = r.getCandidates(i);
+                if (piece.hasAbility() && c.hasManaSource()) {
+                    Card was = shadowSession.cardOfFormer(piece.getAbility().getSourceId());
+                    for (long id : c.getManaSource().getSourceIdsList()) {
+                        Card mine = session.cardOf(id);
+                        if (was != null && mine != null && was.getId() == mine.getId()) {
+                            tappedAsRecorded = was.getId();
+                            return i;
+                        }
+                    }
+                }
+                if (piece.hasPool() && c.hasPoolMana() && c.getPoolMana().getColor().equals(piece.getPool().getColor())) {
+                    return i;
+                }
+            }
+            return -1;
         }
 
         /** Before the root: the Forge card number of the source the recorded payment step tapped (-1: none). */
