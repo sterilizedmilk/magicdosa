@@ -87,9 +87,9 @@ class LeafViewTest {
         assertTrue(asked.values().stream().flatMap(List::stream).anyMatch(seat -> seat == 1), asked.toString());
     }
 
-    /** gen0's leaf (the gen0-c305 checkpoint widened to encoder 11 by scripts/perf/bench_leaf.py), or skipped. */
+    /** gen0's leaf (gen0-c305, encoder 10 on this measurement branch), or skipped. */
     private static magicdosa.agent.model.Evaluator gen0() throws Exception {
-        Path model = Path.of(System.getProperty("magicdosa.test.gen0Leaf", "E:/magicdosa-runs/perf/leaf/gen0-c305-e11-v7.onnx"));
+        Path model = Path.of(System.getProperty("magicdosa.test.gen0Leaf", "E:/magicdosa-runs/gen0-c305/main/model.onnx"));
         Assumptions.assumeTrue(Files.exists(model), "no gen0 leaf at " + model + " (-Dmagicdosa.test.gen0Leaf)");
         return new magicdosa.agent.model.OnnxEvaluator(model, new magicdosa.agent.encoder.Encoder(magicdosa.agent.encoder.Vocab.load()));
     }
