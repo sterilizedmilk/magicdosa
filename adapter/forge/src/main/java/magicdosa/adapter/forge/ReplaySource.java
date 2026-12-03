@@ -60,4 +60,14 @@ public interface ReplaySource {
         mismatch(seat, what);
         throw new IllegalStateException("replay refused by the engine: " + what);
     }
+
+    /**
+     * A recorded action the seat cannot take here (not among its abilities): the real game took it, so the game differs
+     * from the record from now on. By default reported, and the replay goes on without it; the shadow game counts it as
+     * a critical mismatch and recovers (sgen1-101-g3, 2026-12-03: a cast skipped this way left the shadow behind the
+     * record until a refused attack declaration spun forever).
+     */
+    default void cannotApply(int seat, String what) {
+        mismatch(seat, what);
+    }
 }

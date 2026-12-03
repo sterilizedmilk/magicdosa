@@ -151,7 +151,7 @@ public class ReplayAiController extends ObservedAiController {
                                 recordedOptionalCosts = oc.getResolutionChoice();
                                 SpellAbility sa = action(e);
                                 if (sa == null) {
-                                    source.mismatch(seat, "recorded " + describe(e) + " not found among the seat's abilities");
+                                    source.cannotApply(seat, "recorded " + describe(e) + " not found among the seat's abilities");
                                     continue;
                                 }
                                 List<SpellAbility> out = new ArrayList<>();
@@ -166,7 +166,7 @@ public class ReplayAiController extends ObservedAiController {
                     }
                     SpellAbility sa = action(e);
                     if (sa == null) {
-                        source.mismatch(seat, "recorded " + describe(e) + " not found among the seat's abilities");
+                        source.cannotApply(seat, "recorded " + describe(e) + " not found among the seat's abilities");
                         source.consume(seat);
                         continue;
                     }

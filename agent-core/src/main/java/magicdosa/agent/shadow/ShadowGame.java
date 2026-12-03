@@ -3508,6 +3508,12 @@ public final class ShadowGame {
             mismatch(seat, what);
             escalateReplay("other seat's replay refused: " + what);
         }
+
+        @Override
+        public void cannotApply(int seat, String what) {
+            mismatch(seat, what);
+            escalateReplay("other seat's replay cannot apply: " + what);
+        }
     }
 
     private static String text(Message m) {
