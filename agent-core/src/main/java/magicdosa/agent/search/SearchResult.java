@@ -267,6 +267,19 @@ public final class SearchResult {
                 : magicdosa.protocol.v1.LeafEvaluation.LEAF_EVALUATION_NETWORK;
     }
 
+    /** The root step's mean values in its candidates' order ("-" unvisited), for the debug line: q=[0.9395,0.0208]. */
+    private String rootQ() {
+        if (steps.isEmpty() || steps.get(0).mean() == null) {
+            return "[]";
+        }
+        StringBuilder b = new StringBuilder("[");
+        Step s = steps.get(0);
+        for (int i = 0; i < s.mean().length; i++) {
+            b.append(i == 0 ? "" : ",").append(s.visits()[i] == 0 ? "-" : String.format(java.util.Locale.ROOT, "%.4f", s.mean()[i]));
+        }
+        return b.append("]").toString();
+    }
+
     @Override
     public String toString() {
         return "search budget=" + budget + (reducedBudget() ? " reduced of " + fullBudget : "") + " (" + config.describe() + ") seed=" + seed + " backedUp=" + determinizations + " noSample="
@@ -274,7 +287,7 @@ public final class SearchResult {
             + String.format(java.util.Locale.ROOT, " depth=%.3f/%d depthHist=%s", depthMean, depthMax,
                 java.util.Arrays.toString(depthHist).replace(" ", ""))
             + (inheritedVisits > 0 || inheritedNodes > 0 ? " inherited=" + inheritedVisits + "/" + inheritedNodes : "")
-            + " value=" + rootValue + " visits=" + java.util.Arrays.toString(visits) + " tie=" + rootTie() + (problems.isEmpty() ? "" : " " + problems);
+            + " value=" + rootValue + " visits=" + java.util.Arrays.toString(visits) + " q=" + rootQ() + " tie=" + rootTie() + (problems.isEmpty() ? "" : " " + problems);
     }
 
     static final class Builder {
