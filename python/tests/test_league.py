@@ -381,6 +381,20 @@ def test_policy_alarms_against_the_training_targets(lg, table):
     assert any("flattened" in a for a in out["triggered"])
 
 
+def test_flatter_than_target_alarm():
+    """User decision 12-03 item 3: mean entropy above 1.5 x the target entropy (target reference rows only)."""
+    def row(h, ht):
+        return {"rows": 100, "entropy": h, "uniform": 1.0, "entropy_ref": ht, "entropy_target": ht, "kl_ref_new": 0.1}
+    cfg = {**CFG, "alarms": {**CFG["alarms"], "entropy_change_ratio": 10.0}}  # isolate the new alarm
+    assert league.check_alarms(cfg, {"1": row(0.52, 0.35)}, None, None) == []          # 1.49x
+    al = league.check_alarms(cfg, {"1": row(0.54, 0.35)}, None, None)                  # 1.54x
+    assert len(al) == 1 and "flatter than its training targets" in al[0] and "1.5 x target 0.350" in al[0]
+    assert league.check_alarms(cfg, {"1": row(0.10, 0.35)}, None, None) == []          # sharper: not this alarm
+    parent = {"1": {k: v for k, v in row(0.54, 0.35).items() if k != "entropy_target"}}
+    assert league.check_alarms(cfg, parent, None, None) == []                          # parent reference: not checked
+    assert league.check_alarms(cfg, {"1": dict(row(0.9, 0.35), rows=10)}, None, None) == []  # few rows
+
+
 def test_policy_targets_follow_finetune_rows(lg, table):
     """The target rows are finetune's completed-Q rows (the sample shard is a random-policy run: none of its rows
     has a completed search, so this checks the row selection and shapes, not the target values)."""

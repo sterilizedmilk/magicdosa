@@ -74,6 +74,10 @@ DEFAULT_CONFIG: Dict = {
         # "parent", the parent generation's policy (the old rule: a sharp imitation gen0 set it off on intended
         # learning). With "target", the parent's entropy and KL(parent || new) are still reported, not alarmed.
         "policy_reference": "target",
+        # flatter than its targets (user decision 2026-12-03 item 3, beside the target-entropy change alarm): the mean
+        # policy entropy of a decision type above this x the mean entropy of its completed-Q targets (target
+        # reference only: alarms.json policy rows with entropy_target)
+        "entropy_over_target_ratio": 1.5,
         "min_rows": 50,  # decision types with fewer holdout rows are reported, not alarmed nor averaged
         # BehaviorMetrics columns, percentage points against the champion's same cell: these only when worse (up)...
         "behaviour_worse": {"① kill not closed": 10.0, "② free damage missed": 10.0, "③ land not played": 10.0},
@@ -1268,6 +1272,9 @@ def check_alarms(cfg: Dict, policy: Optional[Dict], bench: Optional[Dict], champ
         if r.get("entropy_ref", 0) > 0 and abs(r["entropy"] / r["entropy_ref"] - 1) > a["entropy_change_ratio"]:
             out.append(f"policy entropy, decision type {d}: {r['entropy']:.3f} vs reference {r['entropy_ref']:.3f} "
                        f"(change over {100 * a['entropy_change_ratio']:.0f}%, {r['rows']} rows)")
+        if r.get("entropy_target", 0) > 0 and r["entropy"] > a.get("entropy_over_target_ratio", 1.5) * r["entropy_target"]:
+            out.append(f"policy entropy, decision type {d}: {r['entropy']:.3f} > {a.get('entropy_over_target_ratio', 1.5):g}"
+                       f" x target {r['entropy_target']:.3f} (flatter than its training targets, {r['rows']} rows)")
         if "kl_ref_new" in r:
             kls.append(r["kl_ref_new"])
     if kls and sum(kls) / len(kls) > a["kl_max"]:
@@ -1317,6 +1324,8 @@ def alarms(lg: League, name: str, use_policy: bool = True, policy_fn=policy_outp
             w = min([p_new.shape[1], p_tgt.shape[1]] + ([p_par.shape[1]] if p_par is not None else []))
             p_new, p_tgt, mask = p_new[:, :w], p_tgt[:, :w], mask[:, :w]
             policy = policy_stats(p_new, p_tgt, mask, dtype, rows)
+            for r in policy.values():
+                r["entropy_target"] = r["entropy_ref"]
             if p_par is not None:  # reported beside the target reference, not alarmed
                 par = policy_stats(p_new, p_par[:, :w], mask, dtype, rows)
                 for d, r in policy.items():
