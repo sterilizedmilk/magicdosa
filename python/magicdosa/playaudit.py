@@ -569,7 +569,7 @@ class Audit:
         if mine and harmful:
             key = "self_player" if is_player else "own_permanent"
             self.c[f"target.own_harm.{key}"] += 1
-            self.example("target_own_harm", dict(game.ref(r), source=src, kind=key, damage=dmg, life=life, removed=removed,
+            self.example("target_own_harm", dict(game.ref(r), source=src, kind=key, damage=round(dmg, 1), life=round(life, 1), removed=bool(removed),
                                                  target="me" if is_player else self.names.card_name(game.tcard.get(r)[tok])))
         if is_player and not mine and (dmg > 0 or life < 0):
             self.c["target.face"] += 1
