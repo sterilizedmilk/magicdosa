@@ -149,8 +149,10 @@ public final class ShardWriter {
     }
 
     /**
-     * The response's choice as steps: one per pick over the candidates still available, then "done" where the
-     * selection may stop before its maximum (the order the random policy records), each with the response's decider
+     * The response's choice as steps: one per pick, then "done" where the selection may stop before its maximum, each
+     * step offering what agent-core's own walk of the selection offers ({@code ForgeSearchGame.fits} and
+     * {@code mayStop}: pair limits, a menace minimum completed first), the picks in the answer's order where it fits
+     * the walk; each with the response's decider
      * (an intended delegation when it names none), so a loader takes the label from it and never mistakes it for a
      * search target (no visit ratios).
      */
@@ -164,35 +166,59 @@ public final class ShardWriter {
             remaining.add(i);
         }
         DecisionResponse.Builder b = r.toBuilder().clearSteps();
-        int picked = 0;
-        for (int chosen : r.getChosenList()) {
-            boolean doneAllowed = picked >= c.getMin() && !(c.getMin() == 1 && c.getMax() == 1);
+        List<Integer> toPick = new ArrayList<>(r.getChosenList());
+        List<Integer> chosen = new ArrayList<>();
+        while (!toPick.isEmpty()) {
+            // each step offers what agent-core's own walk offers (NetworkPolicy, the search): the candidates still
+            // within their objects' pair limits, "done" where the selection may stop (audit 2026-12-03, finding 2)
+            List<Integer> fit = magicdosa.agent.search.ForgeSearchGame.fits(q, remaining, chosen);
+            int pick = -1;
+            for (int x : toPick) {
+                if (fit.contains(x)) {
+                    pick = x; // the answer's next pick that fits here (a pair-limited object completed first)
+                    break;
+                }
+            }
+            if (pick < 0) {
+                // no order of the answer fits the walk: the step offers every remaining candidate (as before), counted
+                UNFIT_STEPS.incrementAndGet();
+                fit = new ArrayList<>(remaining);
+                pick = toPick.get(0);
+            }
+            boolean doneAllowed = magicdosa.agent.search.ForgeSearchGame.mayStop(q, chosen)
+                && !(c.getMin() == 1 && c.getMax() == 1);
             DecisionStep.Builder s = DecisionStep.newBuilder().setDecider(who);
-            for (int i : remaining) {
+            for (int i : fit) {
                 s.addCandidates(StepCandidate.newBuilder().setIndex(i));
             }
             if (doneAllowed) {
                 s.addCandidates(StepCandidate.newBuilder().setDone(true));
             }
-            int at = remaining.indexOf(chosen);
-            if (at < 0) {
-                throw new IllegalStateException("decision " + q.getDecisionId() + ": chosen " + chosen + " is not a remaining candidate");
+            int at = fit.indexOf(pick);
+            if (at < 0 || !remaining.contains(pick)) {
+                throw new IllegalStateException("decision " + q.getDecisionId() + ": chosen " + pick + " is not a remaining candidate");
             }
             b.addSteps(s.setChosen(at));
-            remaining.remove(at);
-            picked++;
+            remaining.remove(Integer.valueOf(pick));
+            toPick.remove(Integer.valueOf(pick));
+            chosen.add(pick);
         }
-        boolean doneAllowed = picked >= c.getMin() && !(c.getMin() == 1 && c.getMax() == 1);
-        if (picked < c.getMax() && doneAllowed && !remaining.isEmpty()) {
+        boolean doneAllowed = magicdosa.agent.search.ForgeSearchGame.mayStop(q, chosen)
+            && !(c.getMin() == 1 && c.getMax() == 1);
+        List<Integer> fit = magicdosa.agent.search.ForgeSearchGame.fits(q, remaining, chosen);
+        if (chosen.size() < c.getMax() && doneAllowed && !fit.isEmpty()) {
             DecisionStep.Builder s = DecisionStep.newBuilder().setDecider(who);
-            for (int i : remaining) {
+            for (int i : fit) {
                 s.addCandidates(StepCandidate.newBuilder().setIndex(i));
             }
             s.addCandidates(StepCandidate.newBuilder().setDone(true));
-            b.addSteps(s.setChosen(remaining.size()));
+            b.addSteps(s.setChosen(fit.size()));
         }
         return b.build();
     }
+
+    /** Rebuilt steps whose answer no order of picks fitted agent-core's walk (offered every candidate), over the JVM. */
+    public static final java.util.concurrent.atomic.AtomicLong UNFIT_STEPS = new java.util.concurrent.atomic.AtomicLong();
 
     /** A decision as agent-core answered it. */
     public record Decided(DecisionRequest request, DecisionResponse response) {}

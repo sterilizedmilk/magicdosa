@@ -43,6 +43,55 @@ class ImitationShardsTest {
         assertTrue(!ImitationShards.needsSteps(s));
     }
 
+    /**
+     * Blocks under pair limits (audit 2026-12-03, finding 2): a later step no longer offers the blocker already used,
+     * as agent-core's own walk (ForgeSearchGame.fits) does not, and no "done" step follows when nothing fits.
+     */
+    @Test
+    void stepsOfferOnlyWhatFitsThePairLimits() {
+        long b1 = 11, b2 = 12, a1 = 21, a2 = 22;
+        DecisionRequest q = DecisionRequest.newBuilder().setDecisionId(8)
+            .setConstraints(SelectionConstraints.newBuilder().setMin(0).setMax(3)
+                .addPairLimits(magicdosa.protocol.v1.PairLimit.newBuilder().setId(b1).setMax(1))
+                .addPairLimits(magicdosa.protocol.v1.PairLimit.newBuilder().setId(b2).setMax(1)))
+            .addCandidates(block(b1, a1)).addCandidates(block(b1, a2)).addCandidates(block(b2, a1)).build();
+        DecisionResponse r = DecisionResponse.newBuilder().addChosen(0).addChosen(2)
+            .addSteps(DecisionStep.newBuilder().setDecider(Decider.DECIDER_INTENDED_DELEGATION)).build();
+        DecisionResponse s = ImitationShards.withSteps(q, r, Decider.DECIDER_INTENDED_DELEGATION);
+        assertEquals(2, s.getStepsCount(), "two picks; nothing fits after them, so no done step");
+        assertEquals(4, s.getSteps(0).getCandidatesCount()); // 0, 1, 2 and done
+        assertEquals(java.util.List.of(2, -1), s.getSteps(1).getCandidatesList().stream()
+            .map(c -> c.hasIndex() ? c.getIndex() : -1).toList(), "B1's other block is not offered again");
+        assertEquals(2, s.getSteps(1).getCandidates(s.getSteps(1).getChosen()).getIndex());
+    }
+
+    /** A menace attacker (two blockers or none): the answer's picks are reordered so the walk completes it first. */
+    @Test
+    void aMenaceBlockIsCompletedBeforeAnotherPick() {
+        long b1 = 11, b2 = 12, b3 = 13, a1 = 21, a2 = 22;
+        DecisionRequest q = DecisionRequest.newBuilder().setDecisionId(9)
+            .setConstraints(SelectionConstraints.newBuilder().setMin(0).setMax(6)
+                .addPairLimits(magicdosa.protocol.v1.PairLimit.newBuilder().setId(a1).setMinIfAny(2))
+                .addPairLimits(magicdosa.protocol.v1.PairLimit.newBuilder().setId(b1).setMax(1))
+                .addPairLimits(magicdosa.protocol.v1.PairLimit.newBuilder().setId(b2).setMax(1))
+                .addPairLimits(magicdosa.protocol.v1.PairLimit.newBuilder().setId(b3).setMax(1)))
+            .addCandidates(block(b1, a1)).addCandidates(block(b3, a2)).addCandidates(block(b2, a1)).build();
+        // Forge's order: B1 on the menace attacker, then B3 elsewhere, then B2 completing the menace block
+        DecisionResponse r = DecisionResponse.newBuilder().addChosen(0).addChosen(1).addChosen(2).build();
+        DecisionResponse s = ImitationShards.withSteps(q, r, Decider.DECIDER_INTENDED_DELEGATION);
+        java.util.List<Integer> picks = s.getStepsList().stream()
+            .map(st -> st.getCandidates(st.getChosen())).filter(c -> c.hasIndex()).map(c -> c.getIndex()).toList();
+        assertEquals(java.util.List.of(0, 2, 1), picks);
+        // after B1 alone the menace block is incomplete: no done
+        assertTrue(s.getSteps(1).getCandidatesList().stream().noneMatch(c -> c.getDone()));
+        assertEquals(0, magicdosa.agent.encoder.ShardWriter.UNFIT_STEPS.get());
+    }
+
+    private static Candidate block(long blocker, long attacker) {
+        return Candidate.newBuilder().setBlock(magicdosa.protocol.v1.Block.newBuilder()
+            .setBlockerId(blocker).setAttackerId(attacker)).build();
+    }
+
     @Test
     void aSinglePickHasOneStepWithoutDone() {
         DecisionResponse r = DecisionResponse.newBuilder().addChosen(1).build();
