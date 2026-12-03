@@ -177,7 +177,7 @@ public class GameCopier {
             newPlayer.setMaxHandSize(origPlayer.getMaxHandSize());
             newPlayer.setUnlimitedHandSize(origPlayer.isUnlimitedHandSize());
             newPlayer.setCrankCounter(origPlayer.getCrankCounter());
-            // TODO creatureAttackedThisTurn
+            // creatures attacked this turn: copyCombatHistory, once the cards exist
             // the pool is copied once the cards exist (copyManaPools): its mana must belong to the copy
             playerMap.put(origPlayer, newPlayer);
         }
@@ -304,6 +304,7 @@ public class GameCopier {
         copyDelayedTriggers(newGame);
         copyPhaseCommands(newGame);
         copyCastLists(newGame);
+        copyCombatHistory(newGame);
         CopyCost.add("c11.delayed+phase+castLists", pt, pb);
         CopyCost.add("copy.total", ct0, cb0);
 
@@ -1077,6 +1078,97 @@ public class GameCopier {
             mapped = current == null ? null : cardMap.get(current);
         }
         return mapped;
+    }
+
+    private static final java.lang.reflect.Field EXTRA_PHASES = declared(PhaseHandler.class, "extraPhases");
+    private static final java.lang.reflect.Field COMBATS_THIS_TURN = declared(PhaseHandler.class, "nCombatsThisTurn");
+    private static final java.lang.reflect.Field ATTACKED_THIS_TURN = declared(forge.game.card.CardDamageHistory.class, "attackedThisTurn");
+    private static final java.lang.reflect.Field ATTACKS_THIS_GAME = declared(forge.game.card.CardDamageHistory.class, "attacksThisGame");
+    private static final java.lang.reflect.Field ATTACKED_THIS_COMBAT = declared(forge.game.card.CardDamageHistory.class, "creatureAttackedThisCombat");
+    private static final java.lang.reflect.Field ATTACKED_BATTLE = declared(forge.game.card.CardDamageHistory.class, "attackedBattleThisTurn");
+
+    /** Extra phases and combat history the copy could not take over (an extra phase with its own delayed trigger). */
+    private int combatHistoryLeftOut;
+
+    public int combatHistoryLeftOut() {
+        return combatHistoryLeftOut;
+    }
+
+    /**
+     * The turn's combat history (encoder-11 survey E5, 2026-12-04): the extra phases still to come (Fear of Missing Out's
+     * extra combat after this one), the number of combats this turn (first combat), each player's creatures attacked
+     * this turn and with what, and each creature's attacks this turn and this game (Fear of Missing Out: "attacks for
+     * the first time each turn"). Without them a copy played no extra combat and counted every attack as the first.
+     */
+    @SuppressWarnings("unchecked")
+    private void copyCombatHistory(Game newGame) {
+        PhaseHandler from = origGame.getPhaseHandler();
+        PhaseHandler to = newGame.getPhaseHandler();
+        try {
+            COMBATS_THIS_TURN.setInt(to, COMBATS_THIS_TURN.getInt(from));
+            Map<forge.game.phase.PhaseType, java.util.Stack<forge.game.phase.ExtraPhase>> src =
+                (Map<forge.game.phase.PhaseType, java.util.Stack<forge.game.phase.ExtraPhase>>) EXTRA_PHASES.get(from);
+            Map<forge.game.phase.PhaseType, java.util.Stack<forge.game.phase.ExtraPhase>> dst =
+                (Map<forge.game.phase.PhaseType, java.util.Stack<forge.game.phase.ExtraPhase>>) EXTRA_PHASES.get(to);
+            dst.clear();
+            src.forEach((after, stack) -> {
+                java.util.Stack<forge.game.phase.ExtraPhase> copy = new java.util.Stack<>();
+                for (forge.game.phase.ExtraPhase x : stack) {
+                    if (!x.getDelayedTriggers().isEmpty()) {
+                        combatHistoryLeftOut++; // its "at the beginning of that phase" trigger is not copied
+                    }
+                    copy.push(new forge.game.phase.ExtraPhase(x.getPhase()));
+                }
+                dst.put(after, copy);
+            });
+            for (Player p : origGame.getPlayers()) {
+                Player q = find(p);
+                // by defender: the player's map is private; it is read through getCreaturesAttackedThisTurn(defender)
+                List<GameEntity> defenders = new ArrayList<>();
+                for (Player d : origGame.getPlayers()) {
+                    defenders.add(d);
+                }
+                for (Card d : origGame.getCardsIn(ZoneType.Battlefield)) {
+                    if (d.isPlaneswalker() || d.isBattle()) {
+                        defenders.add(d);
+                    }
+                }
+                for (GameEntity d : defenders) {
+                    GameEntity dq = d instanceof Player dp ? find(dp) : currentCopy((Card) d);
+                    for (Card c : p.getCreaturesAttackedThisTurn(d)) {
+                        Card cq = currentCopy(c);
+                        if (cq == null || dq == null) {
+                            combatHistoryLeftOut++;
+                            continue;
+                        }
+                        q.addCreaturesAttackedThisTurn(cq, dq);
+                    }
+                }
+            }
+            for (Map.Entry<Card, Card> e : cardMap.entrySet()) {
+                forge.game.card.CardDamageHistory a = e.getKey().getDamageHistory();
+                forge.game.card.CardDamageHistory b = e.getValue().getDamageHistory();
+                if (a == null || b == null || a == b) {
+                    continue;
+                }
+                ATTACKS_THIS_GAME.setInt(b, ATTACKS_THIS_GAME.getInt(a));
+                ATTACKED_THIS_COMBAT.setInt(b, ATTACKED_THIS_COMBAT.getInt(a));
+                ATTACKED_BATTLE.setBoolean(b, ATTACKED_BATTLE.getBoolean(a));
+                List<GameEntity> was = (List<GameEntity>) ATTACKED_THIS_TURN.get(a);
+                List<GameEntity> now = (List<GameEntity>) ATTACKED_THIS_TURN.get(b);
+                now.clear();
+                for (GameEntity d : was) {
+                    GameEntity dq = d instanceof Player dp ? find(dp) : currentCopy((Card) d);
+                    if (dq == null) {
+                        combatHistoryLeftOut++;
+                        continue;
+                    }
+                    now.add(dq);
+                }
+            }
+        } catch (IllegalAccessException e) {
+            throw new IllegalStateException(e);
+        }
     }
 
     private static final java.lang.reflect.Field PHASE_AT = declared(forge.game.phase.Phase.class, "at");
