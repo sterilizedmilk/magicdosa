@@ -164,6 +164,24 @@ public class ReplayAiController extends ObservedAiController {
                             return own;
                         }
                     }
+                    if (e.getBodyCase() == Event.BodyCase.CAST_SPELL && recordedOptionalCosts == null) {
+                        // the cast's recorded optional costs (recorded right after it) choose the ability: Forge lists
+                        // one ability per optional-cost combination, the one this controller prefers, and spell keys do
+                        // not tell kicker apart (Consult the Star Charts cast without its kicker was replayed kicked;
+                        // Orim's Chant; encoder-11 verification 2026-12-04)
+                        source.consume(seat);
+                        Event oc = source.takeChoice(seat, "chooseOptionalCosts");
+                        recordedOptionalCosts = oc == null ? null : oc.getResolutionChoice();
+                        SpellAbility sa = action(e);
+                        if (sa == null) {
+                            recordedOptionalCosts = null;
+                            source.cannotApply(seat, "recorded " + describe(e) + " not found among the seat's abilities");
+                            continue;
+                        }
+                        List<SpellAbility> out = new ArrayList<>();
+                        out.add(sa);
+                        return out;
+                    }
                     SpellAbility sa = action(e);
                     if (sa == null) {
                         source.cannotApply(seat, "recorded " + describe(e) + " not found among the seat's abilities");

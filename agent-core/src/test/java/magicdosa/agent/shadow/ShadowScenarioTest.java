@@ -567,6 +567,63 @@ class ShadowScenarioTest {
         assertTrue(built.gaps().stream().noneMatch(g -> g.contains("links unknown")), "gaps: " + built.gaps());
     }
 
+    /**
+     * audit-adapter (encoder-11 verification, 2026-12-04): a kicker spell the other seat cast without its kicker. Forge AI
+     * does not cast this instant here, so the replay sets the cast up itself; Forge lists one ability per optional-cost
+     * combination, the one the replaying controller prefers (kicked, as it can pay), and spell keys do not tell kicker
+     * apart: the shadow cast it kicked. The cast's recorded optional costs now come first (Orim's Chant has the same shape).
+     */
+    @Test
+    void aKickerSpellCastWithoutItsKickerIsReplayedWithout() throws Exception {
+        Scenario s = new Scenario("kicker-0", 4, 0);
+        s.seat(0).deck("Mountain", 56).deck("Monastery Swiftspear", 4)
+            .library("Mountain", "Mountain", "Mountain", "Mountain")
+            .hand("Mountain");
+        s.seat(1).deck("Island", 52).deck("Consult the Star Charts", 4).deck("Preordain", 4)
+            .library("Island", "Preordain", "Island", "Island", "Preordain", "Island")
+            .hand("Consult the Star Charts")
+            .battlefield("Island", "Island", "Island", "Island");
+        s.search = magicdosa.agent.search.SearchConfig.of(2);
+        s.script = r -> {
+            for (int i = 0; i < r.getCandidatesCount(); i++) {
+                if (r.getType() == magicdosa.protocol.v1.DecisionType.DECISION_TYPE_PRIORITY && r.getCandidates(i).hasPass()) {
+                    return magicdosa.protocol.v1.DecisionResponse.newBuilder().setGameId(r.getGameId())
+                        .setDecisionId(r.getDecisionId()).addChosen(i).build();
+                }
+            }
+            return null;
+        };
+        String consult = Scenario.keys().oracleIdByName("Consult the Star Charts");
+        boolean[] cast = {false};
+        boolean[] unkicked = {false};
+        s.seat1Script = r -> {
+            int pick = -1;
+            boolean main = r.getObservation().getGame().getStep() == magicdosa.protocol.v1.Step.STEP_MAIN1;
+            if (r.getType() == magicdosa.protocol.v1.DecisionType.DECISION_TYPE_PRIORITY && main && !cast[0]) {
+                for (int i = 0; i < r.getCandidatesCount() && pick < 0; i++) {
+                    if (r.getCandidates(i).hasCastSpell()
+                            && r.getCandidates(i).getCastSpell().getSpell().getCard().getOracleId().equals(consult)) {
+                        pick = i;
+                        cast[0] = true;
+                    }
+                }
+            } else if (r.getType() == magicdosa.protocol.v1.DecisionType.DECISION_TYPE_CHOOSE_OPTION
+                    && r.getContext().getEnginePrompt().equals("optional costs")) {
+                for (int i = 0; i < r.getCandidatesCount() && pick < 0; i++) {
+                    if (r.getCandidates(i).getOption().getOptionalCostsCount() == 0) {
+                        pick = i; // without the kicker
+                        unkicked[0] = true;
+                    }
+                }
+            }
+            return pick < 0 ? null : magicdosa.protocol.v1.DecisionResponse.newBuilder().setGameId(r.getGameId())
+                .setDecisionId(r.getDecisionId()).addChosen(pick).build();
+        };
+        ShadowGame.Result r = s.play(2);
+        assertTrue(cast[0] && unkicked[0], "seat 1 cast Consult the Star Charts without its kicker: " + cast[0] + " " + unkicked[0]);
+        clean(r);
+    }
+
     @Test
     void theRecordedPaymentNamesTheUnitsThePoolSpent() throws Exception {
         Scenario s = new Scenario("pool-twice-0", 5, 1);
