@@ -68,8 +68,8 @@ def parse(path):
             cpu += int(m.group(2))
             pcpu += int(m.group(3))
             # what the search computed (visits, root value, answer), without its times and the request's candidates;
-            # the depth fields are left out too, so digests compare with rows from before they were printed
-            digest.update(re.sub(r" (seed|depth|depthHist)=\S+", "", m.group(1)).encode())
+            # the depth fields and q are left out too, so digests compare with rows from before they were printed
+            digest.update(re.sub(r" (seed|depth|depthHist|q)=\S+", "", m.group(1)).encode())
             h = health(m.group(1))
             if h:
                 started += h["started"]

@@ -734,3 +734,33 @@ gen1 logs).
   triggers, a surveil) go to the copy's Forge AI (counted "before the root"), not to the record's public answers. The
   root observation check found no root they changed in the six logs; replaying them from the record is left for later.
 - Floating mana the other seat made outside a payment (`ACTIVATE_MANA_ABILITY`) is not replayed (≤0.27% of roots).
+
+### Real gen1 roots (audit-skew recheck, 2026-12-03)
+
+`RealRootLifePaymentTest` replays two gen1 logs into the deciding seat's shadow and searches only the root (flat leaf
+network, 12 per candidate).
+- **The roots:** sgen1-96-g1 D139 (Mutagenic Growth at 2 life) and sgen1-131-g2 D108 (Unholy Heat paid with Fiery
+  Islet's 1 life at 1 life).
+- **Results:**
+
+  | Root | Raw: pass / cast | Canonical: pass / cast |
+  | --- | --- | --- |
+  | 96-g1 D139 | 0.5 / 0.5 | 0.417 / 0.083 |
+  | 131-g2 D108 | 0.5 / 0.5 | 0.5 / 0.25 |
+
+  With the gen0 leaf (SearchReplay, `magicdosa.replayRoots`):
+
+  | Root | Raw: pass / cast | Canonical: pass / cast | Canonical answer |
+  | --- | --- | --- | --- |
+  | 96-g1 D139 | 0.940 / 1.000 | 0.878 / 0.083 | pass |
+  | 131-g2 D108 | 0.400 / 0.608 | 0.232 / 0.041 | pass |
+
+- **Why the recheck saw no change:** with `-Dfollow=true`, `ShadowGame.decide` returns the recorded response, so
+  statistics read from it are gen1's own depth-1 search. The search's own response is `FOLLOW_OWN`. The search debug
+  line prints it, `q=[...]` included. The bench digest leaves `q` out.
+- **A different case, not fixed here:** sgen1-149-g2 D113, Lava Dart cast by flashback with the seat at 1 life.
+  - Targeting itself gets Q 0.944 against 0.9998 for the other targets.
+  - The damage comes on resolution, after the opponent's priority. The tree hands that priority to the rollout, so the
+    leaf network values the position with the spell still on the stack.
+  - Fixing it would need the leaf to play the stack out first, as the combat leaf plays out combat. That is a design
+    decision.

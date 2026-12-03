@@ -111,7 +111,24 @@ public final class SearchReplay {
                 killRoots.add(r.getDecision().getRequest().getDecisionId());
             }
         }
-        if (Boolean.getBoolean("magicdosa.replayKillRoots")) {
+        // -Dmagicdosa.replayRoots=139,140 (with -Dfollow=true): search only these decisions (their seat's), follow the
+        // log elsewhere; the seat is the one that asked the first of them
+        String rootsProp = System.getProperty("magicdosa.replayRoots", "");
+        if (!rootsProp.isEmpty()) {
+            java.util.Set<Long> roots = new java.util.TreeSet<>();
+            for (String x : rootsProp.split(",")) {
+                roots.add(Long.parseLong(x.trim()));
+            }
+            for (LogRecord r : records) {
+                if (r.getRecordCase() == LogRecord.RecordCase.DECISION
+                        && r.getDecision().getRequest().getDecisionId() == roots.iterator().next()) {
+                    seat = r.getDecision().getRequest().getSeat();
+                    break;
+                }
+            }
+            ShadowGame.SEARCH_ONLY = roots;
+            System.out.println(file.getFileName() + ": seat " + seat + ", roots " + roots);
+        } else if (Boolean.getBoolean("magicdosa.replayKillRoots")) {
             if (killRoots.isEmpty()) {
                 System.out.println(file.getFileName() + ": seat " + seat + ", no KILL roots, skipped");
                 return;
