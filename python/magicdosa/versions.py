@@ -1,6 +1,10 @@
 """Versions checked against agent-core. Keep in step with magicdosa.protocol.Versions and AgentCore.ENCODER_VERSION."""
 
-PROTOCOL_VERSION = 35
+PROTOCOL_VERSION = 36
+# 36 (2026-12-04, encoder 11): observation fields (plotted, attacked_this_turn, exiled_until_leaves_id,
+# loyalty_activated_this_turn, StackItem.optional_costs and cant_be_countered, GameGlobal.extra_combats_pending,
+# PlayerState.library_top_known_to_owner) and OpponentCastable for graveyard and exile cards. Shard tensors unchanged
+# (schema 9); the encoder widths are in the shard metadata.
 # 35 (2026-12-03, audit G5): SearchRun.node_key, how the search keyed its tree nodes below the root (canonical, the new
 # default, or raw as before). Shard schema 9 (search_node_key); protocol 33 and 34 shards are read as is (0: not
 # recorded, the raw key). 34 is payUnlessCost's (DecisionContext.unless_cost; no shard tensor change).
@@ -25,7 +29,7 @@ PROTOCOL_VERSION = 35
 # Older protocols whose shards have the same tensors, read without being asked for: 15 (protocol 16 only added
 # LEAF_EVALUATION_NETWORK, a new value of the search_leaf_evaluation column, 2026-11-28) and 16 (protocol 17 added the
 # per-candidate search statistics; read_shard fills their columns for older shards).
-COMPATIBLE_PROTOCOLS = (15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34)
+COMPATIBLE_PROTOCOLS = (15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35)
 # Shard layout (schema metadata shard_schema_version; agent-core ShardWriter.SHARD_SCHEMA_VERSION). A shard without it
 # is 1. 2 (protocol 17): search_status, search_root_value, cand_visits, cand_q, cand_prior, search_tree_reuse,
 # search_inherited_visits, kill_check (0 not checked, 1 none, 2 confirmed kill, 3 confirmed death), kill_check_approximate.
@@ -65,7 +69,10 @@ SHARD_SCHEMA_VERSION = 9
 # player tokens (gy_*), candidate outlooks (cmb_*: attack/block pairing, after_*: mana left after a cast).
 # Encoder 9 (2026-12-01, protocol 30): token column paid_source (an object whose mana the payment has spent), candidate
 # columns rest_* (the cost a payment step leaves) and life_cost.
-ENCODER_VERSION = 10
+# Encoder 10 (2026-12-02, protocol 32): rule-derived inputs, every column named e10_* (docs/encoder.md).
+# Encoder 11 (2026-12-04, protocol 36): e11_* columns (docs/encoder.md "Encoder 11"); the token flag
+# e11_selected_partner marks the other side of pairs chosen in earlier steps (blocked attackers).
+ENCODER_VERSION = 11
 # 4 (2026-11-29): keyword:, counter: and type: strings for every Forge keyword, counter kind and type word.
 # 5 (2026-11-30): keyword: strings for Forge's internal keywords too (Chapter, etbCounter, ETBReplacement,
 # MayEffectFromOpeningHand, rule sentences): every name the card scripts can give (adapter KeywordNames).

@@ -85,6 +85,36 @@ public final class Fingerprint {
         return o.toBuilder().clearObjects().addAllObjects(objects).clearEffects().addAllEffects(effects).build();
     }
 
+    /** The protocol whose observations carry encoder 11's facts (plotted, extra combats, library tops, ...). */
+    public static final int ENCODER11_PROTOCOL = 36;
+
+    /**
+     * A record written before protocol 36 has none of its observation fields: both sides of a comparison leave them
+     * out (they would differ on every decision: the older engine left them unset). {@code protocol} 0: the current one.
+     */
+    public static DecisionRequest forRecord(DecisionRequest r, int protocol) {
+        return protocol == 0 || protocol >= ENCODER11_PROTOCOL ? r : r.toBuilder().setObservation(before36(r.getObservation())).build();
+    }
+
+    public static TurnStartSnapshot forRecord(TurnStartSnapshot s, int protocol) {
+        return protocol == 0 || protocol >= ENCODER11_PROTOCOL ? s : s.toBuilder().setObservation(before36(s.getObservation())).build();
+    }
+
+    private static Observation before36(Observation o) {
+        Observation.Builder b = o.toBuilder();
+        b.getGameBuilder().clearExtraCombatsPending();
+        for (var p : b.getPlayersBuilderList()) {
+            p.clearLibraryTopKnownToOwner();
+        }
+        for (var g : b.getObjectsBuilderList()) {
+            g.clearPlotted().clearAttackedThisTurn().clearExiledUntilLeavesId().clearLoyaltyActivatedThisTurn();
+        }
+        for (var s : b.getStackBuilderList()) {
+            s.clearOptionalCosts().clearCantBeCountered();
+        }
+        return b.build();
+    }
+
     public static TurnStartSnapshot normalise(TurnStartSnapshot s) {
         return s.toBuilder().clearGameId().clearSeq().setObservation(normalise(s.getObservation())).build();
     }

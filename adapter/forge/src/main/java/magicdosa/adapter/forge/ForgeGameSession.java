@@ -392,6 +392,7 @@ public final class ForgeGameSession {
         // are the copy's too)
         from.staleLook.forEach((s, cards) -> staleLook.put(s, new HashSet<>(cards)));
         facts.inherit(from.facts, c -> byNumber.get(c.getId()));
+        lookedTop.putAll(from.lookedTop); // protocol 36 (E8)
         // copy fidelity (2026-12-02): an ability on the stack and an effect whose source has left its zone since name
         // it by an ID no object has (a fetch land's ability, the land sacrificed; an instant's effect); the copy names
         // it the same way, not by the card's object of now (one new ID per such ID of from's)
@@ -502,6 +503,9 @@ public final class ForgeGameSession {
         visibleIds.get(viewer).addAll(seenIds);
         for (magicdosa.protocol.v1.PlayerState ps : o.getPlayersList()) {
             mulligans.put(ps.getSeat(), ps.getMulligans());
+            if (ps.getLibraryTopKnownToOwner() > 0) { // protocol 36 (E8): the real game's count
+                lookedTop.put(ps.getSeat(), ps.getLibraryTopKnownToOwner());
+            }
         }
         magicdosa.protocol.v1.PlayerState me = o.getPlayers(viewer);
         facts.restore(viewer, known, me.getManaPoolList(), me.getDesignationsList());
@@ -1054,6 +1058,81 @@ public final class ForgeGameSession {
         }));
     }
 
+    /**
+     * Protocol 36 (encoder 11 item E2): what {@code p} may cast or activate from its graveyard and exile now, judged on
+     * public resources only, for the other seat's derived inputs: one entry per face-up card with a way the rules give
+     * there (flashback, escape, a "may cast from the graveyard" bestow, a plotted card from a later turn, an exiled card
+     * an effect lets it play, an adventurer on an adventure, an activated ability that works from the graveyard).
+     * {@code castable}: one way's every cost part is payable from its battlefield, graveyard, exile and pool (timing
+     * ignored); {@code approximate}: a way's cost changes were left out ({@code costChanges}: a cost-changing static on
+     * the battlefield; delve, convoke, improvise, affinity, assist, offering, emerge, X) or a cost part depends on
+     * hidden cards (discard, reveal or exile from the hand). Forge's cost adjustment is skipped where it would ask the
+     * controller (a shadow's opponent answers from the record). The key: the first payable way, else the first way.
+     * Read-only: the abilities' activating player and the game's ability ID counters are put back. Lands are left out.
+     */
+    public List<magicdosa.protocol.v1.OpponentCastable> zoneCasts(Player p, boolean costChanges) {
+        return IdCounters.keeping(game, () -> {
+            List<magicdosa.protocol.v1.OpponentCastable> out = new ArrayList<>();
+            List<Card> cards = new ArrayList<>(p.getCardsIn(ZoneType.Graveyard));
+            for (Card c : p.getCardsIn(ZoneType.Exile)) {
+                if (c.getOwner() == p && !c.isFaceDown()) {
+                    cards.add(c);
+                }
+            }
+            for (Card c : cards) {
+                if (c.isLand()) {
+                    continue;
+                }
+                List<SpellAbility> ways = new ArrayList<>(castsOf(c, p));
+                for (SpellAbility sa : c.getAllSpellAbilities()) {
+                    if (sa.isActivatedAbility() && !sa.isManaAbility() && !sa.isSpell()) {
+                        ways.add(sa);
+                    }
+                }
+                SpellAbility first = null;
+                SpellAbility payable = null;
+                boolean approximate = false;
+                for (SpellAbility sa : ways) {
+                    Player was = sa.getActivatingPlayer();
+                    try {
+                        sa.setActivatingPlayer(p);
+                        if (!sa.getRestrictions().checkZoneRestrictions(c, sa)) {
+                            continue;
+                        }
+                        boolean approx = costChanges || ManaPayments.approximateForOthers(sa);
+                        approximate |= approx;
+                        if (first == null) {
+                            first = sa;
+                        }
+                        if (payable == null && ManaPayments.payableFromPublic(p, sa, approx)) {
+                            payable = sa;
+                        }
+                    } catch (RuntimeException e) {
+                        stats.note("zone casts: check failed: " + e.getClass().getSimpleName());
+                    } finally {
+                        sa.setActivatingPlayer(was);
+                    }
+                }
+                if (first == null) {
+                    continue;
+                }
+                SpellAbility key = payable != null ? payable : first;
+                magicdosa.protocol.v1.OpponentCastable.Builder b = magicdosa.protocol.v1.OpponentCastable.newBuilder()
+                    .setId(ids.idOf(c)).setCastable(payable != null).setApproximate(approximate);
+                if (key.isSpell()) {
+                    b.setSpell(keys.spellKey(key));
+                } else {
+                    AbilityKey k = keys.abilityKey(key);
+                    if (k != null) {
+                        b.setAbility(k);
+                    }
+                }
+                out.add(b.build());
+            }
+            return out;
+        });
+    }
+
     /** The seat's cards a spell may be cast from: its hand, then its graveyard and exile (flashback, escape, ...). */
     private static List<Card> castableZones(Player p) {
         List<Card> out = new ArrayList<>(p.getCardsIn(ZoneType.Hand));
@@ -1084,7 +1163,17 @@ public final class ForgeGameSession {
             Player was = sa.getActivatingPlayer();
             try {
                 sa.setActivatingPlayer(p);
-                out.addAll(forge.game.GameActionUtil.getAlternativeCosts(sa, p, false));
+                List<SpellAbility> alternatives = forge.game.GameActionUtil.getAlternativeCosts(sa, p, false);
+                out.addAll(alternatives);
+                // protocol 36 (encoder 11 items E1, E2): a plotted card, as GameActionUtil makes its cast but without the
+                // timing (Forge offers it only while its owner could cast a sorcery; these lists ignore timing)
+                if (c.isPlotted() && c.isInZone(ZoneType.Exile) && p.equals(c.getOwner()) && !c.enteredThisTurn()
+                        && alternatives.stream().noneMatch(x -> x.isAlternativeCost(forge.game.spellability.AlternativeCost.Plotted))) {
+                    SpellAbility plotted = sa.copyWithNoManaCost(p);
+                    plotted.setAlternativeCost(forge.game.spellability.AlternativeCost.Plotted);
+                    plotted.getRestrictions().setZone(ZoneType.Exile);
+                    out.add(plotted);
+                }
             } finally {
                 sa.setActivatingPlayer(was);
             }
@@ -1980,6 +2069,87 @@ public final class ForgeGameSession {
         }
     }
 
+    /**
+     * Protocol 36 (encoder 11 item E8): per seat, how many cards on top of its library it has looked at (scry, surveil)
+     * since the library was last shuffled, still there. Kept from public events only (the arrangement's counts, cards
+     * leaving or entering the library), so a shadow game whose hidden cards are samples, which it reorders to follow the
+     * real game, keeps the same count.
+     */
+    private final Map<Integer, Integer> lookedTop = new HashMap<>();
+
+    /**
+     * A scry ({@code before}: Forge announces it before it moves the cards; the {@code toBottom} moves that follow each
+     * take one off, so they are added here) or a surveil (announced after its moves: the cards put into the graveyard
+     * have been taken off already) that kept {@code toTop} of the cards it looked at on top.
+     */
+    private void lookedAtTop(Player p, int toTop, int toBottom, int toGraveyard, boolean before) {
+        if (p == null) {
+            return;
+        }
+        int k = lookedTop.getOrDefault(seat(p), 0);
+        int below = before ? Math.max(0, k - toTop - toBottom - toGraveyard) + toBottom : Math.max(0, k - toTop);
+        lookedTop.put(seat(p), toTop + below);
+    }
+
+    /** E8: the events that change the count. */
+    private void lookedTopEvent(GameEvent event) {
+        if (event instanceof GameEventScry e) {
+            // Forge announces a scry before it moves the cards
+            lookedAtTop(game.getPlayer(e.player()), e.toTop(), e.toBottom(), 0, true);
+        } else if (event instanceof GameEventSurveil e) {
+            // and a surveil after
+            lookedAtTop(game.getPlayer(e.player()), e.toLibrary(), 0, e.toGraveyard(), false);
+        } else if (event instanceof GameEventShuffle e) {
+            Player p = game.getPlayer(e.player());
+            if (p != null) {
+                lookedTop.remove(seat(p));
+            }
+        } else if (event instanceof forge.game.event.GameEventCardChangeZone e) {
+            lookedTopMove(e);
+        }
+    }
+
+    /**
+     * E8: a card moved out of a library (drawn, milled, exiled from the top: a search shuffles after), to the bottom of
+     * its library (a scry's bottom, a look whose rest goes to the bottom), or into a library at a place inside the known
+     * top (it is not one the owner looked at: the count stops there). A move to the top inside the library is a scry's
+     * or surveil's kept card, already counted.
+     */
+    private void lookedTopMove(forge.game.event.GameEventCardChangeZone e) {
+        boolean fromLib = e.from() != null && e.from().zoneType() == ZoneType.Library;
+        boolean toLib = e.to() != null && e.to().zoneType() == ZoneType.Library;
+        if (fromLib && !(toLib && e.from().equals(e.to()))) {
+            Player owner = game.getPlayer(e.from().player());
+            if (owner != null) {
+                lookedTop.computeIfPresent(seat(owner), (s, k) -> Math.max(0, k - 1));
+            }
+        }
+        if (!toLib) {
+            return;
+        }
+        Player owner = game.getPlayer(e.to().player());
+        Card c = game.findByView(e.card());
+        if (owner == null || c == null || c.getZone() == null || !c.getZone().is(ZoneType.Library)) {
+            return;
+        }
+        List<Card> lib = new ArrayList<>();
+        c.getZone().getCards().forEach(lib::add);
+        int idx = lib.indexOf(c);
+        int k = lookedTop.getOrDefault(seat(owner), 0);
+        if (fromLib && e.from().equals(e.to())) {
+            if (idx > 0 && idx == lib.size() - 1) {
+                lookedTop.put(seat(owner), Math.max(0, k - 1)); // to the bottom: out of the top part
+            }
+        } else if (idx >= 0 && idx < k) {
+            lookedTop.put(seat(owner), idx);
+        }
+    }
+
+    /** Protocol 36 (E8): the count for {@code p}, at most its library's size. */
+    public int libraryTopKnownToOwner(Player p) {
+        return Math.min(lookedTop.getOrDefault(seat(p), 0), p.getCardsIn(ZoneType.Library).size());
+    }
+
     /** A seat arranged the top of a library (scry, surveil): kept for the LibraryArranged event of its stream. */
     void arranged(Player decider, List<Card> top, List<Card> bottom) {
         int s = seat(decider);
@@ -2295,6 +2465,7 @@ public final class ForgeGameSession {
     }
 
     private void translate(GameEvent event) {
+        lookedTopEvent(event); // protocol 36 (E8): game state, kept also before the stream starts
         if (event instanceof GameEventGameStarted e) {
             firstPlayer = game.getPlayer(e.firstTurn()); // the play/draw choice is made: the match context shows it
             snapshot();

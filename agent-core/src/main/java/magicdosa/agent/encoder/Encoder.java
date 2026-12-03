@@ -118,11 +118,20 @@ public final class Encoder {
         "e10_opp_reach_burn", "e10_opp_reach_total_min", "e10_opp_reach_total_max", "e10_opp_reach_lethal_confirmed",
         "e10_opp_reach_lethal_possible", "e10_opp_reach_approx");
 
+    /**
+     * Encoder 11 (protocol 36) global columns, all named {@code e11_*}: additional combats added to this turn that have
+     * not begun (known; count /2), and (item E9) each reach's margin over the defending player's life (total least and
+     * most minus that life, /20, clipped to [-1, 1]; positive: lethal).
+     */
+    static final List<String> E11_GLOBAL = List.of("e11_extra_combats_known", "e11_extra_combats",
+        "e11_my_reach_margin_min", "e11_my_reach_margin_max", "e11_opp_reach_margin_min", "e11_opp_reach_margin_max");
+
     public static final List<String> GLOBAL = concat(concat(names(List.of("turn", "my_turn", "my_priority",
         "nobody_priority", "day", "night", "sel_min", "sel_max", "ordered", "game_number", "my_games_won", "opp_games_won",
         "on_the_play", "start_known", "acting_for_other", "effects_provided",
         // encoder 7 (protocol 25): what passing priority now leads to (GameGlobal.pass_outcome)
-        "pass_resolves", "pass_opponent", "pass_advances"), "step_", 15, "type_", 15), COMBAT), concat(concat(MANA, OPP_MANA), E10_GLOBAL));
+        "pass_resolves", "pass_opponent", "pass_advances"), "step_", 15, "type_", 15), COMBAT),
+        concat(concat(concat(MANA, OPP_MANA), E10_GLOBAL), E11_GLOBAL));
 
     /** Mode multi-hot columns: {@code mode_0} .. {@code mode_7}; mode_7 also holds every later mode. */
     static final int MODE_COLUMNS = 8;
@@ -157,7 +166,19 @@ public final class Encoder {
             "paid_units", "paid_life", "paid_convoke",
             // encoder 10 (protocol 32, DerivedInputs.opponent_castable): on an opponent's hand card the viewer knows,
             // whether the opponent can pay for it now from its public mana (known, castable, approximate)
-            "e10_castable_known", "e10_castable", "e10_castable_approx")));
+            "e10_castable_known", "e10_castable", "e10_castable_approx",
+            // encoder 11 (protocol 36). E0: the other side of a pair an earlier step of this decision chose (the attacker
+            // an already chosen blocker blocks, the player or planeswalker an already chosen attacker attacks).
+            "e11_selected_partner",
+            // E1: a plotted card in exile, and whether it may be cast now (it entered exile on an earlier turn)
+            "e11_plotted", "e11_plot_ready",
+            // E5: a creature attacked this turn (known); E6: an exiled card that returns when its host leaves (related to
+            // the host as SOURCE); E7: a planeswalker's loyalty ability activated this turn (known)
+            "e11_attacked", "e11_attacked_known", "e11_exiled_until", "e11_loyalty_used", "e11_loyalty_known",
+            // E3, E4 (stack items): kicker payments (/3), optional costs paid (/4), can't be countered
+            "e11_kicked", "e11_optional_costs", "e11_cant_be_countered",
+            // E8 (player tokens): the top cards of the player's library it looked at since the last shuffle (known; /5)
+            "e11_lib_top_known_set", "e11_lib_top_known")));
 
     /**
      * Candidate columns. pool_* and pool_amount: the mana a POOL_MANA candidate spends or (encoder 7) a MANA_SOURCE
@@ -295,6 +316,10 @@ public final class Encoder {
                 f[T.get("left_battlefield_known")] = 1;
                 f[T.get("left_battlefield")] = p.getPermanentLeftBattlefieldThisTurn() ? 1 : 0;
             }
+            if (p.hasLibraryTopKnownToOwner()) { // encoder 11 item E8
+                f[T.get("e11_lib_top_known_set")] = 1;
+                f[T.get("e11_lib_top_known")] = Math.min(10, p.getLibraryTopKnownToOwner()) / 5f;
+            }
             graveyard(f, o, p.getSeat());
             ofPlayer.put(p.getSeat(), kind.size());
             add(kind, card, key, feat, PLAYER, Vocab.PAD, Vocab.PAD, f);
@@ -393,6 +418,20 @@ public final class Encoder {
                 f[T.get("can_attack_known")] = 1;
             }
             f[T.get("attached")] = g.getAttachedToId() != 0 ? 1 : 0;
+            // encoder 11 (protocol 36)
+            if (g.getPlotted()) { // E1
+                f[T.get("e11_plotted")] = 1;
+                f[T.get("e11_plot_ready")] = g.hasEnteredTurn() && g.getEnteredTurn() < now ? 1 : 0;
+            }
+            if (g.hasAttackedThisTurn()) { // E5
+                f[T.get("e11_attacked_known")] = 1;
+                f[T.get("e11_attacked")] = g.getAttackedThisTurn() ? 1 : 0;
+            }
+            f[T.get("e11_exiled_until")] = g.getExiledUntilLeavesId() != 0 ? 1 : 0; // E6
+            if (g.hasLoyaltyActivatedThisTurn()) { // E7
+                f[T.get("e11_loyalty_known")] = 1;
+                f[T.get("e11_loyalty_used")] = g.getLoyaltyActivatedThisTurn() ? 1 : 0;
+            }
             ofEntity.put(g.getId(), kind.size());
             add(kind, card, key, feat, OBJECT, f[T.get("token_fallback")] > 0 ? Vocab.PAD : objectCard(g), objKey, f);
         }
@@ -440,6 +479,14 @@ public final class Encoder {
             if (s.hasSpell()) {
                 f[T.get("face")] = s.getSpell().getCard().getFace() / 2f; // encoder 7: adventure / MDFC back face
             }
+            // encoder 11 items E3, E4
+            int kicked = 0;
+            for (String oc : s.getOptionalCostsList()) {
+                kicked += oc.startsWith("kicker") || oc.equals("multikicker") ? 1 : 0;
+            }
+            f[T.get("e11_kicked")] = Math.min(3, kicked) / 3f;
+            f[T.get("e11_optional_costs")] = Math.min(4, s.getOptionalCostsCount()) / 4f;
+            f[T.get("e11_cant_be_countered")] = s.getCantBeCountered() ? 1 : 0;
             int c = s.hasSpell() ? vocab.card(s.getSpell().getCard().getOracleId()) : Vocab.PAD;
             int k = s.hasAbility() ? vocab.ability(s.getAbility())
                 : s.hasSpell() && s.getSpell().hasCastMethod() ? vocab.ability(s.getSpell().getCastMethod()) : Vocab.PAD;
@@ -534,6 +581,9 @@ public final class Encoder {
         List<int[]> rel = new ArrayList<>();
         for (GameObject g : o.getObjectsList()) {
             relate(rel, ofEntity, ofPlayer, g.getId(), ObjectRef.newBuilder().setEntityId(g.getAttachedToId()).build(), ATTACHED);
+            if (g.getExiledUntilLeavesId() != 0) { // encoder 11 item E6: the exiled card and the host it returns from
+                relate(rel, ofEntity, ofPlayer, g.getId(), ObjectRef.newBuilder().setEntityId(g.getExiledUntilLeavesId()).build(), SOURCE);
+            }
         }
         if (o.hasCombat()) {
             for (var a : o.getCombat().getAttacksList()) {
@@ -854,9 +904,15 @@ public final class Encoder {
         }
         if (o.getDerivedInputs().hasMyReach()) { // encoder 10 item 2
             reach(f, "e10_my_reach_", o.getDerivedInputs().getMyReach());
+            margin(f, "e11_my_reach_", o.getDerivedInputs().getMyReach());
         }
         if (o.getDerivedInputs().hasOpponentReach()) {
             reach(f, "e10_opp_reach_", o.getDerivedInputs().getOpponentReach());
+            margin(f, "e11_opp_reach_", o.getDerivedInputs().getOpponentReach());
+        }
+        if (o.getGame().hasExtraCombatsPending()) { // encoder 11 item E5
+            f[G.get("e11_extra_combats_known")] = 1;
+            f[G.get("e11_extra_combats")] = Math.min(4, o.getGame().getExtraCombatsPending()) / 2f;
         }
         return f;
     }
@@ -871,6 +927,12 @@ public final class Encoder {
         f[G.get(p + "lethal_confirmed")] = r.getLethalConfirmed() ? 1 : 0;
         f[G.get(p + "lethal_possible")] = r.getLethalPossible() ? 1 : 0;
         f[G.get(p + "approx")] = r.getApproximate() ? 1 : 0;
+    }
+
+    /** Encoder 11 item E9: the reach's margin over the defending player's life as the reach saw it (/20, in [-1, 1]). */
+    private static void margin(float[] f, String p, magicdosa.protocol.v1.DamageReach r) {
+        f[G.get(p + "margin_min")] = Math.max(-1f, Math.min(1f, (r.getTotalMin() - r.getDefenderLife()) / 20f));
+        f[G.get(p + "margin_max")] = Math.max(-1f, Math.min(1f, (r.getTotalMax() - r.getDefenderLife()) / 20f));
     }
 
     private static void mana(float[] f, String p, AvailableMana m) {
@@ -1087,11 +1149,21 @@ public final class Encoder {
     public record Step(float[] tokenFeat, int[] candKind, int[] candRef0, int[] candRef1, int[] candCard, int[] candKey,
                        int[] candString, float[] candFeat) {}
 
-    public static Step step(Encoded e, List<Integer> candidates, List<Integer> selectedTokens) {
+    /**
+     * @param chosen the request's candidates chosen in earlier steps of this decision: each one's first reference is
+     *               flagged "selected" and (encoder 11 item E0, audit-data finding 5) its second reference, the other
+     *               side of a pair (a block's attacker, an attack's defender), "e11_selected_partner"
+     */
+    public static Step step(Encoded e, List<Integer> candidates, List<Integer> chosen) {
         float[] feat = e.tokenFeat().clone();
         int width = TOKEN.size();
-        for (int t : selectedTokens) {
-            feat[t * width + tokenColumn("selected")] = 1;
+        for (int i : chosen) {
+            if (e.candRef0()[i] >= 0) {
+                feat[e.candRef0()[i] * width + tokenColumn("selected")] = 1;
+            }
+            if (e.candRef1()[i] >= 0) {
+                feat[e.candRef1()[i] * width + tokenColumn("e11_selected_partner")] = 1;
+            }
         }
         int n = candidates.size();
         int cw = CANDIDATE.size();

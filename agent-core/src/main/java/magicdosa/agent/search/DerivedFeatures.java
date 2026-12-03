@@ -160,6 +160,8 @@ public final class DerivedFeatures {
             out.add(OpponentCastable.newBuilder().setId(g.getId()).setCastable(payable(opp, c, sa))
                 .setApproximate(approximate).build());
         }
+        // protocol 36 (encoder 11 item E2): its graveyard and exile cards, on public resources only
+        out.addAll(session.zoneCasts(opp, costChanges));
         return out;
     }
 

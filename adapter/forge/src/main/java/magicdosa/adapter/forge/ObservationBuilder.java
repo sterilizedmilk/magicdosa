@@ -83,6 +83,7 @@ final class ObservationBuilder {
         List<magicdosa.protocol.v1.GameObject> out = new java.util.ArrayList<>();
         List<magicdosa.protocol.v1.GameObject> library = new java.util.ArrayList<>();
         Player libraryOwner = null;
+        exiledUntil = exiledUntilLeaves(game);
         for (Card c : EntityIds.allCards(game)) {
             if (c.getZone() != null && c.getZone().is(ZoneType.Stack) && c.isCopiedSpell()) {
                 continue; // spell copies are stack items only
@@ -100,6 +101,64 @@ final class ObservationBuilder {
         }
         flushLibrary(library, out);
         return out;
+    }
+
+    /** Protocol 36 (E6): for this observation, each exiled card's host it returns from ("until ~ leaves"). */
+    private Map<Card, Card> exiledUntil = Map.of();
+
+    /**
+     * Protocol 36 (encoder 11 item E6): exiled cards that return when a battlefield object leaves (Seam Rip). Forge
+     * keeps them on the host ({@code Card.getUntilLeavesBattlefield}); an entry counts while the same object is still
+     * in exile (a card cast from exile, or moved, is a new object).
+     */
+    static Map<Card, Card> exiledUntilLeaves(Game game) {
+        Map<Card, Card> out = new java.util.IdentityHashMap<>();
+        for (Player p : game.getRegisteredPlayers()) {
+            for (Card host : p.getCardsIn(ZoneType.Battlefield)) {
+                for (Card c : host.getUntilLeavesBattlefield()) {
+                    Card now = game.getCardState(c, null);
+                    if (now != null && now.isInZone(ZoneType.Exile) && now.equalsWithGameTimestamp(c)) {
+                        out.put(now, host);
+                    }
+                }
+            }
+        }
+        return out;
+    }
+
+    private static final java.lang.reflect.Field EXTRA_PHASES;
+
+    static {
+        try {
+            EXTRA_PHASES = forge.game.phase.PhaseHandler.class.getDeclaredField("extraPhases");
+            EXTRA_PHASES.setAccessible(true);
+        } catch (NoSuchFieldException e) {
+            throw new ExceptionInInitializerError(e);
+        }
+    }
+
+    /**
+     * Protocol 36 (encoder 11 item E5): additional combat phases added to this turn that have not begun. Forge keeps
+     * the added phases as stacks keyed by the phase they follow; each additional combat starts with a beginning of
+     * combat step, popped when it begins.
+     */
+    @SuppressWarnings("unchecked")
+    static int extraCombatsPending(Game game) {
+        Map<PhaseType, java.util.Stack<forge.game.phase.ExtraPhase>> extra;
+        try {
+            extra = (Map<PhaseType, java.util.Stack<forge.game.phase.ExtraPhase>>) EXTRA_PHASES.get(game.getPhaseHandler());
+        } catch (IllegalAccessException e) {
+            throw new IllegalStateException(e);
+        }
+        int n = 0;
+        for (java.util.Stack<forge.game.phase.ExtraPhase> s : extra.values()) {
+            for (forge.game.phase.ExtraPhase x : s) {
+                if (x.getPhase() == PhaseType.COMBAT_BEGIN) {
+                    n++;
+                }
+            }
+        }
+        return n;
     }
 
     private static void flushLibrary(List<magicdosa.protocol.v1.GameObject> library, List<magicdosa.protocol.v1.GameObject> out) {
@@ -184,7 +243,7 @@ final class ObservationBuilder {
             b.setPrioritySeat(session.seat(prio));
             b.setPassOutcome(passOutcome(game, prio));
         }
-        return b.build();
+        return b.setExtraCombatsPending(extraCombatsPending(game)).build();
     }
 
     private static final java.lang.reflect.Field FIRST_PRIORITY;
@@ -253,7 +312,9 @@ final class ObservationBuilder {
             .setMaxLandPlaysThisTurn(p.getMaxLandPlays())
             .setLandPlaysUnlimited(p.getMaxLandPlaysInfinite())
             .setCardsDrawnThisTurn(p.getNumDrawnThisTurn())
-            .setPermanentLeftBattlefieldThisTurn(p.hasRevolt());
+            .setPermanentLeftBattlefieldThisTurn(p.hasRevolt())
+            // protocol 36 (E8): the top cards its owner has looked at since the last shuffle, a public count
+            .setLibraryTopKnownToOwner(session.libraryTopKnownToOwner(p));
         if (p.isControlled()) {
             b.setControlledBySeat(session.seat(p.getControllingPlayer()));
         }
@@ -401,6 +462,13 @@ final class ObservationBuilder {
                 }
                 b.addAllChosen(chosen(c));
             }
+            if (z == ZoneType.Exile) {
+                b.setPlotted(c.isPlotted()); // protocol 36 (E1): plot is a public action, the card face up
+                Card host = exiledUntil.get(c);
+                if (host != null) {
+                    b.setExiledUntilLeavesId(session.ids().idOf(host)); // protocol 36 (E6)
+                }
+            }
         }
         if (visible || known) {
             b.setOracleId(session.keys().oracleId(c)).setFace(session.keys().face(c)).setCopy(c.isCloned());
@@ -435,7 +503,11 @@ final class ObservationBuilder {
             for (CounterType type : c.getCounters().elementSet()) {
                 b.addCounters(Counter.newBuilder().setKind(counterName(type)).setCount(c.getCounters().count(type)));
             }
+            if (c.isPlaneswalker()) {
+                b.setLoyaltyActivatedThisTurn(c.getPlaneswalkerAbilityActivated() > 0); // protocol 36 (E7)
+            }
             if (c.isCreature()) {
+                b.setAttackedThisTurn(c.getDamageHistory().getCreatureAttacksThisTurn() > 0); // protocol 36 (E5)
                 b.setPower(c.getNetPower()).setToughness(c.getNetToughness());
                 // protocol 25 (audit logs 3): whether it could attack its controller's opponent now (sickness, tapped,
                 // "can't attack" effects), Forge's own legality
@@ -563,7 +635,43 @@ final class ObservationBuilder {
         if (sa.getXManaCostPaid() != null) {
             b.setX(sa.getXManaCostPaid());
         }
+        if (sa.isSpell()) {
+            // protocol 36 (E3, E4): the optional costs it was cast with, and whether it can be countered (Forge's own
+            // check: a "can't be countered" replacement, such as Delighted Halfling's mana)
+            b.addAllOptionalCosts(optionalCosts(sa));
+            b.setCantBeCountered(!sa.isCounterableBy(null));
+        }
         return b.build();
+    }
+
+    /** Protocol 36 (E3): a spell's paid optional costs in engine-neutral names, multikicker once per payment. */
+    static List<String> optionalCosts(SpellAbility sa) {
+        List<String> out = new java.util.ArrayList<>();
+        SpellAbility root = sa.getRootAbility();
+        for (forge.game.spellability.OptionalCost cost : root.getOptionalCosts()) {
+            String name = switch (cost) {
+                case Kicker1 -> "kicker";
+                case Kicker2 -> "kicker_2";
+                case Bargain -> "bargain";
+                case Buyback -> "buyback";
+                case Entwine -> "entwine";
+                case PromiseGift -> "gift";
+                case Retrace -> "retrace";
+                case Jumpstart -> "jump_start";
+                case Offering -> "offering";
+                case Teamwork -> "teamwork";
+                case Flash -> "flash";
+                case Generic -> "generic";
+                default -> null; // mana reductions and the alternative-cost marker are not optional costs paid
+            };
+            if (name != null) {
+                out.add(name);
+            }
+        }
+        for (int i = root.getOptionalKeywordAmount(forge.game.keyword.Keyword.MULTIKICKER); i > 0; i--) {
+            out.add("multikicker");
+        }
+        return out;
     }
 
     private CombatState combat(Combat combat) {

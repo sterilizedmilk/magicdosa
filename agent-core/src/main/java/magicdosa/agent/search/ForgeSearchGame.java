@@ -1592,8 +1592,10 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names {
 
         /** {@link #CHECK_ROOT_OBSERVATION}: the copy's root request observes what the real one does. */
         private void checkRootObservation(DecisionRequest r) {
-            com.google.protobuf.Message real = CanonicalKey.observation(root);
-            com.google.protobuf.Message mine = CanonicalKey.observation(r);
+            // a record before protocol 36 lacks that protocol's fields: left out on both sides
+            int protocol = shadowSession.recordProtocol();
+            com.google.protobuf.Message real = CanonicalKey.observation(magicdosa.agent.shadow.Fingerprint.forRecord(root, protocol));
+            com.google.protobuf.Message mine = CanonicalKey.observation(magicdosa.agent.shadow.Fingerprint.forRecord(r, protocol));
             ROOT_OBSERVATION_CHECKED.increment();
             if (real.equals(mine)) {
                 count("root observation: same as the real one");
