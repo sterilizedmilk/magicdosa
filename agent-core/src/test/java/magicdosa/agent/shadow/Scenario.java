@@ -283,6 +283,15 @@ final class Scenario {
     boolean realReads;
     private volatile Game realGame;
     private volatile ForgeGameSession realSession;
+
+    /** The real game {@link #play} ran and its session (checkpoint guard test). */
+    Game realGame() {
+        return realGame;
+    }
+
+    ForgeGameSession realSession() {
+        return realSession;
+    }
     /** Seat 0's answers from the live shadow (with the searches' visits and values). */
     final List<DecisionResponse> responses = java.util.Collections.synchronizedList(new ArrayList<>());
 
