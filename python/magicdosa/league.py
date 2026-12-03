@@ -421,18 +421,19 @@ def buffer_runs(lg: League) -> List[str]:
 
 def record_search_health(lg: League, name: str, m: Dict) -> List[str]:
     """Stores a generation's search-health measurement in league state (search_health[name]). The first one becomes
-    the baseline (search_health_baseline; 12-03 item 5: the first fixed-build measurement), checked against nothing;
-    later ones return their alarms against it."""
+    the baseline (search_health_baseline; 12-03 item 5: the first fixed-build measurement), so only the shadow-stop
+    rule (12-04, no baseline) applies to it; later ones also get the baseline rules."""
     from . import search_health
     lg.state.setdefault("search_health", {})[name] = m
     base = lg.state.get("search_health_baseline")
     if base is None:
         lg.state["search_health_baseline"] = {"generation": name, "time": _now(), "metrics": m}
         lg.event("search-health-baseline", name)
-        alarms: List[str] = []
+        alarms = search_health.check(m, None, lg.config.get("search_health"))
     else:
         alarms = search_health.check(m, base["metrics"], lg.config.get("search_health"))
-        lg.event("search-health", name, alarms=len(alarms))
+    lg.event("search-health", name, alarms=len(alarms),
+             open_shadow_stops=sum(1 for s in m.get("shadow_stops", []) if s.get("status") == "open"))
     lg.save()
     return alarms
 
@@ -451,6 +452,18 @@ def release_selfplay(lg: League, name: str, cause: str) -> None:
         lg.state.setdefault("released_selfplay", {})[name] = {**h, "released": _now(), "cause": cause}
         lg.event("selfplay-released", name, cause=cause)
         lg.save()
+
+
+def add_shadow_cause(lg: League, match: str, cause: str) -> Dict:
+    """Records the cause of shadow stops (12-04: each stop is an open defect until its cause is known): stops whose
+    shadow_error line contains `match` count as known from the next measurement on."""
+    if not match.strip():
+        raise SystemExit("--match must not be empty")
+    e = {"time": _now(), "match": match, "cause": cause}
+    lg.state.setdefault("shadow_stop_causes", []).append(e)
+    lg.event("shadow-cause", None, match=match, cause=cause)
+    lg.save()
+    return e
 
 
 def rebaseline_search_health(lg: League, reason: str) -> Optional[Dict]:
@@ -1596,6 +1609,8 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
     s.add_argument("--train-start", help="the generation whose model the training started from (train_start)")
     s = sub.add_parser("search-health-rebaseline", help="C6: the next self-play measurement becomes the baseline")
     s.add_argument("root"); s.add_argument("--reason", required=True)
+    s = sub.add_parser("shadow-cause", help="12-04: record the cause of shadow stops whose error line contains --match")
+    s.add_argument("root"); s.add_argument("--match", required=True); s.add_argument("--cause", required=True)
     for c in ("plan", "bench-summary", "promote", "gate-plan", "gate-summary", "cycle-summary"):
         s = sub.add_parser(c); s.add_argument("root"); s.add_argument("name")
         s.add_argument("--runs", default="E:/magicdosa-runs/league-runs")
@@ -1679,6 +1694,9 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
         print(f"{d['outcome']}: {d['reason']}\n{d['verdict']}")
     elif a.cmd == "rollback":
         print(f"champion is now {rollback(lg, a.to, a.reason)}")
+    elif a.cmd == "shadow-cause":
+        e = add_shadow_cause(lg, a.match, a.cause)
+        print(f"shadow stops matching {e['match']!r}: known ({e['cause']})")
     elif a.cmd == "search-health-rebaseline":
         old = rebaseline_search_health(lg, a.reason)
         print(f"search-health baseline {'of ' + old['generation'] + ' ' if old else ''}retired; the next self-play "

@@ -378,12 +378,15 @@ def test_unit_games_sums_the_lanes_of_a_threads_unit(tmp_path):
     assert loop.Loop.unit_games(tmp_path / "none") is None
 
 
-def _health_shard(path, n=40, depth_max=None, skip=(), seed=0):
+def _health_shard(path, n=40, depth_max=None, skip=(), seed=0, game=None, seat=0, error=None):
     """A shard with the search-health columns: n model rows searched (depth_max per row when given), plus rows
-    lost to the skip reasons listed."""
+    lost to the skip reasons listed (after the searched ones, in decision order); `error` is the shard metadata
+    shadow_error line."""
     import pyarrow as pa
     rows = n + len(skip)
-    cols = {"decider": np.ones(rows, np.int32),
+    cols = {"game_id": [game or path.stem] * rows, "seat": np.full(rows, seat, np.int32),
+            "decision_id": np.arange(rows, dtype=np.int64),
+            "decider": np.ones(rows, np.int32),
             "search_status": np.array([1] * n + [2 if r in (5, 1) else 3 for r in skip], np.int32),
             "search_skip_reason": np.array([0] * n + list(skip), np.int32),
             "search_nodes": np.full(rows, 24, np.int64)}
@@ -391,6 +394,8 @@ def _health_shard(path, n=40, depth_max=None, skip=(), seed=0):
         cols["search_depth_max"] = np.array(list(depth_max) + [0] * len(skip), np.int32)
         cols["search_depth_mean"] = np.array([max(1.0, d - 0.5) for d in depth_max] + [0.0] * len(skip), np.float32)
     t = pa.table(cols)
+    if error is not None:
+        t = t.replace_schema_metadata({"shadow_error": error})
     path.parent.mkdir(parents=True, exist_ok=True)
     with pa.ipc.new_file(str(path), t.schema) as w:
         w.write_table(t)
@@ -410,21 +415,22 @@ def test_search_health_metrics_and_alarms(tmp_path):
                                          "single candidate": pytest.approx(1 / 43)}
     assert base["nodes_mean"] == 24 and base["depth_mean"] == pytest.approx(2.35) and base["nodes_per_depth"] > 0
     same = search_health.measure_run(tmp_path / "base")
-    assert search_health.check(same, None) == [] and search_health.check(same, base) == []
+    assert search_health.check(same, None, {"shadow_unknown_share": 1.0}) == []
+    assert search_health.check(same, base, {"shadow_unknown_share": 1.0}) == []
     _health_shard(tmp_path / "deep1" / "a.arrow", 40, depth_max=[3] * 30 + [1] * 10, skip=(5, 5, 5, 6))
     worse = search_health.measure_run(tmp_path / "deep1")
-    al = search_health.check(worse, base)
+    al = search_health.check(worse, base, {"shadow_unknown_share": 1.0})
     assert any("depth-1 share 25.0%" in a for a in al) and any("failure rate" in a for a in al)
-    assert not any("shadow error" in a for a in al)            # 1/44 is not above 2 x 1/42
+    assert not any("shadow error rate" in a for a in al)       # shadow stops have their own rule (12-04)
     _health_shard(tmp_path / "old" / "a.arrow", 40, skip=(6,))  # shard schema 8: no depth columns
     old = search_health.measure_run(tmp_path / "old")
-    assert old["depth1_share"] is None and search_health.check(old, old) == []
+    assert old["depth1_share"] is None and search_health.check(old, old, {"shadow_unknown_share": 1.0}) == []
     assert search_health.notes(old) == ["not measured: depth (no search_depth_max / search_depth_mean columns: "
                                         "shard schema before 9)"]          # said, not a silent pass
     assert any("baseline has no depth columns" in x for x in search_health.notes(base, old))
     assert "| not measured | not measured |" in search_health.markdown({"old": old}, None)
     zero = dict(base, failure_rate=0.0)
-    assert search_health.check(dict(base, failure_rate=0.0005), zero) == []  # under the floor: no alarm from a 0 baseline
+    assert search_health.check(dict(base, failure_rate=0.0005), zero, {"shadow_unknown_share": 1.0}) == []  # under the floor: no alarm from a 0 baseline
     md = search_health.markdown({"gen1": base, "gen2": worse}, {"generation": "gen1"})
     assert "| gen2 | 44 | 25.0% |" in md and "Baseline: gen1" in md
 
@@ -474,3 +480,63 @@ def test_search_health_rebaseline_after_a_merge(root, tmp_path):
     _health_shard(lp2.selfplay_dir() / "u0" / "shards-x1-A" / "s.arrow", 40, depth_max=[1] * 40)
     lp2.step_search_health()   # depth 1 everywhere, but it is the new baseline: no alarm
     assert league.League(root).state["search_health_baseline"]["generation"] == "gen2"
+
+
+
+def test_shadow_stops_listed_one_by_one_and_their_alarms(tmp_path):
+    """User decision 12-04: every shadow stop is listed (game, decision, cause line), open until its cause is
+    recorded; the loop stops only on unknown-cause stops above 1% of the games or one cause in 3+ games."""
+    from magicdosa import search_health
+    line = "realDecision=41 PRIORITY turn 7 | java.lang.IllegalStateException: card {} not in zone 5 | at X.y(Z.java:88)"
+
+    def run(name, stops):   # 300 games; stops: {game index: error line or "" (no line: an older build)}
+        d = tmp_path / name
+        for g in range(300):
+            _health_shard(d / f"g{g}.arrow", 5, depth_max=[3] * 5, skip=(6, 6) if g in stops else (),
+                          game=f"s-{g}", seat=1, error=stops.get(g, ""))
+        return d
+
+    two = search_health.measure_run(run("two", {0: line.format(1000), 1: line.format(1001)}))
+    assert two["games"] == 300 and len(two["shadow_stops"]) == 2
+    s0 = two["shadow_stops"][0]
+    assert (s0["game"], s0["seat"], s0["first_decision"], s0["decisions_skipped"], s0["status"]) == ("s-0", 1, 5, 2, "open")
+    assert s0["line"].startswith("realDecision=41") and "#" in s0["cause_key"] and "realDecision" not in s0["cause_key"]
+    assert search_health.check(two, None) == []             # 2 unknown of 300 games (<= 1%), one cause in 2 games
+    md = search_health.markdown({"gen1": two}, None)
+    assert "### Shadow stops" in md and "| gen1 | s-0 | 1 | 5 | 2 | open |" in md
+
+    three = search_health.measure_run(run("three", {k: line.format(1000 + k) for k in range(3)}))
+    al = search_health.check(three, None)
+    assert len(al) == 1 and al[0].startswith("shadow stops with the same cause in 3 games")
+    known = [{"match": "not in zone", "cause": "upstream 31"}]
+    three_known = search_health.measure_run(run("three", {k: line.format(1000 + k) for k in range(3)}), known)
+    assert {s["status"] for s in three_known["shadow_stops"]} == {"known: upstream 31"}
+    assert len(search_health.check(three_known, None)) == 1   # a known cause repeating in 3+ games still stops
+
+    four = search_health.measure_run(run("four", {k: f"realDecision=1 | Error{'ABCD'[k]}: x" for k in range(4)}))
+    al = search_health.check(four, None)
+    assert al == ["shadow stops of unknown cause: 4 in 300 games (more than 1%)"]
+    four_known = search_health.measure_run(run("four", {k: f"realDecision=1 | Error{'ABCD'[k]}: x" for k in range(4)}),
+                                           [{"match": "ErrorA", "cause": "c"}])
+    assert search_health.check(four_known, None) == []        # 3 unknown of 300: not above 1%
+
+    old = search_health.measure_run(run("old", {k: "" for k in range(3)}))   # no cause lines: not one cause
+    assert old["shadow_stops"][0]["line"] == search_health.NO_CAUSE_LINE and search_health.check(old, None) == []
+
+
+def test_shadow_cause_cli_and_stops_on_the_baseline_generation(root):
+    """12-04: `league shadow-cause` records a cause; the stop rule applies to the baseline generation too."""
+    lp = loop.Loop(root, executor=Fake())
+    for k in range(3):
+        _health_shard(lp.selfplay_dir() / "u0" / "shards-x1-A" / f"g{k}.arrow", 5, depth_max=[3] * 5, skip=(6,),
+                      game=f"s-{k}", error=f"realDecision={k} | java.lang.NullPointerException at Foo.bar(Foo.java:{k})")
+    with pytest.raises(loop.StepFailed, match="same cause in 3 games"):
+        lp.step_search_health()
+    lg = league.League(root)
+    assert lg.state["search_health_baseline"]["generation"] == "gen1"    # still the baseline
+    assert len(lg.state["search_health"]["gen1"]["shadow_stops"]) == 3
+    league.main(["shadow-cause", str(root), "--match", "NullPointerException at Foo.bar", "--cause", "bug 12, fixed"])
+    lp2 = loop.Loop(root, executor=Fake(), accept_search_health="NPE in Foo.bar, bug 12")
+    lp2.step_search_health()
+    stops = league.League(root).state["search_health"]["gen1"]["shadow_stops"]
+    assert {s["status"] for s in stops} == {"known: bug 12, fixed"}
