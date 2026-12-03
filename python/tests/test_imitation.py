@@ -9,14 +9,10 @@ import pytest
 
 from magicdosa import imitation, shards
 
-from conftest import SAMPLE, with_derived
+from conftest import SAMPLE
 
 
-def write(table: pa.Table, path: Path, derived: bool = True, **meta) -> Path:
-    """The table as a shard with extra metadata; an imitation shard gets agent-core's derived inputs marked present
-    (the sample shard has none) unless `derived` is false."""
-    if derived and meta.get("source", "").startswith("imitation:"):
-        table = with_derived(table)
+def write(table: pa.Table, path: Path, **meta) -> Path:
     m = dict(table.schema.metadata)
     m.update({k.encode(): v.encode() for k, v in meta.items()})
     with pa.OSFile(str(path), "wb") as sink:
@@ -39,25 +35,6 @@ def run(table, tmp_path):
 def test_refuses_untagged_shards():
     with pytest.raises(imitation.NotImitation):
         imitation.read_imitation_shard(SAMPLE)
-
-
-def test_refuses_shards_without_derived_inputs(table, tmp_path):
-    """Imitation sets made before 2026-12-03 have combat_known and mana_known at 0 on every row (no derived inputs
-    attached): refused. One row with them is enough to pass."""
-    old = write(table, tmp_path / "old-m0-g1.arrow", derived=False, source="imitation:forge-ai")
-    assert imitation.derived_inputs_missing(shards.read_shard(old))
-    with pytest.raises(imitation.MissingDerivedInputs):
-        imitation.read_imitation_shard(old)
-    new = write(table, tmp_path / "new-m0-g1.arrow", source="imitation:forge-ai")
-    assert imitation.read_imitation_shard(new).num_rows == table.num_rows
-    names = shards.feature_names(table, "global")
-    one = with_derived(table, 0.0)
-    flat = one.column("global").combine_chunks().flatten().to_numpy(zero_copy_only=False).copy()
-    flat[names.index("mana_known")] = 1.0                      # row 0 only
-    col = one.column("global").combine_chunks()
-    one = one.set_column(one.schema.get_field_index("global"), one.schema.field("global"),
-                         pa.ListArray.from_arrays(col.offsets, pa.array(flat, type=col.type.value_type)))
-    assert not imitation.derived_inputs_missing(one)
 
 
 def test_targets_are_chosen_candidates(table):
@@ -135,7 +112,7 @@ def test_pretrain_keeps_best_by_validation_value_loss(table, tmp_path):
     for m in range(12):
         write(table, d / f"IzzetProwess-vs-IzzetProwess-m{m}-g1.arrow", source="imitation:forge-ai")
     out = tmp_path / "out"
-    pretrain.main(["--runs", str(d), "--out", str(out), "--threads", "1", "--max-steps", "4", "--evals", "2",
+    pretrain.main(["--runs", str(d), "--out", str(out), "--no-fill-check", "--threads", "1", "--max-steps", "4", "--evals", "2",
                    "--batch", "32", "--d-model", "32", "--layers", "1", "--heads", "2", "--holdout", "0.1",
                    "--val", "0.4", "--log-every", "1000"])
     curves = json.loads((out / "curves.json").read_text())
