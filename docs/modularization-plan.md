@@ -178,6 +178,69 @@ expressions compile unchanged. `SIMULTANEOUS_ENTRIES` (reflection on `MagicStack
 
 Heavy runs take the perf lock; builds are worktree classes or a frozen copy, never `mvn install`.
 
+### 6.1 Additional guards (audit-search review, 2026-12-03)
+
+These join the per-step proof set of every step, under A or B.
+
+1. **Census of unmodifiable views over live collections.** `StateCopy.refill` skips `java.util.ImmutableCollections`
+   and, once `search-failed-cause` is merged, `java.util.Collections$Unmodifiable*` (the agent seats' set: its
+   `clear()` threw and ended every live recovery ①). A skipped view is only safe when nothing changes the collection
+   behind it. The field census therefore also lists, per checkpointed object, every field whose value is an
+   unmodifiable view or a synchronized wrapper, with the backing collection's class and whether another field or any
+   code path still holds the backing collection. Before and after must be equal, and a view over a collection that
+   is mutated after construction fails the step (today: `ForgeGameSession.agentSeats`, a view over a private
+   `TreeSet` nobody else holds; `IdCounters`' synchronized `WeakHashMap` is static and outside the checkpoints).
+2. **`inheritKnowledge` coverage.** `SearchReplay` with `-Dmagicdosa.search.checkRootObservation=true` on the fixed
+   log set must report `root observations … different=0` before and after, with the same `checked` count. The set
+   includes the gen1 library-look logs 6-g1, 77-g3 and 108-g1 of `league-selfplay/gen1-depth1`
+   (`E:/magicdosa-runs`), which exercise the knowledge a copy inherits about looked-at library cards (known
+   positions, stale looks after a shuffle, cards shown for a choice).
+3. **Copy-varying node keys and iteration order.** The node-key unit test coming on `claude/gumbel-node-key` (the key
+   of the same information set must not vary between copies) runs in every step. In addition, each step reviews every
+   identity-hash or hash-ordered iteration in the moved code whose order can reach events, IDs or candidates:
+   `IdentityHashMap`, `Collections.newSetFromMap(new IdentityHashMap<>())`, `WeakHashMap`, `HashMap` / `HashSet`
+   keyed by Forge objects without `equals` (cards, spell abilities) and `System.identityHashCode`. The three targets
+   hold 63 such constructions today (`plannedTargets`, `pendingTurns`, `arrangedPositions`, `stackModes`,
+   `activating`, the per-seat `HashMap`s of the session, …). A move keeps each one's class and insertion order; the
+   review confirms that none is iterated into an ordered output, or that the order was already fixed by a sort, and
+   lists the ones that are for the node-key work. Findings are reported, not fixed, in the modularization steps.
+4. **Speed-regress before and after each class** (`docs/speed-regress.md`: the frozen root set and fixed leaf model,
+   rows in `E:/magicdosa-runs/perf/speed-regress.tsv`), under the perf lock. A headline number 10% or more slower
+   than the before row blocks the merge of that class until the cause is found. Under A the extra virtual dispatch
+   is expected to be invisible; under B the added indirection is measured here.
+5. **`rootMismatch=0` on the fixed log set**, as its own line of the proof set (the search's count of roots whose
+   copy did not reproduce the root request: `IsMcts` / `SearchResult`), before and after, next to the root
+   observation count of guard 2.
+
+### 6.2 Guard test for option B: checkpoint registration
+
+If the split is by collaborators (B), this test is written first, before any collaborator exists, and must fail
+when a collaborator that holds mutable state is not registered for checkpointing.
+
+- **What it walks.** From each checkpoint root (a `ForgeGameSession`; an `AgentPlayerController` and a
+  `ReplayAiController`, classes below `PlayerControllerAi`), the object graph through instance fields whose value's
+  class is in a `magicdosa.` package, transitively. Forge objects, protobuf messages, records of immutable values
+  and JDK types end the walk.
+- **What it requires.** Every object reached that declares at least one mutable instance field (a non-final field,
+  or a final field holding a mutable collection, map, deque, builder or array) must be in the checkpoint's
+  registered set: the list `ForgeGameSession.checkpoint()` builds, and for controllers a list the controller exposes
+  for `ShadowGame.checkpoint()`. An explicit allow-list names the objects that are reached but deliberately not
+  restored (the session from a controller, `CardKeys`, `LogSink`, `DecisionClient`, `DecisionStats`), each with its
+  reason; anything else unregistered fails the test with the path to it (`session.payment.outerPhases`).
+- **Round trip.** For every registered object the test changes each mutable field (replace a non-final value, add an
+  element to a collection), restores the checkpoint, and asserts the original value and, for final collections, the
+  original contents in the same instance. This catches a collaborator registered with the wrong `stopAt` and a
+  field hidden behind an unmodifiable view (guard 1).
+- **Self-check.** The test file carries a fixture collaborator with mutable state that is not registered and asserts
+  that the walk reports it, so the guard cannot pass by walking nothing.
+- The test runs on a real session and real controllers built by `Scenario` (agent-core tests) so that lazily created
+  state exists, and again on a search copy's session (`attachToCopy`), whose checkpoints are not used but whose
+  field set must stay the same as the real one's.
+
+Under A the same test is still worth having with an empty registered-collaborator list: it then asserts that no
+field of ours reachable from a checkpoint root holds unregistered mutable state beyond the allow-list, which is
+today's situation for `EntityIds`, `GameFacts` and `ObservationBuilder`.
+
 ## 7. Duplicated "replay what was recorded" logic (listed only; merging is a separate planning item)
 
 1. **Opponent seat of the shadow:** `ReplayAiController` (adapter, 1,582 lines) replays a seat from its events through
