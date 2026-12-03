@@ -517,6 +517,34 @@ def generation_value_target(lg: "League", name: str) -> str:
     return meta.get("value_target") or value_target_of(lg.gen_dir(name) / "model.pt")
 
 
+def hold_selfplay(lg: League, name: str, run: str, alarms: List[str]) -> None:
+    """C6 (12-03): a generation stopped by a search-health alarm keeps its self-play out of the buffer until the
+    cause is known (state held_selfplay; the loop does not collect it). release_selfplay records the cause."""
+    lg.state.setdefault("held_selfplay", {})[name] = {"time": _now(), "run": run, "alarms": alarms}
+    lg.event("selfplay-held", name, alarms=len(alarms))
+    lg.save()
+
+
+def release_selfplay(lg: League, name: str, cause: str) -> None:
+    h = lg.state.get("held_selfplay", {}).pop(name, None)
+    if h is not None:
+        lg.state.setdefault("released_selfplay", {})[name] = {**h, "released": _now(), "cause": cause}
+        lg.event("selfplay-released", name, cause=cause)
+        lg.save()
+
+
+def rebaseline_search_health(lg: League, reason: str) -> Optional[Dict]:
+    """C6 (12-03): after a user-approved merge that changes the search, entity IDs or the protocol, the search-health
+    baseline is measured again: the current one goes to search_health_baselines (history) and the next measurement
+    (the first self-play on the new build) becomes the baseline."""
+    old = lg.state.pop("search_health_baseline", None)
+    if old is not None:
+        lg.state.setdefault("search_health_baselines", []).append({**old, "replaced": _now(), "reason": reason})
+    lg.event("search-health-rebaseline", None, reason=reason)
+    lg.save()
+    return old
+
+
 def check_value_target(lg: "League", name: str, other: Optional[str], accept: Optional[str]) -> Optional[str]:
     """None when generations `name` and `other` learned the same value target (or `other` is None), else the reason
     they may not be compared or promoted over each other without saying so (F4, coordinator 2026-12-04): a value
@@ -2406,6 +2434,8 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
     s.add_argument("--data", default=""); s.add_argument("--seeds", default=""); s.add_argument("--split")
     s.add_argument("--bootstrap", action="store_true")
     s.add_argument("--train-log", help="finetune log.jsonl (training time for league_report)")
+    s = sub.add_parser("search-health-rebaseline", help="C6: the next self-play measurement becomes the baseline")
+    s.add_argument("root"); s.add_argument("--reason", required=True)
     for c in ("plan", "bench-summary", "promote", "gate-plan", "gate-summary", "cycle-summary"):
         s = sub.add_parser(c); s.add_argument("root"); s.add_argument("name")
         s.add_argument("--runs", default="E:/magicdosa-runs/league-runs")
@@ -2526,6 +2556,10 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
         print(f"{d['outcome']}: {d['reason']}\n{d['verdict']}")
     elif a.cmd == "rollback":
         print(f"champion is now {rollback(lg, a.to, a.reason)}")
+    elif a.cmd == "search-health-rebaseline":
+        old = rebaseline_search_health(lg, a.reason)
+        print(f"search-health baseline {'of ' + old['generation'] + ' ' if old else ''}retired; the next self-play "
+              "measurement becomes the baseline")
     else:
         st = lg.state
         print(f"champion {st['champion']}")
