@@ -164,9 +164,40 @@ def test_carry_on_training_from_rejected_candidates(lg, tmp_path):
     _alarms(lg, name="gen10")
     assert league.promote(lg, "gen10", [(0, 2), (0, 2), (2, 1)] * 100)["outcome"] == "promoted"
     assert league.train_start(lg) == "gen10"   # the new champion
-    lg.gen("gen10")["status"] = "rolled back"
-    lg.state["champion"] = "gen3"
-    assert league.train_start(lg) == "gen3"    # a rolled-back generation is not carried on
+    assert league.rollback(lg, "gen3", "test") == "gen3"
+    assert league.train_start(lg) == "gen3"    # a rollback resets the count and the start
+
+
+def test_carry_on_counts_only_promotion_rejections(lg, tmp_path):
+    """C2 (12-03): held results neither count nor become a start; a promotion or a rollback resets the count."""
+    lose, win = [(2, 0), (2, 0), (1, 2)] * 100, [(0, 2), (0, 2), (2, 1)] * 100
+    _alarms(lg)
+    league.promote(lg, "gen4", lose)                         # rejected 1
+    names = iter(f"gen{k}" for k in range(5, 20))
+
+    def new(outcome):
+        n = next(names)
+        pt, onnx = _files(tmp_path, n)
+        league.register(lg, n, pt, onnx, "b", train_start_gen=league.train_start(lg))
+        held = outcome == "held"
+        _alarms(lg, ["policy KL vs the champion: mean over 3 decision types 0.9 > 0.5"] if held else [], name=n)
+        assert league.promote(lg, n, lose if outcome == "rejected" else win)["outcome"] == outcome
+        return n
+
+    g5 = new("rejected")                                     # 2 in a row
+    assert league.train_start(lg) == g5
+    new("held")                                              # SPRT passed, held by an alarm: not counted, not a start
+    assert league.train_start(lg) == g5
+    new("rejected")                                          # 3 in a row (the held one in between does not break it)
+    assert league.train_start(lg) == "gen3"
+    g8 = new("rejected")                                     # 4: a new chain from the champion's line
+    assert league.train_start(lg) == g8
+    g9 = new("promoted")                                     # a promotion resets the count
+    assert lg.state["champion"] == g9 and league.train_start(lg) == g9
+    g10 = new("rejected")
+    assert league.train_start(lg) == g10
+    league.rollback(lg, "gen3", "test")                      # a rollback resets it too
+    assert league.train_start(lg) == "gen3"
 
 
 def test_missing_alarms_holds(lg):

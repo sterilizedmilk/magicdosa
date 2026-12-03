@@ -452,22 +452,22 @@ CARRY_RESET = 3  # user decision 12-03 item 4: after this many rejections in a r
 
 
 def train_start(lg: League) -> str:
-    """The generation the next generation trains from (user decision 2026-12-03 item 4, carry-on training): the
-    latest registered generation when it was rejected, so training carries on from a rejected candidate; the
-    champion otherwise (nothing registered since it, a promotion, or anything not rejected: held, rolled back).
-    After CARRY_RESET rejections in a row (3, 6, ... trailing rejected generations) it resets to the champion, and
-    the next rejected one starts a new carry chain. Self-play always uses the champion."""
-    champ = lg.state["champion"]
-    names = list(lg.state["generations"])
-    after = names[names.index(champ) + 1:] if champ in names else names
-    streak = 0
-    for n in reversed(after):
-        if lg.state["generations"][n].get("status") != "rejected":
-            break
-        streak += 1
-    if streak == 0 or streak % CARRY_RESET == 0:
-        return champ
-    return after[-1]
+    """The generation the next generation trains from (user decision 2026-12-03 item 4, carry-on training; C2): the
+    latest candidate rejected by its promotion SPRT (H0 accepted or the cap decision), so training carries on from it;
+    the champion otherwise. Read from the league events: each "rejected" adds one to the count of rejections in a
+    row; "promoted", "rollback" and "bootstrap" reset it to 0 (and the start to the new champion); "held" (an alarm or
+    an unhealthy run, waiting for a person) neither counts nor becomes a start. At CARRY_RESET rejections in a row (3,
+    6, ...) the start is the champion again, and the next rejected one starts a new carry chain. Self-play always
+    uses the champion."""
+    streak, last = 0, None
+    for e in lg.state.get("events", []):
+        if e["event"] == "rejected":
+            streak, last = streak + 1, e["name"]
+        elif e["event"] in ("promoted", "rollback", "bootstrap"):
+            streak, last = 0, None
+    if streak == 0 or streak % CARRY_RESET == 0 or last not in lg.state["generations"]:
+        return lg.state["champion"]
+    return last
 
 
 def register(lg: League, name: str, checkpoint: str, onnx: str, build: str, data: str = "", seeds: str = "",

@@ -463,10 +463,13 @@ The steps run in this order:
 3. `train`: finetune `--league-config` (it reads the `generation` keys, e.g. `passes_per_sample`) with
    `--exclude holdout.txt`, over `league buffer` (the last 4 generations), starting from `league.train_start`
    (user decision 12-03 item 4, carry-on training).
-   - Training starts from the latest registered generation when it was rejected, so a rejected candidate's
-     training is carried on. Otherwise (nothing registered since the champion, a promotion, held or rolled back)
-     it starts from the champion's `model.pt`.
-   - After 3 rejections in a row (3, 6, ...) training resets to the champion.
+   - Training starts from the latest candidate rejected by its promotion SPRT (H0 accepted or the cap decision),
+     so a rejected candidate's training is carried on. Otherwise it starts from the champion's `model.pt`.
+   - After 3 rejections in a row (3, 6, ...) training resets to the champion (C2, 12-03).
+     - Only promotion SPRT rejections count, read from the league events.
+     - A `held` generation (an alarm or an unhealthy run, waiting for a person) neither counts nor becomes a
+       start.
+     - A promotion or a rollback resets the count to 0 and the start to the new champion.
    - Self-play always uses the champion.
    - The start is fixed in the loop state at `train` and passed to `register --train-start`. It is recorded in
      `meta.json` and in the generation's state entry, and `promotion.json` records it as `train_start`
