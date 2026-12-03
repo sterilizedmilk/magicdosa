@@ -631,3 +631,20 @@ against a node of four equal children (true value 0.495, 0.50 or 0.505, reward n
 for all 600 seeds with qFloorTree 0, 0.03 and 10. What the floor below the root does change is where the visits go
 (broader, less deep on the noise-best line), which can change search strength in gates as well; switch it on only
 after an SPRT gate against 0.
+
+## Anchored copies replay to the root (2026-12-03, audit G8)
+
+A root inside an action is searched from an anchor (the root seat's last priority decision); the copy replays what
+happened since, and every copy root must equal the real request (`-Dmagicdosa.search.checkRootObservation`;
+`-Dmagicdosa.search.checkRootObservationEach` prints each differing root once; `AnchoredRootObservationTest` on six
+gen1 logs).
+
+- The root seat's recorded answers are replayed by candidate (cards by Forge card number); a recorded mana payment taps
+  the land the real game tapped (`AgentPlayerController.sourceInKind`, decided once per step).
+- The other seat's recorded actions since the anchor (passes, casts, activations, land plays with their targets and
+  mana payment) are replayed too (`Anchor.others`); the cards it cast or played stay in its hand in the deal.
+- A stack item whose source has left its zone keeps an ID no object has (matched from the bottom of the stacks).
+- **Known gap (C1, audit-adapter):** other requests of the other seat that its replayed action sets off (ordering its own
+  triggers, a surveil) go to the copy's Forge AI (counted "before the root"), not to the record's public answers. The
+  root observation check found no root they changed in the six logs; replaying them from the record is left for later.
+- Floating mana the other seat made outside a payment (`ACTIVATE_MANA_ABILITY`) is not replayed (≤0.27% of roots).
