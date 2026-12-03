@@ -97,6 +97,41 @@ class CopyFidelityTest {
             "linked in the copy; after Seam Rip left the copy: the opponent's battlefield, its exile; the original's exile");
     }
 
+    /**
+     * E7: a planeswalker's loyalty ability used this turn (once each turn): the copy must not let it be used again. The
+     * survey found the copier takes it over (activations per ability, and with them the planeswalker's count the
+     * restriction reads); this keeps it so.
+     */
+    @Test
+    void aLoyaltyAbilityUsedThisTurnStaysUsedInTheCopy() throws Exception {
+        String[] got = new String[1];
+        onGameThread(() -> {
+            Game game = game("turn=3", "activeplayer=human", "activephase=MAIN1",
+                "humanbattlefield=Narset, Parter of Veils|Counters:LOYALTY=5");
+            Player human = game.getPlayers().get(0);
+            Card narset = human.getCardsIn(ZoneType.Battlefield).get(0);
+            forge.game.spellability.SpellAbility loyalty = null;
+            for (forge.game.spellability.SpellAbility sa : narset.getAllSpellAbilities()) {
+                if (sa.isPwAbility()) {
+                    loyalty = sa;
+                    break;
+                }
+            }
+            narset.addAbilityActivated(loyalty);
+
+            Game copy = new GameCopier(game).makeCopy();
+            Card n = copy.getPlayers().get(0).getCardsIn(ZoneType.Battlefield).get(0);
+            int used = 0;
+            for (forge.game.spellability.SpellAbility sa : n.getAllSpellAbilities()) {
+                if (sa.isPwAbility()) {
+                    used += sa.getActivationsThisTurn();
+                }
+            }
+            got[0] = n.getName() + " " + n.getPlaneswalkerAbilityActivated() + " " + used;
+        });
+        assertEquals("Narset, Parter of Veils 1 1", got[0], "the copy's planeswalker activations this turn, by ability");
+    }
+
     static Game game(String... state) throws Exception {
         Deck deck = DeckFiles.load(new File(System.getProperty("magicdosa.decks", "../../decks"), "IzzetProwess.dck"));
         List<RegisteredPlayer> ps = new ArrayList<>();
