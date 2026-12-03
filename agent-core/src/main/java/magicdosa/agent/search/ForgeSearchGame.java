@@ -1570,9 +1570,10 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names {
                     if (!c.getOrdered()) {
                         sorted.sort(Integer::compare);
                     }
-                    // canonical nodes: the chosen candidates by name (a copy may list the candidates in another order)
+                    // canonical nodes and the root: the chosen candidates by name (a copy may list the candidates in
+                    // another order; the root's names are the real request's, audit-search remark a)
                     String chosenKey = sorted.toString();
-                    if (canonicalNode) {
+                    if (canonicalNode || isRoot) {
                         List<String> chosenNames = new ArrayList<>();
                         for (int i : chosen) {
                             chosenNames.add(names.get(i));
