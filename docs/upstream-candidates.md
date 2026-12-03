@@ -492,3 +492,23 @@ Root-cause analysis of every entry (Forge file:line, minimal repro, scope, fix o
   graveyard (18c01f3, `FourDeckCastTest`).
 - **Fix upstream:** in `canPay`, leave the ability's host out of the graveyard list when the ability is a spell cast
   from the graveyard.
+
+## 28. DestroyAllAi.willPayUnlessCost ignores UnlessSwitched (Wrath of the Skies) (2026-12-03, audit-adapter W1)
+
+- **What:** Wrath of the Skies destroys only if its caster pays the energy:
+  `DestroyAll | ValidCards$ ...cmcLEY | UnlessCost$ PayEnergy<Y> | UnlessPayer$ You | UnlessSwitched$ True`, and
+  `AbilityUtils.handleUnlessCost` resolves when `alreadyPaid == isSwitched`. `DestroyAllAi.willPayUnlessCost` uses the
+  ordinary unless logic ("pay to save my permanents"). If none of the payer's own permanents match `ValidCards` it
+  returns false; otherwise it runs the life and damage checks and returns `super` (usually true). It never reads
+  `UnlessSwitched`. Other AI classes do read it: `ControlGainAi`, `CopySpellAbilityAi`, `TapAi`, `DiscardAi`,
+  `StoreSVarAi`.
+- **Effect:** the decision is inverted. Forge AI pays when only its own permanents would die, so it destroys them, and
+  does not pay when only the opponent's would, so nothing is destroyed. It plays Azorius Control's Wrath backwards
+  (gate opponent, league Forge AI baseline). The payUnlessCost teacher label (`willPayUnlessCost && canPayCost`) is
+  inverted with it.
+- **Our side:** not fixed. Azorius is not in gen0 or gen1 training. Before imitation data with Azorius, either leave
+  out the payUnlessCost rows whose cost is switched, or invert the label when `UnlessSwitched` is set (for example,
+  pay when the opponent's matching permanents are worth more than the payer's).
+- **Fix upstream:** in `DestroyAllAi.willPayUnlessCost`, when the ability's `UnlessSwitched` is true, judge the
+  payment as the caster's choice to destroy (weigh the opponent's matching permanents against the payer's), as the
+  other AI classes do.
