@@ -656,7 +656,7 @@ def main(argv: Iterable[str] | None = None) -> None:
     net.load_state_dict(last_state)
     best_net, _ = load_net(out / "best.pt", features)
     metrics.update({"best_epoch": best_epoch, "best_step": best_step,
-                    "best_by": f"lowest val policy excess within {a.select_value_tol:g} of the lowest val value loss",
+                    "best_by": f"lowest val policy_excess within {a.select_value_tol:g} of the lowest val value BCE",
                     "overfit_onset_epoch": best_epoch, "capacity_check": capacity_check(curves),
                     "train_seconds": round(time.time() - t0, 1), "threads": a.threads,
                     "best_eval": {k: evaluate(best_net, tables[k], all_rows[k], target) for k in ("val", "test")}})
@@ -668,9 +668,10 @@ def main(argv: Iterable[str] | None = None) -> None:
 
 def select_best(curves: List[Dict[str, object]], value_tol: float = 0.005) -> int:
     """Index of the evaluation point best.pt keeps (user decision 12-03 item 2, replacing the lowest val value
-    loss): among the points whose val value loss is at most the lowest + value_tol, the one with the lowest val
-    policy excess (KL to the policy target); points without policy rows rank last, by value loss; ties go to the
-    earlier point."""
+    loss): among the points whose val value BCE (val_value_bce) is at most the lowest + value_tol, the one with the
+    lowest val_policy_excess (C4: "policy error" is policy_excess = policy CE - target entropy, the KL to the policy
+    target; it ranks as the policy CE does on the same rows, and is the name the logs and alarms use); points
+    without policy rows rank last, by value BCE; ties go to the earlier point."""
     if not curves:
         raise ValueError("no evaluation points")
     low = min(float(c["val_value_bce"]) for c in curves)

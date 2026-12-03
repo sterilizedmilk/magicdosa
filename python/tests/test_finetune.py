@@ -270,7 +270,7 @@ def test_main_with_league_config(table, config, tmp_path):
     assert len(curves) >= 2 and curves[-1]["epoch"] < 1   # half an epoch, rounded up to whole steps
     assert (out / "curves.csv").read_text().splitlines()[0].startswith("step,epoch,")
     metrics = json.loads((out / "metrics.json").read_text())
-    assert metrics["best_by"].startswith("lowest val policy excess within 0.005") and "signal" in metrics["capacity_check"]
+    assert metrics["best_by"] == "lowest val policy_excess within 0.005 of the lowest val value BCE"  # C4 and "signal" in metrics["capacity_check"]
     assert metrics["best_step"] in [c["step"] for c in curves]
     assert metrics["best_step"] == curves[finetune.select_best(curves)]["step"]
 
