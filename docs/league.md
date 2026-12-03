@@ -417,6 +417,10 @@ with no pass-weight correction.
 `python -m magicdosa.loop run <root> [--gen NAME] [--dry-run] [--until STEP]` runs one generation end to end.
 `python -m magicdosa.loop status <root>` lists each generation and its next step.
 
+A long run reads frozen code, not the moving checkout: the Java classes from `freeze-build.sh`, the Python package,
+chain scripts and encoder resources from `scripts/chain/freeze-code.sh <commit> <dest>`. The latter refuses an
+archive that lacks a file the run reads (`sprt_status.py` among them, which `league.py` loads through `chain_dir`).
+
 The steps run in this order:
 
 1. `selfplay`: the champion against itself in HeadToHead, search 1× on both sides with the champion's model.
