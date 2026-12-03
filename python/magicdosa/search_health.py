@@ -88,13 +88,24 @@ def measure(cols: Dict[str, np.ndarray]) -> Dict:
            "skipped_by_reason": {SKIP_REASONS.get(int(r), str(int(r))): int(c) / int(model.sum())
                                  for r, c in zip(*np.unique(skip[skip != 0], return_counts=True))},
            "nodes_mean": float(cols["search_nodes"][model][searched].mean()) if searched.any() else None,
-           "depth1_share": None, "depth_mean": None, "nodes_per_depth": None}
+           "depth1_share": None, "depth_mean": None, "nodes_per_depth": None,
+           "not_measured": []}
     if "search_depth_max" in cols and "search_depth_mean" in cols and searched.any():
         dmax = cols["search_depth_max"][model][searched]
         dmean = cols["search_depth_mean"][model][searched].astype(np.float64)
         out["depth1_share"] = float((dmax <= 1).mean())
         out["depth_mean"] = float(dmean.mean())
         out["nodes_per_depth"] = out["nodes_mean"] / out["depth_mean"] if out["depth_mean"] else None
+    elif searched.any():   # never a silent pass: the depth-1 alarm cannot be checked without the depth columns
+        out["not_measured"] = ["depth (no search_depth_max / search_depth_mean columns: shard schema before 9)"]
+    return out
+
+
+def notes(m: Dict, baseline: Optional[Dict] = None) -> List[str]:
+    """What a check could not cover, said out loud: metrics not measured here or in the baseline."""
+    out = [f"not measured: {x}" for x in m.get("not_measured", [])]
+    if baseline is not None and m.get("depth1_share") is not None and baseline.get("depth1_share") is None:
+        out.append("not measured: depth-1 alarm (the baseline has no depth columns; rebaseline on a schema 9 build)")
     return out
 
 
@@ -121,11 +132,11 @@ def check(m: Dict, baseline: Optional[Dict], cfg: Optional[Dict] = None) -> List
 
 
 def _pct(v: Optional[float], digits: int = 1) -> str:
-    return "-" if v is None else f"{100 * v:.{digits}f}%"
+    return "not measured" if v is None else f"{100 * v:.{digits}f}%"
 
 
 def _num(v: Optional[float]) -> str:
-    return "-" if v is None else f"{v:.2f}"
+    return "not measured" if v is None else f"{v:.2f}"
 
 
 def markdown(rows: Dict[str, Dict], baseline: Optional[Dict]) -> str:
