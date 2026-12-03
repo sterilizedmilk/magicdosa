@@ -518,7 +518,8 @@ public class ReplayAiController extends ObservedAiController {
     private List<Long> recordedCosts = List.of();
     private List<Integer> recordedModes = List.of();
     private Long pendingX;
-    private List<magicdosa.protocol.v1.ManaPayment> recordedPayment = List.of();
+    /** The recorded action's payment until its mana payment takes it (null then): empty when it paid with life alone. */
+    private List<magicdosa.protocol.v1.ManaPayment> recordedPayment;
 
     /**
      * Paying the mana of a recorded action: the recorded sources make their mana first (where the real game tapped
@@ -528,10 +529,12 @@ public class ReplayAiController extends ObservedAiController {
     public boolean payManaCost(forge.card.mana.ManaCost toPay, forge.game.cost.CostPartMana costPartMana, SpellAbility sa,
                                String prompt, forge.game.mana.ManaConversionMatrix matrix, boolean effect) {
         List<magicdosa.protocol.v1.ManaPayment> payment = null;
-        if (scripted && !recordedPayment.isEmpty()) {
+        if (scripted && recordedPayment != null) {
             payment = recordedPayment;
-            recordedPayment = List.of(); // taken first: making the mana pays the mana abilities' own costs here too
+            recordedPayment = null; // taken first: making the mana pays the mana abilities' own costs here too
             mergedUses(payment).forEach(this::makeMana);
+            // also with no recorded mana: a cost paid with life alone (Mutagenic Growth's {G/P} at 2 life, where Forge
+            // AI gives up on it; 2026-12-03 audit G5) is paid with life as recorded
             toPay = phyrexianLife(toPay, payment, sa);
         } else if (!scripted && preparedLife != null && !effect) {
             // Forge AI paying the action it prepared, its recorded mana made: the same phyrexian shards are paid with
@@ -540,7 +543,7 @@ public class ReplayAiController extends ObservedAiController {
             preparedLife = null;
         }
         boolean paid = super.payManaCost(toPay, costPartMana, sa, prompt, matrix, effect);
-        if (paid && payment != null) {
+        if (paid && payment != null && !payment.isEmpty()) {
             settlePayment(sa, payment);
         }
         return paid;
