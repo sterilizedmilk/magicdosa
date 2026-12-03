@@ -69,6 +69,51 @@ class SwapIdentityTest {
         assertEquals(-1, results[1], "a card in the middle of a move is a swap failure");
     }
 
+    /**
+     * audit-adapter P1 (2026-12-03): a card the shadow learns only once it is in exile takes its identity there, by
+     * trading places with a library card of that name. What tied the exiled object to the game must stay with the
+     * object under that entity ID: an effect that remembers it (Expressive Iteration's "you may play the exiled card"),
+     * what exiled it, and plotted (a field of the card). Before, all three stayed with the card sent to the library.
+     */
+    @Test
+    void anExiledCardsLinksFollowItsEntityIdThroughASwap() throws Exception {
+        boolean[] ok = new boolean[6];
+        onGameThread(() -> {
+            Game game = game();
+            ForgeGameSession session = session(game);
+            session.syncZones();
+            Player human = game.getPlayers().get(0);
+            Card island = null;
+            for (Card c : human.getCardsIn(ZoneType.Library)) {
+                if (c.getName().equals("Island")) {
+                    island = c;
+                    break;
+                }
+            }
+            Card host = human.getCardsIn(ZoneType.Battlefield).get(0);
+            island = game.getAction().moveTo(ZoneType.Exile, island, null, null);
+            session.syncZones();
+            long id = session.ids().idOf(island);
+            java.lang.reflect.Field plotted = Card.class.getDeclaredField("plotted");
+            plotted.setAccessible(true);
+            plotted.setBoolean(island, true);
+            island.setExiledWith(host);
+            island.setExiledBy(human);
+            host.addExiledCard(island);
+            host.addRemembered(island);
+            int r = session.swapIdentity(id, session.keys().oracleIdByName("Mountain"), Set.of(), false);
+            Card now = session.cardOf(id);
+            ok[0] = r == 1 && now != island && now.getName().equals("Mountain") && now.isInZone(ZoneType.Exile);
+            ok[1] = now.isPlotted() && !island.isPlotted();
+            ok[2] = now.getExiledWith() == host && island.getExiledWith() == null && now.getExiledBy() == human;
+            ok[3] = host.getExiledCards().contains(now) && !host.getExiledCards().contains(island);
+            ok[4] = host.isRemembered(now) && !host.isRemembered(island);
+            ok[5] = island.isInZone(ZoneType.Library);
+        });
+        assertEquals("[true, true, true, true, true, true]", Arrays.toString(ok),
+            "swapped, plotted, exiledWith/by, the exiler's list, remembered, the other card in the library");
+    }
+
     private static Game game() throws Exception {
         Deck deck = DeckFiles.load(new File(System.getProperty("magicdosa.decks", "../../decks"), "IzzetProwess.dck"));
         List<RegisteredPlayer> ps = new ArrayList<>();

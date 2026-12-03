@@ -681,6 +681,7 @@ public final class ForgeGameSession {
      * (sgen1-101-g3 turn 8, 2026-12-03: the shadow went on to combat without it and its replay of the attack was refused).
      */
     private void swapRemembered(Card a, Card b) {
+        swapCardLinks(a, b);
         for (Card c : game.getCardsInGame()) {
             boolean ra = c.isRemembered(a);
             boolean rb = c.isRemembered(b);
@@ -691,6 +692,72 @@ public final class ForgeGameSession {
             Card now = ra ? b : a;
             c.removeRemembered(was);
             c.addRemembered(now);
+        }
+    }
+
+    /**
+     * After an identity swap, the links a card keeps itself go with the game object too (audit-adapter P1, 2026-12-03:
+     * a card revealed as it is exiled takes its identity in exile): what exiled it (exiledWith and the exiling card's
+     * list of exiled cards, exiledBy, exiledSA: "exiled with" links, an adventure), foretold, and plotted (set directly,
+     * as GameCopier does: setPlotted(true) would fire the plot trigger again).
+     */
+    private static void swapCardLinks(Card a, Card b) {
+        Card wa = a.getExiledWith();
+        Card wb = b.getExiledWith();
+        Player pa = a.getExiledBy();
+        Player pb = b.getExiledBy();
+        forge.game.spellability.SpellAbility sa = a.getExiledSA();
+        forge.game.spellability.SpellAbility sb = b.getExiledSA();
+        if (wa == null && wb == null && pa == null && pb == null && sa == null && sb == null
+                && a.isForetold() == b.isForetold() && a.isPlotted() == b.isPlotted()) {
+            return;
+        }
+        boolean aListed = wa != null && wa.getExiledCards().contains(a);
+        boolean bListed = wb != null && wb.getExiledCards().contains(b);
+        if (aListed) {
+            wa.removeExiledCard(a);
+        }
+        if (bListed) {
+            wb.removeExiledCard(b);
+        }
+        if (aListed) {
+            wa.addExiledCard(b);
+        }
+        if (bListed) {
+            wb.addExiledCard(a);
+        }
+        a.setExiledWith(wb);
+        b.setExiledWith(wa);
+        a.setExiledBy(pb);
+        b.setExiledBy(pa);
+        a.setExiledSA(sb);
+        b.setExiledSA(sa);
+        boolean fa = a.isForetold();
+        a.setForetold(b.isForetold());
+        b.setForetold(fa);
+        boolean plotA = a.isPlotted();
+        setPlottedField(a, b.isPlotted());
+        setPlottedField(b, plotA);
+    }
+
+    private static final java.lang.reflect.Field PLOTTED;
+
+    static {
+        java.lang.reflect.Field f;
+        try {
+            f = Card.class.getDeclaredField("plotted");
+            f.setAccessible(true);
+        } catch (ReflectiveOperationException e) {
+            throw new ExceptionInInitializerError(e);
+        }
+        PLOTTED = f;
+    }
+
+    private static void setPlottedField(Card c, boolean plotted) {
+        try {
+            PLOTTED.setBoolean(c, plotted);
+        } catch (IllegalAccessException e) {
+            throw new IllegalStateException(e);
         }
     }
 
