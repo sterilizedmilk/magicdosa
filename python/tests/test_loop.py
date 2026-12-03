@@ -144,7 +144,11 @@ def test_full_generation_and_rerun_is_a_no_op(root):
     assert list(st["steps"]) == loop.STEPS and st["finished"] and st["steps"]["selfplay"]["games"] == 500
     assert st["steps"]["input-coverage"]["unread_unexpected"] == 0
     assert st["steps"]["promote"]["outcome"] == "promoted"
+    assert st["steps"]["train"]["train_start"] == "gen0"  # recorded at training, passed to register (12-03 item 4)
+    reg = [j for k, j in f.calls if k == "magicdosa.league" and "register" in j["argv"]][0]["argv"]
+    assert reg[reg.index("--train-start") + 1] == "gen0"
     lg = league.League(root)
+    assert lg.state["generations"]["gen1"]["train_start"]["generation"] == "gen0"
     assert lg.state["champion"] == "gen1" and league.buffer_runs(lg) == [st["steps"]["selfplay"]["run"]]
     assert (root / "progress.md").exists()
     # a new run starts the next generation; the finished one is not touched
@@ -281,6 +285,7 @@ def test_holdout_run_on_its_own_seed_block_before_the_first_generation(root):
     assert train[train.index("--league-config") + 1].endswith("league.json")  # each option keeps its value
     assert train[train.index("--exclude") + 1].endswith("holdout.txt")
     assert train[train.index("--buffered") + 1] == "1"  # the first generation's batch alone: 2 passes over it
+    assert train[train.index("--init") + 1].endswith(str(Path("gen0") / "model.pt"))  # nothing rejected yet: the champion
     seeds = league.League(root).state["seed_blocks"]
     assert seeds["holdout-gen0"] == 9_000_000 != seeds["selfplay-gen1"]  # the reserved holdout block
 

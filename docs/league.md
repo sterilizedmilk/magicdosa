@@ -447,7 +447,16 @@ The steps run in this order:
    `<train dir>/input-coverage.txt`; the state records how many request fields reach no network input without an
    expected reason (`unread_unexpected`, a review item, not a stop; docs/encoder.md "Input coverage").
 3. `train`: finetune `--league-config` (it reads the `generation` keys, e.g. `passes_per_sample`) with
-   `--exclude holdout.txt`, over `league buffer` (the last 4 generations), starting from the champion's `model.pt`.
+   `--exclude holdout.txt`, over `league buffer` (the last 4 generations), starting from `league.train_start`
+   (user decision 12-03 item 4, carry-on training).
+   - Training starts from the latest registered generation when it was rejected, so a rejected candidate's
+     training is carried on. Otherwise (nothing registered since the champion, a promotion, held or rolled back)
+     it starts from the champion's `model.pt`.
+   - After 3 rejections in a row (3, 6, ...) training resets to the champion.
+   - Self-play always uses the champion.
+   - The start is fixed in the loop state at `train` and passed to `register --train-start`. It is recorded in
+     `meta.json` and in the generation's state entry, and `promotion.json` records it as `train_start`
+     (`{"generation", "model"}`).
 4. `export`: ONNX of `best.pt`.
 5. `register`.
 6. `alarms-policy`: entropy and KL on the holdout.

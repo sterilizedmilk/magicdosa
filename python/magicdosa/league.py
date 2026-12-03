@@ -421,8 +421,31 @@ def buffer_batches(lg: League) -> int:
     return sum(1 for e in lg.state.get("selfplay", []) if any(r in runs for r in e["runs"]))
 
 
+CARRY_RESET = 3  # user decision 12-03 item 4: after this many rejections in a row, training starts from the champion again
+
+
+def train_start(lg: League) -> str:
+    """The generation the next generation trains from (user decision 2026-12-03 item 4, carry-on training): the
+    latest registered generation when it was rejected, so training carries on from a rejected candidate; the
+    champion otherwise (nothing registered since it, a promotion, or anything not rejected: held, rolled back).
+    After CARRY_RESET rejections in a row (3, 6, ... trailing rejected generations) it resets to the champion, and
+    the next rejected one starts a new carry chain. Self-play always uses the champion."""
+    champ = lg.state["champion"]
+    names = list(lg.state["generations"])
+    after = names[names.index(champ) + 1:] if champ in names else names
+    streak = 0
+    for n in reversed(after):
+        if lg.state["generations"][n].get("status") != "rejected":
+            break
+        streak += 1
+    if streak == 0 or streak % CARRY_RESET == 0:
+        return champ
+    return after[-1]
+
+
 def register(lg: League, name: str, checkpoint: str, onnx: str, build: str, data: str = "", seeds: str = "",
-             split: Optional[str] = None, bootstrap: bool = False, train_log: Optional[str] = None) -> Dict:
+             split: Optional[str] = None, bootstrap: bool = False, train_log: Optional[str] = None,
+             train_start_gen: Optional[str] = None) -> Dict:
     if name in lg.state["generations"]:
         raise SystemExit(f"generation {name} is already registered")
     d = lg.gen_dir(name)
@@ -442,9 +465,12 @@ def register(lg: League, name: str, checkpoint: str, onnx: str, build: str, data
             "checkpoint": {"source": str(checkpoint), "sha256": _sha(d / "model.pt")},
             "onnx": {"source": str(onnx), "sha256": _sha(d / "model.onnx")},
             "training_data": data, "training_seeds": seeds, "holdout_overlap": len(overlap),
-            "training_log": str(train_log) if train_log else None}
+            "training_log": str(train_log) if train_log else None,
+            "train_start": _train_start_record(lg, train_start_gen)}
     (d / "meta.json").write_text(json.dumps(meta, indent=1, ensure_ascii=False), encoding="utf-8")
     lg.state["generations"][name] = {"status": "candidate", "parent": lg.state["champion"], "registered": meta["registered"]}
+    if meta["train_start"]:
+        lg.state["generations"][name]["train_start"] = meta["train_start"]
     lg.event("registered", name, parent=lg.state["champion"], build=build, holdout_overlap=len(overlap))
     if bootstrap:
         if lg.state["champion"] is not None:
@@ -1424,7 +1450,16 @@ def promote(lg: League, name: str, results: list, accept_alarms: Optional[str] =
     return _record(lg, name, decision, event="promoted", previous=champ)
 
 
+def _train_start_record(lg: League, gen: Optional[str]) -> Optional[Dict]:
+    """{"generation", "model"} of a training start (the model file as it was when training began)."""
+    if not gen:
+        return None
+    return {"generation": gen, "model": str(lg.model(gen, "pt"))}
+
+
 def _record(lg: League, name: str, decision: Dict, event: Optional[str] = None, **detail) -> Dict:
+    # the model the candidate trained from (12-03 item 4: carry-on training from a rejected candidate)
+    decision.setdefault("train_start", lg.state["generations"].get(name, {}).get("train_start"))
     (lg.gen_dir(name) / "promotion.json").write_text(json.dumps(decision, indent=1, ensure_ascii=False), encoding="utf-8")
     if event:
         lg.event(event, name, reason=decision["reason"], **detail)
@@ -1472,6 +1507,7 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
     s.add_argument("--data", default=""); s.add_argument("--seeds", default=""); s.add_argument("--split")
     s.add_argument("--bootstrap", action="store_true")
     s.add_argument("--train-log", help="finetune log.jsonl (training time for league_report)")
+    s.add_argument("--train-start", help="the generation whose model the training started from (train_start)")
     for c in ("plan", "bench-summary", "promote", "gate-plan", "gate-summary", "cycle-summary"):
         s = sub.add_parser(c); s.add_argument("root"); s.add_argument("name")
         s.add_argument("--runs", default="E:/magicdosa-runs/league-runs")
@@ -1505,7 +1541,8 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
     elif a.cmd == "buffer":
         print(" ".join(buffer_runs(lg)))
     elif a.cmd == "register":
-        meta = register(lg, a.name, a.checkpoint, a.onnx, a.build, a.data, a.seeds, a.split, a.bootstrap, a.train_log)
+        meta = register(lg, a.name, a.checkpoint, a.onnx, a.build, a.data, a.seeds, a.split, a.bootstrap, a.train_log,
+                        a.train_start)
         print(json.dumps(meta, ensure_ascii=False))
     elif a.cmd == "gate-plan":
         for p in gate_plan(lg, a.name, a.runs):

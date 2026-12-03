@@ -61,8 +61,8 @@ def test_plan_has_promotion_and_twelve_cells_with_fixed_fresh_seeds(lg, tmp_path
     assert "-Dmagicdosa.agentPolicyA=random" in rnd and "-Dmagicdosa.sideB.magicdosa.network.temperature=1" in rnd
 
 
-def _alarms(lg, triggered=()):
-    (lg.gen_dir("gen4") / "alarms.json").write_text(json.dumps({"triggered": list(triggered)}), encoding="utf-8")
+def _alarms(lg, triggered=(), name="gen4"):
+    (lg.gen_dir(name) / "alarms.json").write_text(json.dumps({"triggered": list(triggered)}), encoding="utf-8")
 
 
 def test_the_holdout_seed_block_is_reserved(lg, tmp_path):
@@ -135,6 +135,37 @@ def test_alarm_holds_promotion_until_accepted(lg):
     assert d["outcome"] == "held" and lg.state["champion"] == "gen3"
     d = league.promote(lg, "gen4", [(0, 2), (0, 2), (2, 1)] * 100, accept_alarms="entropy drop is the pass bias fix")
     assert d["outcome"] == "promoted" and d["alarms_accepted"]
+
+
+def test_carry_on_training_from_rejected_candidates(lg, tmp_path):
+    """User decision 12-03 item 4: the next generation trains from the latest candidate even if it was rejected;
+    after 3 rejections in a row training starts from the champion again; promotion.json records the start."""
+    assert league.train_start(lg) == "gen3"  # gen4 is a candidate, not decided: the champion
+    _alarms(lg)
+    lose = [(2, 0), (2, 0), (1, 2)] * 100
+    assert league.promote(lg, "gen4", lose)["outcome"] == "rejected"
+    assert league.train_start(lg) == "gen4"   # carry on from the rejected candidate
+    starts = ["gen4"]
+    for k in range(5, 10):
+        pt, onnx = _files(tmp_path, f"gen{k}")
+        league.register(lg, f"gen{k}", pt, onnx, "b", train_start_gen=league.train_start(lg))
+        _alarms(lg, name=f"gen{k}")
+        d = league.promote(lg, f"gen{k}", lose)
+        assert d["outcome"] == "rejected"
+        assert d["train_start"] == {"generation": starts[-1], "model": str(lg.model(starts[-1], "pt"))}
+        starts.append(league.train_start(lg))
+    # rejections in a row: gen4 1, gen5 2, gen6 3 (reset), gen7 4, gen8 5, gen9 6 (reset)
+    assert starts == ["gen4", "gen5", "gen3", "gen7", "gen8", "gen3"]
+    assert json.loads((lg.gen_dir("gen7") / "promotion.json").read_text())["train_start"]["generation"] == "gen3"
+    assert json.loads((lg.gen_dir("gen7") / "meta.json").read_text())["train_start"]["generation"] == "gen3"
+    pt, onnx = _files(tmp_path, "gen10")
+    league.register(lg, "gen10", pt, onnx, "b", train_start_gen="gen3")
+    _alarms(lg, name="gen10")
+    assert league.promote(lg, "gen10", [(0, 2), (0, 2), (2, 1)] * 100)["outcome"] == "promoted"
+    assert league.train_start(lg) == "gen10"   # the new champion
+    lg.gen("gen10")["status"] = "rolled back"
+    lg.state["champion"] = "gen3"
+    assert league.train_start(lg) == "gen3"    # a rolled-back generation is not carried on
 
 
 def test_missing_alarms_holds(lg):
