@@ -211,7 +211,7 @@ Forge's decision methods and their handling is `docs/player-controller-methods.m
   unintended fallback and a pass. Since 2026-11-10 every refusal counts as an adapter defect (target 0); the
   2026-11-08 workaround that left a refused action out of the re-ask was removed (candidates must not depend on
   history: fingerprint L3).
-- Unless costs (2026-12-03, protocol 33): a cost paid while something resolves ("unless", 605.3a; Forge's
+- Unless costs (2026-12-03, protocol 34): a cost paid while something resolves ("unless", 605.3a; Forge's
   `payCostToPreventEffect`: every `UnlessCost$`, ward, Echo and "pay or sacrifice") that has a part other than mana is
   CHOOSE_OPTION `payUnlessCost` (do not pay / pay), asked before any part is paid and only when every part can be paid.
   Before, `answerPayCostToPreventEffect` paid it outright: a shock land always entered untapped, also at 2 life

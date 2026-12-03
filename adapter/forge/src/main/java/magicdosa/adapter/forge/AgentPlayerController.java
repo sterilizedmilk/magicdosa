@@ -1869,7 +1869,7 @@ public class AgentPlayerController extends ObservedAiController {
         return parts.stream().anyMatch(p -> !(p instanceof CostPartMana));
     }
 
-    /** The engine-neutral name of an unless cost's non-mana part (protocol 33, UnlessCostPart.kind). */
+    /** The engine-neutral name of an unless cost's non-mana part (protocol 34, UnlessCostPart.kind). */
     static String unlessCostKind(CostPart part) {
         if (part instanceof forge.game.cost.CostPayLife) return "pay_life";
         if (part instanceof forge.game.cost.CostDiscard) return "discard";
