@@ -173,6 +173,30 @@ public final class ForgeGameSession {
     private PriorityCheck priorityCheck = PriorityCheck.NONE;
     private final Mode mode;
     private final String gameId;
+    /**
+     * The protocol of the record a shadow session replays (0: the current one, a live game). A record from before
+     * protocol 34 never asked payUnlessCost: its seat paid such a cost unasked, so replaying it pays the same way.
+     */
+    private volatile int recordProtocol;
+
+    /** The protocol of the record this (shadow) session replays; 0 or the current one for a live game. */
+    public void recordProtocol(int protocol) {
+        this.recordProtocol = protocol;
+    }
+
+    /** The protocol of the replayed record (0: a live game), for a search copy of this session to take over. */
+    public int recordProtocol() {
+        return recordProtocol;
+    }
+
+    /** Whether the agent seat asks payUnlessCost (protocol 34): not when replaying an older record. */
+    public boolean asksUnlessCost() {
+        return recordProtocol == 0 || recordProtocol >= UNLESS_COST_PROTOCOL;
+    }
+
+    /** The protocol that made a non-mana unless cost a decision (payUnlessCost). */
+    public static final int UNLESS_COST_PROTOCOL = 34;
+
     /** The session seed, kept for {@link #requestSeed}: never sent. */
     private final long sessionSeed;
 

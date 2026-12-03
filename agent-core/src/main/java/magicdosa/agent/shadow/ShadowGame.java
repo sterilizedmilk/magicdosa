@@ -2362,6 +2362,8 @@ public final class ShadowGame {
         gamesWon = won.clone();
         session = new ForgeGameSession(game, rec.header.getMatchId(), rec.header.getGameNumber(), decks, won, Set.of(viewer),
             new Client(), keys, LogSink.DISCARD, rec.header.getMode(), rec.header.getGameSeed());
+        // an older record's seat answered unless costs as its protocol did (payUnlessCost from protocol 34)
+        session.recordProtocol(rec.header.getProtocolVersion());
         session.recordedTriggerTargets(this::recordedTriggerTargets);
         session.recordedShuffle(this::recordedShuffle);
         for (Player p : game.getRegisteredPlayers()) {

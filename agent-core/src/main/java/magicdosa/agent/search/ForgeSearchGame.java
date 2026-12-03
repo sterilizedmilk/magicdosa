@@ -965,6 +965,11 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names {
             keys, LogSink.DISCARD, Mode.MODE_TRAINING, copySessionSeed(rng.nextLong()));
         client.session = s;
         client.copyGame = copy;
+        // a copy answers as the shadow's record does (an older record never asked payUnlessCost), so the steps from the
+        // anchor to the root replay as recorded
+        if (shadowSession != null) {
+            s.recordProtocol(shadowSession.recordProtocol());
+        }
         s.attachToCopy();
         // the copy's seats know what they know in the shadow (2026-11-29 audit B1): the network values copy requests
         // with the observation the real game would give

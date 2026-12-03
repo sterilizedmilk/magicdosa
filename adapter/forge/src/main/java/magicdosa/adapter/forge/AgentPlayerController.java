@@ -1815,7 +1815,8 @@ public class AgentPlayerController extends ObservedAiController {
      */
     @Override
     protected boolean answerPayCostToPreventEffect(Cost cost, SpellAbility sa, boolean alreadyPaid, FCollectionView<Player> allPayers) {
-        if (!asksUnlessCost(cost)) {
+        if (!asksUnlessCost(cost) || !session.asksUnlessCost()) {
+            // a record from before protocol 34 (replayed by a shadow): such a cost was paid unasked, as here
             return PlaySpellAbility.payCostDuringAbilityResolve(this, player, cost, sa, null);
         }
         if (alreadyPaid) {
