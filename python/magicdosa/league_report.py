@@ -344,8 +344,11 @@ def calibration_section(lg: league.League, runs: str | Path) -> str:
 def write(root: str | Path, runs: str | Path) -> List[Dict]:
     lg = league.League(root)
     rs = rows(lg, runs)
+    from . import search_health
+    health = search_health.markdown(lg.state.get("search_health", {}),
+                                    lg.state.get("search_health_baseline")) if lg.state.get("search_health") else ""
     (lg.root / "progress.md").write_text(markdown(rs) + pregame_section(lg) + calibration_section(lg, runs) + budget_markdown(lg)
-                                       + matchup_markdown(lg), encoding="utf-8")
+                                       + matchup_markdown(lg) + ("\n" + health if health else ""), encoding="utf-8")
     (lg.root / "progress.html").write_text(page(rs), encoding="utf-8")
     return rs
 

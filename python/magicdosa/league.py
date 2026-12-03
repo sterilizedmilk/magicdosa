@@ -95,6 +95,11 @@ DEFAULT_CONFIG: Dict = {
         "matchup_min_matches": 30,
         "require_alarms": True,  # promote refuses without a fresh alarms.json
     },
+    # Search health of each generation's self-play (user decision 2026-12-03 item 5; magicdosa/search_health.py):
+    # alarm when the depth-1 share is more than depth1_points above the baseline (the first measurement, on the fixed
+    # build) or a failure / shadow error / recovery-failed rate is above rate_ratio x baseline (and above rate_floor).
+    # The loop stops on an alarm until rerun with --accept-search-health <reason>.
+    "search_health": {"depth1_points": 10.0, "rate_ratio": 2.0, "rate_floor": 0.001},
     # Fixed holdout decision set for policy entropy/KL, frozen in <root>/holdout.txt. kind "runs": every shard under
     # `runs`, played on `seed_range` (a league seed block of its own, never trained on); kind "split-test": the first
     # `shards` games of a training split's test part. The phase-4 holdout is a dedicated run of the bootstrap champion
@@ -486,6 +491,24 @@ def value_target_of(checkpoint: str | Path) -> str:
     except Exception as e:   # noqa: BLE001 (a file torch cannot read names no value target)
         return f"unreadable ({type(e).__name__})"
     return from_checkpoint(ck) if isinstance(ck, dict) else "unreadable (not a checkpoint)"
+
+
+def record_search_health(lg: League, name: str, m: Dict) -> List[str]:
+    """Stores a generation's search-health measurement in league state (search_health[name]). The first one becomes
+    the baseline (search_health_baseline; 12-03 item 5: the first fixed-build measurement), checked against nothing;
+    later ones return their alarms against it."""
+    from . import search_health
+    lg.state.setdefault("search_health", {})[name] = m
+    base = lg.state.get("search_health_baseline")
+    if base is None:
+        lg.state["search_health_baseline"] = {"generation": name, "time": _now(), "metrics": m}
+        lg.event("search-health-baseline", name)
+        alarms: List[str] = []
+    else:
+        alarms = search_health.check(m, base["metrics"], lg.config.get("search_health"))
+        lg.event("search-health", name, alarms=len(alarms))
+    lg.save()
+    return alarms
 
 
 def generation_value_target(lg: "League", name: str) -> str:
