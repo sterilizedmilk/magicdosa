@@ -1407,6 +1407,11 @@ public class ReplayAiController extends ObservedAiController {
             // verification 2): a cost of life alone (a shock land's 2 life) is paid as recorded
             return true;
         }
+        if (!paid && r != null && flag(r, false)) {
+            // 12-03 audit (payUnlessCost): an agent seat chooses to pay costs Forge AI declines (Wrath of the Skies'
+            // energy, a behold): paid as the agent seat pays it, its questions answered from the record
+            return forge.game.player.PlaySpellAbility.payCostDuringAbilityResolve(this, player, cost, sa, null);
+        }
         return paid;
     }
 
