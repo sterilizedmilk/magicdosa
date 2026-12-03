@@ -274,6 +274,15 @@ final class Scenario {
     final List<magicdosa.protocol.v1.Event> events = java.util.Collections.synchronizedList(new ArrayList<>());
     /** Seat 0's requests in the real game, as agent-core got them. */
     final List<DecisionRequest> requests = java.util.Collections.synchronizedList(new ArrayList<>());
+    /**
+     * With {@link #realReads}: the derived inputs read on the real game at each of seat 0's requests (as the imitation
+     * runner's hook reads them), by decision ID, as the response fields that carry them.
+     */
+    final Map<Long, DecisionResponse> realAttached = new java.util.concurrent.ConcurrentHashMap<>();
+    /** Reads the derived inputs on the real game too ({@link #realAttached}). */
+    boolean realReads;
+    private volatile Game realGame;
+    private volatile ForgeGameSession realSession;
     /** Seat 0's answers from the live shadow (with the searches' visits and values). */
     final List<DecisionResponse> responses = java.util.Collections.synchronizedList(new ArrayList<>());
 
@@ -318,6 +327,14 @@ final class Scenario {
         @Override
         public DecisionResponse decide(DecisionRequest r) throws Exception {
             requests.add(r);
+            if (realReads && realSession != null) {
+                // the runner's reads on the real game (ForgeAiClient.beforeDelegation's path), quiet as there
+                ForgeGameSession rs = realSession;
+                Game rg = realGame;
+                realAttached.put(r.getDecisionId(), magicdosa.agent.search.CombatFeatures.record(
+                    rs.reading(() -> magicdosa.agent.search.CombatFeatures.attach(r, rg, rs)),
+                    DecisionResponse.getDefaultInstance()));
+            }
             DecisionResponse scripted = script == null ? null : script.apply(r);
             if (scripted == null) {
                 DecisionResponse out = shadow.decide(r);
@@ -439,6 +456,8 @@ final class Scenario {
                     seat1Script == null ? new ShadowClient(shadow) : new ScriptedSeatClient(shadow), k, LogSink.DISCARD,
                     Mode.MODE_TRAINING, name.hashCode());
                 sessionStats = session.stats();
+                realGame = game;
+                realSession = session;
                 for (Player p : game.getRegisteredPlayers()) {
                     if (game.getRegisteredPlayers().indexOf(p) == 0 || seat1Script != null) {
                         p.dangerouslySetController(new AgentPlayerController(game, p, p.getLobbyPlayer(), session));
