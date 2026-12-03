@@ -535,7 +535,32 @@ public final class ShadowGame {
 
     private DecisionResponse searched(DecisionRequest real) {
         justSearched = null;
-        DecisionResponse resp = searchedOnce(real);
+        DecisionResponse resp;
+        try {
+            if (real.getDecisionId() == SEARCH_ERROR_TEST_AT && SEARCH_ERROR_TEST_FIRED.compareAndSet(false, true)) {
+                throw new StackOverflowError("test search error at decision " + SEARCH_ERROR_TEST_AT); // tests only
+            }
+            resp = searchedOnce(real);
+        } catch (Unwind | ThreadDeath u) {
+            throw u; // the shadow's own unwinds, the hang safeguard ending this thread
+        } catch (Throwable e) {
+            // an Error or exception of the search itself (OutOfMemoryError, StackOverflowError, the code around IsMcts:
+            // audit-adapter S1 item 3): the search runs on copies, the shadow game is as it was. This decision is a
+            // failed search (the network alone), logged in full and counted; before, the shadow ended in an error
+            reusePrev = null;
+            String detail = describe(e);
+            System.err.println("agent-core: search error game=" + rec.header.getGameId() + " seat=" + viewer + " decision "
+                + real.getDecisionId() + " " + real.getType() + " turn " + real.getObservation().getGame().getTurn()
+                + " thread=" + Thread.currentThread().getName() + "\n" + detail);
+            sample(result.samples, "decision " + real.getDecisionId() + ": search error " + e);
+            live.searched(null, java.util.Map.of("search error: " + e.getClass().getSimpleName(), 1));
+            DecisionResponse.Builder b = live.withoutShadow(real, "search failed").toBuilder();
+            for (int i = 0; i < b.getStepsCount(); i++) {
+                b.setSteps(i, b.getSteps(i).toBuilder().setMethod(b.getSteps(i).getMethod().toBuilder()
+                    .setSkipped(magicdosa.protocol.v1.SearchSkipReason.SEARCH_SKIP_REASON_SEARCH_FAILED)));
+            }
+            return b.build();
+        }
         if (reuseOn() && justSearched != null) {
             // the action the seat played (with -Dfollow the recorded one): the next search looks below it
             String played = resp.getChosenCount() == 1 ? justSearchedGame.rootName(resp.getChosen(0)) : null;
@@ -884,6 +909,9 @@ public final class ShadowGame {
         }
     }
     static final java.util.concurrent.atomic.AtomicBoolean HANG_TEST_FIRED = new java.util.concurrent.atomic.AtomicBoolean();
+    /** Tests only: the decision whose search throws a StackOverflowError once per JVM (0: never). */
+    static long SEARCH_ERROR_TEST_AT = 0;
+    static final java.util.concurrent.atomic.AtomicBoolean SEARCH_ERROR_TEST_FIRED = new java.util.concurrent.atomic.AtomicBoolean();
     /** Tests only: the live decision at which the shadow thread throws once per JVM (0: never). */
     static long ERROR_TEST_AT = 0;
     static final java.util.concurrent.atomic.AtomicBoolean ERROR_TEST_FIRED = new java.util.concurrent.atomic.AtomicBoolean();

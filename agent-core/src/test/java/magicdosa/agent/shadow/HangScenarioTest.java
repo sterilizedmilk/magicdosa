@@ -129,4 +129,31 @@ class HangScenarioTest {
         // the restarted shadow answers again in a later turn
         assertTrue(st.delegated.values().stream().mapToInt(Integer::intValue).sum() > 4, why); // more than before the error
     }
+
+    /**
+     * An Error of the search itself (a StackOverflowError, an OutOfMemoryError) on the shadow thread (audit-adapter S1
+     * item 3): the search runs on copies, so the shadow goes on; the decision is a failed search, logged and counted.
+     */
+    @Test
+    void anErrorInTheSearchFailsTheSearchNotTheShadow() throws Exception {
+        Scenario s = scenario("search-error-0");
+        s.search = magicdosa.agent.search.SearchConfig.of(2);
+        long at = ShadowGame.SEARCH_ERROR_TEST_AT;
+        ShadowGame.SEARCH_ERROR_TEST_AT = 4;
+        ShadowGame.SEARCH_ERROR_TEST_FIRED.set(false);
+        ShadowGame.Result r;
+        try {
+            r = s.play(2);
+        } finally {
+            ShadowGame.SEARCH_ERROR_TEST_AT = at;
+        }
+        LiveShadow.Stats st = s.stats;
+        String why = st.line() + " samples: " + (r == null ? "none" : r.samples);
+        System.out.println("search error scenario: " + why);
+        assertTrue(ShadowGame.SEARCH_ERROR_TEST_FIRED.get(), why);
+        assertEquals(0, st.shadowErrors, why);
+        assertEquals(1, st.search.getOrDefault("search error: StackOverflowError", 0), why);
+        assertTrue(st.searches > 0, "the shadow searched again after the error: " + why);
+        assertTrue(r != null && r.error == null, why);
+    }
 }
