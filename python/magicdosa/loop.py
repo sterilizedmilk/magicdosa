@@ -310,8 +310,8 @@ class Loop:
         f = Path(out) / "summary.txt"
         if not f.exists():
             return None
-        m = re.search(r"matches=\d+ games=(\d+)", f.read_text(encoding="utf-8", errors="replace"))
-        return int(m.group(1)) if m else 0
+        # one "matches=N games=M" line per lane: one in processes mode, one per h2hThreads lane in threads mode
+        return sum(int(g) for g in re.findall(r"matches=\d+ games=(\d+)", f.read_text(encoding="utf-8", errors="replace")))
 
     def crashed_dir(self) -> Path:
         """Where units without a summary go: next to the run, never inside it, so their shards (complete games of a

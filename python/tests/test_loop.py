@@ -352,3 +352,16 @@ def test_agent_gc_args_by_parallel_mode():
     assert run.agent_gc_args() == "-XX:+UseParallelGC -XX:ParallelGCThreads=4 -Xmn2560m"
     run.cfg = {"parallel": {"mode": "processes"}, "agent_xmx": "2g"}
     assert run.agent_gc_args() == "-XX:ParallelGCThreads=2 -XX:ConcGCThreads=1"
+
+
+def test_unit_games_sums_the_lanes_of_a_threads_unit(tmp_path):
+    # threads mode (h2hThreads): one "matches= games=" line per lane; the first lane alone undercounted the holdout
+    # (12-03: 15 of 105 games), so the loop added units until it gave up
+    lanes = [15, 16, 14, 14, 16, 14, 16]
+    (tmp_path / "summary.txt").write_text("match hgen0-0: x1-A in seat 0; games won x1-A 2, x1-B 1\n" + "".join(
+        f"IzzetProwess.dck (agent, random) vs IzzetProwess.dck (Forge AI): matches=6 games={g} errors=0\n"
+        for g in lanes) + "RESULT PASS\n")
+    assert loop.Loop.unit_games(tmp_path) == 105
+    (tmp_path / "summary.txt").write_text("x vs y: matches=40 games=97 errors=0\nRESULT PASS\n")
+    assert loop.Loop.unit_games(tmp_path) == 97
+    assert loop.Loop.unit_games(tmp_path / "none") is None
