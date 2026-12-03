@@ -104,7 +104,7 @@ import java.util.function.Predicate;
 public class AgentPlayerController extends ObservedAiController {
     // collaborators: each holds the state and logic of one family (see checkpointParts())
     final CastPlan castPlan = new CastPlan(this);
-    final ManaPayment manaPayment = new ManaPayment(this);
+    final PaymentSteps paymentSteps = new PaymentSteps(this);
     final CostOrder costOrder = new CostOrder(this);
     final PriorityWindow priorityWindow = new PriorityWindow(this);
     final CastChoices castChoices = new CastChoices(this);
@@ -113,7 +113,7 @@ public class AgentPlayerController extends ObservedAiController {
 
     @Override
     protected List<Object> checkpointParts() {
-        return List.of(castPlan, manaPayment, costOrder, priorityWindow, castChoices, cardChoices, targetRequests);
+        return List.of(castPlan, paymentSteps, costOrder, priorityWindow, castChoices, cardChoices, targetRequests);
     }
 
     static final SelectionConstraints ONE = SelectionConstraints.newBuilder().setMin(1).setMax(1).build();
@@ -620,13 +620,13 @@ public class AgentPlayerController extends ObservedAiController {
         int lifePaidBySources = 0;
         int refusals = 0;
         try {
-            boolean decided = manaPayment.unlessCostDecided;
-            manaPayment.unlessCostDecided = false;
+            boolean decided = paymentSteps.unlessCostDecided;
+            paymentSteps.unlessCostDecided = false;
             if (effect && !toPay.isPaid() && !decided) {
                 // 605.3a (planning decision 8, 12-01): "pay or not" is its own decision, asked only when the cost can be
                 // paid; the sources are then chosen with the same steps as while casting
                 int budget = ManaSources.lifeBudget(player, ability, true);
-                if (manaPayment.payOptions(toPay, ability, budget).isEmpty()) {
+                if (paymentSteps.payOptions(toPay, ability, budget).isEmpty()) {
                     completed = true;
                     return false; // nothing can pay it: not paid, nothing asked
                 }
@@ -644,7 +644,7 @@ public class AgentPlayerController extends ObservedAiController {
             }
             while (!toPay.isPaid()) {
                 int budget = ManaSources.lifeBudget(player, ability, effect) - lifeToPay;
-                List<ManaPayment.PayOption> options = manaPayment.payOptions(toPay, ability, budget);
+                List<PaymentSteps.PayOption> options = paymentSteps.payOptions(toPay, ability, budget);
                 if (options.isEmpty()) {
                     if (!effect) {
                         StringBuilder why = new StringBuilder();
@@ -659,23 +659,23 @@ public class AgentPlayerController extends ObservedAiController {
                     completed = effect;
                     return false;
                 }
-                ManaPayment.PayOption pick;
+                PaymentSteps.PayOption pick;
                 if (options.size() == 1) {
                     pick = options.get(0); // one possible step: not asked
                 } else {
                     List<Candidate> candidates = new ArrayList<>();
-                    for (ManaPayment.PayOption o : options) {
-                        candidates.add(manaPayment.payCandidate(o));
+                    for (PaymentSteps.PayOption o : options) {
+                        candidates.add(paymentSteps.payCandidate(o));
                     }
                     if (forgeAiPlan == null) {
-                        forgeAiPlan = manaPayment.forgeAiPaymentPlan(toPay, ability, effect);
+                        forgeAiPlan = paymentSteps.forgeAiPaymentPlan(toPay, ability, effect);
                     }
                     List<Card> plan = forgeAiPlan;
                     List<Integer> chosen = decide(DecisionType.DECISION_TYPE_MANA_PAYMENT, "applyManaToCost", candidates, ONE,
                         context(ability).setManaCost(toPay.toString()).addAllPaidSourceIds(paidSources)
                             .setPaidManaUnits(ability.getPayingMana().size()).setPaidLife(lifeToPay + lifePaidBySources)
                             .setEnginePrompt(prompt == null ? "" : prompt).build(),
-                        bundle, () -> List.of(manaPayment.forgeAiPaymentStep(toPay, options, plan)));
+                        bundle, () -> List.of(paymentSteps.forgeAiPaymentStep(toPay, options, plan)));
                     if (chosen == null) {
                         return ComputerUtilMana.payManaCost(toPay, ability, player, effect);
                     }
@@ -683,17 +683,17 @@ public class AgentPlayerController extends ObservedAiController {
                 }
                 // the source of a chosen kind, decided once for the step (sourceInKind may answer only its first call:
                 // a search copy's recorded card; audit-adapter G1)
-                ManaSources.Source source = pick.life() || pick.pool() != null ? null : manaPayment.activated(pick);
+                ManaSources.Source source = pick.life() || pick.pool() != null ? null : paymentSteps.activated(pick);
                 if (pick.life()) {
                     toPay.payPhyrexian();
                     ability.setSpendPhyrexianMana(true);
                     lifeToPay += 2;
                 } else if (pick.pool() != null) {
                     Mana m = pick.pool().get(0);
-                    manaPayment.payWith(toPay, ability, m);
-                    manaPayment.noteSource(paidSources, m.getSourceCard());
-                } else if (manaPayment.activateWhilePaying(toPay, ability, source, pick.units())) {
-                    manaPayment.noteSource(paidSources, source.card);
+                    paymentSteps.payWith(toPay, ability, m);
+                    paymentSteps.noteSource(paidSources, m.getSourceCard());
+                } else if (paymentSteps.activateWhilePaying(toPay, ability, source, pick.units())) {
+                    paymentSteps.noteSource(paidSources, source.card);
                     lifePaidBySources += source.useFor(pick.color()).life;
                 } else {
                     // Forge refused the activation the check allowed: counted as a refusal (target 0), asked again
@@ -728,7 +728,7 @@ public class AgentPlayerController extends ObservedAiController {
 
     @Override
     protected boolean colourInPayment(SpellAbility sa) {
-        return !manaPayment.paymentUnits.isEmpty() || sa != null && sa.isManaAbility();
+        return !paymentSteps.paymentUnits.isEmpty() || sa != null && sa.isManaAbility();
     }
 
     ObservationBuilder observations() {
@@ -784,11 +784,11 @@ public class AgentPlayerController extends ObservedAiController {
         if (pay == null ? !forgeAiPays.get() : pay.get(0) == 0) {
             return false;
         }
-        manaPayment.unlessCostDecided = true;
+        paymentSteps.unlessCostDecided = true;
         try {
             return PlaySpellAbility.payCostDuringAbilityResolve(this, player, cost, sa, null);
         } finally {
-            manaPayment.unlessCostDecided = false;
+            paymentSteps.unlessCostDecided = false;
         }
     }
 
@@ -821,7 +821,7 @@ public class AgentPlayerController extends ObservedAiController {
 
     @Override
     protected boolean answerConfirmPayment(CostPart costPart, String question, SpellAbility sa) {
-        if (manaPayment.unlessCostDecided) {
+        if (paymentSteps.unlessCostDecided) {
             // 12-03 audit B2: the unless cost was answered "pay" (payUnlessCost); Forge asks again for a part it does not
             // treat as mandatory (an UnlessCost never is: energy, discarding a hand or at random), as payOrNot is skipped
             return true;
@@ -1123,8 +1123,8 @@ public class AgentPlayerController extends ObservedAiController {
 
     @Override
     protected byte answerChooseColor(String message, SpellAbility sa, ColorSet colors) {
-        if (!manaPayment.paymentUnits.isEmpty() && sa != null && sa.isManaAbility() && colors.hasAnyColor(manaPayment.paymentUnits.get(0).byteValue())) {
-            return manaPayment.paymentUnits.get(0).byteValue(); // a source activated while paying makes the colour the payment step chose
+        if (!paymentSteps.paymentUnits.isEmpty() && sa != null && sa.isManaAbility() && colors.hasAnyColor(paymentSteps.paymentUnits.get(0).byteValue())) {
+            return paymentSteps.paymentUnits.get(0).byteValue(); // a source activated while paying makes the colour the payment step chose
         }
         List<Byte> options = new ArrayList<>();
         for (byte c : MagicColor.WUBRG) {
@@ -1160,10 +1160,10 @@ public class AgentPlayerController extends ObservedAiController {
 
     @Override
     public Map<Byte, Integer> specifyManaCombo(SpellAbility sa, ColorSet colorSet, int manaAmount, boolean different) {
-        if (manaPayment.paymentUnits.size() == manaAmount) {
+        if (paymentSteps.paymentUnits.size() == manaAmount) {
             // made while paying: the colours the payment step chose (decision 2: a spare unit's colour is a candidate)
             Map<Byte, Integer> chosen = new java.util.TreeMap<>();
-            manaPayment.paymentUnits.forEach(c -> chosen.merge(c.byteValue(), 1, Integer::sum));
+            paymentSteps.paymentUnits.forEach(c -> chosen.merge(c.byteValue(), 1, Integer::sum));
             if (chosen.keySet().stream().allMatch(colorSet::hasAnyColor) && (!different || chosen.size() == manaAmount)) {
                 return chosen;
             }
@@ -1175,7 +1175,7 @@ public class AgentPlayerController extends ObservedAiController {
             }
         }
         List<Map<Byte, Integer>> combos = new ArrayList<>();
-        ManaPayment.combos(colors, 0, manaAmount, different, new java.util.TreeMap<>(), combos);
+        PaymentSteps.combos(colors, 0, manaAmount, different, new java.util.TreeMap<>(), combos);
         if (combos.size() <= 1 || combos.size() > 64) {
             return super.specifyManaCombo(sa, colorSet, manaAmount, different);
         }

@@ -93,10 +93,10 @@ import java.util.function.Predicate;
  * may make for the cost, what stays payable afterwards, activating a source while paying, and Forge AI's own payment
  * plan mapped onto the options. Holds the state of the payment under way.
  */
-final class ManaPayment {
+final class PaymentSteps {
     private final AgentPlayerController owner;
 
-    ManaPayment(AgentPlayerController owner) {
+    PaymentSteps(AgentPlayerController owner) {
         this.owner = owner;
     }
 
