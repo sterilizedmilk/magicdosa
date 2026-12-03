@@ -2254,7 +2254,7 @@ public final class ShadowGame {
         GameMemento m = recorder.capture(game);
         List<StateCopy> ctl = new ArrayList<>();
         for (Player p : game.getRegisteredPlayers()) {
-            ctl.add(StateCopy.of(p.getController(), forge.ai.PlayerControllerAi.class));
+            ctl.addAll(((magicdosa.adapter.forge.ObservedAiController) p.getController()).stateCopies());
         }
         TurnPoint tp = new TurnPoint(game.getPhaseHandler().getTurn(), m, MementoGaps.capture(game), session.checkpoint(), ctl,
             decisionIdx, opponentIdx,

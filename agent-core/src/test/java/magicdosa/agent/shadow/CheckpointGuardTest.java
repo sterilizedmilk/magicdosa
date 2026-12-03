@@ -359,7 +359,7 @@ class CheckpointGuardTest {
         Runnable s = session.checkpoint();
         List<StateCopy> ctl = new ArrayList<>();
         for (Object c : controllers) {
-            ctl.add(StateCopy.of(c, forge.ai.PlayerControllerAi.class));
+            ctl.addAll(((magicdosa.adapter.forge.ObservedAiController) c).stateCopies());
         }
         return () -> {
             s.run();

@@ -90,6 +90,27 @@ public class ObservedAiController extends PlayerControllerAi {
     }
 
     /**
+     * The objects that hold this controller's state besides the controller itself (its collaborators). A turn-start
+     * checkpoint copies them with it ({@link #stateCopies()}); one left out keeps what the undone turn did.
+     */
+    protected List<Object> checkpointParts() {
+        return List.of();
+    }
+
+    /**
+     * Shadow game: copies of this controller's own state for a turn-start checkpoint: its fields below Forge's
+     * controller, then each of {@link #checkpointParts()}.
+     */
+    public final List<StateCopy> stateCopies() {
+        List<StateCopy> copies = new ArrayList<>();
+        copies.add(StateCopy.of(this, PlayerControllerAi.class));
+        for (Object part : checkpointParts()) {
+            copies.add(StateCopy.of(part, Object.class));
+        }
+        return copies;
+    }
+
+    /**
      * How many {@link #forgeAi} answers are being computed now. A count, not a flag: Forge AI computing one calls back
      * into this controller, which may delegate again (a nested delegation) and run {@code forgeAi} inside it; a flag
      * reset by the inner one let the outer answer record itself as a second delegation (2026-12-01).
