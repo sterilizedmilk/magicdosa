@@ -186,6 +186,15 @@ definition, including its source and seed range, in `state.json`.
 - **Training:** finetune `--exclude <root>/holdout.txt` leaves the holdout out of every split.
 - **Overlap check:** `register --split` counts how many holdout shards a generation trained on (`holdout_overlap` in
   `meta.json`).
+- **One-time exception (2026-12-03, user decision D3, wording C7):** the holdout was regenerated once.
+  - Reason: the first holdout was played on build 7499ef0, whose search was effectively depth 1 because of the
+    Gumbel per-copy node-key bug. The policy alarms measure on positions that this search chose.
+  - It was played again once on the fixed build, on the fresh reserved seed block 9,002,000.
+  - The old holdout stays excluded from training for good, and is kept: `league-selfplay/holdout-gen0-depth1` (u0,
+    seeds 9,000,000–9,000,041, 210 shards, listed in `archive/gen1-depth1/holdout-depth1.txt`) and
+    `holdout-gen0.extra` (seeds 9,000,042–9,000,107). It is in no buffer.
+  - League state records the exception under `exceptions` (`holdout-regenerated`), with the old and new seed blocks.
+  - The rule "the holdout never changes" stands otherwise.
 
 ## Generation loop
 
