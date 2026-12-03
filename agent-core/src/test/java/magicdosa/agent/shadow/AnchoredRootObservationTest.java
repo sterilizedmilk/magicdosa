@@ -18,7 +18,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * item's gone source was named by its object of now (sgen1-62-g2 decision 32). The two logs are searched again from
  * every recorded agent request (the shadow plays the recorded answers) with the root observation check on.
  * sgen1-158-g2 (decision 31): a Dragon's Rage Channeler trigger under an Unholy Heat at the anchor, resolved before the
- * root, its source gone by then.
+ * root, its source gone by then. sgen1-172-g2 (decision 18), sgen1-77-g3 (39, 40) and sgen1-6-g1 (52): a look at the
+ * other seat's top card (Mishra's Bauble) counted in the root seat's anchor block (M2); sgen1-6-g1 also has the other
+ * seat's replayed spell set off requests of its own before the root.
  */
 class AnchoredRootObservationTest {
 
@@ -32,7 +34,8 @@ class AnchoredRootObservationTest {
         ForgeSearchGame.ROOT_OBSERVATION_CHECKED.reset();
         ForgeSearchGame.ROOT_OBSERVATION_DIFFERENT.reset();
         try {
-            for (String log : new String[] {"sgen1-62-g2.pb.gz", "sgen1-12-g1.pb.gz", "sgen1-158-g2.pb.gz"}) {
+            for (String log : new String[] {"sgen1-62-g2.pb.gz", "sgen1-12-g1.pb.gz", "sgen1-158-g2.pb.gz",
+                    "sgen1-172-g2.pb.gz", "sgen1-77-g3.pb.gz", "sgen1-6-g1.pb.gz"}) {
                 SearchReplay.replay(Path.of(getClass().getResource(log).toURI()), keys,
                     SearchConfig.fromSystemProperties(1).perCandidate(2, 1), 0);
             }

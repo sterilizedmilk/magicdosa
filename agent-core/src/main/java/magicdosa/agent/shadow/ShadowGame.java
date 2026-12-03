@@ -1548,8 +1548,15 @@ public final class ShadowGame {
                 }
                 if (!search) {
                     for (int k = i; k <= end; k++) {
-                        if (after.get(k).getCardRevealed().getZone() == magicdosa.protocol.v1.Zone.ZONE_LIBRARY) {
-                            leaving.add(after.get(k).getCardRevealed().getId());
+                        // this seat's library only: a look at the other seat's library is not this seat's top (audit
+                        // M2, 2026-12-03: Mishra's Bauble's look at the opponent's top card sat on top of the root seat's
+                        // anchor block too, so every card the root seat saw went one place lower and the copies dealt
+                        // another card where its scry or Expressive Iteration looked: sgen1-6-g1 d52, sgen1-77-g3 d39/d40)
+                        long id = after.get(k).getCardRevealed().getId();
+                        Card c = session.cardOfFormer(id);
+                        if (after.get(k).getCardRevealed().getZone() == magicdosa.protocol.v1.Zone.ZONE_LIBRARY
+                                && c != null && game.getRegisteredPlayers().indexOf(c.getOwner()) == seat) {
+                            leaving.add(id);
                         }
                     }
                 }
