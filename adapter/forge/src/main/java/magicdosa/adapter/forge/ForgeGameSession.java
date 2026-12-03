@@ -625,6 +625,7 @@ public final class ForgeGameSession {
                     cs.set(cs.indexOf(c), a);
                     za.setCards(ca);
                     sb.setCards(cs);
+                    swapRemembered(a, c);
                     return 2;
                 }
             }
@@ -654,7 +655,30 @@ public final class ForgeGameSession {
             za.setCards(ca);
             zb.setCards(cb);
         }
+        swapRemembered(a, b);
         return 1;
+    }
+
+    /**
+     * After an identity swap, what remembered one of the two objects remembers the other: the remembered object is the
+     * game object under the entity ID, which the swap gave to the other card. Expressive Iteration's "you may play the
+     * exiled card" effect remembers the card it exiled; when the real game then showed that card (a Mishra's Bauble)
+     * and the shadow's sampled card there traded places with a Bauble from the library, the effect still remembered
+     * the sampled card, now in the library, and the recorded cast from exile was not among the seat's abilities
+     * (sgen1-101-g3 turn 8, 2026-12-03: the shadow went on to combat without it and its replay of the attack was refused).
+     */
+    private void swapRemembered(Card a, Card b) {
+        for (Card c : game.getCardsInGame()) {
+            boolean ra = c.isRemembered(a);
+            boolean rb = c.isRemembered(b);
+            if (ra == rb) {
+                continue;
+            }
+            Card was = ra ? a : b;
+            Card now = ra ? b : a;
+            c.removeRemembered(was);
+            c.addRemembered(now);
+        }
     }
 
     /**
