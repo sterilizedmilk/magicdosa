@@ -149,6 +149,58 @@ public final class ManaPayments {
     }
 
     /**
+     * Protocol 36 (encoder 11 item E2): whether {@code sa}'s cost can't be judged exactly from the other seat's public
+     * view: cost changes Forge's adjustment would ask the controller about (delve, convoke, improvise, assist, offering,
+     * emerge), affinity, X, or a cost part on hidden cards (discard, reveal or exile from the hand).
+     */
+    public static boolean approximateForOthers(SpellAbility sa) {
+        Card host = sa.getHostCard();
+        if (host != null && (host.hasKeyword(forge.game.keyword.Keyword.DELVE) || host.hasKeyword(forge.game.keyword.Keyword.CONVOKE)
+                || host.hasKeyword(forge.game.keyword.Keyword.IMPROVISE) || host.hasKeyword(forge.game.keyword.Keyword.AFFINITY)
+                || host.hasKeyword(forge.game.keyword.Keyword.ASSIST))) {
+            return true;
+        }
+        if (sa.isSpell() && (sa.isOffering() || sa.isEmerge())) {
+            return true;
+        }
+        Cost cost = sa.getPayCosts();
+        if (cost == null) {
+            return false;
+        }
+        for (forge.game.cost.CostPart part : cost.getCostParts()) {
+            if (part instanceof forge.game.cost.CostDiscard || part instanceof forge.game.cost.CostReveal
+                    || part instanceof forge.game.cost.CostExile ex && ex.getFrom().contains(forge.game.zone.ZoneType.Hand)) {
+                return true;
+            }
+        }
+        CostPartMana mana = cost.getCostMana();
+        return mana != null && mana.getAmountOfX() > 0;
+    }
+
+    /**
+     * Protocol 36 (E2): {@link #payableNow} for the other seat's view: with {@code approximate}, Forge's cost adjustment
+     * is skipped (it may ask the controller), the printed cost judged as it is.
+     */
+    public static boolean payableFromPublic(Player p, SpellAbility sa, boolean approximate) {
+        if (!approximate) {
+            return payableNow(p, sa);
+        }
+        Cost cost = sa.getPayCosts();
+        if (cost == null) {
+            return true;
+        }
+        if (!CostPayment.canPayAdditionalCosts(cost, sa, false) || !evidenceWithoutItself(p, cost, sa)) {
+            return false;
+        }
+        CostPartMana part = cost.getCostMana();
+        ManaCostBeingPaid m = new ManaCostBeingPaid(part == null ? forge.card.mana.ManaCost.ZERO : part.getManaCostFor(sa));
+        if (m.isPaid()) {
+            return true;
+        }
+        return ManaSources.payable(p, m, sa, List.of(), List.of(), ManaSources.uses(p, sa), ManaSources.lifeBudget(p, sa, false));
+    }
+
+    /**
      * Collect evidence of a spell cast from the graveyard (12-02: Detective's Phoenix's bestow, "collect evidence 6"):
      * the spell is on the stack while its costs are paid, so it is not evidence for itself. Forge's
      * {@code CostCollectEvidence.canPay} counts every graveyard card, the spell's own card too, so the cast was offered

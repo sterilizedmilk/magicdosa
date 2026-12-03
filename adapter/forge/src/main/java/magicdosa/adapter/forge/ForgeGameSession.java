@@ -1058,6 +1058,81 @@ public final class ForgeGameSession {
         }));
     }
 
+    /**
+     * Protocol 36 (encoder 11 item E2): what {@code p} may cast or activate from its graveyard and exile now, judged on
+     * public resources only, for the other seat's derived inputs: one entry per face-up card with a way the rules give
+     * there (flashback, escape, a "may cast from the graveyard" bestow, a plotted card from a later turn, an exiled card
+     * an effect lets it play, an adventurer on an adventure, an activated ability that works from the graveyard).
+     * {@code castable}: one way's every cost part is payable from its battlefield, graveyard, exile and pool (timing
+     * ignored); {@code approximate}: a way's cost changes were left out ({@code costChanges}: a cost-changing static on
+     * the battlefield; delve, convoke, improvise, affinity, assist, offering, emerge, X) or a cost part depends on
+     * hidden cards (discard, reveal or exile from the hand). Forge's cost adjustment is skipped where it would ask the
+     * controller (a shadow's opponent answers from the record). The key: the first payable way, else the first way.
+     * Read-only: the abilities' activating player and the game's ability ID counters are put back. Lands are left out.
+     */
+    public List<magicdosa.protocol.v1.OpponentCastable> zoneCasts(Player p, boolean costChanges) {
+        return IdCounters.keeping(game, () -> {
+            List<magicdosa.protocol.v1.OpponentCastable> out = new ArrayList<>();
+            List<Card> cards = new ArrayList<>(p.getCardsIn(ZoneType.Graveyard));
+            for (Card c : p.getCardsIn(ZoneType.Exile)) {
+                if (c.getOwner() == p && !c.isFaceDown()) {
+                    cards.add(c);
+                }
+            }
+            for (Card c : cards) {
+                if (c.isLand()) {
+                    continue;
+                }
+                List<SpellAbility> ways = new ArrayList<>(castsOf(c, p));
+                for (SpellAbility sa : c.getAllSpellAbilities()) {
+                    if (sa.isActivatedAbility() && !sa.isManaAbility() && !sa.isSpell()) {
+                        ways.add(sa);
+                    }
+                }
+                SpellAbility first = null;
+                SpellAbility payable = null;
+                boolean approximate = false;
+                for (SpellAbility sa : ways) {
+                    Player was = sa.getActivatingPlayer();
+                    try {
+                        sa.setActivatingPlayer(p);
+                        if (!sa.getRestrictions().checkZoneRestrictions(c, sa)) {
+                            continue;
+                        }
+                        boolean approx = costChanges || ManaPayments.approximateForOthers(sa);
+                        approximate |= approx;
+                        if (first == null) {
+                            first = sa;
+                        }
+                        if (payable == null && ManaPayments.payableFromPublic(p, sa, approx)) {
+                            payable = sa;
+                        }
+                    } catch (RuntimeException e) {
+                        stats.note("zone casts: check failed: " + e.getClass().getSimpleName());
+                    } finally {
+                        sa.setActivatingPlayer(was);
+                    }
+                }
+                if (first == null) {
+                    continue;
+                }
+                SpellAbility key = payable != null ? payable : first;
+                magicdosa.protocol.v1.OpponentCastable.Builder b = magicdosa.protocol.v1.OpponentCastable.newBuilder()
+                    .setId(ids.idOf(c)).setCastable(payable != null).setApproximate(approximate);
+                if (key.isSpell()) {
+                    b.setSpell(keys.spellKey(key));
+                } else {
+                    AbilityKey k = keys.abilityKey(key);
+                    if (k != null) {
+                        b.setAbility(k);
+                    }
+                }
+                out.add(b.build());
+            }
+            return out;
+        });
+    }
+
     /** The seat's cards a spell may be cast from: its hand, then its graveyard and exile (flashback, escape, ...). */
     private static List<Card> castableZones(Player p) {
         List<Card> out = new ArrayList<>(p.getCardsIn(ZoneType.Hand));
@@ -1088,7 +1163,17 @@ public final class ForgeGameSession {
             Player was = sa.getActivatingPlayer();
             try {
                 sa.setActivatingPlayer(p);
-                out.addAll(forge.game.GameActionUtil.getAlternativeCosts(sa, p, false));
+                List<SpellAbility> alternatives = forge.game.GameActionUtil.getAlternativeCosts(sa, p, false);
+                out.addAll(alternatives);
+                // protocol 36 (encoder 11 items E1, E2): a plotted card, as GameActionUtil makes its cast but without the
+                // timing (Forge offers it only while its owner could cast a sorcery; these lists ignore timing)
+                if (c.isPlotted() && c.isInZone(ZoneType.Exile) && p.equals(c.getOwner()) && !c.enteredThisTurn()
+                        && alternatives.stream().noneMatch(x -> x.isAlternativeCost(forge.game.spellability.AlternativeCost.Plotted))) {
+                    SpellAbility plotted = sa.copyWithNoManaCost(p);
+                    plotted.setAlternativeCost(forge.game.spellability.AlternativeCost.Plotted);
+                    plotted.getRestrictions().setZone(ZoneType.Exile);
+                    out.add(plotted);
+                }
             } finally {
                 sa.setActivatingPlayer(was);
             }
