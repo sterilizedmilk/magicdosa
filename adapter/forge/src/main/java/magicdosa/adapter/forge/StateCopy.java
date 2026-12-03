@@ -64,8 +64,11 @@ public final class StateCopy {
 
     @SuppressWarnings({"unchecked", "rawtypes"})
     private static void refill(Object live, Object saved) {
-        if (live != null && live.getClass().getName().startsWith("java.util.ImmutableCollections")) {
-            return; // an unmodifiable collection never changed
+        if (live != null && (live.getClass().getName().startsWith("java.util.ImmutableCollections")
+                || live.getClass().getName().startsWith("java.util.Collections$Unmodifiable"))) {
+            // an unmodifiable collection never changed (Set.copyOf, and Collections.unmodifiableSet since the agent
+            // seats keep seat order, 9cd95f69: its clear() threw, so every live recovery 1 ended the shadow, 2026-12-03)
+            return;
         }
         if (live instanceof Map m && saved instanceof Map s) {
             m.clear();

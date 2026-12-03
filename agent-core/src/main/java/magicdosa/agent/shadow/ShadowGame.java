@@ -127,6 +127,11 @@ public final class ShadowGame {
         public final List<String> eventSamples = new ArrayList<>();
         public String end = "";
         public String error;
+        /**
+         * The error in full (live mode logs it once per stop): where the shadow was (thread, record decision, turn) and
+         * the exception with its causes and stack traces, bounded in size.
+         */
+        public String errorDetail;
         public long millis;
 
         Result(String game) {
@@ -177,6 +182,7 @@ public final class ShadowGame {
             r.eventSamples.addAll(new ArrayList<>(eventSamples));
             r.end = end;
             r.error = error;
+            r.errorDetail = errorDetail;
             return r;
         }
     }
@@ -529,7 +535,32 @@ public final class ShadowGame {
 
     private DecisionResponse searched(DecisionRequest real) {
         justSearched = null;
-        DecisionResponse resp = searchedOnce(real);
+        DecisionResponse resp;
+        try {
+            if (real.getDecisionId() == SEARCH_ERROR_TEST_AT && SEARCH_ERROR_TEST_FIRED.compareAndSet(false, true)) {
+                throw new StackOverflowError("test search error at decision " + SEARCH_ERROR_TEST_AT); // tests only
+            }
+            resp = searchedOnce(real);
+        } catch (Unwind | ThreadDeath u) {
+            throw u; // the shadow's own unwinds, the hang safeguard ending this thread
+        } catch (Throwable e) {
+            // an Error or exception of the search itself (OutOfMemoryError, StackOverflowError, the code around IsMcts:
+            // audit-adapter S1 item 3): the search runs on copies, the shadow game is as it was. This decision is a
+            // failed search (the network alone), logged in full and counted; before, the shadow ended in an error
+            reusePrev = null;
+            String detail = describe(e);
+            System.err.println("agent-core: search error game=" + rec.header.getGameId() + " seat=" + viewer + " decision "
+                + real.getDecisionId() + " " + real.getType() + " turn " + real.getObservation().getGame().getTurn()
+                + " thread=" + Thread.currentThread().getName() + "\n" + detail);
+            sample(result.samples, "decision " + real.getDecisionId() + ": search error " + e);
+            live.searched(null, java.util.Map.of("search error: " + e.getClass().getSimpleName(), 1));
+            DecisionResponse.Builder b = live.withoutShadow(real, "search failed").toBuilder();
+            for (int i = 0; i < b.getStepsCount(); i++) {
+                b.setSteps(i, b.getSteps(i).toBuilder().setMethod(b.getSteps(i).getMethod().toBuilder()
+                    .setSkipped(magicdosa.protocol.v1.SearchSkipReason.SEARCH_SKIP_REASON_SEARCH_FAILED)));
+            }
+            return b.build();
+        }
         if (reuseOn() && justSearched != null) {
             // the action the seat played (with -Dfollow the recorded one): the next search looks below it
             String played = resp.getChosenCount() == 1 ? justSearchedGame.rootName(resp.getChosen(0)) : null;
@@ -699,7 +730,22 @@ public final class ShadowGame {
             for (int i = anchorAt; i < rec.decisions.size(); i++) {
                 replay.add(rec.decisions.get(i).record());
             }
-            anchor = new magicdosa.agent.search.ForgeSearchGame.Anchor(anchorGame, replay, anchorTops());
+            // the other seat's actions since the anchor (its passes, casts, activations and land plays, in order): the copy
+            // replays them too, or a spell it cast in response is missing at the root (audit G8 (a))
+            List<Event> others = new ArrayList<>();
+            for (Event e : rec.events.subMap(anchorSeq, false, real.getAppliedSeq(), true).values()) {
+                int seat = switch (e.getBodyCase()) {
+                    case PASS_PRIORITY -> e.getEngineHandled() ? -1 : (int) e.getPassPriority().getSeat();
+                    case CAST_SPELL -> (int) e.getCastSpell().getSeat();
+                    case ACTIVATE_ABILITY -> (int) e.getActivateAbility().getSeat();
+                    case PLAY_LAND -> (int) e.getPlayLand().getSeat();
+                    default -> -1;
+                };
+                if (seat >= 0 && seat != viewer) {
+                    others.add(e);
+                }
+            }
+            anchor = new magicdosa.agent.search.ForgeSearchGame.Anchor(anchorGame, replay, anchorTops(), others);
         }
         magicdosa.agent.search.ForgeSearchGame g = new magicdosa.agent.search.ForgeSearchGame(game, session, real, keys,
             decks, gamesWon, rec.header.getMatchId(), rec.header.getGameNumber(), anchor).withSettings(live.search())
@@ -863,6 +909,12 @@ public final class ShadowGame {
         }
     }
     static final java.util.concurrent.atomic.AtomicBoolean HANG_TEST_FIRED = new java.util.concurrent.atomic.AtomicBoolean();
+    /** Tests only: the decision whose search throws a StackOverflowError once per JVM (0: never). */
+    static long SEARCH_ERROR_TEST_AT = 0;
+    static final java.util.concurrent.atomic.AtomicBoolean SEARCH_ERROR_TEST_FIRED = new java.util.concurrent.atomic.AtomicBoolean();
+    /** Tests only: the live decision at which the shadow thread throws once per JVM (0: never). */
+    static long ERROR_TEST_AT = 0;
+    static final java.util.concurrent.atomic.AtomicBoolean ERROR_TEST_FIRED = new java.util.concurrent.atomic.AtomicBoolean();
 
     /** The record marks an answer the shadow does not know (an unintended fallback of the real game) with this ID. */
     static final long UNKNOWN_ANSWER = 0;
@@ -975,6 +1027,13 @@ public final class ShadowGame {
     }
 
     /** Live mode: the shadow unwinds at its next question about the record (the stream was abandoned). */
+    /** Live mode, a shadow started again after an error: tracking resumes after the real turn {@code turn}. */
+    public void resumeAfter(int turn) {
+        resumeAfterTurn = turn;
+    }
+
+    private int resumeAfterTurn = -1;
+
     public void stop() {
         stop = true;
     }
@@ -1053,7 +1112,10 @@ public final class ShadowGame {
             long firstSeq = rec.snapshots.get(si).snapshot().getSeq();
             // an unwind is handled at the top of the loop, so that one thrown while recovering (a rebuild whose belief
             // sample does not fit: recovery 3 to the next turn start) is handled in turn
-            Unwind carried = null;
+            // a shadow started again after an error (live): tracking resumes from the real snapshot after the turn of
+            // the error, as recovery 3 does
+            Unwind carried = resumeAfterTurn >= 0
+                ? new Unwind("started again after a shadow error", Unwind.Kind.NEXT_TURN, resumeAfterTurn) : null;
             while (true) {
                 try {
                     if (carried != null) {
@@ -1100,7 +1162,47 @@ public final class ShadowGame {
             for (int i = 0; i < Math.min(8, st.length); i++) {
                 result.error += "\n    at " + st[i];
             }
+            result.errorDetail = where() + "\n" + describe(e);
         }
+    }
+
+    /** Where the shadow is: its thread, the record decision it is at, the shadow game's turn. */
+    private String where() {
+        StringBuilder b = new StringBuilder("thread=").append(Thread.currentThread().getName())
+            .append(" seat=").append(viewer).append(" recordDecisionIdx=").append(decisionIdx).append('/').append(rec.decisions.size());
+        try {
+            if (decisionIdx < rec.decisions.size()) {
+                DecisionRequest q = rec.decisions.get(decisionIdx).record().getRequest();
+                b.append(" decisionId=").append(q.getDecisionId()).append(' ').append(q.getType().name().replace("DECISION_TYPE_", ""));
+            }
+            if (game != null) {
+                b.append(" shadowTurn=").append(game.getPhaseHandler().getTurn()).append(' ').append(game.getPhaseHandler().getPhase());
+            }
+        } catch (RuntimeException ignored) {
+            // the location is a best effort: the error itself is what matters
+        }
+        return b.toString();
+    }
+
+    /** Bound of {@link #describe}, in characters. */
+    static final int DESCRIBE_MAX_CHARS = 12_000;
+
+    /** The exception with its causes (at most 5) and their stack traces (at most 40 frames each), bounded in size. */
+    static String describe(Throwable e) {
+        StringBuilder b = new StringBuilder();
+        java.util.Set<Throwable> seen = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
+        int depth = 0;
+        for (Throwable t = e; t != null && depth < 5 && seen.add(t); t = t.getCause(), depth++) {
+            b.append(depth == 0 ? "" : "Caused by: ").append(t.getClass().getName()).append(": ").append(t.getMessage()).append('\n');
+            StackTraceElement[] st = t.getStackTrace();
+            for (int i = 0; i < Math.min(40, st.length); i++) {
+                b.append("    at ").append(st[i]).append('\n');
+            }
+            if (st.length > 40) {
+                b.append("    ... ").append(st.length - 40).append(" more\n");
+            }
+        }
+        return b.length() > DESCRIBE_MAX_CHARS ? b.substring(0, DESCRIBE_MAX_CHARS) + "\n    ... truncated" : b.toString();
     }
 
     /** Handles an unwind of the shadow; true when the shadow ends. May throw another unwind (handled in turn). */
@@ -1565,8 +1667,15 @@ public final class ShadowGame {
                 }
                 if (!search) {
                     for (int k = i; k <= end; k++) {
-                        if (after.get(k).getCardRevealed().getZone() == magicdosa.protocol.v1.Zone.ZONE_LIBRARY) {
-                            leaving.add(after.get(k).getCardRevealed().getId());
+                        // this seat's library only: a look at the other seat's library is not this seat's top (audit
+                        // M2, 2026-12-03: Mishra's Bauble's look at the opponent's top card sat on top of the root seat's
+                        // anchor block too, so every card the root seat saw went one place lower and the copies dealt
+                        // another card where its scry or Expressive Iteration looked: sgen1-6-g1 d52, sgen1-77-g3 d39/d40)
+                        long id = after.get(k).getCardRevealed().getId();
+                        Card c = session.cardOfFormer(id);
+                        if (after.get(k).getCardRevealed().getZone() == magicdosa.protocol.v1.Zone.ZONE_LIBRARY
+                                && c != null && game.getRegisteredPlayers().indexOf(c.getOwner()) == seat) {
+                            leaving.add(id);
                         }
                     }
                 }
@@ -2788,6 +2897,10 @@ public final class ShadowGame {
 
         @Override
         public DecisionResponse decide(DecisionRequest request) {
+            if (live != null && live.pending() != null && live.pending().getDecisionId() == ERROR_TEST_AT
+                    && ERROR_TEST_FIRED.compareAndSet(false, true)) {
+                throw new IllegalStateException("test error at decision " + ERROR_TEST_AT); // tests only
+            }
             if (live != null && live.pending() != null && live.pending().getDecisionId() == HANG_TEST_AT
                     && HANG_TEST_FIRED.compareAndSet(false, true) && hangTestFirstTime()) {
                 // test of the hang safeguard (-Dmagicdosa.shadowHangTestAt=<decision ID>): this thread spins at the
@@ -3046,6 +3159,21 @@ public final class ShadowGame {
                 }
                 out.addChosen(j);
             }
+            if (request.getType() != real.getType() || !ForgeGameSession.answerFits(request, out.build())) {
+                // the real answer does not answer this shadow request (in recovery 3 the requests are paired in order,
+                // without the fingerprint; an empty real answer passes the candidate mapping as it is): the shadow cannot
+                // go on in this turn. Before, the decision layer refused the answer and the shadow ended in an error for
+                // the rest of the game (audit-adapter S1: "answer [] breaks the request's constraints" against a
+                // PRIORITY; gen0-c4, likely hgen0-47-g1)
+                String why = "decision " + real.getDecisionId() + ": the real answer " + resp.getChosenList() + " to a "
+                    + real.getType() + " does not answer the shadow's " + request.getType() + " "
+                    + text(request.getConstraints());
+                if (stage != 3 && !forcedRegeneration) {
+                    escalate(real, why);
+                }
+                lastTry.put(id, false);
+                throw new Unwind(why, Unwind.Kind.NEXT_TURN, real.getObservation().getGame().getTurn());
+            }
             if (beliefSamples) {
                 revealsAhead(real.getAppliedSeq());
             }
@@ -3172,6 +3300,36 @@ public final class ShadowGame {
         result.recovery2Failed.merge(kind(cause), 1, Integer::sum);
         skipCause = "recovery 2 did not hold: " + kind(cause) + rebuildGaps();
         sample(result.samples, "search skipped for the rest of turn " + real.getObservation().getGame().getTurn() + ": " + cause);
+    }
+
+    /**
+     * Recovery after the engine refused the other seat's recorded answer (the shadow cannot go on as recorded): ① and ②
+     * as for a critical mismatch at a decision; ③ gives up the rest of the turn (the shadow cannot play past it) and
+     * tracking resumes from the real snapshot of the next turn.
+     */
+    private void escalateReplay(String cause) {
+        int turnNow = game.getPhaseHandler().getTurn();
+        if (turnNow != stageTurn) {
+            stage = 0;
+            stageTurn = turnNow;
+        }
+        String where = "turn " + turnNow + " " + game.getPhaseHandler().getPhase();
+        sample(result.samples, where + ": " + cause);
+        if (stage == 0) {
+            stage = 1;
+            result.recoveries1++;
+            stageCause = cause;
+            throw new Unwind("recovery 1 at " + where, Unwind.Kind.RESTORE);
+        } else if (stage == 1) {
+            stage = 2;
+            result.recoveries2++;
+            result.recovery1Failed.merge(kind(cause), 1, Integer::sum);
+            throw new Unwind("recovery 2 at " + where, Unwind.Kind.RESTORE);
+        }
+        stage = 3;
+        result.recoveries3++;
+        result.recovery2Failed.merge(kind(cause), 1, Integer::sum);
+        throw new Unwind(cause, Unwind.Kind.NEXT_TURN, turnNow);
     }
 
     /** Live mode: the last real event taken into the other seat's record and the shuffle list. */
@@ -3525,6 +3683,18 @@ public final class ShadowGame {
                 result.replayMismatches.add("turn " + game.getPhaseHandler().getTurn() + " "
                     + game.getPhaseHandler().getPhase() + ": " + what);
             }
+        }
+
+        @Override
+        public void refused(int seat, String what) {
+            mismatch(seat, what);
+            escalateReplay("other seat's replay refused: " + what);
+        }
+
+        @Override
+        public void cannotApply(int seat, String what) {
+            mismatch(seat, what);
+            escalateReplay("other seat's replay cannot apply: " + what);
         }
     }
 

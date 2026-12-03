@@ -447,6 +447,17 @@ public final class SnapshotBuilder {
             if (source != null && controller != null && e.getKind() == magicdosa.protocol.v1.EffectKind.EFFECT_KIND_CONTINUOUS
                     && e.hasAbility()) {
                 Card made = resolveEffect(game, source, controller, e.getAbility(), keys);
+                if (made != null && !made.hasRemembered()) {
+                    // resolved again without the ability's own remembered objects (an effect that applies to the cards it
+                    // remembers, as "you may play the exiled card"): it remembers the objects the snapshot shows it
+                    // affecting (audit-adapter P3, 2026-12-03)
+                    for (magicdosa.protocol.v1.ObjectRef ref : e.getAffectedList()) {
+                        Card c = ref.hasEntityId() ? byId.get(ref.getEntityId()) : null;
+                        if (c != null) {
+                            made.addRemembered(game.getCardState(c));
+                        }
+                    }
+                }
                 if (made != null) {
                     out.put(made, e.getId());
                     continue;

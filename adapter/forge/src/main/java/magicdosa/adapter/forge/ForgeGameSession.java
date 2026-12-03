@@ -401,12 +401,22 @@ public final class ForgeGameSession {
         from.game.getStack().forEach(theirs::add);
         List<SpellAbilityStackInstance> ours = new ArrayList<>();
         game.getStack().forEach(ours::add);
-        if (theirs.size() == ours.size()) {
-            for (int i = 0; i < ours.size(); i++) {
-                long src = from.ids.sourceOf(theirs.get(i), 0);
-                if (src != 0 && from.ids.cardOf(src) == null) {
-                    ids.setSource(ours.get(i), goneId.applyAsLong(src));
-                }
+        // the stack lists top first; a copy of an older game (a search anchor) shares the bottom of from's stack (what was
+        // added since is on top of from's; what resolved since, on top of the copy's): the items are matched from the
+        // bottom while their hosts' Forge card numbers agree (the copier keeps them; 2026-12-03, audit G8 (c): a fetch
+        // land's ability over Mishra's Bauble's; sgen1-158-g2: an Unholy Heat above a Dragon's Rage Channeler trigger at
+        // the anchor, resolved before the root)
+        for (int i = 1; i <= Math.min(ours.size(), theirs.size()); i++) {
+            SpellAbilityStackInstance mine = ours.get(ours.size() - i);
+            SpellAbilityStackInstance other = theirs.get(theirs.size() - i);
+            Card mh = mine.getSpellAbility().getHostCard();
+            Card oh = other.getSpellAbility().getHostCard();
+            if (mh == null || oh == null || mh.getId() != oh.getId()) {
+                break;
+            }
+            long src = from.ids.sourceOf(other, 0);
+            if (src != 0 && from.ids.cardOf(src) == null) {
+                ids.setSource(mine, goneId.applyAsLong(src));
             }
         }
         facts.inheritSources(from.facts, game, goneId);
@@ -649,6 +659,7 @@ public final class ForgeGameSession {
                     cs.set(cs.indexOf(c), a);
                     za.setCards(ca);
                     sb.setCards(cs);
+                    swapRemembered(a, c);
                     return 2;
                 }
             }
@@ -678,7 +689,111 @@ public final class ForgeGameSession {
             za.setCards(ca);
             zb.setCards(cb);
         }
+        swapRemembered(a, b);
         return 1;
+    }
+
+    /**
+     * After an identity swap, what remembered one of the two objects remembers the other: the remembered object is the
+     * game object under the entity ID, which the swap gave to the other card. Expressive Iteration's "you may play the
+     * exiled card" effect remembers the card it exiled; when the real game then showed that card (a Mishra's Bauble)
+     * and the shadow's sampled card there traded places with a Bauble from the library, the effect still remembered
+     * the sampled card, now in the library, and the recorded cast from exile was not among the seat's abilities
+     * (sgen1-101-g3 turn 8, 2026-12-03: the shadow went on to combat without it and its replay of the attack was refused).
+     */
+    private void swapRemembered(Card a, Card b) {
+        swapCardLinks(a, b);
+        boolean moved = false;
+        for (Card c : game.getCardsInGame()) {
+            boolean ra = c.isRemembered(a);
+            boolean rb = c.isRemembered(b);
+            if (ra == rb) {
+                continue;
+            }
+            Card was = ra ? a : b;
+            Card now = ra ? b : a;
+            c.removeRemembered(was);
+            c.addRemembered(now);
+            moved = true;
+        }
+        if (moved) {
+            // a static ability over the remembered cards (Expressive Iteration's MayPlay) applied itself to the card
+            // that went away: Forge applies it anew only when it checks the static abilities, which nothing does before
+            // the seat is asked again (nk-0-g2 turn 13, 2026-12-03: the Channeler cast from exile not found, the effect
+            // remembering it, its mayPlay empty)
+            game.getAction().checkStaticAbilities(false);
+        }
+    }
+
+    /**
+     * After an identity swap, the links a card keeps itself go with the game object too (audit-adapter P1, 2026-12-03:
+     * a card revealed as it is exiled takes its identity in exile): what exiled it (exiledWith and the exiling card's
+     * list of exiled cards, exiledBy, exiledSA: "exiled with" links, an adventure), the turn it entered its zone, foretold,
+     * and plotted (set directly,
+     * as GameCopier does: setPlotted(true) would fire the plot trigger again).
+     */
+    private static void swapCardLinks(Card a, Card b) {
+        Card wa = a.getExiledWith();
+        Card wb = b.getExiledWith();
+        Player pa = a.getExiledBy();
+        Player pb = b.getExiledBy();
+        forge.game.spellability.SpellAbility sa = a.getExiledSA();
+        forge.game.spellability.SpellAbility sb = b.getExiledSA();
+        // the turn it entered its zone (a plotted card may be cast from exile only on a later turn: audit-adapter T1)
+        int ta = a.getTurnInZone();
+        a.setTurnInZone(b.getTurnInZone());
+        b.setTurnInZone(ta);
+        if (wa == null && wb == null && pa == null && pb == null && sa == null && sb == null
+                && a.isForetold() == b.isForetold() && a.isPlotted() == b.isPlotted()) {
+            return;
+        }
+        boolean aListed = wa != null && wa.getExiledCards().contains(a);
+        boolean bListed = wb != null && wb.getExiledCards().contains(b);
+        if (aListed) {
+            wa.removeExiledCard(a);
+        }
+        if (bListed) {
+            wb.removeExiledCard(b);
+        }
+        if (aListed) {
+            wa.addExiledCard(b);
+        }
+        if (bListed) {
+            wb.addExiledCard(a);
+        }
+        a.setExiledWith(wb);
+        b.setExiledWith(wa);
+        a.setExiledBy(pb);
+        b.setExiledBy(pa);
+        a.setExiledSA(sb);
+        b.setExiledSA(sa);
+        boolean fa = a.isForetold();
+        a.setForetold(b.isForetold());
+        b.setForetold(fa);
+        boolean plotA = a.isPlotted();
+        setPlottedField(a, b.isPlotted());
+        setPlottedField(b, plotA);
+    }
+
+    private static final java.lang.reflect.Field PLOTTED;
+
+    static {
+        java.lang.reflect.Field f;
+        try {
+            f = Card.class.getDeclaredField("plotted");
+            f.setAccessible(true);
+        } catch (ReflectiveOperationException e) {
+            throw new ExceptionInInitializerError(e);
+        }
+        PLOTTED = f;
+    }
+
+    private static void setPlottedField(Card c, boolean plotted) {
+        try {
+            PLOTTED.setBoolean(c, plotted);
+        } catch (IllegalAccessException e) {
+            throw new IllegalStateException(e);
+        }
     }
 
     /**
@@ -2675,6 +2790,11 @@ public final class ForgeGameSession {
             return new Asked(request, response, FallbackReason.FALLBACK_REASON_ILLEGAL_ACTION);
         }
         return new Asked(request, response, null);
+    }
+
+    /** Whether {@code resp} answers {@code req} within its constraints (what {@link #ask} checks; the shadow, tests). */
+    public static boolean answerFits(DecisionRequest req, DecisionResponse resp) {
+        return valid(req, resp);
     }
 
     private static boolean valid(DecisionRequest req, DecisionResponse resp) {

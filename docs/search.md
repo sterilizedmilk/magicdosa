@@ -717,3 +717,20 @@ and action list (`KEY_TRACE`, tests only) must come out the same.
 - **Not a key leak, left as it is:** when two sources of one payment kind differ only in observation fields the kind
   ignores (an Island played this turn beside an old one), the adapter picks the first by entity ID. So copies with
   different salts can tap different ones. The scenario avoids that case.
+
+## Anchored copies replay to the root (2026-12-03, audit G8)
+
+A root inside an action is searched from an anchor (the root seat's last priority decision); the copy replays what
+happened since, and every copy root must equal the real request (`-Dmagicdosa.search.checkRootObservation`;
+`-Dmagicdosa.search.checkRootObservationEach` prints each differing root once; `AnchoredRootObservationTest` on six
+gen1 logs).
+
+- The root seat's recorded answers are replayed by candidate (cards by Forge card number); a recorded mana payment taps
+  the land the real game tapped (`AgentPlayerController.sourceInKind`, decided once per step).
+- The other seat's recorded actions since the anchor (passes, casts, activations, land plays with their targets and
+  mana payment) are replayed too (`Anchor.others`); the cards it cast or played stay in its hand in the deal.
+- A stack item whose source has left its zone keeps an ID no object has (matched from the bottom of the stacks).
+- **Known gap (C1, audit-adapter):** other requests of the other seat that its replayed action sets off (ordering its own
+  triggers, a surveil) go to the copy's Forge AI (counted "before the root"), not to the record's public answers. The
+  root observation check found no root they changed in the six logs; replaying them from the record is left for later.
+- Floating mana the other seat made outside a payment (`ACTIVATE_MANA_ABILITY`) is not replayed (≤0.27% of roots).

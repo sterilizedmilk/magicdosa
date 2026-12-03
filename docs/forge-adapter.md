@@ -274,6 +274,14 @@ Forge's decision methods and their handling is `docs/player-controller-methods.m
   Forge AI opponent reruns on the same seed; the Forge AI baseline keeps its own play path. Replaying the opponent
   comes in phase 2 as event-log replay, reusing the shadow game's re-apply of the turn's event stream.
 
+- **Rebuilt exile permissions (2026-12-03, audit-adapter P3/A1):** a rebuild (recovery 2) re-marks plotted cards from the
+  record (`ShadowGame.plotted`) and an effect resolved again remembers the objects the snapshot shows it affecting. An
+  adventure's exile is still a gap: its effect comes from a replacement effect that `SnapshotBuilder.resolveEffect` does
+  not find by the effect's ability key (Brazen Borrower, Izzet sideboard). After a rebuild in such a turn the recorded
+  cast of the creature from exile is "not found", which ends in recovery 3.
+- **Identity swaps (2026-12-03, audit-adapter P1/T1):** a swap moves with the object what remembered it, what exiled it
+  (exiledWith and the exiler's list, exiledBy, exiledSA), foretold, plotted and the turn it entered its zone.
+
 ## Protocol 9 and the shadow game (phase 2, 2026-11-10)
 
 - `ResolutionChoice.values` (`ChoiceValue`: flag / number / text) carries the public part of a choice made while

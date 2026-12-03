@@ -215,8 +215,11 @@ public final class LiveShadow implements ShadowGame.Live {
             if (restartAfterHang) {
                 restart();
             }
+            if (restartAfterErrorTurn >= 0) {
+                restartAfterError();
+            }
             if (shadowDone || stopped) {
-                DecisionResponse resp = skippedLocked(r, "shadow stop: " + (result == null ? "stopped" : end(result)), magicdosa.protocol.v1.SearchSkipReason.SEARCH_SKIP_REASON_SHADOW_STOPPED);
+                DecisionResponse resp = skippedLocked(r, "shadow stop: " + (endedByHang ? "hung earlier" : result == null ? "stopped" : end(result)), magicdosa.protocol.v1.SearchSkipReason.SEARCH_SKIP_REASON_SHADOW_STOPPED);
                 rec.decisions.add(new GameRecord.Decision(pos, record(r, resp)));
                 return resp;
             }
@@ -236,7 +239,7 @@ public final class LiveShadow implements ShadowGame.Live {
             }
             if (!answered) {
                 pending = null;
-                DecisionResponse resp = skippedLocked(r, "shadow stop: " + (result == null ? "ended" : end(result)), magicdosa.protocol.v1.SearchSkipReason.SEARCH_SKIP_REASON_SHADOW_STOPPED);
+                DecisionResponse resp = skippedLocked(r, "shadow stop: " + (endedByHang ? "hung earlier" : result == null ? "ended" : end(result)), magicdosa.protocol.v1.SearchSkipReason.SEARCH_SKIP_REASON_SHADOW_STOPPED);
                 rec.decisions.add(new GameRecord.Decision(pos, record(r, resp)));
                 return resp;
             }
@@ -250,6 +253,14 @@ public final class LiveShadow implements ShadowGame.Live {
     private boolean outsideReproducibility;
     /** The shadow is started again from the record at the next decision (its stuck threads were ended). */
     private boolean restartAfterHang;
+    /** Restarts after an error left in this game (-Dmagicdosa.shadowErrorRestarts, default 1). */
+    private int errorRestartsLeft = Integer.getInteger("magicdosa.shadowErrorRestarts", 1);
+    /** The real turn of the error the shadow is to resume after at the next request (-1: none). */
+    private int restartAfterErrorTurn = -1;
+    /** Restarts after a hang left in this game (-Dmagicdosa.shadowHangRestarts, default 1). */
+    private int hangRestartsLeft = Integer.getInteger("magicdosa.shadowHangRestarts", 1);
+    /** The hang safeguard is ending the current shadow thread (counted there as the shadow error). */
+    private boolean endedByHang;
     /** A stuck Forge thread could not be ended: this JVM must not run another Forge game (restart agent-core). */
     private static volatile boolean tainted;
     private final List<String> hangDumps = new ArrayList<>();
@@ -268,9 +279,12 @@ public final class LiveShadow implements ShadowGame.Live {
 
     /**
      * The shadow did not answer within the safeguard: a thread dump of every thread running Forge code, the shadow
-     * stopped, and its threads ended. Ended for certain (all gone), the shadow starts again from the record at the next
-     * decision (one Forge thread per JVM still holds); else the shadow stays stopped for this game and agent-core is
-     * marked for a restart (its remaining decisions are search skipped, cause shadow stop).
+     * stopped, and its threads ended; counted as a shadow error. Ended for certain (all gone), the shadow starts again
+     * from the record at the next decision, at most {@link #hangRestartsLeft} times per game: a restart replays the
+     * same record and, when the hang comes from the record itself (sgen1-101-g3, 2026-12-03: a replay spinning in Forge's
+     * declare-attackers loop), hangs again, which cost the full safeguard on every later decision. After that the shadow
+     * stays stopped for this game and its remaining decisions are answered at once (search skipped, cause shadow stop).
+     * Threads that could not be ended: the shadow stays stopped and agent-core is marked for a restart.
      */
     private void hang(DecisionRequest r) throws InterruptedException {
         List<Thread> forge = forgeThreads();
@@ -288,13 +302,23 @@ public final class LiveShadow implements ShadowGame.Live {
             outsideReproducibility = true;
             stats.hangs++;
             hangDumps.add(dump.toString());
+            stats.shadowErrors++;
+            endedByHang = true; // the stuck thread's own end (ThreadDeath, or the stop) is not counted again
+            if (shadowErrorLine.isEmpty()) {
+                String first = dump.toString().lines().limit(4).map(String::strip).reduce((a, b) -> a + " | " + b).orElse("");
+                shadowErrorLine = first.length() > 400 ? first.substring(0, 400) : first;
+            }
             stopShadow("hang at decision " + r.getDecisionId());
         }
         boolean ended = endThreads(forge);
         synchronized (lock) {
-            if (ended) {
+            if (ended && hangRestartsLeft > 0) {
+                hangRestartsLeft--;
                 restartAfterHang = true;
                 stats.hangRestarts++;
+            } else if (ended) {
+                // no restart left in this game (the restarted shadow hung again)
+                stats.withoutShadow.merge("shadow not restarted: no restart left", 0, Integer::sum);
             } else {
                 tainted = true;
                 stats.hangTainted++;
@@ -352,6 +376,7 @@ public final class LiveShadow implements ShadowGame.Live {
     /** A new shadow from the record (the game start snapshot, every decision so far), after a hang ended the old one. */
     private void restart() {
         restartAfterHang = false;
+        endedByHang = false;
         if (tainted) {
             return;
         }
@@ -587,8 +612,35 @@ public final class LiveShadow implements ShadowGame.Live {
         }
     }
 
+    /**
+     * A shadow that ended in an error starts again from the record, resuming at the real snapshot after the turn of the
+     * error (recovery 3's way; audit-adapter S1 item 2): at most {@link #errorRestartsLeft} times per game. Before, the
+     * rest of the game was answered without the shadow.
+     */
+    private void restartAfterError() {
+        int turn = restartAfterErrorTurn;
+        restartAfterErrorTurn = -1;
+        if (tainted) {
+            return;
+        }
+        stats.withoutShadow.merge("shadow restarted after an error", 0, Integer::sum);
+        shadow = null;
+        thread = null;
+        result = null;
+        stopped = false;
+        shadowDone = false;
+        start(turn);
+    }
+
     private void start() {
+        start(-1);
+    }
+
+    private void start(int resumeAfterTurn) {
         shadow = new ShadowGame(rec, keys, this);
+        if (resumeAfterTurn >= 0) {
+            shadow.resumeAfter(resumeAfterTurn);
+        }
         String name = "Game-shadow-live-" + THREADS.incrementAndGet();
         group = new ThreadGroup(name);
         group.setDaemon(true); // gone with its last thread
@@ -608,20 +660,62 @@ public final class LiveShadow implements ShadowGame.Live {
     private void runShadow() {
         ShadowGame.Result r;
         long t0 = magicdosa.agent.Timing.start(); // measurement only: the shadow thread from start to end
+        String detail = null;
         try {
             r = shadow.runLive();
+            if (r.error != null) {
+                detail = r.errorDetail != null ? r.errorDetail : r.error;
+            }
         } catch (Throwable t) {
             r = null;
-            System.err.println("agent-core: shadow of " + hello.getGameId() + " failed: " + t);
+            detail = "thread=" + Thread.currentThread().getName() + " seat=" + viewer + " (outside the shadow's own handler)\n"
+                + ShadowGame.describe(t);
         }
         magicdosa.agent.Timing.add("shadow.thread", t0);
         synchronized (lock) {
             result = r;
             shadowDone = true;
-            if (r == null || r.error != null) {
+            if ((r == null || r.error != null) && !endedByHang) {
                 stats.shadowErrors++;
+                shadowError(detail);
+                if (errorRestartsLeft > 0 && !over) {
+                    errorRestartsLeft--;
+                    // the turn the error came in: the request waiting for the answer, else the last one recorded
+                    DecisionRequest at = pending != null ? pending
+                        : rec.decisions.isEmpty() ? null : rec.decisions.get(rec.decisions.size() - 1).record().getRequest();
+                    restartAfterErrorTurn = at == null ? 0 : at.getObservation().getGame().getTurn();
+                }
             }
             lock.notifyAll();
+        }
+    }
+
+    /** The first shadow error of this game, one line (shard metadata {@code shadow_error}); empty when there was none. */
+    private String shadowErrorLine = "";
+    private final List<String> errorDetails = new ArrayList<>();
+
+    /**
+     * Logs a shadow that stopped on an error, once per stop (the shadow thread ends with it): the game, the seat, the
+     * real request waiting for the answer, and the error with its location and stack (bounded by ShadowGame.describe).
+     * In threads mode several games share this JVM, so the thread name and game ID tell interference apart. Holds the lock.
+     */
+    private void shadowError(String detail) {
+        String d = detail == null ? "(no detail)" : detail;
+        String waiting = pending == null ? "none" : pending.getDecisionId() + " " + pending.getType().name().replace("DECISION_TYPE_", "")
+            + " turn " + pending.getObservation().getGame().getTurn();
+        System.err.println("agent-core: shadow error game=" + hello.getGameId() + " seat=" + viewer + " realDecisionsSoFar="
+            + stats.decisions + " waitingRequest=" + waiting + " runningShadows=" + RUNNING.get() + "\n" + d);
+        if (shadowErrorLine.isEmpty()) {
+            String first = d.lines().limit(3).map(String::strip).reduce((a, b) -> a + " | " + b).orElse("");
+            shadowErrorLine = "realDecision=" + waiting + " | " + (first.length() > 400 ? first.substring(0, 400) : first);
+        }
+        errorDetails.add(d); // the per-game stats file (-Dmagicdosa.shadowStats) keeps it too
+    }
+
+    /** One line about the first shadow error of this game (empty when there was none), for the shard metadata. */
+    public String shadowErrorLine() {
+        synchronized (lock) {
+            return shadowErrorLine;
         }
     }
 
@@ -662,6 +756,7 @@ public final class LiveShadow implements ShadowGame.Live {
             + " derived " + magicdosa.agent.search.DerivedFeatures.failures()
             + " mana " + magicdosa.agent.search.ManaFeatures.failures());
         hangDumps.forEach(d -> out.add("hangDump=" + d.replace('\n', '|')));
+        errorDetails.forEach(d -> out.add("shadow.errorDetail=" + d.replace('\n', '|')));
         stats.unmappedSamples.forEach(x -> out.add("unmappedSample=" + x));
         out.add("winner=" + (rec.gameOver == null || !rec.gameOver.hasWinnerSeat() ? "none" : rec.gameOver.getWinnerSeat())
             + " viewer=" + viewer);

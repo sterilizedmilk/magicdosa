@@ -151,7 +151,7 @@ public class ReplayAiController extends ObservedAiController {
                                 recordedOptionalCosts = oc.getResolutionChoice();
                                 SpellAbility sa = action(e);
                                 if (sa == null) {
-                                    source.mismatch(seat, "recorded " + describe(e) + " not found among the seat's abilities");
+                                    source.cannotApply(seat, "recorded " + describe(e) + " not found among the seat's abilities");
                                     continue;
                                 }
                                 List<SpellAbility> out = new ArrayList<>();
@@ -166,7 +166,7 @@ public class ReplayAiController extends ObservedAiController {
                     }
                     SpellAbility sa = action(e);
                     if (sa == null) {
-                        source.mismatch(seat, "recorded " + describe(e) + " not found among the seat's abilities");
+                        source.cannotApply(seat, "recorded " + describe(e) + " not found among the seat's abilities");
                         source.consume(seat);
                         continue;
                     }
@@ -888,8 +888,35 @@ public class ReplayAiController extends ObservedAiController {
 
     // ---- combat ----
 
+    /** Forge's "Attack declaration invalid" notices in a row (one per ask), and whether one came since the last ask. */
+    private int invalidAttacks;
+    private boolean invalidSinceAsk;
+
+    @Override
+    public void notifyOfValue(SpellAbility sa, forge.game.GameObject target, String value) {
+        if (sa == null && target == null && "Attack declaration invalid".equals(value)) {
+            invalidAttacks++;
+            invalidSinceAsk = true;
+        }
+        super.notifyOfValue(sa, target, value);
+    }
+
     @Override
     public void declareAttackers(Player attacker, Combat combat) {
+        if (!invalidSinceAsk) {
+            invalidAttacks = 0; // a new declaration, not a re-ask
+        }
+        invalidSinceAsk = false;
+        if (invalidAttacks > 0) {
+            // Forge asks again until the declaration is legal (PhaseHandler.declareAttackersTurnBasedAction): the
+            // record's attack (or none, when its next event is no attack) does not fit this game, e.g. a creature that
+            // must attack (Dragon's Rage Channeler with delirium). Answering the same again spun forever (sgen1-101-g3,
+            // 2026-12-03: every later decision hit the 10-minute hang guard). The shadow differs from the real game
+            // here: a critical mismatch, recovered as any other (the replay never declares an attack of its own).
+            source.refused(seat, "the recorded attack is not legal here (turn " + player.getGame().getPhaseHandler().getTurn()
+                + "); next recorded: " + describe(source.peek(seat)));
+            throw new IllegalStateException("the replay went on after a refused attack");
+        }
         Event e = take(Event.BodyCase.DECLARE_ATTACKERS);
         if (e == null) {
             return; // no attack recorded: nobody attacks

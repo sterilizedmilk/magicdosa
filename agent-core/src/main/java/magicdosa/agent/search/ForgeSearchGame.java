@@ -143,9 +143,14 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names {
      * them to the root seat since (taken or looked at from the top; the shadow's Forge card numbers now, -1 for a card
      * whose ID is hidden).
      */
-    public record Anchor(Game game, List<magicdosa.protocol.v1.DecisionRecord> replay, Map<Integer, List<Integer>> tops) {
+    public record Anchor(Game game, List<magicdosa.protocol.v1.DecisionRecord> replay, Map<Integer, List<Integer>> tops,
+                         List<magicdosa.protocol.v1.Event> others) {
         public Anchor(Game game, List<magicdosa.protocol.v1.DecisionRecord> replay) {
-            this(game, replay, Map.of());
+            this(game, replay, Map.of(), List.of());
+        }
+
+        public Anchor(Game game, List<magicdosa.protocol.v1.DecisionRecord> replay, Map<Integer, List<Integer>> tops) {
+            this(game, replay, tops, List.of());
         }
     }
 
@@ -298,6 +303,8 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names {
      * an anchor older than the reveal may hold them elsewhere (the shadow's earlier sample), see {@link #deal}.
      */
     private final Map<Integer, Set<Integer>> seenInHandNow = new HashMap<>();
+    /** Forge card numbers of the cards the other seat cast or played from its hand since the anchor. */
+    private final Set<Integer> playedSinceAnchor = new java.util.HashSet<>();
     /** Per seat, the library positions of the shadow's cards at the root (Forge card number -> index from the top). */
     private final Map<Integer, Map<Integer, Integer>> libraryPositionsNow = new HashMap<>();
     /** Per seat, the positions of the library cards the root seat sees at the root. */
@@ -425,6 +432,8 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names {
     public static final List<String> ROOT_OBSERVATION_SAMPLES = new ArrayList<>();
     /** The kinds of difference sampled so far ({@link #ROOT_OBSERVATION_SAMPLES} keeps one per new kind). */
     public static final java.util.Set<String> ROOT_OBSERVATION_KINDS = new java.util.HashSet<>();
+    /** The roots (game/decision) found different so far (guarded by {@link #ROOT_OBSERVATION_SAMPLES}). */
+    static final java.util.Set<String> ROOT_OBSERVATION_DECISIONS = new java.util.HashSet<>();
 
     /**
      * The copies know what the shadow session knows (2026-11-29 audit B1, default); {@code
@@ -570,6 +579,18 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names {
                     }
                 }
                 seenInHandNow.put(shadow.getRegisteredPlayers().indexOf(p), inHand);
+                if (this.anchor != null) {
+                    // the cards it cast or played since the anchor (shown now): in its hand at the anchor, so the copy can
+                    // replay the action (audit G8 (a): a Lightning Bolt cast in response, missing in every copy)
+                    for (magicdosa.protocol.v1.Event e : this.anchor.others()) {
+                        long id = e.hasCastSpell() ? e.getCastSpell().getCardId() : e.hasPlayLand() ? e.getPlayLand().getCardId() : 0;
+                        Card c = id == 0 ? null : shadowSession.cardOfFormer(id);
+                        if (c != null && c.getOwner() == p) {
+                            inHand.add(c.getId());
+                            playedSinceAnchor.add(c.getId());
+                        }
+                    }
+                }
             }
         }
         for (Player p : shadow.getRegisteredPlayers()) {
@@ -860,6 +881,23 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names {
                     count("deal: a card seen in a hand now taken from the copy's library");
                 }
             }
+            // a card the other seat played since the anchor that the deal would put anywhere: into a dealt hand slot
+            if (lists.containsKey(ZoneType.Hand)) {
+                for (Card y : new ArrayList<>(pool)) {
+                    if (!playedSinceAnchor.contains(y.getId())) {
+                        continue;
+                    }
+                    int k = slotZone.indexOf(ZoneType.Hand);
+                    if (k < 0) {
+                        count("problem: a card played since the anchor has no hand slot to go to");
+                        break;
+                    }
+                    lists.get(ZoneType.Hand).set(slotIndex.get(k), y);
+                    pool.remove(y);
+                    slotZone.remove(k);
+                    slotIndex.remove(k);
+                }
+            }
             // cards seen in a library now go where the shadow has them now (an anchor is older: the shadow put the cards a
             // scry shows on top when they were shown), the rest of the slots are dealt at random
             List<Card> library = lists.get(ZoneType.Library);
@@ -940,6 +978,23 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names {
         return out;
     }
 
+    private Set<Integer> tappedAtRoot;
+
+    /** Forge card numbers of the objects the real request shows tapped (the shadow's cards under their entity IDs). */
+    private Set<Integer> tappedAtRoot() {
+        if (tappedAtRoot == null) {
+            Set<Integer> out = new java.util.HashSet<>();
+            for (magicdosa.protocol.v1.GameObject o : root.getObservation().getObjectsList()) {
+                Card c = o.getTapped() ? shadowSession.cardOf(o.getId()) : null;
+                if (c != null) {
+                    out.add(c.getId());
+                }
+            }
+            tappedAtRoot = out;
+        }
+        return tappedAtRoot;
+    }
+
     /** The copy's decision layer; before the root of an anchored search, its library shuffles keep what the root sees. */
     private AgentPlayerController controller(Game copy, Player p, ForgeGameSession s, Client client) {
         if (anchor == null) {
@@ -947,6 +1002,30 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names {
         }
         int seat = copy.getRegisteredPlayers().indexOf(p);
         return new AgentPlayerController(copy, p, p.getLobbyPlayer(), s) {
+            @Override
+            protected Card sourceInKind(List<Card> kind) {
+                int want = client.tappedAsRecorded;
+                client.tappedAsRecorded = -1;
+                if (client.askedRoot) {
+                    return null;
+                }
+                if (want >= 0) {
+                    for (Card c : kind) {
+                        if (c.getId() == want) {
+                            return c;
+                        }
+                    }
+                    count("replay: the recorded source is not in the copy's kind");
+                }
+                // a step the real game did not ask (one option): a card of the kind the root shows tapped
+                for (Card c : kind) {
+                    if (!c.isTapped() && tappedAtRoot().contains(c.getId())) {
+                        return c;
+                    }
+                }
+                return null;
+            }
+
             @Override
             public forge.game.card.CardCollectionView cheatShuffle(forge.game.card.CardCollectionView list) {
                 forge.game.card.CardCollectionView shuffled = super.cheatShuffle(list);
@@ -1192,12 +1271,16 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names {
          */
         private DecisionResponse replay(DecisionRequest r, DecisionResponse.Builder out) {
             if (r.getSeat() != rootSeat) {
-                if (r.getType() == DecisionType.DECISION_TYPE_PRIORITY) {
-                    for (int i = 0; i < r.getCandidatesCount(); i++) {
-                        if (r.getCandidates(i).hasPass()) {
-                            return out.addChosen(i).build();
-                        }
-                    }
+                DecisionResponse other = replayOther(r, out);
+                if (other != null) {
+                    return other;
+                }
+                if (r.getType() != DecisionType.DECISION_TYPE_PRIORITY) {
+                    // what its replayed action set off asks it (since 197acf0; sgen1-6-g1: ordering its own triggers,
+                    // then a Dragon's Rage Channeler surveil): Forge AI answers, as the other seat's requests before an
+                    // unanchored root are answered (counted "before the root"; the root observation check shows the
+                    // effect on the root)
+                    return null;
                 }
                 throw new IllegalStateException("replay: the other seat asked " + r.getType());
             }
@@ -1211,8 +1294,156 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names {
                     + rec.getRequest().getType() + "/" + rec.getRequest().getCandidatesCount() + ", asked " + r.getType()
                     + "/" + r.getCandidatesCount() + " (recorded decision " + rec.getRequest().getDecisionId() + ")");
             }
-            return out.addAllChosen(sameCards(rec.getRequest(), rec.getResponse().getChosenList(), r)).build();
+            List<Integer> chosen = sameCards(rec.getRequest(), rec.getResponse().getChosenList(), r);
+            tappedAsRecorded = -1;
+            if (r.getType() == DecisionType.DECISION_TYPE_MANA_PAYMENT && rec.getResponse().getChosenCount() == 1) {
+                // a kind of mana source: the real game tapped its first card (entity ID order of the shadow), which
+                // the copy's own IDs may order elsewhere in the kind (audit G8 (b): another land tapped at the root)
+                Candidate c = rec.getRequest().getCandidates(rec.getResponse().getChosen(0));
+                if (c.hasManaSource() && c.getManaSource().getSourceIdsCount() > 0) {
+                    Card tapped = shadowSession.cardOf(c.getManaSource().getSourceIds(0));
+                    tappedAsRecorded = tapped == null ? -1 : tapped.getId();
+                }
+            }
+            return out.addAllChosen(chosen).build();
         }
+
+        /** Before the root: the next of the other seat's recorded actions ({@link Anchor#others}). */
+        private int otherNext;
+        /** The other seat's recorded cast or activation under way (its targets and payment answer its next requests). */
+        private magicdosa.protocol.v1.Event otherAction;
+        private int otherPayment;
+
+        /**
+         * Before the root, the other seat as the record shows it since the anchor (audit G8 (a)): at a priority decision
+         * its next recorded action (a pass; a cast, activation or land play, matched by the card's Forge card number and
+         * the spell or ability key), then that action's recorded targets and mana payment. Null: not answerable here.
+         */
+        private DecisionResponse replayOther(DecisionRequest r, DecisionResponse.Builder out) {
+            List<magicdosa.protocol.v1.Event> others = anchor.others();
+            switch (r.getType()) {
+                case DECISION_TYPE_PRIORITY -> {
+                    otherAction = null;
+                    magicdosa.protocol.v1.Event next = otherNext < others.size() ? others.get(otherNext) : null;
+                    if (next != null && !next.hasPassPriority()) {
+                        int j = sameAction(next, r);
+                        if (j >= 0) {
+                            otherNext++;
+                            otherAction = next;
+                            otherPayment = 0;
+                            return out.addChosen(j).build();
+                        }
+                        count("replay: the other seat's recorded action is not among its candidates");
+                    }
+                    if (next != null) {
+                        otherNext++;
+                    }
+                    for (int i = 0; i < r.getCandidatesCount(); i++) {
+                        if (r.getCandidates(i).hasPass()) {
+                            return out.addChosen(i).build();
+                        }
+                    }
+                    return null;
+                }
+                case DECISION_TYPE_TARGET -> {
+                    List<magicdosa.protocol.v1.ObjectRef> targets = otherAction == null ? List.of()
+                        : otherAction.hasCastSpell() ? otherAction.getCastSpell().getTargetsList()
+                        : otherAction.getActivateAbility().getTargetsList();
+                    List<Integer> chosen = new ArrayList<>();
+                    for (magicdosa.protocol.v1.ObjectRef t : targets) {
+                        for (int i = 0; i < r.getCandidatesCount(); i++) {
+                            if (!chosen.contains(i) && r.getCandidates(i).hasTarget() && sameRef(t, r.getCandidates(i).getTarget())) {
+                                chosen.add(i);
+                                break;
+                            }
+                        }
+                    }
+                    if (chosen.isEmpty() || chosen.size() > r.getConstraints().getMax()) {
+                        return null;
+                    }
+                    return out.addAllChosen(chosen).build();
+                }
+                case DECISION_TYPE_MANA_PAYMENT -> {
+                    List<magicdosa.protocol.v1.ManaPayment> pay = otherAction == null ? List.of()
+                        : otherAction.hasCastSpell() ? otherAction.getCastSpell().getPaymentList()
+                        : otherAction.getActivateAbility().getPaymentList();
+                    while (otherPayment < pay.size()) {
+                        magicdosa.protocol.v1.ManaPayment piece = pay.get(otherPayment++);
+                        int j = samePayment(piece, r);
+                        if (j >= 0) {
+                            return out.addChosen(j).build();
+                        }
+                    }
+                    for (int i = 0; i < r.getCandidatesCount(); i++) {
+                        if (r.getCandidates(i).getPayLife()) {
+                            return out.addChosen(i).build(); // Phyrexian life (no mana piece recorded for it)
+                        }
+                    }
+                    return null;
+                }
+                default -> {
+                    return null;
+                }
+            }
+        }
+
+        /** The candidate of {@code r} that takes the recorded action {@code e}, -1 if none. */
+        private int sameAction(magicdosa.protocol.v1.Event e, DecisionRequest r) {
+            for (int i = 0; i < r.getCandidatesCount(); i++) {
+                Candidate c = r.getCandidates(i);
+                if (e.hasCastSpell() && c.hasCastSpell() && c.getCastSpell().getSpell().equals(e.getCastSpell().getSpell())
+                        && sameCard(e.getCastSpell().getCardId(), c.getCastSpell().getCardId())) {
+                    return i;
+                }
+                if (e.hasActivateAbility() && c.hasActivateAbility()
+                        && c.getActivateAbility().getAbility().equals(e.getActivateAbility().getAbility())
+                        && sameCard(e.getActivateAbility().getSourceId(), c.getActivateAbility().getSourceId())) {
+                    return i;
+                }
+                if (e.hasPlayLand() && c.hasPlayLand() && sameCard(e.getPlayLand().getCardId(), c.getPlayLand().getCardId())) {
+                    return i;
+                }
+            }
+            return -1;
+        }
+
+        /** Whether the shadow's object {@code shadowId} (followed to what it is now) is the copy's {@code copyId}. */
+        private boolean sameCard(long shadowId, long copyId) {
+            Card was = shadowSession.cardOfFormer(shadowId);
+            Card mine = session.cardOf(copyId);
+            return was != null && mine != null && was.getId() == mine.getId();
+        }
+
+        private boolean sameRef(magicdosa.protocol.v1.ObjectRef recorded, magicdosa.protocol.v1.ObjectRef asked) {
+            if (recorded.hasPlayerSeat() || asked.hasPlayerSeat()) {
+                return recorded.hasPlayerSeat() && asked.hasPlayerSeat() && recorded.getPlayerSeat() == asked.getPlayerSeat();
+            }
+            return sameCard(recorded.getEntityId(), asked.getEntityId());
+        }
+
+        /** The payment step of {@code r} that spends the recorded piece (its source's kind, or the pool's colour), -1 if none. */
+        private int samePayment(magicdosa.protocol.v1.ManaPayment piece, DecisionRequest r) {
+            for (int i = 0; i < r.getCandidatesCount(); i++) {
+                Candidate c = r.getCandidates(i);
+                if (piece.hasAbility() && c.hasManaSource()) {
+                    Card was = shadowSession.cardOfFormer(piece.getAbility().getSourceId());
+                    for (long id : c.getManaSource().getSourceIdsList()) {
+                        Card mine = session.cardOf(id);
+                        if (was != null && mine != null && was.getId() == mine.getId()) {
+                            tappedAsRecorded = was.getId();
+                            return i;
+                        }
+                    }
+                }
+                if (piece.hasPool() && c.hasPoolMana() && c.getPoolMana().getColor().equals(piece.getPool().getColor())) {
+                    return i;
+                }
+            }
+            return -1;
+        }
+
+        /** Before the root: the Forge card number of the source the recorded payment step tapped (-1: none). */
+        private int tappedAsRecorded = -1;
 
         /**
          * The recorded answer in the copy's candidate order: a candidate that names a card (a card choice, a target) is
@@ -1387,6 +1618,24 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names {
                 count("root observation diff kind: " + k);
             }
             synchronized (ROOT_OBSERVATION_SAMPLES) {
+                if (ROOT_OBSERVATION_DECISIONS.add(root.getGameId() + "/" + root.getDecisionId())
+                        && Boolean.getBoolean("magicdosa.search.checkRootObservationEach")) {
+                    // diagnosis only: each differing root once, with the real entity IDs and the replayed decisions
+                    List<Long> replayedIds = new ArrayList<>();
+                    for (int i = 0; i < replayed && i < anchor.replay().size(); i++) {
+                        replayedIds.add(anchor.replay().get(i).getRequest().getDecisionId());
+                    }
+                    System.out.println("root differs: " + root.getGameId() + " decision " + root.getDecisionId() + " "
+                        + root.getType() + " turn " + root.getObservation().getGame().getTurn() + " replayed "
+                        + replayedIds + ": " + d.stream().limit(10).toList() + " | content: "
+                        + new java.util.TreeSet<>(CanonicalKey.contentDiff(root, r)) + "\n  real stack "
+                        + root.getObservation().getStackList().stream().map(x -> x.getId() + "<-" + x.getSourceId()).toList()
+                        + " copy stack " + r.getObservation().getStackList().stream().map(x -> x.getId() + "<-" + x.getSourceId()
+                            + "(" + r.getObservation().getObjectsList().stream().filter(o -> o.getId() == x.getSourceId())
+                            .map(o -> o.getZone() + " " + o.getCharacteristics().getName()).findFirst().orElse("none") + ")").toList()
+                        + "\n  anchor tops " + anchor.tops() + " placed " + seenLibraryPositions + " at root " + seenAtRoot
+                        + " left known " + knownLeft);
+                }
                 boolean newKind = !ROOT_OBSERVATION_KINDS.containsAll(kinds);
                 ROOT_OBSERVATION_KINDS.addAll(kinds);
                 if (newKind && ROOT_OBSERVATION_SAMPLES.size() < 40) {

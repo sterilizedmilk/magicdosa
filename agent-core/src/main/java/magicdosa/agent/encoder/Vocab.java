@@ -31,6 +31,8 @@ public final class Vocab {
     private final int version;
     private final Map<Kind, Map<String, Integer>> index = new HashMap<>();
     private final AtomicLong oov = new AtomicLong();
+    /** Misses of lookups made on the calling thread (games share this vocabulary when one agent-core serves several). */
+    private final ThreadLocal<long[]> oovHere = ThreadLocal.withInitial(() -> new long[1]);
     private final Map<String, Long> oovValues = new java.util.concurrent.ConcurrentHashMap<>();
 
     private Vocab(int version) {
@@ -92,6 +94,7 @@ public final class Vocab {
         Integer i = index.get(kind).get(value);
         if (i == null) {
             oov.incrementAndGet();
+            oovHere.get()[0]++;
             oovValues.merge(kind + " " + value, 1L, Long::sum);
             return OOV;
         }
@@ -118,6 +121,11 @@ public final class Vocab {
     /** Lookups that missed since agent-core started (the target decks expect none). */
     public long oovCount() {
         return oov.get();
+    }
+
+    /** Lookups made on the calling thread that missed (a count of one game's own encoding, whatever other games do). */
+    public long oovCountOnThisThread() {
+        return oovHere.get()[0];
     }
 
     public Map<String, Long> oovValues() {

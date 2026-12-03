@@ -388,6 +388,146 @@ class ShadowScenarioTest {
      * unit than the real game. The decision layer now takes the chosen unit itself out of the pool: the recorded payment
      * and the units the pool spent agree, and the shadow follows.
      */
+    /**
+     * Expressive Iteration exiles a card the other seat's shadow does not know until it is shown in exile, and "you may
+     * play the exiled card" remembers the card it exiled. The shadow's sampled card there takes the shown identity by
+     * trading places with a card of that name from the library: the effect (and the card's own links) must follow the
+     * game object, or the recorded cast from exile is not among the seat's abilities (audit-adapter P1, sgen1-101-g3).
+     */
+    @Test
+    void aCardCastFromExpressiveIterationsExileIsReplayed() throws Exception {
+        // seat 0 has turn 4 and nothing to do in seat 1's turn 5 (no lands, no spells): as in sgen1-101-g3 turn 8, its
+        // shadow meets the exile on its own events, not ahead at a decision of its own
+        Scenario s = new Scenario("ei-exile-0", 4, 0);
+        s.seat(0).deck("Island", 30).deck("Mountain", 26).deck("Lightning Bolt", 4)
+            .library("Island", "Mountain", "Island", "Mountain")
+            .hand("Island");
+        s.seat(1).deck("Mountain", 24).deck("Island", 23).deck("Mishra's Bauble", 1).deck("Expressive Iteration", 4)
+            .deck("Preordain", 8)
+            .library("Island", "Preordain", "Mishra's Bauble", "Mountain", "Mountain")
+            .hand("Expressive Iteration")
+            .battlefield("Mountain", "Island");
+        s.search = magicdosa.agent.search.SearchConfig.of(2);
+        s.script = r -> {
+            for (int i = 0; i < r.getCandidatesCount(); i++) {
+                if (r.getType() == magicdosa.protocol.v1.DecisionType.DECISION_TYPE_PRIORITY && r.getCandidates(i).hasPass()) {
+                    return magicdosa.protocol.v1.DecisionResponse.newBuilder().setGameId(r.getGameId())
+                        .setDecisionId(r.getDecisionId()).addChosen(i).build();
+                }
+            }
+            return null;
+        };
+        String ei = "c7aecca5-2f67-4245-ab2d-e723d8b23a67";
+        String bauble = "63afc3d1-7653-476e-838f-fc18d4a62a21";
+        boolean[] castEi = {false};
+        boolean[] castBauble = {false};
+        s.seat1Script = r -> {
+            int pick = -1;
+            boolean main = r.getObservation().getGame().getStep() == magicdosa.protocol.v1.Step.STEP_MAIN1;
+            if (r.getType() == magicdosa.protocol.v1.DecisionType.DECISION_TYPE_PRIORITY && main) {
+                for (int i = 0; i < r.getCandidatesCount() && pick < 0; i++) {
+                    var c = r.getCandidates(i);
+                    String oracle = c.hasCastSpell() ? c.getCastSpell().getSpell().getCard().getOracleId() : "";
+                    if (!castEi[0] && oracle.equals(ei)) {
+                        pick = i;
+                        castEi[0] = true;
+                    } else if (castEi[0] && !castBauble[0] && oracle.equals(bauble)) {
+                        pick = i;
+                        castBauble[0] = true;
+                    }
+                }
+            } else if (r.getType() == magicdosa.protocol.v1.DecisionType.DECISION_TYPE_CHOOSE_CARDS) {
+                // keep the Bauble out of the hand and off the bottom: it is the card exiled
+                for (int i = 0; i < r.getCandidatesCount() && pick < 0; i++) {
+                    long id = r.getCandidates(i).getCardId() != 0 ? r.getCandidates(i).getCardId()
+                        : r.getCandidates(i).hasTarget() ? r.getCandidates(i).getTarget().getEntityId() : 0;
+                    boolean isBauble = false;
+                    for (var o : r.getObservation().getObjectsList()) {
+                        if (o.getId() == id && o.getOracleId().equals(bauble)) {
+                            isBauble = true;
+                        }
+                    }
+                    if (id != 0 && !isBauble) {
+                        pick = i;
+                    }
+                }
+            }
+            return pick < 0 ? null : magicdosa.protocol.v1.DecisionResponse.newBuilder().setGameId(r.getGameId())
+                .setDecisionId(r.getDecisionId()).addChosen(pick).build();
+        };
+        ShadowGame.Result r = s.play(2);
+        assertTrue(castEi[0], "seat 1 did not cast Expressive Iteration");
+        assertTrue(castBauble[0], "seat 1 did not cast the exiled Mishra's Bauble");
+        String why = "replay: " + r.replayMismatches + "; samples: " + r.samples;
+        assertTrue(r.replayMismatches.stream().noneMatch(m -> m.contains("not found among the seat's abilities")), why);
+        clean(r);
+    }
+
+    /**
+     * Plot exiles a card from the hand face up; plotted is a field of the card, and a later turn casts it from exile
+     * without paying its mana cost. The other seat's shadow learns the plotted card only as it is exiled: its sampled
+     * hand card takes the identity there, and the plotted mark must go with the game object, or the recorded cast in
+     * the later turn is not among the seat's abilities (audit-adapter P1, the card-field form of it).
+     */
+    @Test
+    void aPlottedCardTheShadowLearnsInExileIsCastLater() throws Exception {
+        Scenario s = new Scenario("plot-exile-0", 4, 0);
+        s.seat(0).deck("Island", 30).deck("Mountain", 26).deck("Lightning Bolt", 4)
+            .library("Island", "Mountain", "Island", "Mountain", "Island", "Mountain")
+            .hand("Island");
+        s.seat(1).deck("Mountain", 40).deck("Island", 19).deck("Slickshot Show-Off", 1)
+            .library("Mountain", "Island", "Mountain", "Island")
+            .hand("Slickshot Show-Off")
+            .battlefield("Mountain", "Mountain");
+        s.search = magicdosa.agent.search.SearchConfig.of(2);
+        s.script = r -> {
+            for (int i = 0; i < r.getCandidatesCount(); i++) {
+                if (r.getType() == magicdosa.protocol.v1.DecisionType.DECISION_TYPE_PRIORITY && r.getCandidates(i).hasPass()) {
+                    return magicdosa.protocol.v1.DecisionResponse.newBuilder().setGameId(r.getGameId())
+                        .setDecisionId(r.getDecisionId()).addChosen(i).build();
+                }
+            }
+            return null;
+        };
+        String slickshot = "74c7a029-59aa-4511-8e4c-f8f167cda4e2";
+        boolean[] plotted = {false};
+        boolean[] cast = {false};
+        s.seat1Script = r -> {
+            int pick = -1;
+            boolean main = r.getObservation().getGame().getStep() == magicdosa.protocol.v1.Step.STEP_MAIN1;
+            int turn = r.getObservation().getGame().getTurn();
+            if (r.getType() == magicdosa.protocol.v1.DecisionType.DECISION_TYPE_PRIORITY && main) {
+                for (int i = 0; i < r.getCandidatesCount() && pick < 0; i++) {
+                    var c = r.getCandidates(i);
+                    long source = c.hasActivateAbility() ? c.getActivateAbility().getSourceId() : 0;
+                    String sourceOracle = "";
+                    for (var o : r.getObservation().getObjectsList()) {
+                        if (o.getId() == source) {
+                            sourceOracle = o.getOracleId();
+                        }
+                    }
+                    if (!plotted[0] && turn == 5 && sourceOracle.equals(slickshot)
+                            && c.getActivateAbility().getAbility().hasKeyword()) {
+                        pick = i; // the plot special action
+                        plotted[0] = true;
+                    } else if (plotted[0] && !cast[0] && turn == 7 && c.hasCastSpell()
+                            && c.getCastSpell().getSpell().getCard().getOracleId().equals(slickshot)) {
+                        pick = i;
+                        cast[0] = true;
+                    }
+                }
+            }
+            return pick < 0 ? null : magicdosa.protocol.v1.DecisionResponse.newBuilder().setGameId(r.getGameId())
+                .setDecisionId(r.getDecisionId()).addChosen(pick).build();
+        };
+        ShadowGame.Result r = s.play(4);
+        assertTrue(plotted[0], "seat 1 did not plot Slickshot Show-Off");
+        assertTrue(cast[0], "seat 1 did not cast the plotted Slickshot Show-Off");
+        String why = "replay: " + r.replayMismatches + "; samples: " + r.samples;
+        assertTrue(r.replayMismatches.stream().noneMatch(m -> m.contains("not found among the seat's abilities")), why);
+        clean(r);
+    }
+
     @Test
     void theRecordedPaymentNamesTheUnitsThePoolSpent() throws Exception {
         Scenario s = new Scenario("pool-twice-0", 5, 1);

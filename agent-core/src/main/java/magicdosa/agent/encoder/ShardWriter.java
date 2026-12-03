@@ -246,17 +246,17 @@ public final class ShardWriter {
             privileged.put(p.getDecisionId() + "/" + p.getSeat(), p);
         }
         List<Map<String, Object>> rows = new ArrayList<>();
-        long oovBefore = encoder.vocab().oovCount();
+        long oovBefore = encoder.vocab().oovCountOnThisThread();
         List<Decided> withSteps = new ArrayList<>();
         for (Decided d : decided) {
             withSteps.add(needsSteps(d.response()) ? new Decided(d.request(), withSteps(d.request(), d.response())) : d);
         }
         decided = withSteps;
         for (Decided d : decided) {
-            long oovStart = encoder.vocab().oovCount();
+            long oovStart = encoder.vocab().oovCountOnThisThread();
             // protocol 21: the combat summary agent-core encoded is on the answer
             Encoder.Encoded e = encoder.encode(magicdosa.agent.search.CombatFeatures.asEncoded(d.request(), d.response()));
-            int oov = (int) (encoder.vocab().oovCount() - oovStart);
+            int oov = (int) (encoder.vocab().oovCountOnThisThread() - oovStart);
             PrivilegedRecord priv = privileged.get(d.request().getDecisionId() + "/" + d.request().getSeat());
             List<Integer> selectedTokens = new ArrayList<>();
             List<DecisionStep> steps = d.response().getStepsList();
@@ -292,7 +292,7 @@ public final class ShardWriter {
         meta.put("global_features", String.join(",", Encoder.GLOBAL));
         meta.put("token_features", String.join(",", Encoder.TOKEN));
         meta.put("candidate_features", String.join(",", Encoder.CANDIDATE));
-        meta.put("oov", String.valueOf(encoder.vocab().oovCount() - oovBefore));
+        meta.put("oov", String.valueOf(encoder.vocab().oovCountOnThisThread() - oovBefore));
         meta.putAll(extra);
         write(file, rows, meta);
         return file;
