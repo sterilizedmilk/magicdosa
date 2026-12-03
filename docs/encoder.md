@@ -150,6 +150,11 @@ opponent's hand, was rejected: it belongs to belief, and a real hand can be shuf
   with the session that names the game's objects: the shadow's, a search copy's at leaves and boundaries), records
   them on the answer (`DecisionResponse.opponent_available_mana`, `candidate_outlooks`) and restores them on replay
   (`asEncoded`); an engine that sets them is refused; `CanonicalKey` leaves them out. Without a game: known 0.
+  Imitation games (the runner's real-game Forge AI, agent spec `forge-ai`, no agent-core) get them the same way since
+  2026-12-03: `ForgeAiClient.beforeDelegation` (hook `DelegatingClient.beforeDelegation`, called by
+  `ForgeGameSession.resolveDelegation` before Forge AI answers) runs `CombatFeatures.attach` on the real game and
+  `record`s them on the logged answer. Imitation sets made before that have them all at 0 and the Python imitation
+  loader refuses them (`MissingDerivedInputs`).
   The reads must leave the shadow game as it was: its Forge AI may answer next. A first version looked a candidate's
   ability up through Forge AI's ability lists (`ComputerUtilAbility.getSpellAbilities`,
   `getOriginalAndAltCostAbilities`), which change the card's abilities (alternative and optional cost copies, a
