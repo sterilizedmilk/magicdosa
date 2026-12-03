@@ -286,6 +286,30 @@ public final class ShadowCheck {
                 s.println("search-skipped decisions by cause:");
                 sk.entrySet().stream().sorted((x, y) -> Long.compare(y.getValue(), x.getValue()))
                     .forEach(e -> s.println("  " + e.getValue() + "  " + e.getKey()));
+                // derived-input parity (-Dmagicdosa.shadow.derivedParity=true): the runner's real-game reads in the
+                // log against the same reads on the shadow
+                Map<String, long[]> parity = new TreeMap<>();
+                List<String> paritySamples = new ArrayList<>();
+                long parityAbsent = 0;
+                for (ShadowGame.Result r : results) {
+                    r.derivedParity.forEach((k, v) -> {
+                        long[] t = parity.computeIfAbsent(k, x -> new long[2]);
+                        t[0] += v[0];
+                        t[1] += v[1];
+                    });
+                    parityAbsent += r.derivedParityAbsent;
+                    for (String x : r.derivedParitySamples) {
+                        if (paritySamples.size() < 30) {
+                            paritySamples.add(r.game + ": " + x);
+                        }
+                    }
+                }
+                if (!parity.isEmpty() || parityAbsent > 0) {
+                    s.println("derived-input parity (logged real-game reads vs the shadow's), field: same / different:");
+                    parity.forEach((k, v) -> s.println("  " + k + ": " + v[0] + " / " + v[1]));
+                    s.println("  decisions whose logged answer carries none: " + parityAbsent);
+                    paritySamples.forEach(x -> s.println("  differs: " + x));
+                }
                 boolean pass = errors == 0 && matched == decisions && snapMatched == snapshots && decisions > 0;
                 s.println("RESULT " + (pass ? "PASS" : "FAIL"));
                 s.println();
