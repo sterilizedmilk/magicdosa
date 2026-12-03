@@ -22,6 +22,7 @@ class ShadowScenarioTest {
         assertEquals(r.decisions, r.decisionsMatched, why);
         assertEquals(r.snapshots, r.snapshotsMatched, why);
         assertEquals(0, r.searchSkipped, why);
+        assertEquals(List.of(), r.replayMismatches, "the other seat's replay: " + why);
     }
 
     /** Both seats have Geier Reach Sanitarium ({2}, {T}: each player draws a card, then discards a card). */

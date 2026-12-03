@@ -330,7 +330,7 @@ public class ReplayAiController extends ObservedAiController {
                 preparedLife = null;
             }
             if (played && payment != null) {
-                settlePayment(sa, payment);
+                settlePayment(paidVersion(sa), payment);
             }
             return played;
         }
@@ -597,6 +597,24 @@ public class ReplayAiController extends ObservedAiController {
             }
         }
         return false;
+    }
+
+    /**
+     * The spell or ability as it was paid: a cast with a keyword cost chosen (replicate) is paid as another SpellAbility
+     * object, the one on the stack, so the chosen one spent nothing ("payment of Consign to Memory: recorded [U/118,
+     * U/119], spent []", 12-03 audit D).
+     */
+    private SpellAbility paidVersion(SpellAbility sa) {
+        if (!sa.getPayingMana().isEmpty()) {
+            return sa;
+        }
+        for (var si : player.getGame().getStack()) {
+            SpellAbility x = si.getSpellAbility();
+            if (x != sa && x.getHostCard() == sa.getHostCard() && !x.getPayingMana().isEmpty()) {
+                return x;
+            }
+        }
+        return sa;
     }
 
     private void settlePayment(SpellAbility sa, List<magicdosa.protocol.v1.ManaPayment> payment) {
