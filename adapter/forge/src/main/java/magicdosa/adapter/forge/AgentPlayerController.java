@@ -1800,7 +1800,7 @@ public class AgentPlayerController extends ObservedAiController {
 
     /**
      * Set while an unless cost asked "payUnlessCost" is paid: its mana part (applyManaToCost, effect) is then paid without
-     * asking "payOrNot" again.
+     * asking "payOrNot" again, and a part's confirmPayment is not asked either.
      */
     private boolean unlessCostDecided;
 
@@ -1889,6 +1889,11 @@ public class AgentPlayerController extends ObservedAiController {
 
     @Override
     protected boolean answerConfirmPayment(CostPart costPart, String question, SpellAbility sa) {
+        if (unlessCostDecided) {
+            // 12-03 audit B2: the unless cost was answered "pay" (payUnlessCost); Forge asks again for a part it does not
+            // treat as mandatory (an UnlessCost never is: energy, discarding a hand or at random), as payOrNot is skipped
+            return true;
+        }
         List<Integer> chosen = decide(DecisionType.DECISION_TYPE_CHOOSE_OPTION, "confirmPayment",
             List.of(option(0, "do not pay"), option(1, "pay")), ONE, context(sa).setEnginePrompt(question).build(),
             () -> List.of(forgeAi(() -> super.answerConfirmPayment(costPart, question, sa)) ? 1 : 0));
