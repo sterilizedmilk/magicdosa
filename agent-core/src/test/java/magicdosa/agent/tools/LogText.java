@@ -681,8 +681,9 @@ public final class LogText {
         Map<Long, String> hidden = new HashMap<>();
         for (HiddenIdentity h : p.getPrivileged().getIdentitiesList()) {
             String n = cardName(h.getOracleId(), h.getFace());
+            // shown on this line only: put into the viewer's names, a hidden card's later lines would carry a name the
+            // viewer does not know, depending on where the record falls in the file (check (i) 2026-12-03)
             hidden.put(h.getId(), n);
-            names.putIfAbsent(h.getId(), n);
         }
         StringBuilder b = new StringBuilder("[privileged P" + p.getSeat()
             + (p.getDecisionId() != 0 ? " @D" + p.getDecisionId() : "") + "] hidden identities " + hidden.size());
