@@ -54,8 +54,22 @@ layered over the `promote` gate kind in `sprt.py`. `plan` writes them to `<root>
 the gate kind the run stops by (`sprt_status.py` accepts a `.json` kind) and the one `promote` decides with, so the
 stop and the decision always agree.
 
-A promotion is held, not applied, when an alarm is triggered or `alarms.json` is missing. A person checks the report
-and then either runs `promote --accept-alarms "<reason>"` (the reason is logged) or leaves the generation held.
+A promotion is held, not applied, when an alarm is triggered or `alarms.json` is missing.
+
+Waivers (P18, user decision 12-03 "경보 면제"):
+- Only the user waives an alarm, one named alarm at a time, in `<root>/alarm-waivers.json`, written ahead of time.
+- The file is a list of `{"alarm": <name or fnmatch pattern>, "reason": ..., "from": "genA", "to": "genB"}`.
+  - The range includes both ends; `to` may be left out for no end.
+  - An entry without an alarm, a reason or `from` is refused.
+- `promote` (and the loop's promote step) applies only the waivers that cover a triggered alarm's name for that
+  generation. Each applied waiver goes into `promotion.json` under `alarms_waived`, with its reason. Any other alarm
+  still holds, and the held reason lists each alarm with its `[name]`.
+- Alarm names (`league.alarm_name`):
+  - policy alarms: `policy-flat:<type>`, `policy-sharp:<type>`, `policy-flat-vs-target:<type>`,
+    `policy-entropy-change:<type>`, `policy-kl`;
+  - benchmark alarms: `health:<cell>`, `bench-score:<cell>`, `behaviour:<cell>:<column>`.
+- A missing `alarms.json` and pending benchmark rechecks are never waived.
+- `--accept-alarms` (waive all) is removed and refuses.
 The old fixed-length kind `promote45` (Wilson lower bound ≥ 45%) is removed.
 
 ## Run acceptance
@@ -569,7 +583,7 @@ Still manual:
 - Bootstrap the first champion (the new gen0, from imitation data, `pretrain` at the default 128x3: d_model 128,
   3 layers, FF 256; user decision 2026-11-29), with `register --bootstrap`.
 - Play the holdout once after the bootstrap: `python -m magicdosa.loop holdout <root>`.
-- Review held generations (`promote --accept-alarms`) and roll back (`rollback`).
+- Review held generations (the user's per-alarm waivers in `alarm-waivers.json`, then `promote` again) and roll back (`rollback`).
 - Run the phase-4 gates (`gate-plan`, played by hand or by a script).
 - Repeat the loop for each generation: one `run` call is one generation, so a scheduler or the chain calls it again.
 
