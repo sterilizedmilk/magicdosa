@@ -715,6 +715,33 @@ public final class ForgeGameSession {
         return ids.cardOfFormer(id);
     }
 
+    /** The spell or ability whose targets the TARGET request being asked chooses; null outside such a request. */
+    private volatile SpellAbility targeting;
+
+    /**
+     * Sets the ability a TARGET request is about to be asked for (null when it is answered) and returns the previous one,
+     * for the caller to put back. A TARGET request's context names only the source card (no key), so the ability is
+     * known here only (audit 2026-12-03, finding 1).
+     */
+    SpellAbility targeting(SpellAbility s) {
+        SpellAbility was = targeting;
+        targeting = s;
+        return was;
+    }
+
+    /**
+     * Encoder 10 item 1: the spell or ability a pending TARGET request with this context chooses targets for, the
+     * object being cast or put on the stack (chosen modes and X on it); else, like {@link #abilityOf}, the one the
+     * context names; null when neither is known.
+     */
+    public SpellAbility targetingAbility(magicdosa.protocol.v1.DecisionContext ctx) {
+        SpellAbility s = targeting;
+        if (s != null && s.getHostCard() != null && ids.idOf(s.getHostCard()) == ctx.getSourceId()) {
+            return s;
+        }
+        return abilityOf(ctx);
+    }
+
     /**
      * Encoder 10 item 1: the spell or ability a decision context names (its source and key), as the source card holds
      * it: a spell of the card, an activated ability, or a trigger's ability; null when none matches. The ability being

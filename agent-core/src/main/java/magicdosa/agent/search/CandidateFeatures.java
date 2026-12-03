@@ -90,9 +90,17 @@ public final class CandidateFeatures {
                             forge.game.GameEntity e = ref.hasPlayerSeat()
                                 ? (ref.getPlayerSeat() < players.size() ? players.get(ref.getPlayerSeat()) : null)
                                 : session.cardOf(ref.getEntityId());
-                            var o = TargetFeatures.outcome(session.abilityOf(r.getContext()), e);
-                            if (o != null) {
-                                b = CandidateOutlook.newBuilder().setTarget(o);
+                            // the ability being targeted (a TARGET context names only its source card, no key)
+                            forge.game.spellability.SpellAbility sa = session.targetingAbility(r.getContext());
+                            if (sa == null || e == null) {
+                                FAILURES.incrementAndGet(); // a target without its outcome is a failure, not silence
+                            } else {
+                                var o = TargetFeatures.outcome(sa.getRootAbility(), e);
+                                if (o != null) {
+                                    b = CandidateOutlook.newBuilder().setTarget(o);
+                                } else {
+                                    FAILURES.incrementAndGet(); // no part of the ability takes this offered target
+                                }
                             }
                         } finally {
                             magicdosa.agent.Timing.add("features.target", t);

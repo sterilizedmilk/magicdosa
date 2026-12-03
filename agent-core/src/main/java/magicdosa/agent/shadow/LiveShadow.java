@@ -656,6 +656,11 @@ public final class LiveShadow implements ShadowGame.Live {
         out.add("withoutShadow=" + stats.withoutShadow);
         out.add("unmapped=" + stats.unmapped);
         out.add("reproducible=" + !outsideReproducibility);
+        // derived inputs left out because reading them failed, over the JVM so far (audit 2026-12-03, finding 7)
+        out.add("featureFailuresJvm=combat " + magicdosa.agent.search.CombatFeatures.failures()
+            + " candidate " + magicdosa.agent.search.CandidateFeatures.failures()
+            + " derived " + magicdosa.agent.search.DerivedFeatures.failures()
+            + " mana " + magicdosa.agent.search.ManaFeatures.failures());
         hangDumps.forEach(d -> out.add("hangDump=" + d.replace('\n', '|')));
         stats.unmappedSamples.forEach(x -> out.add("unmappedSample=" + x));
         out.add("winner=" + (rec.gameOver == null || !rec.gameOver.hasWinnerSeat() ? "none" : rec.gameOver.getWinnerSeat())

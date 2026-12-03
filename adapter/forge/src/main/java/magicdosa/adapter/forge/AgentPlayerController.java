@@ -3140,19 +3140,25 @@ public class AgentPlayerController extends ObservedAiController {
         }
         SelectionConstraints c = SelectionConstraints.newBuilder().setMin(Math.min(min, max)).setMax(max).build();
         DecisionContext ctx = DecisionContext.newBuilder().setSourceId(session.ids().idOf(s.getHostCard())).build();
-        ForgeGameSession.Asked asked = session.resolveDelegation(
-            session.ask(decider, player, DecisionType.DECISION_TYPE_TARGET, candidates, c, ctx, List.of()),
-            () -> {
-                List<GameObject> plan = plannedTargetsOf(s, options, Math.min(min, max), max);
-                if (plan != null) {
-                    return indicesOf(options, plan);
-                }
-                s.resetTargets();
-                keepingX(s.getRootAbility(), () -> forgeAi(() -> getAi().doTrigger(s, true)));
-                List<Object> picked = new ArrayList<>(s.getTargets());
-                s.resetTargets();
-                return indicesOf(options, picked);
-            }, "chooseTargetsFor");
+        ForgeGameSession.Asked asked;
+        SpellAbility wasTargeting = session.targeting(s); // what the request's targets are for (encoder 10 item 1)
+        try {
+            asked = session.resolveDelegation(
+                session.ask(decider, player, DecisionType.DECISION_TYPE_TARGET, candidates, c, ctx, List.of()),
+                () -> {
+                    List<GameObject> plan = plannedTargetsOf(s, options, Math.min(min, max), max);
+                    if (plan != null) {
+                        return indicesOf(options, plan);
+                    }
+                    s.resetTargets();
+                    keepingX(s.getRootAbility(), () -> forgeAi(() -> getAi().doTrigger(s, true)));
+                    List<Object> picked = new ArrayList<>(s.getTargets());
+                    s.resetTargets();
+                    return indicesOf(options, picked);
+                }, "chooseTargetsFor");
+        } finally {
+            session.targeting(wasTargeting);
+        }
         if (!asked.ok()) {
             session.record(asked, List.of(), "chooseTargetsFor", true, asked.failure());
             return getAi().doTrigger(s, true);
@@ -3233,18 +3239,24 @@ public class AgentPlayerController extends ObservedAiController {
         for (GameObject o : current) {
             ctx.addTargets(session.ref(o));
         }
-        ForgeGameSession.Asked asked = session.resolveDelegation(
-            session.ask(decider, player, DecisionType.DECISION_TYPE_TARGET, candidates, c, ctx.build(), List.of()),
-            () -> {
-                if (options.containsAll(current)) {
-                    return indicesOf(options, current); // Forge AI keeps the targets of a copy it may retarget
-                }
-                // Forge AI picks new targets for a copy whose targets are no longer all legal (chooseNewTargetsForCopy)
-                keepingX(s.getRootAbility(), () -> forgeAi(() -> getAi().doTrigger(s, true)));
-                List<Object> picked = new ArrayList<>(s.getTargets());
-                s.resetTargets();
-                return indicesOf(options, picked);
-            }, "chooseNewTargetsFor");
+        ForgeGameSession.Asked asked;
+        SpellAbility wasTargeting = session.targeting(s); // what the request's targets are for (encoder 10 item 1)
+        try {
+            asked = session.resolveDelegation(
+                session.ask(decider, player, DecisionType.DECISION_TYPE_TARGET, candidates, c, ctx.build(), List.of()),
+                () -> {
+                    if (options.containsAll(current)) {
+                        return indicesOf(options, current); // Forge AI keeps the targets of a copy it may retarget
+                    }
+                    // Forge AI picks new targets for a copy whose targets are no longer all legal (chooseNewTargetsForCopy)
+                    keepingX(s.getRootAbility(), () -> forgeAi(() -> getAi().doTrigger(s, true)));
+                    List<Object> picked = new ArrayList<>(s.getTargets());
+                    s.resetTargets();
+                    return indicesOf(options, picked);
+                }, "chooseNewTargetsFor");
+        } finally {
+            session.targeting(wasTargeting);
+        }
         if (!asked.ok()) {
             session.record(asked, List.of(), "chooseNewTargetsFor", true, asked.failure());
             s.setTargets(old);
