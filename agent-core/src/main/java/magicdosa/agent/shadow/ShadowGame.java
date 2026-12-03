@@ -83,6 +83,15 @@ public final class ShadowGame {
         public final String game;
         /** Decisions as first asked (the gate) and after recovery; decided without search after recovery failed. */
         public int decisions, decisionsMatched, decisionsMatchedAfterRecovery, searchSkipped;
+        /**
+         * Derived-input parity (measurement only, {@code -Dmagicdosa.shadow.derivedParity=true}, 2026-12-03): at each
+         * decision whose fingerprint matched and whose logged answer carries derived inputs (an imitation log, read on
+         * the real game), each part read again on the shadow: field -> {same, different}; samples of differences.
+         * Decisions whose answer carries none are counted apart.
+         */
+        public final java.util.Map<String, long[]> derivedParity = new java.util.TreeMap<>();
+        public final List<String> derivedParitySamples = new ArrayList<>();
+        public int derivedParityAbsent;
         /** Decisions where a mana pool took the real (public) order (verification of public state; counted). */
         public int poolOrders;
         /**
@@ -215,6 +224,63 @@ public final class ShadowGame {
      * in the real request's candidate order with the visit ratios and the search run. One candidate is not searched; a
      * search whose simulations all failed answers by the network alone (the random policy), recorded as such.
      */
+    /** {@link Result#derivedParity}: on with {@code -Dmagicdosa.shadow.derivedParity=true}. */
+    static final boolean DERIVED_PARITY = Boolean.getBoolean("magicdosa.shadow.derivedParity");
+
+    /** The derived-input parts agent-core records on an answer (DecisionResponse fields), compared one by one. */
+    private static final List<String> DERIVED_FIELDS = List.of("combat_summary", "available_mana",
+        "opponent_available_mana", "derived_inputs", "candidate_outlooks");
+
+    /**
+     * Measurement only: the derived inputs the logged answer carries (read on the real game by the runner) against the
+     * same reads on this shadow at the same decision; each message part compared field by field one level down
+     * ({@code derived_inputs.my_library}, ...), candidate outlooks as a whole list. Leaves the shadow as it was
+     * ({@code CombatFeatures.attach} reads only).
+     */
+    private void derivedParity(DecisionRequest real, DecisionResponse recorded) {
+        DecisionResponse empty = DecisionResponse.getDefaultInstance();
+        if (magicdosa.agent.search.CombatFeatures.record(real, empty) != empty) {
+            return; // the request itself carries them (agent-core's own log): nothing read on another game
+        }
+        boolean carries = recorded.hasCombatSummary() || recorded.hasAvailableMana() || recorded.hasOpponentAvailableMana()
+            || recorded.hasDerivedInputs() || recorded.getCandidateOutlooksCount() > 0;
+        if (!carries) {
+            result.derivedParityAbsent++;
+            return;
+        }
+        DecisionResponse mine = magicdosa.agent.search.CombatFeatures.record(
+            magicdosa.agent.search.CombatFeatures.attach(real, game, session), empty);
+        var desc = DecisionResponse.getDescriptor();
+        for (String name : DERIVED_FIELDS) {
+            var f = desc.findFieldByName(name);
+            if (f.isRepeated()) {
+                derivedCount(name, recorded.getField(f), mine.getField(f), real);
+                continue;
+            }
+            com.google.protobuf.Message a = (com.google.protobuf.Message) recorded.getField(f);
+            com.google.protobuf.Message b = (com.google.protobuf.Message) mine.getField(f);
+            derivedCount(name + ".(set)", recorded.hasField(f), mine.hasField(f), real);
+            for (var sf : f.getMessageType().getFields()) {
+                derivedCount(name + "." + sf.getName(), a.getField(sf), b.getField(sf), real);
+            }
+        }
+    }
+
+    private void derivedCount(String key, Object real, Object shadow, DecisionRequest at) {
+        boolean same = java.util.Objects.equals(real, shadow);
+        result.derivedParity.computeIfAbsent(key, k -> new long[2])[same ? 0 : 1]++;
+        if (!same && result.derivedParitySamples.size() < 40) {
+            result.derivedParitySamples.add("decision " + at.getDecisionId() + " " + at.getType() + " turn "
+                + at.getObservation().getGame().getTurn() + " " + key + ": real " + brief(real) + " | shadow " + brief(shadow));
+        }
+    }
+
+    private static String brief(Object o) {
+        String t = o instanceof com.google.protobuf.MessageOrBuilder m ? com.google.protobuf.TextFormat.shortDebugString(m)
+            : String.valueOf(o);
+        return t.length() > 300 ? t.substring(0, 300) + "..." : t;
+    }
+
     /**
      * Confirmed-kill checker (measurement only, never changes the answer): at the viewer's attack declaration, whether
      * attacking with everything was a confirmed kill and whether the answer kept it; at its block declaration, whether
@@ -2737,6 +2803,9 @@ public final class ShadowGame {
                 firstTry.put(id, match);
             }
             lastTry.put(id, match);
+            if (DERIVED_PARITY && match && recorded != null && stage != 3) {
+                derivedParity(real, recorded);
+            }
             if (stage == 3) {
                 skipped(); // decided by the network alone: search skipped, cause recorded at the turn
             } else if (match) {
