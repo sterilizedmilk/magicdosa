@@ -636,4 +636,71 @@ class ShadowScenarioTest {
             clean(r);
         }
     }
+
+    /**
+     * 12-03 audit B1/B2: an agent seat casts Wrath of the Skies (X=2, pays 2 energy). Its unless cost is
+     * PayEnergy<Y>, whose Cost.toSimpleString threw (Integer.parseInt("Y")) and killed the game; after "pay", Forge's
+     * payment asked confirmPayment again (an UnlessCost is never mandatory). The payment is now asked once.
+     */
+    @Test
+    void wrathOfTheSkiesEnergyIsAskedOnce() throws Exception {
+        Scenario s = new Scenario("wrath-energy", 5, 1);
+        s.seat(0).deck("Mountain", 40).deck("Monastery Swiftspear", 10).deck("Dragon's Rage Channeler", 10)
+            .library("Mountain", "Mountain", "Mountain")
+            .hand("Mountain")
+            .battlefield("Monastery Swiftspear", "Dragon's Rage Channeler", "Mountain");
+        s.seat(1).deck("Plains", 50).deck("Wrath of the Skies", 10)
+            .library("Plains", "Plains", "Plains")
+            .hand("Wrath of the Skies")
+            .battlefield("Plains", "Plains", "Plains", "Plains");
+        boolean[] cast = {false};
+        List<magicdosa.protocol.v1.DecisionRequest> asked = java.util.Collections.synchronizedList(new java.util.ArrayList<>());
+        s.seat1Script = r -> {
+            asked.add(r);
+            int pick = -1;
+            switch (r.getType()) {
+                case DECISION_TYPE_PRIORITY -> {
+                    boolean main = r.getObservation().getGame().getStep() == magicdosa.protocol.v1.Step.STEP_MAIN1;
+                    for (int i = 0; i < r.getCandidatesCount() && pick < 0 && main && !cast[0]; i++) {
+                        if (r.getCandidates(i).hasCastSpell()) {
+                            pick = i;
+                            cast[0] = true;
+                        }
+                    }
+                }
+                case DECISION_TYPE_CHOOSE_OPTION -> {
+                    if (r.getContext().getUnlessCostCount() > 0) {
+                        for (int i = 0; i < r.getCandidatesCount() && pick < 0; i++) {
+                            if (r.getCandidates(i).getOption().getIndex() == 1) {
+                                pick = i; // pay
+                            }
+                        }
+                    } else {
+                        for (int i = 0; i < r.getCandidatesCount() && pick < 0; i++) {
+                            if (r.getCandidates(i).getOption().hasX() && r.getCandidates(i).getOption().getX() == 2) {
+                                pick = i; // X = 2, then 2 energy
+                            }
+                        }
+                    }
+                }
+                default -> { }
+            }
+            return pick < 0 ? null : magicdosa.protocol.v1.DecisionResponse.newBuilder().setGameId(r.getGameId())
+                .setDecisionId(r.getDecisionId()).addChosen(pick).build();
+        };
+        ShadowGame.Result r = s.play(1);
+        assertTrue(cast[0], "seat 1 did not cast Wrath of the Skies");
+        List<magicdosa.protocol.v1.DecisionRequest> unless = asked.stream()
+            .filter(q -> q.getContext().getUnlessCostCount() > 0).toList();
+        assertEquals(1, unless.size(), "payUnlessCost requests");
+        assertEquals("pay_energy", unless.get(0).getContext().getUnlessCost(0).getKind());
+        assertEquals(2, unless.get(0).getContext().getUnlessCost(0).getAmount());
+        assertTrue(asked.stream().noneMatch(q -> q.getContext().getEnginePrompt().toLowerCase(java.util.Locale.ROOT).contains("energy")
+            && q.getContext().getUnlessCostCount() == 0 && q.getType() == magicdosa.protocol.v1.DecisionType.DECISION_TYPE_CHOOSE_OPTION
+            && q.getCandidatesCount() == 2 && !q.getCandidates(0).getOption().hasX()), "asked again to spend the energy");
+        long destroyed = s.events.stream().filter(e -> e.hasZoneMove() && e.getZoneMove().getFrom() == magicdosa.protocol.v1.Zone.ZONE_BATTLEFIELD
+            && e.getZoneMove().getTo() == magicdosa.protocol.v1.Zone.ZONE_GRAVEYARD && e.getZoneMove().getOwnerSeat() == 0).count();
+        assertEquals(2, destroyed, "seat 0's two creatures (mana value 1) destroyed");
+        clean(r);
+    }
 }

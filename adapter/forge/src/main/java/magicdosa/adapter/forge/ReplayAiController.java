@@ -1004,6 +1004,9 @@ public class ReplayAiController extends ObservedAiController {
         if (scripted && "X".equals(announce)) {
             Long x = pendingX;
             if (x != null) {
+                // the cast names X; an agent seat also recorded its X announcement (Forge AI does not ask): taken, so the
+                // record has nothing left over (12-03, Wrath of the Skies: "next recorded: choice announceRequirements")
+                source.takeChoice(seat, "announceRequirements");
                 return (int) (long) x;
             }
         }
