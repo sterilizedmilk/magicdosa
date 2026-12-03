@@ -158,6 +158,7 @@ def test_carry_on_training_from_rejected_candidates(lg, tmp_path):
     assert starts == ["gen4", "gen5", "gen3", "gen7", "gen8", "gen3"]
     assert json.loads((lg.gen_dir("gen7") / "promotion.json").read_text())["train_start"]["generation"] == "gen3"
     assert json.loads((lg.gen_dir("gen7") / "meta.json").read_text())["train_start"]["generation"] == "gen3"
+    assert json.loads((lg.gen_dir("gen8") / "meta.json").read_text())["alarm_reference"] == "gen3"  # C1
     pt, onnx = _files(tmp_path, "gen10")
     league.register(lg, "gen10", pt, onnx, "b", train_start_gen="gen3")
     _alarms(lg, name="gen10")
@@ -372,20 +373,20 @@ def test_alarms_with_policy_fn_on_holdout(lg, tmp_path, table):
         return p, mask, np.ones(n, int)
 
     lg.config["alarms"]["min_rows"] = 1  # the sample shard has few rows
-    lg.config["alarms"]["policy_reference"] = "parent"  # the pre-12-03 rule
+    lg.config["alarms"]["policy_reference"] = "champion"  # the pre-12-03 rule
     out = league.alarms(lg, "gen4", policy_fn=fake)
     assert calls == ["gen4", "gen3"] and len(out["triggered"]) == 2
 
 
 def test_policy_alarms_against_the_training_targets(lg, table):
-    """D5 (12-03): the entropy change and KL alarms compare the new policy with the completed-Q targets of the same
-    holdout rows, not with a sharp parent; the parent's numbers stay in the report."""
+    """D5 (12-03): the entropy alarms compare the new policy with the completed-Q targets of the same holdout rows,
+    not with a sharp champion; C1: the KL alarm is KL(current champion || new); KL(target || new) is reported."""
     (lg.root / "holdout.txt").write_text(str(SAMPLE_SHARD) + "\n")
     lg.config["alarms"]["min_rows"] = 1
     assert lg.config["alarms"]["policy_reference"] == "target"  # the default
     sharp, soft = [0.98, 0.01, 0.01], [0.6, 0.3, 0.1]
 
-    def policy(new):  # the parent gen3 is sharp, like the imitation gen0
+    def policy(new):  # the champion gen3 is sharp, like the imitation gen0
         def fn(ck, tables):
             n = sum(t.num_rows for t in tables)
             p = np.tile(sharp if "gen3" in str(ck) else new, (n, 1))
@@ -398,18 +399,47 @@ def test_policy_alarms_against_the_training_targets(lg, table):
         has[0] = False  # a row without a target is left out
         return np.tile(soft, (n, 1)), has
 
-    # new = its targets: nothing triggers, though it moved far from the sharp parent (the old rule's false alarm)
+    # new = its targets: nothing triggers, though it moved from the sharp champion (the old rule's false alarm)
     out = league.alarms(lg, "gen4", policy_fn=policy(soft), target_fn=target)
-    assert out["triggered"] == [] and out["reference"] == "completed-q targets" and out["parent"] == "gen3"
+    assert out["triggered"] == [] and out["reference"] == "completed-q targets" and out["kl_reference"] == "gen3"
     r = out["policy"]["1"]
-    assert r["rows"] == table.num_rows - 1 and r["kl_ref_new"] < 1e-6
-    assert r["entropy_parent"] < 0.5 * r["entropy"] and r["kl_parent_new"] > 0.4  # reported, not alarmed
-    # a policy as sharp as the parent, far from its targets: entropy change and KL alarms
+    assert r["rows"] == table.num_rows - 1 and r["kl_target_new"] < 1e-6 and "kl_ref_new" not in r
+    assert r["entropy_champion"] < 0.5 * r["entropy"] and 0.4 < r["kl_champion_new"] < 0.5
+    # a policy as sharp as the champion, far from its targets: entropy alarm, no KL alarm (it is the champion's)
     out = league.alarms(lg, "gen4", policy_fn=policy(sharp), target_fn=target)
-    assert any("change over 50%" in a for a in out["triggered"]) and any("policy KL" in a for a in out["triggered"])
+    assert any("change over 50%" in a for a in out["triggered"]) and not any("policy KL" in a for a in out["triggered"])
+    # a policy far from the champion: the KL alarm
+    out = league.alarms(lg, "gen4", policy_fn=policy([0.01, 0.01, 0.98]), target_fn=target)
+    assert any("policy KL vs the champion" in a for a in out["triggered"])
     # a policy flatter than uniform-ish targets is still caught by the flatten alarm
     out = league.alarms(lg, "gen4", policy_fn=policy([0.34, 0.33, 0.33]), target_fn=target)
     assert any("flattened" in a for a in out["triggered"])
+
+
+def test_kl_alarm_is_against_the_current_champion_not_the_training_start(lg, tmp_path, table):
+    """C1 (12-03): a generation carried on from a rejected candidate is compared with the current champion."""
+    (lg.root / "holdout.txt").write_text(str(SAMPLE_SHARD) + "\n")
+    lg.config["alarms"]["min_rows"] = 1
+    _alarms(lg)
+    league.promote(lg, "gen4", [(2, 0), (2, 0), (1, 2)] * 100)   # gen4 rejected
+    pt, onnx = _files(tmp_path, "gen5")
+    league.register(lg, "gen5", pt, onnx, "b", train_start_gen="gen4")
+    calls = []
+
+    def fn(ck, tables):
+        calls.append(Path(ck).parent.name)
+        n = sum(t.num_rows for t in tables)
+        p = {"gen3": [0.98, 0.01, 0.01], "gen4": [0.01, 0.01, 0.98]}.get(Path(ck).parent.name, [0.97, 0.02, 0.01])
+        return np.tile(p, (n, 1)), np.ones((n, 3), bool), np.ones(n, int), np.ones(n, bool)
+
+    def target(lg_, tables):
+        n = sum(t.num_rows for t in tables)
+        return np.tile([0.9, 0.05, 0.05], (n, 1)), np.ones(n, bool)
+
+    out = league.alarms(lg, "gen5", policy_fn=fn, target_fn=target)
+    assert calls == ["gen5", "gen3"] and out["kl_reference"] == "gen3" and out["train_start"] == "gen4"
+    assert out["policy"]["1"]["kl_champion_new"] < 0.05   # near gen3, far from gen4
+    assert not any("policy KL" in a for a in out["triggered"])
 
 
 def test_flatter_than_target_alarm():

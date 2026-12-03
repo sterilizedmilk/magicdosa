@@ -68,11 +68,11 @@ DEFAULT_CONFIG: Dict = {
         "entropy_change_ratio": 0.5,
         # KL(reference || new) on the holdout, the unweighted mean over decision types (nats)
         "kl_max": 0.5,
-        # The reference of the entropy change and KL alarms (user decision 2026-12-03, D5 / audit-direction-1203 R17):
-        # "target", the completed-Q training targets of the same holdout rows, as finetune builds them (the change
-        # alarm then flags a policy that did not learn its targets, flatter or sharper, and KL(target || new) its fit);
-        # "parent", the parent generation's policy (the old rule: a sharp imitation gen0 set it off on intended
-        # learning). With "target", the parent's entropy and KL(parent || new) are still reported, not alarmed.
+        # The reference of the entropy alarms (user decision 2026-12-03, D5 / audit-direction-1203 R17): "target", the
+        # completed-Q training targets of the same holdout rows, as finetune builds them; "champion", the current
+        # champion's policy (the old rule: a sharp imitation gen0 set it off on intended learning). The KL alarm is
+        # always KL(current champion || new) (C1, 12-03: never the parent nor the candidate training started from,
+        # so drift from the champion over carried-on generations is seen); KL(target || new) is reported.
         "policy_reference": "target",
         # flatter than its targets (user decision 2026-12-03 item 3, beside the target-entropy change alarm): the mean
         # policy entropy of a decision type above this x the mean entropy of its completed-Q targets (target
@@ -489,7 +489,9 @@ def register(lg: League, name: str, checkpoint: str, onnx: str, build: str, data
             "onnx": {"source": str(onnx), "sha256": _sha(d / "model.onnx")},
             "training_data": data, "training_seeds": seeds, "holdout_overlap": len(overlap),
             "training_log": str(train_log) if train_log else None,
-            "train_start": _train_start_record(lg, train_start_gen)}
+            "train_start": _train_start_record(lg, train_start_gen),
+            # C1 (12-03): the KL alarm's reference, apart from the training start
+            "alarm_reference": lg.state["champion"]}
     (d / "meta.json").write_text(json.dumps(meta, indent=1, ensure_ascii=False), encoding="utf-8")
     lg.state["generations"][name] = {"status": "candidate", "parent": lg.state["champion"], "registered": meta["registered"]}
     if meta["train_start"]:
@@ -1324,10 +1326,11 @@ def check_alarms(cfg: Dict, policy: Optional[Dict], bench: Optional[Dict], champ
         if r.get("entropy_target", 0) > 0 and r["entropy"] > a.get("entropy_over_target_ratio", 1.5) * r["entropy_target"]:
             out.append(f"policy entropy, decision type {d}: {r['entropy']:.3f} > {a.get('entropy_over_target_ratio', 1.5):g}"
                        f" x target {r['entropy_target']:.3f} (flatter than its training targets, {r['rows']} rows)")
-        if "kl_ref_new" in r:
-            kls.append(r["kl_ref_new"])
+        kl = r.get("kl_champion_new", r.get("kl_ref_new"))   # KL(current champion || new) (C1)
+        if kl is not None:
+            kls.append(kl)
     if kls and sum(kls) / len(kls) > a["kl_max"]:
-        out.append(f"policy KL vs reference: mean over {len(kls)} decision types {sum(kls) / len(kls):.3f} > {a['kl_max']}")
+        out.append(f"policy KL vs the champion: mean over {len(kls)} decision types {sum(kls) / len(kls):.3f} > {a['kl_max']}")
     for cell, c in (bench or {}).get("cells", {}).items():
         for what, h in (("", c.get("health")), (" recheck", (c.get("recheck") or {}).get("health"))):
             if h is not None and not h["ok"]:
@@ -1349,9 +1352,10 @@ def check_alarms(cfg: Dict, policy: Optional[Dict], bench: Optional[Dict], champ
 
 def alarms(lg: League, name: str, use_policy: bool = True, policy_fn=policy_outputs,
            target_fn=policy_targets) -> Dict:
-    parent = lg.gen(name).get("parent") or lg.state["champion"]
-    by_target = lg.config["alarms"].get("policy_reference", "parent") == "target"
-    ref = "completed-q targets" if by_target else parent
+    # C1 (12-03): the reference model is the current champion, whatever the generation trained from
+    champion = lg.state["champion"]
+    by_target = lg.config["alarms"].get("policy_reference", "champion") == "target"
+    ref = "completed-q targets" if by_target else champion
     notes = []
     policy = None
     holdout = lg.root / "holdout.txt"
@@ -1365,8 +1369,8 @@ def alarms(lg: League, name: str, use_policy: bool = True, policy_fn=policy_outp
         p_new, mask, dtype, *rest = policy_fn(lg.model(name, "pt"), tables)
         trained = rest[0] if rest else None
         p_par = None
-        if parent and parent != name:
-            p_par, *_ = policy_fn(lg.model(parent, "pt"), tables)
+        if champion and champion != name:
+            p_par, *_ = policy_fn(lg.model(champion, "pt"), tables)
         if by_target:
             p_tgt, has = target_fn(lg, tables)
             rows = has if trained is None else np.asarray(trained, bool) & has
@@ -1375,11 +1379,12 @@ def alarms(lg: League, name: str, use_policy: bool = True, policy_fn=policy_outp
             policy = policy_stats(p_new, p_tgt, mask, dtype, rows)
             for r in policy.values():
                 r["entropy_target"] = r["entropy_ref"]
-            if p_par is not None:  # reported beside the target reference, not alarmed
+                r["kl_target_new"] = r.pop("kl_ref_new")   # reported: the fit to the targets
+            if p_par is not None:  # KL(champion || new): the KL alarm (C1); the champion's entropy is reported
                 par = policy_stats(p_new, p_par[:, :w], mask, dtype, rows)
                 for d, r in policy.items():
-                    r["entropy_parent"] = par[d]["entropy_ref"]
-                    r["kl_parent_new"] = par[d]["kl_ref_new"]
+                    r["entropy_champion"] = par[d]["entropy_ref"]
+                    r["kl_champion_new"] = par[d]["kl_ref_new"]
             if not policy:
                 notes.append("no holdout rows with a completed-Q target: policy alarms not checked")
         else:
@@ -1403,7 +1408,9 @@ def alarms(lg: League, name: str, use_policy: bool = True, policy_fn=policy_outp
     if rechecks:
         notes.append("light benchmark cells with alarms wait for a full-length recheck (league-at.sh recheck, then "
                      "bench-summary and alarms again): " + ", ".join(r["cell"] for r in rechecks))
-    out = {"generation": name, "time": _now(), "reference": ref, "parent": parent, "champion": champ,
+    out = {"generation": name, "time": _now(), "reference": ref, "kl_reference": champion,
+           "parent": lg.gen(name).get("parent"), "train_start": (lg.gen(name).get("train_start") or {}).get("generation"),
+           "champion": champ,
            "triggered": triggered, "rechecks": rechecks, "notes": notes, "policy": policy}
     (lg.gen_dir(name) / "alarms.json").write_text(json.dumps(out, indent=1, ensure_ascii=False), encoding="utf-8")
     lg.event("alarms", name, triggered=len(out["triggered"]), rechecks=len(rechecks))

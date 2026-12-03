@@ -131,7 +131,7 @@ thresholds are in `league.json` under `alarms`.
 | --- | --- |
 | Flattened policy | Mean policy entropy of a decision type on the holdout is above `entropy_flat_ratio` (0.95) × its uniform entropy. |
 | Entropy change | Mean entropy of a decision type differs from the reference's by more than `entropy_change_ratio` (±50%), in either direction. |
-| KL | KL(reference ‖ new) on the holdout, as the unweighted mean over decision types, exceeds `kl_max` (0.5 nats). |
+| KL | KL(current champion ‖ new) on the holdout, as the unweighted mean over decision types, exceeds `kl_max` (0.5 nats). Always the current champion (C1, 12-03): never the parent nor the rejected candidate the generation trained from, so drift over carried-on generations is measured from the champion. `meta.json` records `alarm_reference` and `train_start` apart. |
 | Flatter than its targets (12-03 item 3) | With the target reference: mean policy entropy of a decision type above `entropy_over_target_ratio` (1.5) × the mean entropy of its completed-Q targets on the same rows. |
 | Behaviour, worse direction only | `① kill not closed`, `② free damage missed` or `③ land not played` rises by `behaviour_worse` (10 points) or more against the champion's same benchmark cell. |
 | Behaviour, either direction | `④ pass share` moves by `behaviour_either` (10 points) or more. |
@@ -146,11 +146,10 @@ The reference of the entropy-change and KL alarms is `policy_reference` (user de
   (`league.policy_targets`, the league's generation `q_floor`). Only rows with a target count: the search completed
   and recorded N and Q for every candidate.
   - The entropy change then flags a policy flatter or sharper than what it was trained toward.
-  - The KL is the fit to the targets: KL(target ‖ new).
+  - KL(target ‖ new) (`kl_target_new`) is reported as the fit to the targets.
+  - The KL alarm stays KL(current champion ‖ new) (`kl_champion_new`; C1).
   - The flatten check is unchanged.
-  - The parent's entropy (`entropy_parent`) and KL(parent ‖ new) (`kl_parent_new`) are still written to
-    `alarms.json`, for reading only.
-- `"parent"`: the rule before 12-03, against the parent generation's policy. With an imitation gen0 as parent it
+- `"champion"`: the rule before 12-03, against the current champion's policy. With an imitation gen0 as parent it
   went off on intended learning: gen0's entropy was 0.17 against 0.35 for the targets.
 Only decision types the play policy learns count: mulligan, bottom cards, play/draw and sideboard get no policy loss
 (`shards.NOT_PLAY_POLICY`), so their output is left out. Only rows the policy trains on count: model-decided rows
