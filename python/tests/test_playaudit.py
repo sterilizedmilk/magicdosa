@@ -83,7 +83,10 @@ def build(rows: List[dict], names) -> pa_.Game:
             arrays[k] = pa.array(v, pa.int32())
     meta = {"global_features": ",".join(GLOBAL), "token_features": ",".join(TOKEN),
             "candidate_features": ",".join(CAND), "match_id": "t-0"}
-    return pa_.Game(pa.table(arrays).replace_schema_metadata(meta))
+    table = pa.table(arrays).replace_schema_metadata(meta)
+    game = pa_.Game(table)
+    game.table = table
+    return game
 
 
 PASS = dict(kind=pa_.K_PASS)
@@ -188,3 +191,28 @@ def test_declared_lethal_not_attacked(names):
     c = audit(build(rows, names), names)["combat"]
     assert c["decl_lethal"] == {"all": 0, "partial": 0, "none": 1}
     assert c["decl_lethal_missed"]["none"] == 1
+
+
+def test_per_seat_shards_are_joined(names, tmp_path):
+    """Self-play writes one shard per seat; the self-kill check must see the other seat's later decisions."""
+    import pyarrow.ipc as ipc
+    rows = [row(1, 1, 1, 1, True, 5, players(), [PASS], 0, winner=1),
+            row(0, 2, 1, 2, True, 5, players(2, 5), [PASS, dict(kind=pa_.K_CAST, card=card(names, "Violent Urge"))], 1,
+                winner=1),
+            row(1, 3, 1, 2, False, 5, players(5, 2), [PASS], 0, winner=1)]
+    paths = []
+    for seat in (0, 1):
+        t = build([r for r in rows if r["seat"] == seat], names).table
+        t = t.replace_schema_metadata({**{k.decode(): v.decode() for k, v in t.schema.metadata.items()},
+                                       "agent_seat": str(seat), "game_number": "1"})
+        p = tmp_path / ("A" if seat == 0 else "B") / "t-0-g1.arrow"
+        p.parent.mkdir()
+        with ipc.new_file(p, t.schema) as w:
+            w.write_table(t)
+        paths.append(p)
+    tables = [(ipc.open_file(p).read_all(), p) for p in paths]
+    joined = pa_.pair_seats(tables)
+    assert len(joined) == 1 and joined[0][0].column("decision_id").to_pylist() == [1, 2, 3]
+    a = pa_.Audit(names)
+    a.add(pa_.Game(joined[0][0]))
+    assert a.summary(min_offers=1)["self_kill"]["own_turn"] == 0   # the opponent acted after the cast

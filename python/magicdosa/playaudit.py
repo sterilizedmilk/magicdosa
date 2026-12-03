@@ -28,7 +28,7 @@ import json
 import sys
 from collections import Counter, defaultdict
 from pathlib import Path
-from typing import Dict, Iterable, List, Optional, Sequence
+from typing import Dict, Iterable, List, Optional, Sequence, Tuple
 
 import numpy as np
 import pyarrow as pa
@@ -763,6 +763,25 @@ def shard_paths(inputs: Sequence[str]) -> List[Path]:
     return out
 
 
+def pair_seats(tables: Sequence[Tuple[pa.Table, Path]]) -> List[Tuple[pa.Table, str]]:
+    """Join per-seat shards of one game (self-play writes one shard per agent seat, same file name in sibling
+    folders) into one table in decision order, so cross-seat metrics (self-kill, kills closed later) see both
+    seats. Shards that are not one game's distinct seats with disjoint decision ids stay separate."""
+    if len(tables) < 2:
+        return [(t, str(p)) for t, p in tables]
+    metas = [shards.metadata(t) for t, _ in tables]
+    seats = [m.get("agent_seat") for m in metas]
+    keys = {(m.get("match_id"), m.get("game_number")) for m in metas}
+    ids = [set(t.column("decision_id").to_pylist()) for t, _ in tables]
+    disjoint = sum(len(x) for x in ids) == len(set().union(*ids))
+    if len(keys) != 1 or None in seats or len(set(seats)) != len(seats) or not disjoint:
+        return [(t, str(p)) for t, p in tables]
+    first = tables[0][0]
+    joined = pa.concat_tables([t.replace_schema_metadata(first.schema.metadata) for t, _ in tables])
+    order = np.argsort(joined.column("decision_id").to_numpy(), kind="stable")
+    return [(joined.take(pa.array(order)), "+".join(str(p) for _, p in tables))]
+
+
 def low_priority():
     """Idle CPU priority (Windows) or nice 19, so an audit never competes with training."""
     try:
@@ -781,16 +800,23 @@ def run(paths: Sequence[Path], deciders=None, examples: int = 5, limit: Optional
         names: Optional[Names] = None, protocols: Sequence[int] = ()) -> dict:
     audit = Audit(names or Names(), deciders, examples)
     errors = 0
-    for i, p in enumerate(paths[:limit] if limit else paths):
-        try:
-            table = shards.read_shard(p, protocols=protocols)
-        except Exception as e:  # noqa: BLE001 - a bad shard is counted, not fatal
-            errors += 1
-            print(f"skip {p}: {e}", file=sys.stderr)
-            continue
-        audit.add(Game(table, str(p)))
-        if (i + 1) % 500 == 0:
-            print(f"{i + 1} shards", file=sys.stderr)
+    groups: Dict[str, List[Path]] = {}
+    for p in (paths[:limit] if limit else paths):
+        groups.setdefault(p.name, []).append(p)
+    done = 0
+    for name, group in groups.items():
+        tables = []
+        for p in group:
+            try:
+                tables.append((shards.read_shard(p, protocols=protocols), p))
+            except Exception as e:  # noqa: BLE001 - a bad shard is counted, not fatal
+                errors += 1
+                print(f"skip {p}: {e}", file=sys.stderr)
+        for table, label in pair_seats(tables):
+            audit.add(Game(table, label))
+        done += len(group)
+        if done // 500 != (done - len(group)) // 500:
+            print(f"{done} shards", file=sys.stderr)
     s = audit.summary()
     s["totals"]["shard_errors"] = errors
     return s
