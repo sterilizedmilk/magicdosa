@@ -355,6 +355,10 @@ class Loop:
         (self.dir / "search-health.json").write_text(json.dumps(m, indent=1), encoding="utf-8")
         alarms = league.record_search_health(self.lg, self.gen, m)
         self.lg = league.League(self.root)
+        base = self.lg.state["search_health_baseline"]
+        unchecked = search_health.notes(m, base["metrics"] if base["generation"] != self.gen else None)
+        for n in unchecked:   # printed into the loop log and kept in the state: never a silent pass
+            print(f"{self.gen}: search health {n}")
         if alarms and not self.accept_search_health:
             # C6: its self-play stays out of the buffer (not collected) until the cause is known
             league.hold_selfplay(self.lg, self.gen, str(self.selfplay_dir()), alarms)
@@ -366,7 +370,7 @@ class Loop:
             self.lg = league.League(self.root)
             self.state.setdefault("accepted", []).append({"time": _now(), "what": "search-health", "problems": alarms,
                                                           "reason": self.accept_search_health})
-        self.mark("search-health", alarms=alarms,
+        self.mark("search-health", alarms=alarms, not_measured=unchecked,
                   baseline=self.lg.state["search_health_baseline"]["generation"])
 
     def play(self, plan: Dict, what: str) -> tuple:

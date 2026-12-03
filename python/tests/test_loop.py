@@ -419,6 +419,10 @@ def test_search_health_metrics_and_alarms(tmp_path):
     _health_shard(tmp_path / "old" / "a.arrow", 40, skip=(6,))  # shard schema 8: no depth columns
     old = search_health.measure_run(tmp_path / "old")
     assert old["depth1_share"] is None and search_health.check(old, old) == []
+    assert search_health.notes(old) == ["not measured: depth (no search_depth_max / search_depth_mean columns: "
+                                        "shard schema before 9)"]          # said, not a silent pass
+    assert any("baseline has no depth columns" in x for x in search_health.notes(base, old))
+    assert "| not measured | not measured |" in search_health.markdown({"old": old}, None)
     zero = dict(base, failure_rate=0.0)
     assert search_health.check(dict(base, failure_rate=0.0005), zero) == []  # under the floor: no alarm from a 0 baseline
     md = search_health.markdown({"gen1": base, "gen2": worse}, {"generation": "gen1"})
@@ -433,6 +437,11 @@ def test_search_health_step_sets_the_baseline_then_stops_on_alarms(root, tmp_pat
     lg = league.League(root)
     assert lg.state["search_health_baseline"]["generation"] == "gen1"
     assert lp.state["steps"]["search-health"]["alarms"] == [] and (lp.dir / "search-health.json").exists()
+    assert lp.state["steps"]["search-health"]["not_measured"] == []
+    lpo = loop.Loop(root, gen="gen9", executor=Fake())   # a schema 8 run: the depth alarm is reported as not measured
+    _health_shard(lpo.selfplay_dir() / "u0" / "shards-x1-A" / "s.arrow", 40)
+    lpo.step_search_health()
+    assert lpo.state["steps"]["search-health"]["not_measured"][0].startswith("not measured: depth")
     # a later generation whose tree is depth 1 again
     lp2 = loop.Loop(root, gen="gen2", executor=Fake())
     _health_shard(lp2.selfplay_dir() / "u0" / "shards-x1-A" / "s.arrow", 40, depth_max=[1] * 40)

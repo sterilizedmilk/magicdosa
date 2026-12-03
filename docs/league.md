@@ -453,7 +453,8 @@ The steps run in this order:
 1a. `search-health` (user decision 12-03 item 5): `magicdosa/search_health.py` reads the self-play shards.
    - Metrics, over the model's decisions:
      - depth-1 share and mean depth, from the shard schema 9 columns `search_depth_max` and `search_depth_mean`;
-       shown as "-" before schema 9;
+       before schema 9 (the depth columns come with the gumbel-node-key fix) they are reported as "not measured"
+       in the table, the loop log and the loop state (`not_measured`), never a silent pass;
      - nodes per searched decision, and nodes per depth level;
      - the rates of search failed, shadow stopped and recovery failed, over search attempts;
      - skips by reason, over the model's decisions.
