@@ -572,7 +572,7 @@ class ShadowScenarioTest {
      */
     @Test
     void aReplicateCopysNewTargetIsReplayed() throws Exception {
-        for (int v = 0; v < 3; v++) {
+        for (int v = 0; v < 5; v++) {
             Scenario s = new Scenario("replicate-retarget-" + v, 5, 0);
             s.seat(0).deck("Mountain", 30).deck("Cori-Steel Cutter", 16).deck("Monastery Swiftspear", 10)
                 .deck("Dragon's Rage Channeler", 4)
@@ -582,9 +582,11 @@ class ShadowScenarioTest {
             s.seat(1).deck("Island", 50).deck("Consign to Memory", 10)
                 .library("Island", "Island", "Island", "Island")
                 .hand("Consign to Memory")
-                .battlefield("Island", "Island", "Island");
+                .battlefield("Island", "Island", "Island", "Island");
             int variant = v;
             boolean[] cast = {false};
+            int replicate = v < 3 ? 1 : 2; // 12-03 audit A: two identical copies, each given its own trigger
+            int[] copies = {0};
             long[] retargeted = {0};
             s.seat1Script = r -> {
                 int pick = -1;
@@ -602,7 +604,7 @@ class ShadowScenarioTest {
                     }
                     case DECISION_TYPE_CHOOSE_OPTION -> {
                         for (int i = 0; i < r.getCandidatesCount() && pick < 0; i++) {
-                            if (r.getContext().getEnginePrompt().contains("Replicate") && r.getCandidates(i).getOption().getX() == 1) {
+                            if (r.getContext().getEnginePrompt().contains("Replicate") && r.getCandidates(i).getOption().getX() == replicate) {
                                 pick = i;
                             }
                         }
@@ -611,7 +613,7 @@ class ShadowScenarioTest {
                         // the spell: seat 0's first trigger; its copy: another one, a different one per variant
                         List<Long> others = triggers.stream().filter(t -> !r.getContext().getNewTargets()
                             || r.getContext().getTargetsList().stream().noneMatch(o -> o.getEntityId() == t)).toList();
-                        long want = r.getContext().getNewTargets() ? others.get(variant % others.size()) : triggers.get(0);
+                        long want = r.getContext().getNewTargets() ? others.get((variant + copies[0]) % others.size()) : triggers.get(0);
                         for (int i = 0; i < r.getCandidatesCount() && pick < 0; i++) {
                             if (r.getCandidates(i).getTarget().getEntityId() == want) {
                                 pick = i;
@@ -619,6 +621,7 @@ class ShadowScenarioTest {
                         }
                         if (r.getContext().getNewTargets()) {
                             retargeted[0] = want;
+                            copies[0]++;
                         }
                     }
                     default -> { }
@@ -628,7 +631,7 @@ class ShadowScenarioTest {
             };
             ShadowGame.Result r = s.play(1);
             assertTrue(cast[0], s.name + ": seat 1 did not cast Consign to Memory");
-            assertTrue(retargeted[0] != 0, s.name + ": the copy was not given new targets");
+            assertEquals(replicate, copies[0], s.name + ": copies given new targets");
             clean(r);
         }
     }

@@ -2489,7 +2489,7 @@ public class AgentPlayerController extends ObservedAiController {
         for (SpellAbility sa : activePlayerSAs) {
             long id = session.triggerId(sa);
             if (!sa.isTrigger() || id == 0) {
-                if (sameCopies(activePlayerSAs)) {
+                if (sameCopies(session, activePlayerSAs)) {
                     // copies of one spell or ability that do not differ yet (replicate: Consign to Memory's copies get
                     // their new targets after they are on the stack): every order is the same (audit 2026-11-29, S3)
                     return activePlayerSAs;
@@ -2537,7 +2537,7 @@ public class AgentPlayerController extends ObservedAiController {
      * Whether every entry is a copy of the same spell or ability with the same choices so far (targets, X, modes, the
      * permission to choose new targets): nothing tells the copies apart, so their order is no choice.
      */
-    private boolean sameCopies(List<SpellAbility> entries) {
+    static boolean sameCopies(ForgeGameSession session, List<SpellAbility> entries) {
         Object first = null;
         for (SpellAbility sa : entries) {
             if (!sa.isCopied()) {

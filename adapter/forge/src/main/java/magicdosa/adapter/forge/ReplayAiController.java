@@ -1443,23 +1443,58 @@ public class ReplayAiController extends ObservedAiController {
     }
 
     /**
-     * gen0 acceptance c4 (2026-12-03): a copy that may choose new targets (replicate: Consign to Memory's copy) gets them
-     * from the record when the seat recorded them. An agent seat stacks copies through setupNewTargets, which asks
-     * chooseNewTargetsFor and records the choice; Forge AI's own stacking (PlayerControllerAi.orderAndPlaySimultaneousSa)
-     * retargets copies inside chooseNewTargetsForCopy without asking, so the replay ignored the record and Forge AI
-     * picked another trigger as the copy's target (real 622, shadow 623). A seat with no such choice recorded (a Forge
-     * AI seat, which retargets the same internal way) keeps Forge AI's stacking.
+     * gen0 acceptance c4 (2026-12-03): copies stacked by an agent seat (replicate: Consign to Memory's) are stacked here
+     * the way that seat did it, so each copy takes its recorded new targets. Forge AI's own stacking
+     * (PlayerControllerAi.orderAndPlaySimultaneousSa) retargets a copy inside chooseNewTargetsForCopy without asking, so
+     * the replay ignored the record and Forge AI picked another trigger as the copy's target (real 622, shadow 623). A
+     * Forge AI seat (no such choice recorded, a trigger order recorded) keeps Forge AI's stacking.
      */
     @Override
     public void orderAndPlaySimultaneousSa(List<SpellAbility> activePlayerSAs) {
-        for (SpellAbility sa : activePlayerSAs) {
-            if (sa.isCopied() && sa.isMayChooseNewTargets() && !sa.getAllTargetChoices().isEmpty()
-                    && source.hasChoice(seat, "chooseNewTargetsFor")) {
-                sa.setupNewTargets(player); // chooseNewTargetsFor: the recorded targets
-                sa.setMayChooseNewTargets(false); // chosen: Forge AI's stacking must not choose them again
+        if (stackedAsAgent(activePlayerSAs)) {
+            // 12-03 audit A-C: as AgentPlayerController.orderAndPlaySimultaneousSa does it: identical copies take no
+            // order (none recorded), go on the stack last to first, and each copy's new targets are chosen as it goes
+            // on (a later copy may target an earlier one; each takes its own recorded choice in turn)
+            List<SpellAbility> entries = List.copyOf(activePlayerSAs);
+            session.beginStacking(entries);
+            try {
+                for (int i = entries.size() - 1; i >= 0; i--) {
+                    SpellAbility next = entries.get(i);
+                    if (next.isSpell()) {
+                        if (!next.getHostCard().isInZone(ZoneType.Stack)) {
+                            next.setHostCard(player.getGame().getAction().moveToStack(next.getHostCard(), next));
+                        } else {
+                            player.getGame().getStackZone().add(next.getHostCard());
+                        }
+                    }
+                    if (next.isMayChooseNewTargets()) {
+                        next.setupNewTargets(player); // chooseNewTargetsFor: the recorded targets
+                    }
+                    player.getGame().getStack().add(next);
+                }
+            } finally {
+                session.endStacking(entries);
             }
+            return;
         }
         super.orderAndPlaySimultaneousSa(activePlayerSAs);
+    }
+
+    /**
+     * Whether the seat stacked these entries as an agent seat: copies (an agent seat's copy that may choose new targets
+     * records chooseNewTargetsFor; identical copies record no trigger order, which a Forge AI seat always records for two
+     * or more entries).
+     */
+    private boolean stackedAsAgent(List<SpellAbility> entries) {
+        if (entries.isEmpty() || entries.stream().anyMatch(sa -> !sa.isCopied())) {
+            return false;
+        }
+        if (entries.size() == 1) {
+            return source.hasChoice(seat, "chooseNewTargetsFor");
+        }
+        Event next = source.peek(seat);
+        return AgentPlayerController.sameCopies(session, entries)
+            && (next == null || next.getBodyCase() != Event.BodyCase.TRIGGER_ORDER);
     }
 
     @Override
