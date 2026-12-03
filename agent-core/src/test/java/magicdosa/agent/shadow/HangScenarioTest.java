@@ -103,4 +103,30 @@ class HangScenarioTest {
         assertTrue(st.withoutShadow.getOrDefault("search skipped: shadow stop: hung earlier", 0) > 0, why);
         assertTrue(seconds < 2 * Long.parseLong(HANG_MS) / 1000, why);
     }
+
+    /**
+     * A shadow that ends in an error starts again once per game (audit-adapter S1 item 2): tracking resumes from the real
+     * snapshot after the turn of the error, and the shadow answers again from there. The error is counted and logged once.
+     */
+    @Test
+    void aShadowThatEndsInAnErrorStartsAgainFromTheNextTurn() throws Exception {
+        Scenario s = scenario("error-0");
+        long at = ShadowGame.ERROR_TEST_AT;
+        ShadowGame.ERROR_TEST_AT = 4;
+        ShadowGame.ERROR_TEST_FIRED.set(false);
+        try {
+            s.play(3);
+        } finally {
+            ShadowGame.ERROR_TEST_AT = at;
+        }
+        LiveShadow.Stats st = s.stats;
+        String why = st.line();
+        System.out.println("error scenario: " + why);
+        assertTrue(ShadowGame.ERROR_TEST_FIRED.get(), why);
+        assertEquals(1, st.shadowErrors, why);
+        assertTrue(st.withoutShadow.containsKey("shadow restarted after an error"), why);
+        assertEquals(0, st.hangs, why);
+        // the restarted shadow answers again in a later turn
+        assertTrue(st.delegated.values().stream().mapToInt(Integer::intValue).sum() > 4, why); // more than before the error
+    }
 }

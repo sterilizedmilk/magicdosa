@@ -884,6 +884,9 @@ public final class ShadowGame {
         }
     }
     static final java.util.concurrent.atomic.AtomicBoolean HANG_TEST_FIRED = new java.util.concurrent.atomic.AtomicBoolean();
+    /** Tests only: the live decision at which the shadow thread throws once per JVM (0: never). */
+    static long ERROR_TEST_AT = 0;
+    static final java.util.concurrent.atomic.AtomicBoolean ERROR_TEST_FIRED = new java.util.concurrent.atomic.AtomicBoolean();
 
     /** The record marks an answer the shadow does not know (an unintended fallback of the real game) with this ID. */
     static final long UNKNOWN_ANSWER = 0;
@@ -996,6 +999,13 @@ public final class ShadowGame {
     }
 
     /** Live mode: the shadow unwinds at its next question about the record (the stream was abandoned). */
+    /** Live mode, a shadow started again after an error: tracking resumes after the real turn {@code turn}. */
+    public void resumeAfter(int turn) {
+        resumeAfterTurn = turn;
+    }
+
+    private int resumeAfterTurn = -1;
+
     public void stop() {
         stop = true;
     }
@@ -1074,7 +1084,10 @@ public final class ShadowGame {
             long firstSeq = rec.snapshots.get(si).snapshot().getSeq();
             // an unwind is handled at the top of the loop, so that one thrown while recovering (a rebuild whose belief
             // sample does not fit: recovery 3 to the next turn start) is handled in turn
-            Unwind carried = null;
+            // a shadow started again after an error (live): tracking resumes from the real snapshot after the turn of
+            // the error, as recovery 3 does
+            Unwind carried = resumeAfterTurn >= 0
+                ? new Unwind("started again after a shadow error", Unwind.Kind.NEXT_TURN, resumeAfterTurn) : null;
             while (true) {
                 try {
                     if (carried != null) {
@@ -2776,6 +2789,10 @@ public final class ShadowGame {
 
         @Override
         public DecisionResponse decide(DecisionRequest request) {
+            if (live != null && live.pending() != null && live.pending().getDecisionId() == ERROR_TEST_AT
+                    && ERROR_TEST_FIRED.compareAndSet(false, true)) {
+                throw new IllegalStateException("test error at decision " + ERROR_TEST_AT); // tests only
+            }
             if (live != null && live.pending() != null && live.pending().getDecisionId() == HANG_TEST_AT
                     && HANG_TEST_FIRED.compareAndSet(false, true) && hangTestFirstTime()) {
                 // test of the hang safeguard (-Dmagicdosa.shadowHangTestAt=<decision ID>): this thread spins at the
