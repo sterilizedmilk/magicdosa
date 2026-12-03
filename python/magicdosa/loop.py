@@ -738,16 +738,25 @@ class Loop:
             runs = runs + [str(self.selfplay_dir())]
         return runs
 
+    def train_start(self) -> str:
+        """The generation this one trains from (league.train_start: carry-on from a rejected candidate), fixed when
+        training starts so a resumed loop and the register step use the same one."""
+        return self.state["steps"].get("train", {}).get("train_start") or self.state.get("train_start")             or league.train_start(self.lg)
+
     def step_train(self) -> None:
         out = self.train_dir()
+        start = self.train_start()
+        if not self.dry:
+            self.state["train_start"] = start
+            self.save()
         if not (out / "best.pt").exists() or not (out / "metrics.json").exists():
             argv = ["-m", "magicdosa.finetune", "--league-config", str(self.root / "league.json"),
-                    "--runs", *self.buffer(), "--init", str(self.lg.model(self.champion, "pt")), "--out", str(out),
+                    "--runs", *self.buffer(), "--init", str(self.lg.model(start, "pt")), "--out", str(out),
                     "--threads", str(self.cfg["train_threads"])]
             if (self.root / "holdout.txt").exists() or self.dry:
                 argv += ["--exclude", str(self.root / "holdout.txt")]
             self._run([self.py(*argv, log="train")], "training")
-        self.mark("train", out=str(out))
+        self.mark("train", out=str(out), train_start=start)
 
     def step_export(self) -> None:
         out = self.train_dir()
@@ -769,7 +778,8 @@ class Loop:
                     "--onnx", str(out / f"{self.gen}.onnx"), "--build", str(self.cfg["build"]),
                     "--data", " ".join(self.buffer()), "--seeds",
                     f"self-play {sp.get('seed')}+{sp.get('matches')} matches (block of {self.gen})",
-                    "--split", str(out / "split.json"), "--train-log", str(out / "log.jsonl")]
+                    "--split", str(out / "split.json"), "--train-log", str(out / "log.jsonl"),
+                    "--train-start", self.train_start()]
             self._run([self.py(*argv, log="register")], "register")
             self.lg = league.League(self.root)
         self.mark("register")
