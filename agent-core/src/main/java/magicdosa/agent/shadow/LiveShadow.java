@@ -216,7 +216,7 @@ public final class LiveShadow implements ShadowGame.Live {
                 restart();
             }
             if (shadowDone || stopped) {
-                DecisionResponse resp = skippedLocked(r, "shadow stop: " + (result == null ? "stopped" : end(result)), magicdosa.protocol.v1.SearchSkipReason.SEARCH_SKIP_REASON_SHADOW_STOPPED);
+                DecisionResponse resp = skippedLocked(r, "shadow stop: " + (endedByHang ? "hung earlier" : result == null ? "stopped" : end(result)), magicdosa.protocol.v1.SearchSkipReason.SEARCH_SKIP_REASON_SHADOW_STOPPED);
                 rec.decisions.add(new GameRecord.Decision(pos, record(r, resp)));
                 return resp;
             }
@@ -236,7 +236,7 @@ public final class LiveShadow implements ShadowGame.Live {
             }
             if (!answered) {
                 pending = null;
-                DecisionResponse resp = skippedLocked(r, "shadow stop: " + (result == null ? "ended" : end(result)), magicdosa.protocol.v1.SearchSkipReason.SEARCH_SKIP_REASON_SHADOW_STOPPED);
+                DecisionResponse resp = skippedLocked(r, "shadow stop: " + (endedByHang ? "hung earlier" : result == null ? "ended" : end(result)), magicdosa.protocol.v1.SearchSkipReason.SEARCH_SKIP_REASON_SHADOW_STOPPED);
                 rec.decisions.add(new GameRecord.Decision(pos, record(r, resp)));
                 return resp;
             }
@@ -250,6 +250,10 @@ public final class LiveShadow implements ShadowGame.Live {
     private boolean outsideReproducibility;
     /** The shadow is started again from the record at the next decision (its stuck threads were ended). */
     private boolean restartAfterHang;
+    /** Restarts after a hang left in this game (-Dmagicdosa.shadowHangRestarts, default 1). */
+    private int hangRestartsLeft = Integer.getInteger("magicdosa.shadowHangRestarts", 1);
+    /** The hang safeguard is ending the current shadow thread (counted there as the shadow error). */
+    private boolean endedByHang;
     /** A stuck Forge thread could not be ended: this JVM must not run another Forge game (restart agent-core). */
     private static volatile boolean tainted;
     private final List<String> hangDumps = new ArrayList<>();
@@ -268,9 +272,12 @@ public final class LiveShadow implements ShadowGame.Live {
 
     /**
      * The shadow did not answer within the safeguard: a thread dump of every thread running Forge code, the shadow
-     * stopped, and its threads ended. Ended for certain (all gone), the shadow starts again from the record at the next
-     * decision (one Forge thread per JVM still holds); else the shadow stays stopped for this game and agent-core is
-     * marked for a restart (its remaining decisions are search skipped, cause shadow stop).
+     * stopped, and its threads ended; counted as a shadow error. Ended for certain (all gone), the shadow starts again
+     * from the record at the next decision, at most {@link #hangRestartsLeft} times per game: a restart replays the
+     * same record and, when the hang comes from the record itself (sgen1-101-g3, 2026-12-03: a replay spinning in Forge's
+     * declare-attackers loop), hangs again, which cost the full safeguard on every later decision. After that the shadow
+     * stays stopped for this game and its remaining decisions are answered at once (search skipped, cause shadow stop).
+     * Threads that could not be ended: the shadow stays stopped and agent-core is marked for a restart.
      */
     private void hang(DecisionRequest r) throws InterruptedException {
         List<Thread> forge = forgeThreads();
@@ -288,13 +295,23 @@ public final class LiveShadow implements ShadowGame.Live {
             outsideReproducibility = true;
             stats.hangs++;
             hangDumps.add(dump.toString());
+            stats.shadowErrors++;
+            endedByHang = true; // the stuck thread's own end (ThreadDeath, or the stop) is not counted again
+            if (shadowErrorLine.isEmpty()) {
+                String first = dump.toString().lines().limit(4).map(String::strip).reduce((a, b) -> a + " | " + b).orElse("");
+                shadowErrorLine = first.length() > 400 ? first.substring(0, 400) : first;
+            }
             stopShadow("hang at decision " + r.getDecisionId());
         }
         boolean ended = endThreads(forge);
         synchronized (lock) {
-            if (ended) {
+            if (ended && hangRestartsLeft > 0) {
+                hangRestartsLeft--;
                 restartAfterHang = true;
                 stats.hangRestarts++;
+            } else if (ended) {
+                // no restart left in this game (the restarted shadow hung again)
+                stats.withoutShadow.merge("shadow not restarted: no restart left", 0, Integer::sum);
             } else {
                 tainted = true;
                 stats.hangTainted++;
@@ -352,6 +369,7 @@ public final class LiveShadow implements ShadowGame.Live {
     /** A new shadow from the record (the game start snapshot, every decision so far), after a hang ended the old one. */
     private void restart() {
         restartAfterHang = false;
+        endedByHang = false;
         if (tainted) {
             return;
         }
@@ -623,7 +641,7 @@ public final class LiveShadow implements ShadowGame.Live {
         synchronized (lock) {
             result = r;
             shadowDone = true;
-            if (r == null || r.error != null) {
+            if ((r == null || r.error != null) && !endedByHang) {
                 stats.shadowErrors++;
                 shadowError(detail);
             }

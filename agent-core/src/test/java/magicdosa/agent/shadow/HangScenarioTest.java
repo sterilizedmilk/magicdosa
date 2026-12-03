@@ -19,9 +19,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class HangScenarioTest {
     private static final String HANG_MS = "20000";
 
-    @Test
-    void aHungShadowIsEndedAndStartedAgain() throws Exception {
-        Scenario s = new Scenario("hang-0", 5, 0);
+    private static Scenario scenario(String name) {
+        Scenario s = new Scenario(name, 5, 0);
         s.seat(0).deck("Mountain", 30).deck("Lightning Bolt", 15).deck("Monastery Swiftspear", 15)
             .library("Mountain", "Lightning Bolt", "Mountain", "Monastery Swiftspear", "Mountain", "Mountain")
             .hand("Lightning Bolt", "Monastery Swiftspear", "Mountain")
@@ -30,22 +29,39 @@ class HangScenarioTest {
             .library("Forest", "Forest", "Forest", "Forest")
             .hand("Ancient Stirrings", "Forest")
             .battlefield("Forest", "Forest");
+        return s;
+    }
+
+    /** Plays the scenario with the shadow forced to hang at decision 4, {@code restarts} restarts allowed. */
+    private static ShadowGame.Result playHanging(Scenario s, int restarts) throws Exception {
         String before = System.getProperty("magicdosa.shadowHangMs");
+        String beforeRestarts = System.getProperty("magicdosa.shadowHangRestarts");
         long at = ShadowGame.HANG_TEST_AT;
         System.setProperty("magicdosa.shadowHangMs", HANG_MS);
+        System.setProperty("magicdosa.shadowHangRestarts", String.valueOf(restarts));
         ShadowGame.HANG_TEST_AT = 4;
         ShadowGame.HANG_TEST_FIRED.set(false);
-        ShadowGame.Result r;
         try {
-            r = s.play(2);
+            return s.play(2);
         } finally {
             ShadowGame.HANG_TEST_AT = at;
-            if (before == null) {
-                System.clearProperty("magicdosa.shadowHangMs");
-            } else {
-                System.setProperty("magicdosa.shadowHangMs", before);
-            }
+            restore("magicdosa.shadowHangMs", before);
+            restore("magicdosa.shadowHangRestarts", beforeRestarts);
         }
+    }
+
+    private static void restore(String key, String value) {
+        if (value == null) {
+            System.clearProperty(key);
+        } else {
+            System.setProperty(key, value);
+        }
+    }
+
+    @Test
+    void aHungShadowIsEndedAndStartedAgain() throws Exception {
+        Scenario s = scenario("hang-0");
+        ShadowGame.Result r = playHanging(s, 1);
         LiveShadow.Stats st = s.stats;
         String why = st.line() + " samples: " + (r == null ? "none" : r.samples);
         System.out.println("hang scenario: " + why);
@@ -54,10 +70,37 @@ class HangScenarioTest {
         assertTrue(why.contains("hang at decision 4"), "the one hang is the forced one: " + why);
         assertEquals(1, st.hangRestarts, why);
         assertEquals(0, st.hangTainted, why);
+        assertEquals(1, st.shadowErrors, "a hang is one shadow error, its thread's end is not another: " + why);
         assertFalse(LiveShadow.tainted(), why);
         assertTrue(st.withoutShadow.getOrDefault("search skipped: shadow stop: hung", 0) == 1, why);
         // the restarted shadow follows the rest of the game
         assertTrue(r != null && r.decisions > 0, why);
         assertEquals(r.decisions, r.decisionsMatched, why);
+    }
+
+    /**
+     * With no restart left (a restart replays the same record, and a hang that comes from the record would come back on
+     * every later decision, each costing the full safeguard: sgen1-101-g3, 2026-12-03), the shadow stays stopped and the
+     * rest of the game is answered at once: one hang, one shadow error.
+     */
+    @Test
+    void aHangWithNoRestartLeftStopsTheShadowForTheGame() throws Exception {
+        Scenario s = scenario("hang-1");
+        long t0 = System.nanoTime();
+        playHanging(s, 0);
+        long seconds = (System.nanoTime() - t0) / 1_000_000_000L;
+        LiveShadow.Stats st = s.stats;
+        String why = st.line() + " seconds: " + seconds;
+        System.out.println("hang scenario, no restart: " + why);
+        assertTrue(ShadowGame.HANG_TEST_FIRED.get(), why);
+        assertEquals(1, st.hangs, why);
+        assertEquals(0, st.hangRestarts, why);
+        assertEquals(1, st.shadowErrors, why);
+        assertFalse(LiveShadow.tainted(), why);
+        assertTrue(st.withoutShadow.containsKey("shadow not restarted: no restart left"), why);
+        assertEquals(1, st.withoutShadow.getOrDefault("search skipped: shadow stop: hung", 0), why);
+        // the later decisions did not wait for the safeguard again
+        assertTrue(st.withoutShadow.getOrDefault("search skipped: shadow stop: hung earlier", 0) > 0, why);
+        assertTrue(seconds < 2 * Long.parseLong(HANG_MS) / 1000, why);
     }
 }
