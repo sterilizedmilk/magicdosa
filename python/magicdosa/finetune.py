@@ -38,7 +38,7 @@ import json
 import time
 import zlib
 from pathlib import Path
-from typing import Dict, Iterable, List, Sequence
+from typing import Dict, Iterable, List, Optional, Sequence
 
 import numpy as np
 
@@ -136,11 +136,13 @@ def balanced_rows(rows: np.ndarray, labels: np.ndarray, rng) -> np.ndarray:
     return np.sort(np.concatenate(out))
 
 
-def league_defaults(path: str | Path) -> Dict[str, object]:
+def league_defaults(path: str | Path, buffered: Optional[int] = None) -> Dict[str, object]:
     """finetune defaults from a league.json "generation" entry (docs/league.md, generation loop): lr, weight decay,
     loss weights, the per-game value subsample, per-matchup balancing and epochs = passes per sample / buffer
     generations (each sample stays in the sliding buffer for that many generations; a fraction of an epoch per
-    generation when passes < buffer generations)."""
+    generation when passes < buffer generations). `buffered`: the self-play batches in the buffer now; while the
+    buffer is not full, epochs = passes per sample / buffered (user decision 12-03 item 1: about 600 steps per
+    generation instead of a quarter of that while the buffer fills)."""
     from .league import DEFAULT_CONFIG
     # merged over the league defaults, as League itself reads league.json: a key left out of the file takes the
     # league's value, never finetune's own CLI default (8 epochs, lr 3e-4; pre-gen0 audit S3)
@@ -153,7 +155,9 @@ def league_defaults(path: str | Path) -> Dict[str, object]:
         if k in g:
             out[k] = g[k]
     if "passes_per_sample" in g:
-        out["epochs"] = g["passes_per_sample"] / g.get("buffer_generations", 1)   # may be fractional
+        full = g.get("buffer_generations", 1)
+        now = full if buffered is None else max(1, min(int(buffered), full))
+        out["epochs"] = g["passes_per_sample"] / now   # may be fractional
     return out
 
 
@@ -449,9 +453,12 @@ def load_net(path: str | Path, features: Dict[str, Sequence[str]] | None = None)
 def main(argv: Iterable[str] | None = None) -> None:
     pre = argparse.ArgumentParser(add_help=False)
     pre.add_argument("--league-config")
+    pre.add_argument("--buffered", type=int)
     known, _ = pre.parse_known_args(argv)
     p = argparse.ArgumentParser()
     p.add_argument("--league-config", help="league.json: its \"generation\" entry sets the defaults below")
+    p.add_argument("--buffered", type=int, help="self-play batches in the buffer now (with --league-config: epochs = "
+                   "passes_per_sample / min(this, buffer_generations))")
     p.add_argument("--exclude", help="file of shard paths left out of every split (the league holdout.txt)")
     p.add_argument("--policy-weight", type=float, default=1.0)
     p.add_argument("--balance-matchups", action=argparse.BooleanOptionalAction, default=False,
@@ -493,7 +500,7 @@ def main(argv: Iterable[str] | None = None) -> None:
                    help="keep the init checkpoint's encoder and value head, re-initialize the policy head")
     p.add_argument("--seed", type=int, default=1)
     if known.league_config:
-        p.set_defaults(**league_defaults(known.league_config))
+        p.set_defaults(**league_defaults(known.league_config, known.buffered))
     a = p.parse_args(argv)
     from .pretrain import _setup_threads
     _setup_threads(a.threads)

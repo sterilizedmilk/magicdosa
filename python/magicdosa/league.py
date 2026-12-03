@@ -409,6 +409,14 @@ def buffer_runs(lg: League) -> List[str]:
     return [r for e in sp if e["generation"] in keep for r in e["runs"]]
 
 
+def buffer_batches(lg: League) -> int:
+    """Self-play batches (one per loop generation: add_selfplay entries) in the buffer_runs window. The training
+    budget divides passes_per_sample by this while the buffer fills (user decision 12-03 item 1), so each
+    generation trains about passes_per_sample x one batch of steps."""
+    runs = set(buffer_runs(lg))
+    return sum(1 for e in lg.state.get("selfplay", []) if any(r in runs for r in e["runs"]))
+
+
 def register(lg: League, name: str, checkpoint: str, onnx: str, build: str, data: str = "", seeds: str = "",
              split: Optional[str] = None, bootstrap: bool = False, train_log: Optional[str] = None) -> Dict:
     if name in lg.state["generations"]:

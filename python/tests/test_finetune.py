@@ -229,6 +229,16 @@ def test_league_defaults_from_generation_entry(tmp_path):
         finetune.league_defaults(f)
 
 
+def test_epochs_while_the_buffer_fills(tmp_path):
+    """User decision 12-03 item 1: until the buffer is full, epochs = passes_per_sample / batches in the buffer."""
+    import json
+    from magicdosa import league
+    f = tmp_path / "league.json"
+    f.write_text(json.dumps(league.DEFAULT_CONFIG, ensure_ascii=False), encoding="utf-8")
+    assert [finetune.league_defaults(f, n)["epochs"] for n in (1, 2, 3, 4, 7)] == [2.0, 1.0, 2 / 3, 0.5, 0.5]
+    assert finetune.league_defaults(f, 0)["epochs"] == 2.0 and finetune.league_defaults(f)["epochs"] == 0.5
+
+
 def test_main_with_league_config(table, config, tmp_path):
     torch = pytest.importorskip("torch")
     import json

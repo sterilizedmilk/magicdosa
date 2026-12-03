@@ -287,6 +287,15 @@ def test_buffer_slides_over_the_last_four_generations(lg, tmp_path):
     assert "b5a" not in league.buffer_runs(lg) and "b8" in league.buffer_runs(lg)
 
 
+def test_buffer_batches_count_self_play_batches_in_the_window(lg):
+    assert league.buffer_batches(lg) == 0
+    league.add_selfplay(lg, "gen3", ["b1"])
+    assert league.buffer_batches(lg) == 1
+    league.add_selfplay(lg, "gen3", ["b2"])  # the champion plays again (its candidate was rejected): a second batch
+    league.add_selfplay(lg, "gen4", ["b3a", "b3b"])
+    assert league.buffer_batches(lg) == 3
+
+
 def test_behaviour_rows_parse_metrics_table():
     md = ("| matchup | mode | games | win % | ④ pass share | ⑤ mean turns |\n| --- | --- | ---: | ---: | ---: | ---: |\n"
           "| all | search | 956 | 50.0 | 46.1% (15824/34340) | 17.5 |\n")

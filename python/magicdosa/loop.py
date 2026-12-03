@@ -444,12 +444,19 @@ class Loop:
             runs = runs + [str(self.selfplay_dir())]
         return runs
 
+    def buffered(self) -> int:
+        """Self-play batches in the buffer (a dry run counts this generation's, not collected yet)."""
+        extra = 1 if self.dry and str(self.selfplay_dir()) not in league.buffer_runs(self.lg) else 0
+        return max(1, league.buffer_batches(self.lg) + extra)
+
     def step_train(self) -> None:
         out = self.train_dir()
         if not (out / "best.pt").exists() or not (out / "metrics.json").exists():
             argv = ["-m", "magicdosa.finetune", "--league-config", str(self.root / "league.json"),
                     "--runs", *self.buffer(), "--init", str(self.lg.model(self.champion, "pt")), "--out", str(out),
-                    "--threads", str(self.cfg["train_threads"])]
+                    "--threads", str(self.cfg["train_threads"]),
+                    # while the buffer fills, a full passes_per_sample over what is there (12-03 item 1)
+                    "--buffered", str(self.buffered())]
             if (self.root / "holdout.txt").exists() or self.dry:
                 argv += ["--exclude", str(self.root / "holdout.txt")]
             self._run([self.py(*argv, log="train")], "training")
