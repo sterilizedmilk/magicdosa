@@ -21,7 +21,10 @@ import java.util.TreeMap;
  */
 public final class CanonicalKey {
     /** The key of the request's information set and its candidates' canonical names (candidate order). */
-    public record Canon(String key, List<String> candidates) {
+    public record Canon(String key, List<String> candidates, int outsideRefs) {
+        public Canon(String key, List<String> candidates) {
+            this(key, candidates, 0);
+        }
     }
 
     private CanonicalKey() {
@@ -38,8 +41,37 @@ public final class CanonicalKey {
         return out[0];
     }
 
+    /**
+     * A tree node's key inside one search (2026-12-03 audit G5, {@code magicdosa.search.nodeKey=canonical}): the
+     * information key ({@link ForgeSearchGame#infoMessage}: the request without candidates, constraints and the hidden
+     * cards' objects) with the entity IDs renumbered as in {@link #of}. A copy's session numbers its objects in an order
+     * of its own (protocol 26: secret start order, a library reissued at each shuffle), so the raw information key of
+     * one information set differed in every simulation and the tree never grew past the first new request. Unlike
+     * {@link #of} (tree reuse across sessions) it keeps what the seat knows of its library and its mulligans: every
+     * copy of one search starts from the same shadow and knows the same (copy_knowledge).
+     */
+    public static Canon node(DecisionRequest r) {
+        return canon(ForgeSearchGame.infoMessage(r), r, null, true);
+    }
+
+    /** Diagnosis: the renumbered message {@link #node} hashes. */
+    public static Message nodeMessage(DecisionRequest r) {
+        Message[] out = new Message[1];
+        canon(ForgeSearchGame.infoMessage(r), r, out, true);
+        return out[0];
+    }
+
     private static Canon of(DecisionRequest r, Message[] keep) {
-        Message info = sessionFree(ForgeSearchGame.infoMessage(r));
+        return canon(sessionFree(ForgeSearchGame.infoMessage(r)), r, keep, false);
+    }
+
+    /**
+     * {@code apart}: a candidate naming an object the key does not hold (its ID would become 0: a card the seat does not
+     * know) is kept apart from the others of the same name by its place among them, so no such candidate is lost to
+     * "a key offered twice is one action" (audit-search T1). The seat cannot tell those objects apart, so their order
+     * is no information; {@link Canon#outsideRefs} counts them.
+     */
+    private static Canon canon(Message info, DecisionRequest r, Message[] keep, boolean apart) {
         Map<Long, String> content = new HashMap<>();
         collect(info, content);
         List<Map.Entry<Long, String>> order = new ArrayList<>(content.entrySet());
@@ -54,10 +86,17 @@ public final class CanonicalKey {
         }
         String key = magicdosa.agent.shadow.Fingerprint.hash(canonical);
         List<String> names = new ArrayList<>();
+        Map<String, Integer> seen = new HashMap<>();
+        int outside = 0;
         for (Candidate c : r.getCandidatesList()) {
-            names.add(com.google.protobuf.TextFormat.shortDebugString(renumber(c, ordinal)));
+            String name = com.google.protobuf.TextFormat.shortDebugString(renumber(c, ordinal));
+            if (apart && refersOutside(c, ordinal)) {
+                outside++;
+                name = name + " ~" + seen.merge(name, 1, Integer::sum);
+            }
+            names.add(name);
         }
-        return new Canon(key, names);
+        return new Canon(key, names, outside);
     }
 
     /**
@@ -272,6 +311,23 @@ public final class CanonicalKey {
                 collect((Message) e.getValue(), content);
             }
         }
+    }
+
+    /** Whether {@code m} holds an entity ID (not 0) that {@code ordinal} does not number. */
+    private static boolean refersOutside(Message m, Map<Long, Long> ordinal) {
+        for (Map.Entry<FieldDescriptor, Object> e : m.getAllFields().entrySet()) {
+            FieldDescriptor f = e.getKey();
+            List<?> values = f.isRepeated() ? (List<?>) e.getValue() : List.of(e.getValue());
+            for (Object v : values) {
+                if (isId(f) && (Long) v != 0 && !ordinal.containsKey((Long) v)) {
+                    return true;
+                }
+                if (f.getJavaType() == FieldDescriptor.JavaType.MESSAGE && refersOutside((Message) v, ordinal)) {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
     private static boolean isId(FieldDescriptor f) {

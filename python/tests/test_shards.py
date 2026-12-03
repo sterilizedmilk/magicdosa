@@ -107,3 +107,9 @@ def test_older_shards_read_no_normalizer_floor():
         floor = table.column(name).to_numpy(zero_copy_only=False)
         assert np.array_equal(np.isnan(floor), np.isnan(c_scale))
         assert (floor[~np.isnan(floor)] == 0).all()
+
+
+def test_older_shards_read_no_node_key():
+    """Shard schema 9 (protocol 35): search_node_key; an older shard did not record it and reads 0 everywhere."""
+    table = shards.read_shard(SAMPLE)
+    assert (table.column("search_node_key").to_numpy() == 0).all()

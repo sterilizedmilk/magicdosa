@@ -122,6 +122,10 @@ def with_schema2_columns(table: pa.Table) -> pa.Table:
     if "payment_format" not in table.column_names:
         table = table.append_column(pa.field("payment_format", pa.int32(), nullable=False),
                                     pa.array(np.zeros(n, dtype=np.int32)))
+    # shard schema 9 (protocol 35): the node key; older shards did not record it (0; they keyed nodes raw)
+    if "search_node_key" not in table.column_names:
+        table = table.append_column(pa.field("search_node_key", pa.int32(), nullable=False),
+                                    pa.array(np.zeros(n, dtype=np.int32)))
     # shard schema 8 (protocol 33): the completed-Q normalizer floors; older searches ran without one (0), no search NaN
     for name in ("search_q_floor", "search_q_floor_tree"):
         if name not in table.column_names:
@@ -141,6 +145,9 @@ def reduced_budget_rows(table: pa.Table) -> np.ndarray:
 
 # shard schema 5 integer columns (search settings that change the targets; agent-core ShardWriter)
 SCHEMA5_INT = ("search_gumbel_k", "search_q_normalize", "search_combat_leaf", "search_root_arms", "search_copy_knowledge")
+# shard schema 9 (protocol 35): how the tree's nodes below the root were keyed (0 not recorded, 1 raw, 2 canonical)
+NODE_KEY_RAW = 1
+NODE_KEY_CANONICAL = 2
 
 
 def feature_names(table: pa.Table, group: str) -> List[str]:

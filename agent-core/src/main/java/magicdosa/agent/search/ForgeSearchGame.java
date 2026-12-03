@@ -312,6 +312,23 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names {
      * delegation removal P3; default on). Off (property {@code magicdosa.search.treeOrderAndDamage=false}) leaves them
      * to the copy's Forge AI as before, for comparison.
      */
+    /**
+     * How a tree node below the root is keyed when the tree is not reused (Gumbel; 2026-12-03 audit G5): {@code canonical}
+     * (default) by {@link CanonicalKey#node}, the information key with the entity IDs renumbered, its actions by their
+     * canonical names; {@code raw} (property {@code magicdosa.search.nodeKey=raw}) by the copy session's raw information
+     * key, as before. A copy session numbers its objects in an order of its own, so with the raw key one information set
+     * got a new key in every simulation and the tree never grew past the first new request (Mutagenic Growth at 2 life
+     * was valued before its life was paid). Recorded as SearchRun.node_key. Not final: tests switch it.
+     */
+    public static boolean NODE_KEY_CANONICAL = switch (System.getProperty("magicdosa.search.nodeKey", "canonical")) {
+        case "canonical" -> true;
+        case "raw" -> false;
+        default -> throw new IllegalArgumentException("magicdosa.search.nodeKey: canonical or raw");
+    };
+
+    /** Measurement: count the tree's requests by type, and those with candidates sharing a name (tests set it). */
+    public static boolean NODE_KEY_STATS = Boolean.getBoolean("magicdosa.search.nodeKeyStats");
+
     static final boolean TREE_ORDER_AND_DAMAGE =
         Boolean.parseBoolean(System.getProperty("magicdosa.search.treeOrderAndDamage", "true"));
 
@@ -1475,7 +1492,32 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names {
                     : com.google.protobuf.TextFormat.shortDebugString(k));
             }
             // with reuse on the canonical key below replaces the information key
-            String info = isRoot ? "root" : reuse == TreeReuse.Mode.ON ? null : infoKey(r);
+            // a node is one information set in every copy (audit G5): keyed and its actions named with the IDs renumbered
+            boolean canonicalNode = !isRoot && reuse == TreeReuse.Mode.OFF && NODE_KEY_CANONICAL;
+            long tk = magicdosa.agent.Timing.start();
+            String info;
+            if (isRoot) {
+                info = "root";
+            } else if (reuse == TreeReuse.Mode.ON) {
+                info = null;
+            } else if (canonicalNode) {
+                CanonicalKey.Canon canon = CanonicalKey.node(r);
+                info = canon.key();
+                names.clear();
+                names.addAll(canon.candidates());
+                if (canon.outsideRefs() > 0) {
+                    count("node key: candidates naming objects outside the key " + r.getType().name().replace("DECISION_TYPE_", ""));
+                }
+                if (NODE_KEY_STATS) {
+                    count("node key: tree request " + r.getType().name().replace("DECISION_TYPE_", "")
+                        + (new java.util.HashSet<>(names).size() < names.size() ? " (merged names)" : ""));
+                }
+            } else {
+                info = infoKey(r);
+            }
+            if (!isRoot) {
+                magicdosa.agent.Timing.add("search.nodeKey", tk); // measurement: the key's cost, raw or canonical
+            }
             if (!isRoot && reuse != TreeReuse.Mode.OFF) {
                 CanonicalKey.Canon canon = CanonicalKey.of(r);
                 if (reuse == TreeReuse.Mode.ON) {
@@ -1528,6 +1570,18 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names {
                     if (!c.getOrdered()) {
                         sorted.sort(Integer::compare);
                     }
+                    // canonical nodes: the chosen candidates by name (a copy may list the candidates in another order)
+                    String chosenKey = sorted.toString();
+                    if (canonicalNode) {
+                        List<String> chosenNames = new ArrayList<>();
+                        for (int i : chosen) {
+                            chosenNames.add(names.get(i));
+                        }
+                        if (!c.getOrdered()) {
+                            java.util.Collections.sort(chosenNames);
+                        }
+                        chosenKey = chosenNames.toString();
+                    }
                     java.util.function.Supplier<float[]> priors = null;
                     if (policyPrior && leafNetwork != null) {
                         // the policy prior of a tree node (the root's later steps too; the root itself uses rootPriors), evaluated
@@ -1540,7 +1594,7 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names {
                         priors = () -> leafNetwork.evaluate(CombatFeatures.attach(r, copyGame, session), stepCandidates,
                             chosenNow).priors();
                     }
-                    pick = chooser.choose(new Decision(r.getSeat(), chosen.isEmpty() ? info : info + "|" + sorted, actions,
+                    pick = chooser.choose(new Decision(r.getSeat(), chosen.isEmpty() ? info : info + "|" + chosenKey, actions,
                         !chosen.isEmpty(), priors));
                     treeSteps++;
                     if (DEPTH_STATS && Boolean.getBoolean("magicdosa.search.debug") && chooser.outOfTree() && !isRoot

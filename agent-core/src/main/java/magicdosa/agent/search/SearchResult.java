@@ -208,6 +208,8 @@ public final class SearchResult {
             .setQFloorTree(config.gumbel() == null ? 0f : (float) config.gumbel().qFloorTree())
             .setCombatLeaf(recordedCombatLeaf(config))
             .setRootArms(ForgeSearchGame.ROOT_ARMS).setCopyKnowledge(ForgeSearchGame.INHERIT_KNOWLEDGE)
+            .setNodeKey(ForgeSearchGame.NODE_KEY_CANONICAL ? magicdosa.protocol.v1.SearchNodeKey.SEARCH_NODE_KEY_CANONICAL
+                : magicdosa.protocol.v1.SearchNodeKey.SEARCH_NODE_KEY_RAW)
             .setReducedBudget(reducedBudget()).setFullBudget(fullBudget)
             .setFullBudgetP(randomization == null ? 0f : (float) randomization.fullP())
             .setReducedBudgetFraction(randomization == null ? 0f : (float) randomization.reducedFraction())).build();

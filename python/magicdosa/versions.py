@@ -1,6 +1,9 @@
 """Versions checked against agent-core. Keep in step with magicdosa.protocol.Versions and AgentCore.ENCODER_VERSION."""
 
-PROTOCOL_VERSION = 33
+PROTOCOL_VERSION = 35
+# 35 (2026-12-03, audit G5): SearchRun.node_key, how the search keyed its tree nodes below the root (canonical, the new
+# default, or raw as before). Shard schema 9 (search_node_key); protocol 33 and 34 shards are read as is (0: not
+# recorded, the raw key). 34 is payUnlessCost's (DecisionContext.unless_cost; no shard tensor change).
 # 33 (2026-12-03, user decision "차이가 거의 차이 안나면 그 수도 둘 경우가 있어야해"): SearchRun.q_floor and q_floor_tree, the
 # floors of the search's completed-Q min-max normalizer (root answers / below the root; 0 the plain stretch, the default).
 # Shard schema 8 (search_q_floor, search_q_floor_tree); protocol 32 shards are read as is (no floor).
@@ -19,7 +22,7 @@ PROTOCOL_VERSION = 33
 # Older protocols whose shards have the same tensors, read without being asked for: 15 (protocol 16 only added
 # LEAF_EVALUATION_NETWORK, a new value of the search_leaf_evaluation column, 2026-11-28) and 16 (protocol 17 added the
 # per-candidate search statistics; read_shard fills their columns for older shards).
-COMPATIBLE_PROTOCOLS = (15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32)
+COMPATIBLE_PROTOCOLS = (15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34)
 # Shard layout (schema metadata shard_schema_version; agent-core ShardWriter.SHARD_SCHEMA_VERSION). A shard without it
 # is 1. 2 (protocol 17): search_status, search_root_value, cand_visits, cand_q, cand_prior, search_tree_reuse,
 # search_inherited_visits, kill_check (0 not checked, 1 none, 2 confirmed kill, 3 confirmed death), kill_check_approximate.
@@ -48,7 +51,8 @@ COMPATIBLE_PROTOCOLS = (15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 
 # 7 (protocol 30, mana payment A′): payment_format (1: a MANA_PAYMENT step of the A′ form). Older shards read 0.
 # 8 (protocol 33): search_q_floor, search_q_floor_tree (the search's completed-Q normalizer floors; NaN without search).
 # Older shards read 0 where a search ran (no floor existed), NaN elsewhere.
-SHARD_SCHEMA_VERSION = 8
+# 9 (protocol 35): search_node_key (0 not recorded or no search, 1 raw, 2 canonical). Older shards read 0.
+SHARD_SCHEMA_VERSION = 9
 # Encoder 6 (2026-11-29, protocol 21): the combat summary columns at the end of 'global' (combat_known first).
 # Encoder 7 (2026-11-29, protocol 25): decision-context token (kind 5), available-mana 'global' columns, current
 # characteristics, mode multi-hot, potential casts, token fallback key, attribute lists (attr_*). docs/encoder.md.
