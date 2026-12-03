@@ -163,6 +163,12 @@ def main(argv: Iterable[str] | None = None) -> None:
     p.add_argument("--log-every", type=int, default=100)
     p.add_argument("--checkpoint-every", type=int, default=1000)
     p.add_argument("--seed", type=int, default=1)
+    p.add_argument("--fill-reference", nargs="+", default=[],
+                   help="live agent-core shard dirs or globs: the training games' per-column fill must match them "
+                        "(magicdosa.fill; audit 2026-12-03); required unless --no-fill-check")
+    p.add_argument("--fill-games", type=int, default=200, help="games read from each side for the fill check")
+    p.add_argument("--fill-allow", default="", help="comma-separated columns left out of the fill check")
+    p.add_argument("--no-fill-check", action="store_true", help="skip the fill check (tests only)")
     a = p.parse_args(argv)
     _setup_threads(a.threads)
 
@@ -178,6 +184,17 @@ def main(argv: Iterable[str] | None = None) -> None:
     if not split.train or not split.val:
         raise SystemExit(f"pretrain needs training and validation games: {split.summary()}")
     (out / "split.json").write_text(json.dumps({k: [str(x) for x in v] for k, v in vars(split).items()}, indent=0))
+    if not a.no_fill_check:
+        if not a.fill_reference:
+            raise SystemExit("pretrain needs --fill-reference <live shard dirs> (or --no-fill-check): training data "
+                             "must fill each input the way live agent-core does (magicdosa.fill)")
+        from . import fill
+        ok, text, js = fill.check(split.train, a.fill_reference, a.fill_games,
+                                  [x for x in a.fill_allow.split(",") if x])
+        (out / "fill-check.txt").write_text(text + "\n", encoding="utf-8")
+        (out / "fill-check.json").write_text(json.dumps(js, indent=1), encoding="utf-8")
+        if not ok:
+            raise SystemExit("fill check failed (training data and live agent-core fill inputs differently):\n" + text)
     first = imitation.read_imitation_shard(split.train[0])
     features = {g: shards.feature_names(first, g) for g in ("global", "token", "candidate")}
     config = ModelConfig(vocab=shards.vocab_sizes(a.vocab),
