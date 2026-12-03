@@ -107,10 +107,11 @@ public class AgentPlayerController extends ObservedAiController {
     final ManaPayment manaPayment = new ManaPayment(this);
     final CostOrder costOrder = new CostOrder(this);
     final PriorityWindow priorityWindow = new PriorityWindow(this);
+    final CastChoices castChoices = new CastChoices(this);
 
     @Override
     protected List<Object> checkpointParts() {
-        return List.of(castPlan, manaPayment, costOrder, priorityWindow);
+        return List.of(castPlan, manaPayment, costOrder, priorityWindow, castChoices);
     }
 
     static final SelectionConstraints ONE = SelectionConstraints.newBuilder().setMin(1).setMax(1).build();
@@ -902,15 +903,15 @@ public class AgentPlayerController extends ObservedAiController {
      */
     @Override
     protected Integer answerAnnounceRequirements(SpellAbility ability, int min, int max, String announce) {
-        if (!castingAnnouncement(ability, announce)) {
+        if (!CastChoices.castingAnnouncement(ability, announce)) {
             return announceNumber(ability, min, max, announce, null);
         }
-        List<String> later = laterAnnouncements(ability, announce);
+        List<String> later = CastChoices.laterAnnouncements(ability, announce);
         List<Integer> values = new ArrayList<>();
         checkingCosts = true;
         try {
-            for (int v = min; v <= cap(min, max); v++) {
-                if (feasible(ability, announce, v, later)) {
+            for (int v = min; v <= castChoices.cap(min, max); v++) {
+                if (castChoices.feasible(ability, announce, v, later)) {
                     values.add(v);
                 }
             }
@@ -927,7 +928,7 @@ public class AgentPlayerController extends ObservedAiController {
         List<Integer> values = allowed;
         if (values == null) {
             values = new ArrayList<>();
-            for (int v = min; v <= cap(min, max); v++) {
+            for (int v = min; v <= castChoices.cap(min, max); v++) {
                 values.add(v);
             }
         }
@@ -944,7 +945,7 @@ public class AgentPlayerController extends ObservedAiController {
             // the value being announced is not paid yet: the ability's X (and targets, 601.2c comes later) are ones left
             // from Forge AI weighing it earlier; so are a charm's modes (Forge announces a charm's X before its modes,
             // PlaySpellAbility: announceValuesLikeX, then CharmEffect.makeChoices)
-            withoutCharmModes(context(ability).clearX().clearTargets(), ability).setEnginePrompt(announce)
+            CastChoices.withoutCharmModes(context(ability).clearX().clearTargets(), ability).setEnginePrompt(announce)
                 .setChoiceKind(announce.equals("X") ? "x" : announce.toLowerCase(java.util.Locale.ROOT)).build(),
             () -> indexOf(offeredValues, forgeAiAnnounce(ability, min, max, announce, offeredValues)));
         final List<Integer> offered = values;
@@ -968,115 +969,6 @@ public class AgentPlayerController extends ObservedAiController {
         return v;
     }
 
-    /** Upper end of an announced value worth offering: the pool and the hand bound what a cost can use. */
-    private int cap(int min, int max) {
-        long c = (long) min + player.getManaPool().totalMana() + player.getCardsIn(ZoneType.Hand).size() + 20;
-        return (int) Math.min(max, c);
-    }
-
-    /** X, or a name of the Announce list, of a spell or ability being cast or activated (not a number while resolving). */
-    private static boolean castingAnnouncement(SpellAbility ability, String announce) {
-        return "X".equals(announce) || announceList(ability).contains(announce);
-    }
-
-    private static List<String> announceList(SpellAbility ability) {
-        List<String> out = new ArrayList<>();
-        String a = ability.getParam("Announce");
-        if (a != null) {
-            for (String v : a.split(",")) {
-                out.add(v.trim());
-            }
-        }
-        return out;
-    }
-
-    /** What Forge announces after {@code announce} for this cast: later names of the Announce list, then X. */
-    private static List<String> laterAnnouncements(SpellAbility ability, String announce) {
-        List<String> list = announceList(ability);
-        List<String> out = new ArrayList<>();
-        int i = list.indexOf(announce);
-        if (i >= 0) {
-            out.addAll(list.subList(i + 1, list.size()));
-        }
-        boolean xInList = list.stream().anyMatch("X"::equalsIgnoreCase);
-        Cost cost = ability.getPayCosts();
-        if (!"X".equals(announce) && !xInList && cost != null && cost.hasXInAnyCostPart()
-                && "Count$xPaid".equals(ability.getParamOrDefault("XAlternative", ability.getSVar("X")))) {
-            out.add("X");
-        }
-        return out;
-    }
-
-    /** With {@code var} = {@code value}: can some values of the {@code later} announcements make the cost payable? */
-    private boolean feasible(SpellAbility ability, String var, int value, List<String> later) {
-        Card host = ability.getHostCard();
-        Integer oldX = ability.getXManaCostPaid();
-        String oldSa = ability.hasSVar(var) ? ability.getSVar(var) : null;
-        String oldCard = host.hasSVar(var) ? host.getSVar(var) : null;
-        try {
-            if ("X".equals(var)) {
-                ability.setXManaCostPaid(value);
-            } else {
-                ability.setSVar(var, Integer.toString(value));
-                host.setSVar(var, Integer.toString(value));
-            }
-            if (later.isEmpty()) {
-                return costPayable(ability);
-            }
-            String next = later.get(0);
-            org.apache.commons.lang3.Range<Integer> r = AbilityUtils.getAnnouncementBounds(ability, next);
-            for (int v = r.getMinimum(); v <= cap(r.getMinimum(), r.getMaximum()); v++) {
-                if (feasible(ability, next, v, later.subList(1, later.size()))) {
-                    return true;
-                }
-            }
-            return false;
-        } finally {
-            if ("X".equals(var)) {
-                ability.setXManaCostPaid(oldX);
-            } else {
-                if (oldSa == null) {
-                    ability.removeSVar(var);
-                } else {
-                    ability.setSVar(var, oldSa);
-                }
-                if (oldCard == null) {
-                    host.removeSVar(var);
-                } else {
-                    host.setSVar(var, oldCard);
-                }
-            }
-        }
-    }
-
-    /** The context without modes when {@code ability} is a charm: its modes are chosen after its announcements. */
-    private static DecisionContext.Builder withoutCharmModes(DecisionContext.Builder b, SpellAbility ability) {
-        return ability.getRootAbility().getApi() == forge.game.ability.ApiType.Charm ? b.clearModes() : b;
-    }
-
-    /** The whole cost with the values announced now: non-mana parts payable, the adjusted mana cost by pool and sources. */
-    private boolean costPayable(SpellAbility ability) {
-        Cost cost = ability.getPayCosts();
-        if (cost == null) {
-            return true;
-        }
-        Cost adjusted = forge.game.cost.CostAdjustment.adjust(cost, ability, false);
-        if (!forge.game.cost.CostPayment.canPayAdditionalCosts(adjusted, ability, false)) {
-            return false;
-        }
-        CostPartMana part = adjusted.getCostMana();
-        if (part == null) {
-            return true;
-        }
-        ManaCostBeingPaid m = new ManaCostBeingPaid(part.getManaCostFor(ability));
-        if (m.getXcounter() > 0) {
-            Integer x = ability.getXManaCostPaid();
-            m.setXManaCostPaid(x == null ? 0 : x, ability.getXColor());
-        }
-        forge.game.cost.CostAdjustment.adjust(m, ability, player, null, true, false);
-        return ManaPayments.payableWithSources(player, m, ability);
-    }
-
     @Override
     protected List<AbilitySub> answerChooseModeForAbility(SpellAbility sa, List<AbilitySub> possible, int min, int num,
                                                  boolean allowRepeat) {
@@ -1095,30 +987,12 @@ public class AgentPlayerController extends ObservedAiController {
         }
         List<Integer> chosen = decide(DecisionType.DECISION_TYPE_CHOOSE_OPTION, "chooseModeForAbility", candidates,
             between(min, Math.min(num, possible.size())), context(sa).clearTargets().clearModes().setEnginePrompt("modes").build(), // modes come before targets (601.2b, c); a list left from Forge AI weighing the card is not a choice
-            () -> indicesOf(possible, asOffered(possible, forgeAiModes(sa, possible, min, num, allowRepeat))));
+            () -> indicesOf(possible, CastChoices.asOffered(possible, forgeAiModes(sa, possible, min, num, allowRepeat))));
         if (chosen == null) {
             return forgeAi(() -> super.answerChooseModeForAbility(sa, possible, min, num, allowRepeat));
         }
         List<AbilitySub> out = new ArrayList<>();
         chosen.forEach(i -> out.add(possible.get(i)));
-        return out;
-    }
-
-    /** Forge AI's modes as the offered objects (its own list may hold copies): the same object, else the same text. */
-    private static List<AbilitySub> asOffered(List<AbilitySub> possible, List<AbilitySub> chosen) {
-        if (chosen == null) {
-            return null;
-        }
-        List<AbilitySub> out = new ArrayList<>();
-        for (AbilitySub c : chosen) {
-            AbilitySub match = possible.contains(c) ? c : null;
-            for (int i = 0; i < possible.size() && match == null; i++) {
-                if (!out.contains(possible.get(i)) && possible.get(i).getDescription().equals(c.getDescription())) {
-                    match = possible.get(i);
-                }
-            }
-            out.add(match == null ? c : match);
-        }
         return out;
     }
 
@@ -1143,26 +1017,26 @@ public class AgentPlayerController extends ObservedAiController {
 
     private List<AbilitySub> weighedModes(SpellAbility sa, List<AbilitySub> possible, int min, int num, boolean allowRepeat) {
         List<AbilitySub> v = forgeAi(() -> super.answerChooseModeForAbility(sa, possible, min, num, allowRepeat));
-        if (fits(asOffered(possible, v), possible, min, num)) {
-            return asOffered(possible, v);
+        if (CastChoices.fits(CastChoices.asOffered(possible, v), possible, min, num)) {
+            return CastChoices.asOffered(possible, v);
         }
         SpellAbility root = sa.getRootAbility();
         List<List<AbilitySub>> tried = new ArrayList<>();
         if (castPlan.planned != null && root == castPlan.planned.getRootAbility() && castPlan.plannedModes != null) {
-            tried.add(asOffered(possible, castPlan.plannedModes));
+            tried.add(CastChoices.asOffered(possible, castPlan.plannedModes));
         }
         if (root.getChosenList() != null) {
-            tried.add(asOffered(possible, new ArrayList<>(root.getChosenList())));
+            tried.add(CastChoices.asOffered(possible, new ArrayList<>(root.getChosenList())));
         }
         for (List<AbilitySub> t : tried) {
-            if (fits(t, possible, min, num)) {
+            if (CastChoices.fits(t, possible, min, num)) {
                 return t;
             }
         }
         // weighed now (CharmAi chooses while it weighs the spell)
         CastPlan.keepingX(root, () -> forgeAi(() -> forge.ai.SpellApiToAi.Converter.get(forge.game.ability.ApiType.Charm).canPlayWithSubs(player, root)));
-        List<AbilitySub> fresh = root.getChosenList() == null ? null : asOffered(possible, new ArrayList<>(root.getChosenList()));
-        if (fits(fresh, possible, min, num)) {
+        List<AbilitySub> fresh = root.getChosenList() == null ? null : CastChoices.asOffered(possible, new ArrayList<>(root.getChosenList()));
+        if (CastChoices.fits(fresh, possible, min, num)) {
             return fresh;
         }
         // Forge AI's choice names a mode that is not offered now, or too few: its offered modes, the rest in the
@@ -1183,11 +1057,6 @@ public class AgentPlayerController extends ObservedAiController {
         return out;
     }
 
-    private static boolean fits(List<AbilitySub> modes, List<AbilitySub> possible, int min, int num) {
-        return modes != null && modes.size() >= min && modes.size() <= num && possible.containsAll(modes)
-            && new java.util.HashSet<>(modes).size() == modes.size();
-    }
-
     @Override
     protected List<OptionalCostValue> answerChooseOptionalCosts(SpellAbility choosen, List<OptionalCostValue> optionalCostValues) {
         // each payable combination is one option (there are at most a few optional costs)
@@ -1200,7 +1069,7 @@ public class AgentPlayerController extends ObservedAiController {
                     combo.add(optionalCostValues.get(i));
                 }
             }
-            if (mask == 0 || payableWith(choosen, combo)) {
+            if (mask == 0 || castChoices.payableWith(choosen, combo)) {
                 combos.add(combo);
             }
         }
@@ -1218,15 +1087,6 @@ public class AgentPlayerController extends ObservedAiController {
             context(choosen).clearTargets().setEnginePrompt("optional costs").build(),
             () -> sameElements(combos, forgeAi(() -> super.answerChooseOptionalCosts(choosen, optionalCostValues))));
         return chosen == null ? forgeAi(() -> super.answerChooseOptionalCosts(choosen, optionalCostValues)) : combos.get(chosen.get(0));
-    }
-
-    private boolean payableWith(SpellAbility sa, List<OptionalCostValue> costs) {
-        checkingCosts = true;
-        try {
-            return ManaPayments.payableNow(player, GameActionUtil.addOptionalCosts(sa, costs));
-        } finally {
-            checkingCosts = false;
-        }
     }
 
     @Override
