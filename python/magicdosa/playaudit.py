@@ -44,6 +44,9 @@ D_PRIORITY, D_TARGET, D_ATTACK, D_BLOCK, D_MULLIGAN = 1, 2, 3, 4, 9
 S_UPKEEP, S_DRAW, S_MAIN1, S_BEGIN_COMBAT, S_DECLARE_ATTACKERS, S_COMBAT_DAMAGE, S_MAIN2, S_END = 3, 4, 5, 6, 7, 10, 12, 13
 # Token kinds
 T_PLAYER, T_OBJECT, T_CONTEXT = 1, 2, 5
+# lands whose untapped entry costs 2 life (the decision layer pays it whenever it can: at 2 life playing one loses)
+SHOCK_LANDS = {"Steam Vents", "Blood Crypt", "Hallowed Fountain", "Watery Grave", "Godless Shrine", "Sacred Foundry",
+               "Overgrown Tomb", "Stomping Ground", "Temple Garden", "Breeding Pool"}
 ZONE_HAND, ZONE_BATTLEFIELD = 2, 3
 
 REPO = Path(__file__).resolve().parents[2]
@@ -480,9 +483,17 @@ class Audit:
         pri = [r for r in rows if game.dtype[r] == D_PRIORITY]
         if not pri:
             return
-        land_offered = any(K_PLAY_LAND in game.ckind.get(r) for r in pri)
+        def safe_land(r: int, i: int) -> bool:
+            if game.ckind.get(r)[i] != K_PLAY_LAND:
+                return False
+            me = game.life(r)[0]
+            return not (me is not None and me <= 2 and self.names.card_name(game.ccard.get(r)[i]) in SHOCK_LANDS)
+
+        land_offered = any(safe_land(r, i) for r in pri for i in range(len(game.ckind.get(r))))
         land_played = any(0 <= game.chosen[r] < len(game.ckind.get(r)) and game.ckind.get(r)[game.chosen[r]] == K_PLAY_LAND
                           for r in pri)
+        if not land_offered and any(K_PLAY_LAND in game.ckind.get(r) for r in pri) and not land_played:
+            self.c["mana.land_withheld_shock_lethal"] += 1
         if land_offered:
             self.c["mana.land_turns"] += 1
             if not land_played:
@@ -684,6 +695,7 @@ class Audit:
             },
             "mana": {
                 "land_turns": c["mana.land_turns"], "land_not_played": c["mana.land_not_played"],
+                "land_withheld_shock_lethal": c["mana.land_withheld_shock_lethal"],
                 "land_not_played_rate": rate(c["mana.land_not_played"], c["mana.land_turns"]),
                 "own_turns": c["own_turns"], "turns_pass_with_castable": mana_turns,
                 "turns_pass_with_castable_rate": rate(mana_turns, c["own_turns"]),

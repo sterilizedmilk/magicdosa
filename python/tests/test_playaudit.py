@@ -216,3 +216,12 @@ def test_per_seat_shards_are_joined(names, tmp_path):
     a = pa_.Audit(names)
     a.add(pa_.Game(joined[0][0]))
     assert a.summary(min_offers=1)["self_kill"]["own_turn"] == 0   # the opponent acted after the cast
+
+
+def test_shock_land_at_two_life_is_not_a_missed_land_drop(names):
+    vents = card(names, "Steam Vents")
+    cands = [PASS, dict(kind=pa_.K_PLAY_LAND, card=vents)]
+    rows = [row(0, 1, 1, 1, True, 12, players(2, 10), cands, 0),
+            row(1, 2, 1, 2, True, 5, players(10, 2), [PASS], 0)]
+    m = audit(build(rows, names), names)["mana"]
+    assert m["land_not_played"] == 0 and m["land_withheld_shock_lethal"] == 1
