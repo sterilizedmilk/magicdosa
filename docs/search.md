@@ -700,3 +700,20 @@ Tests: `LifePaymentSearchTest`.
   library-free key, all 152 had merged names.
 - UCB1 with tree reuse on still keys by `CanonicalKey.of`, so its library candidates collapse as T1 describes. UCB1 is a
   comparison switch only, and that path is unchanged here.
+
+### Search-health check: copy-invariant keys (2026-12-03 user decision B)
+
+`NodeKeyInvarianceTest` runs the same searches twice. The second time every copy session gets another seed
+(`ForgeSearchGame.COPY_SEED_TWEAK`, tests only), which changes only how the copies number their objects. Every tree key
+and action list (`KEY_TRACE`, tests only) must come out the same.
+- **Coverage:** two Preordains in hand (root arms and multi-step root steps), the scry 2 below the root (multi-step card
+  picks), and Bloodstained Mire's library search.
+- **Raw key:** the same test with the raw key shows different keys below the root, so the check can fail.
+- **Two leaks it found, now fixed:**
+  - A step's candidates were listed in the copy's order, which decides selection ties and rollout picks. Canonical
+    nodes now list them in canonical-name order.
+  - The canonical message kept sets listed in entity-ID order (`PotentialCast`, `OpponentCastable`, `Attack`,
+    `Block`). They are now sorted by content.
+- **Not a key leak, left as it is:** when two sources of one payment kind differ only in observation fields the kind
+  ignores (an Island played this turn beside an old one), the adapter picks the first by entity ID. So copies with
+  different salts can tap different ones. The scenario avoids that case.

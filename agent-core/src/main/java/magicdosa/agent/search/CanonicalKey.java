@@ -348,6 +348,10 @@ public final class CanonicalKey {
         return false;
     }
 
+    /** Repeated messages that are sets listed in entity-ID order (potential casts, attacks, blocks). */
+    private static final java.util.Set<String> UNORDERED = java.util.Set.of("PotentialCast", "OpponentCastable", "Attack",
+        "Block");
+
     private static boolean isId(FieldDescriptor f) {
         if (f.getJavaType() != FieldDescriptor.JavaType.LONG) {
             return false;
@@ -379,7 +383,11 @@ public final class CanonicalKey {
                         items.add(renumber((Message) o, ordinal));
                     }
                     String t = f.getMessageType().getName();
-                    if (t.equals("GameObject") || t.equals("Effect")) {
+                    if (UNORDERED.contains(t)) {
+                        // a set listed in the session's entity-ID order (search-health check, 2026-12-03 decision B): in
+                        // content order here, or a copy that numbers its objects otherwise gets another key
+                        items.sort(java.util.Comparator.comparing(com.google.protobuf.TextFormat::shortDebugString));
+                    } else if (t.equals("GameObject") || t.equals("Effect")) {
                         // in entity-ID order in a normalised observation: in the new IDs' order here
                         FieldDescriptor id = f.getMessageType().findFieldByName("id");
                         items.sort(java.util.Comparator.<Message>comparingLong(x -> (Long) x.getField(id))
