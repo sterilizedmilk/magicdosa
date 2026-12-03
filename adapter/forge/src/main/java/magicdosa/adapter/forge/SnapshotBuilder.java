@@ -251,6 +251,7 @@ public final class SnapshotBuilder {
         }
         restoreZoneOrder(game, o, hidden, ids);
         Map<Object, Long> effectIds = effects(game, o, ids, gaps, keys);
+        untilLeaves(game, o, ids);
         sagaChapters(game);
         game.getAction().checkStaticAbilities();
         // the game starts its turn from the cleanup step of the turn before, with nobody holding priority; before the
@@ -469,6 +470,33 @@ public final class SnapshotBuilder {
         return out;
     }
 
+    /**
+     * Cards exiled until their host leaves the battlefield (Seam Rip; protocol 36 exiled_until_leaves_id): the rebuilt
+     * host holds them and returns them when it leaves (audit-adapter R1, 2026-12-04: without it a rebuilt shadow kept
+     * the card in exile for good, and every comparison while Seam Rip held one differed). They return to the
+     * battlefield, where such an effect takes its card from.
+     */
+    private static void untilLeaves(Game game, Observation o, Map<Card, Long> ids) {
+        Map<Long, Card> byId = new HashMap<>();
+        ids.forEach((c, id) -> byId.put(id, c));
+        Map<Card, List<Card>> held = new java.util.LinkedHashMap<>();
+        for (var g : o.getObjectsList()) {
+            if (g.getExiledUntilLeavesId() == 0 || g.getZone() != Zone.ZONE_EXILE) {
+                continue;
+            }
+            Card host = byId.get(g.getExiledUntilLeavesId());
+            Card card = byId.get(g.getId());
+            if (host != null && card != null) {
+                held.computeIfAbsent(game.getCardState(host), k -> new ArrayList<>()).add(game.getCardState(card));
+            }
+        }
+        held.forEach((host, cards) -> {
+            List<ZoneType> to = new ArrayList<>();
+            cards.forEach(c -> to.add(ZoneType.Battlefield));
+            UntilLeaves.link(game, host, cards, to);
+        });
+    }
+
     /** The seat's companion (a card with the companion keyword among all its cards), or null. */
     private static Card companionOf(Player p) {
         for (Card c : p.getAllCards()) {
@@ -671,7 +699,7 @@ public final class SnapshotBuilder {
                 gaps.add("granted abilities on " + g.getId() + " (" + oracle + ")");
             }
         }
-        if (g.getZone() == Zone.ZONE_EXILE && !g.getFaceDown()) {
+        if (g.getZone() == Zone.ZONE_EXILE && !g.getFaceDown() && g.getExiledUntilLeavesId() == 0) {
             // exiled with a card, on an adventure, with a cast permission: not in the snapshot's fields
             gaps.add("exiled " + g.getId() + " (" + oracle + ") links unknown");
         }

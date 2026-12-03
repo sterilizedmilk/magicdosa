@@ -123,6 +123,14 @@ final class Scenario {
             graveyard.addAll(List.of(names));
             return this;
         }
+
+        /** Cards in exile until a permanent leaves the battlefield ({card, host seat, host name}; Seam Rip). */
+        final List<String[]> exiledUntil = new ArrayList<>();
+
+        Seat exiledUntilLeaves(String card, int hostSeat, String host) {
+            exiledUntil.add(new String[] {card, String.valueOf(hostSeat), host});
+            return this;
+        }
     }
 
     final String name;
@@ -153,8 +161,12 @@ final class Scenario {
     private TurnStartSnapshot snapshot;
     private Privileged hidden;
 
+    /** Entity IDs of the battlefield objects written, by "seat:name" (the first of a name). */
+    private final Map<String, Long> battlefieldIds = new java.util.HashMap<>();
+
     private void write() {
         CardKeys k = keys();
+        battlefieldIds.clear();
         Observation.Builder o = Observation.newBuilder().setViewerSeat(0);
         MatchContext.Builder match = MatchContext.newBuilder().setMatchId(name).setGameNumber(1).setStartingSeat(0);
         Privileged.Builder h = Privileged.newBuilder();
@@ -177,7 +189,9 @@ final class Scenario {
             // the library: the cards listed on top, then the rest of the 60 (every card of the deck is in the game, as
             // in a real one: the shadow's sample takes hidden identities from them)
             Map<String, Integer> rest = new LinkedHashMap<>(seat.deck);
-            for (List<String> zone : List.of(seat.library, seat.hand, seat.battlefield, seat.tapped, seat.graveyard)) {
+            List<String> exiled = new ArrayList<>();
+            seat.exiledUntil.forEach(x -> exiled.add(x[0]));
+            for (List<String> zone : List.of(seat.library, seat.hand, seat.battlefield, seat.tapped, seat.graveyard, exiled)) {
                 for (String c : zone) {
                     if (rest.merge(c, -1, Integer::sum) < 0) {
                         throw new IllegalArgumentException("seat " + s + ": more " + c + " than its deck has");
@@ -218,6 +232,7 @@ final class Scenario {
                 o.addObjects(g);
             }
             for (String c : seat.battlefield) {
+                battlefieldIds.putIfAbsent(s + ":" + c, nextId);
                 GameObject.Builder g = object(nextId++, Zone.ZONE_BATTLEFIELD, s).setOracleId(oracle(k, c)).setFace(1);
                 seat.counters.getOrDefault(c, Map.of()).forEach((kind, n) ->
                     g.addCounters(magicdosa.protocol.v1.Counter.newBuilder().setKind(kind).setCount(n)));
@@ -228,6 +243,16 @@ final class Scenario {
             }
             for (String c : seat.graveyard) {
                 o.addObjects(object(nextId++, Zone.ZONE_GRAVEYARD, s).setOracleId(oracle(k, c)).setFace(1));
+            }
+        }
+        for (int s = 0; s < seats.length; s++) {
+            for (String[] x : seats[s].exiledUntil) {
+                Long host = battlefieldIds.get(x[1] + ":" + x[2]);
+                if (host == null) {
+                    throw new IllegalArgumentException("no " + x[2] + " on seat " + x[1] + "'s battlefield");
+                }
+                o.addObjects(object(nextId++, Zone.ZONE_EXILE, s).setOracleId(oracle(k, x[0])).setFace(1)
+                    .setExiledUntilLeavesId(host));
             }
         }
         o.setMatch(match);

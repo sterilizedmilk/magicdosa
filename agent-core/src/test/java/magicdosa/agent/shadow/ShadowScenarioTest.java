@@ -528,6 +528,45 @@ class ShadowScenarioTest {
         clean(r);
     }
 
+    /**
+     * audit-adapter R1 (2026-12-04): a game rebuilt from a snapshot (recovery 2) where Seam Rip holds a card exiled until
+     * it leaves the battlefield (protocol 36 exiled_until_leaves_id). The rebuilt Seam Rip must hold the card and return
+     * it when it leaves; before, the card stayed in exile for good and every comparison differed while it was held.
+     */
+    @Test
+    void aRebuiltSeamRipStillReturnsTheCardItHolds() throws Exception {
+        Scenario s = new Scenario("seam-rip-0", 5, 0);
+        s.seat(0).deck("Mountain", 56).deck("Monastery Swiftspear", 4)
+            .library("Mountain", "Mountain")
+            .battlefield("Mountain")
+            .exiledUntilLeaves("Monastery Swiftspear", 1, "Seam Rip");
+        s.seat(1).deck("Plains", 56).deck("Seam Rip", 4)
+            .library("Plains", "Plains")
+            .battlefield("Seam Rip", "Plains");
+        SnapshotBuilder.Result built = s.build();
+        String[] got = new String[1];
+        Thread t = new Thread(() -> {
+            forge.game.Game game = built.game();
+            forge.game.player.Player p0 = game.getPlayers().get(0);
+            forge.game.player.Player p1 = game.getPlayers().get(1);
+            forge.game.card.Card rip = null;
+            for (forge.game.card.Card c : p1.getCardsIn(forge.game.zone.ZoneType.Battlefield)) {
+                if (c.getName().equals("Seam Rip")) {
+                    rip = c;
+                }
+            }
+            forge.game.card.Card held = p0.getCardsIn(forge.game.zone.ZoneType.Exile).get(0);
+            String linked = rip.getUntilLeavesBattlefield().contains(held) + " " + (held.getExiledWith() == rip);
+            game.getAction().moveToGraveyard(rip, null, null);
+            got[0] = linked + " " + p0.getCardsIn(forge.game.zone.ZoneType.Exile).size() + " "
+                + p0.getCardsIn(forge.game.zone.ZoneType.Battlefield).size();
+        }, "Game-seam-rip-test");
+        t.start();
+        t.join();
+        assertEquals("true true 0 2", got[0], "held and linked; after Seam Rip left: seat 0's exile, its battlefield");
+        assertTrue(built.gaps().stream().noneMatch(g -> g.contains("links unknown")), "gaps: " + built.gaps());
+    }
+
     @Test
     void theRecordedPaymentNamesTheUnitsThePoolSpent() throws Exception {
         Scenario s = new Scenario("pool-twice-0", 5, 1);
