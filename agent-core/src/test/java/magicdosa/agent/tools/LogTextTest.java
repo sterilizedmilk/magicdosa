@@ -147,4 +147,21 @@ class LogTextTest {
         List<String> shown = LogText.render(records, new LogText.Options(-1, true));
         assertTrue(shown.contains("    [privileged P0 @D7] hidden identities 1"), String.join("\n", shown));
     }
+
+    /** A hidden identity shows on its privileged line only, never in the viewer's later lines (check (i) 2026-12-03). */
+    @Test
+    void privilegedNamesStayOnTheirLine() throws Exception {
+        List<LogRecord> records = new java.util.ArrayList<>(fixture());
+        // P1's hidden card goes back into its library; the privileged record naming its new object (written for the
+        // other seat's stream) falls before the viewer's event, as it may in a two-agent log
+        records.add(records.size() - 1, LogRecord.newBuilder().setPrivileged(PrivilegedRecord.newBuilder().setSeat(1)
+            .setPrivileged(Privileged.newBuilder().addIdentities(HiddenIdentity.newBuilder().setId(13)
+                .setOracleId(MOUNTAIN)))).build());
+        records.add(records.size() - 1, event(1, Step.STEP_MAIN1, 6, Event.newBuilder().setZoneMove(ZoneMove.newBuilder()
+            .setId(13).setPrevId(11).setFrom(Zone.ZONE_HAND).setTo(Zone.ZONE_LIBRARY).setOwnerSeat(1))));
+        List<String> shown = LogText.render(LogText.read(write(records)), new LogText.Options(-1, true));
+        String text = String.join("\n", shown);
+        assertTrue(shown.contains("    card#13 (P1): hand -> library"), text);
+        assertFalse(text.contains("Mountain#13"), text);
+    }
 }
