@@ -106,6 +106,10 @@ and model 3 are unchanged (no new relation kind, no new string).
   `e11_opp_reach_margin_min`, `e11_opp_reach_margin_max` ((total - life) / 20, clipped to [-1, 1]; positive is lethal).
   Read rather than dropped: the life is on the player token, but the reach is a global column, and the difference with
   the life the reach was computed against puts "how far from lethal" in one place (the lethal flags only say yes or no).
+- **Older records**: a log written before protocol 36 has none of these fields. The shadow's fingerprint
+  comparisons and the search's copy-root check leave them out on both sides for such a record
+  (`Fingerprint.forRecord`); the live shadow takes the protocol from the engine's Hello, and SearchReplay and LiveReplay
+  from the log header.
 
 ## Encoder 10 (protocol 32, 2026-12-02)
 
