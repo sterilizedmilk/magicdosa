@@ -867,8 +867,40 @@ public class ReplayAiController extends ObservedAiController {
 
     // ---- combat ----
 
+    /** Forge's "Attack declaration invalid" notices in a row (one per ask), and whether one came since the last ask. */
+    private int invalidAttacks;
+    private boolean invalidSinceAsk;
+
+    @Override
+    public void notifyOfValue(SpellAbility sa, forge.game.GameObject target, String value) {
+        if (sa == null && target == null && "Attack declaration invalid".equals(value)) {
+            invalidAttacks++;
+            invalidSinceAsk = true;
+        }
+        super.notifyOfValue(sa, target, value);
+    }
+
     @Override
     public void declareAttackers(Player attacker, Combat combat) {
+        if (!invalidSinceAsk) {
+            invalidAttacks = 0; // a new declaration, not a re-ask
+        }
+        invalidSinceAsk = false;
+        if (invalidAttacks > 0) {
+            // Forge asks again until the declaration is legal (PhaseHandler.declareAttackersTurnBasedAction): the
+            // record's attack (or none, when its next event is no attack) does not fit this game, e.g. a creature that
+            // must attack (Dragon's Rage Channeler with delirium). Answering the same again spun forever (sgen1-101-g3,
+            // 2026-12-03: every later decision hit the 10-minute hang guard). Forge AI declares once, as for any
+            // question the record does not answer; if that is not legal either, the replay stops here with an error.
+            if (invalidAttacks > 1) {
+                throw new IllegalStateException("attack declaration invalid again after Forge AI declared (turn "
+                    + player.getGame().getPhaseHandler().getTurn() + ")");
+            }
+            source.mismatch(seat, "the recorded attack is not legal here; next recorded: " + describe(source.peek(seat))
+                + "; Forge AI declares");
+            super.declareAttackers(attacker, combat);
+            return;
+        }
         Event e = take(Event.BodyCase.DECLARE_ATTACKERS);
         if (e == null) {
             return; // no attack recorded: nobody attacks
