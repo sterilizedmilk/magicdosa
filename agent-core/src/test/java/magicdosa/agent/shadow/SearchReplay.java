@@ -91,7 +91,7 @@ public final class SearchReplay {
         return ms;
     }
 
-    private static void replay(Path file, magicdosa.adapter.forge.CardKeys keys, SearchConfig config, int cap)
+    static void replay(Path file, magicdosa.adapter.forge.CardKeys keys, SearchConfig config, int cap)
             throws Exception {
         List<LogRecord> records = GameRecord.read(file);
         LogHeader h = records.get(0).getHeader();
