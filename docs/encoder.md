@@ -51,14 +51,6 @@ vocabulary misses.
   pair limits), pool mana restrictions and persistence, designation kinds, belief, strategy labels, refusal counts;
   Forge AI evaluation values are out (design 관측·행동 "망 입력 목록").
 
-## Encoder 11 (protocol 33, 2026-12-03)
-
-Adapter fix: an unless cost with a part other than mana (a shock land's "pay 2 life or it enters tapped", a discard to
-stop a loss of life, behold, energy) was paid without a decision. It is now CHOOSE_OPTION `payUnlessCost` (do not pay /
-pay), asked before any part is paid; `DecisionContext.unless_cost` lists the non-mana parts (kind, amount) and
-`mana_cost` the mana part. The context token gets `unless_life`, `unless_discard`, `unless_sacrifice`, `unless_energy`
-and `unless_other` (amounts /10). A cost of mana alone stays `payOrNot` (mana payment A′), a zero cost `confirmPayment`.
-
 ## Encoder 10 (protocol 32, 2026-12-02)
 
 Directive 2026-12-02 "입력 계산값 추가: 인코더 10": values that follow from the rules and are hard for the network to

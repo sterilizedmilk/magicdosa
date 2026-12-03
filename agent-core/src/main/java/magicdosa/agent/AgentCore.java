@@ -17,7 +17,7 @@ import magicdosa.protocol.Versions;
  */
 public final class AgentCore {
     /** Layout of the tensors the encoder produces. A model records the encoder version it was trained with. */
-    public static final int ENCODER_VERSION = 11; // 11 (2026-12-03): context-token columns unless_* (protocol 33 unless_cost); 10 (2026-12-02): rule-derived inputs (docs/encoder.md "Encoder 10"); 7 (2026-11-29): decision context token, available mana, characteristics, attributes; 8 (2026-11-30): opponent mana, graveyard aggregates, candidate outlooks; 9 (2026-12-01): mana payment A′ (paid_source, rest_*, life_cost)
+    public static final int ENCODER_VERSION = 10; // 10 (2026-12-02): rule-derived inputs (docs/encoder.md "Encoder 10"); 7 (2026-11-29): decision context token, available mana, characteristics, attributes; 8 (2026-11-30): opponent mana, graveyard aggregates, candidate outlooks; 9 (2026-12-01): mana payment A′ (paid_source, rest_*, life_cost)
     /**
      * Structure of the play network agent-core can run (inputs, heads, outputs: the ONNX contract of
      * docs/python-training.md); Python's {@code versions.MODEL_VERSION}. A model of another structure is refused.

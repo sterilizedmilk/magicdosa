@@ -3,7 +3,7 @@
 PROTOCOL_VERSION = 33
 # 33 (2026-12-03, adapter fix): CHOOSE_OPTION "payUnlessCost", asked before an unless cost with a non-mana part is paid (a
 # shock land's 2 life was always paid, nothing asked); DecisionContext.unless_cost names those parts. Shard columns
-# unchanged apart from encoder 11's token width; protocol 32 shards are read as is (their encoder version still has to match).
+# and the encoder (10) unchanged: the field is logged for a later encoder; protocol 32 shards are read as is.
 # 31 (2026-12-02, P4′): SearchSkipReason STACK_NOT_COPYABLE (8) and NO_ANCHOR (9): a root the search cannot copy, answered
 # by the policy head (switch, default off). New values of search_skip_reason only (skipped: never a policy target);
 # shard schema unchanged, protocol 30 shards are read as is.
@@ -54,9 +54,7 @@ SHARD_SCHEMA_VERSION = 7
 # player tokens (gy_*), candidate outlooks (cmb_*: attack/block pairing, after_*: mana left after a cast).
 # Encoder 9 (2026-12-01, protocol 30): token column paid_source (an object whose mana the payment has spent), candidate
 # columns rest_* (the cost a payment step leaves) and life_cost.
-# Encoder 11 (2026-12-03, protocol 33): context-token columns unless_life, unless_discard, unless_sacrifice,
-# unless_energy, unless_other (the unless cost a "payUnlessCost" request asks about).
-ENCODER_VERSION = 11
+ENCODER_VERSION = 10
 # 4 (2026-11-29): keyword:, counter: and type: strings for every Forge keyword, counter kind and type word.
 # 5 (2026-11-30): keyword: strings for Forge's internal keywords too (Chapter, etbCounter, ETBReplacement,
 # MayEffectFromOpeningHand, rule sentences): every name the card scripts can give (adapter KeywordNames).
