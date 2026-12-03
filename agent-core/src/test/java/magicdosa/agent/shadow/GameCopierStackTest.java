@@ -108,6 +108,54 @@ class GameCopierStackTest {
         assertSame(1, sa.getPayingMana().size(), "the original spell's paying mana is untouched");
     }
 
+    /**
+     * A spell on the stack whose target is gone: a Cori-Steel Cutter Monk token that died after Lightning Bolt targeted
+     * it (a token that leaves the battlefield ceases to exist). Its target had no copy: "Couldn't map Monk Token", the
+     * entry left out, the copy failed ("stack not copied: 0 of 1", F1 run 1, 2026-12-04). The copy now has the spell with
+     * a stand-in target in no zone, and it resolves as with an illegal target.
+     */
+    @Test
+    void aSpellWhoseTargetIsGoneIsCopiedAndResolves() throws Exception {
+        Scenario.keys();
+        AtomicReference<Throwable> failed = new AtomicReference<>();
+        Thread t = new Thread(() -> {
+            try {
+                Game game = game("copier-stack-gone-test", "humanhand=Lightning Bolt", "humanbattlefield=Mountain");
+                Player human = game.getPlayers().get(0);
+                Player ai = game.getPlayers().get(1);
+                Card bolt = human.getCardsIn(ZoneType.Hand).get(0);
+                // Cori-Steel Cutter's Monk token
+                Card monk = forge.game.card.CardFactory.getCard(
+                    forge.StaticData.instance().getAllTokens().getToken("w_1_1_monk_prowess"), ai, game);
+                monk = game.getAction().moveToPlay(monk, ai, null, null);
+                SpellAbility sa = bolt.getFirstSpellAbility();
+                sa.setActivatingPlayer(human);
+                sa.getTargets().add(monk);
+                Card onStack = game.getAction().moveToStack(bolt, sa);
+                sa.setHostCard(onStack);
+                game.getStack().addAndUnfreeze(sa);
+                game.getAction().moveToGraveyard(monk, null, null); // the token dies: it is in no zone now
+                assertEquals(1, game.getStack().size(), "Lightning Bolt is on the stack");
+
+                Game copy = new GameCopier(game).withStack(true).makeCopy();
+                assertEquals(1, copy.getStack().size(), "Lightning Bolt is on the copy's stack");
+                Card target = copy.getStack().peekAbility().getTargets().getFirstTargetedCard();
+                assertEquals(null, target == null ? null : target.getZone(), "its target is in no zone in the copy");
+                int life = copy.getPlayers().get(1).getLife();
+                copy.getStack().resolveStack();
+                assertEquals(0, copy.getStack().size(), "the copy's Lightning Bolt resolved");
+                assertEquals(life, copy.getPlayers().get(1).getLife(), "and did nothing");
+            } catch (Throwable e) {
+                failed.set(e);
+            }
+        }, "Game-copier-stack-gone-test");
+        t.start();
+        t.join();
+        if (failed.get() != null) {
+            throw new AssertionError(failed.get());
+        }
+    }
+
     private static Game game(String name, String... state) throws Exception {
         Deck deck = DeckFiles.load(new File(System.getProperty("magicdosa.decks", "../../decks"), "IzzetProwess.dck"));
         List<RegisteredPlayer> ps = new ArrayList<>();
