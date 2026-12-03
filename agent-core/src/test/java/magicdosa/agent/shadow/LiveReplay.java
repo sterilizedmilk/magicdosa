@@ -42,7 +42,7 @@ public final class LiveReplay {
         List<LogRecord> records = GameRecord.read(file);
         LogHeader h = records.get(0).getHeader();
         Hello hello = Hello.newBuilder().setGameId(h.getGameId()).setMatchId(h.getMatchId())
-            .setGameNumber(h.getGameNumber()).setMode(h.getMode()).addAllAgentSeats(h.getAgentSeatsList()).build();
+            .setGameNumber(h.getGameNumber()).setMode(h.getMode()).addAllAgentSeats(h.getAgentSeatsList()).setProtocolVersion(h.getProtocolVersion()).build();
         LiveShadow shadow = new LiveShadow(hello, hello.getAgentSeats(0), keys, new magicdosa.agent.policy.Policy() {
             @Override
             public String modelVersion() {
