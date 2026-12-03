@@ -392,6 +392,8 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names {
     public static final List<String> ROOT_OBSERVATION_SAMPLES = new ArrayList<>();
     /** The kinds of difference sampled so far ({@link #ROOT_OBSERVATION_SAMPLES} keeps one per new kind). */
     public static final java.util.Set<String> ROOT_OBSERVATION_KINDS = new java.util.HashSet<>();
+    /** The roots (game/decision) found different so far (guarded by {@link #ROOT_OBSERVATION_SAMPLES}). */
+    static final java.util.Set<String> ROOT_OBSERVATION_DECISIONS = new java.util.HashSet<>();
 
     /**
      * The copies know what the shadow session knows (2026-11-29 audit B1, default); {@code
@@ -1349,6 +1351,22 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names {
                 count("root observation diff kind: " + k);
             }
             synchronized (ROOT_OBSERVATION_SAMPLES) {
+                if (ROOT_OBSERVATION_DECISIONS.add(root.getGameId() + "/" + root.getDecisionId())
+                        && Boolean.getBoolean("magicdosa.search.checkRootObservationEach")) {
+                    // diagnosis only: each differing root once, with the real entity IDs and the replayed decisions
+                    List<Long> replayedIds = new ArrayList<>();
+                    for (int i = 0; i < replayed && i < anchor.replay().size(); i++) {
+                        replayedIds.add(anchor.replay().get(i).getRequest().getDecisionId());
+                    }
+                    System.out.println("root differs: " + root.getGameId() + " decision " + root.getDecisionId() + " "
+                        + root.getType() + " turn " + root.getObservation().getGame().getTurn() + " replayed "
+                        + replayedIds + ": " + d.stream().limit(10).toList() + " | content: "
+                        + new java.util.TreeSet<>(CanonicalKey.contentDiff(root, r)) + "\n  real stack "
+                        + root.getObservation().getStackList().stream().map(x -> x.getId() + "<-" + x.getSourceId()).toList()
+                        + " copy stack " + r.getObservation().getStackList().stream().map(x -> x.getId() + "<-" + x.getSourceId()
+                            + "(" + r.getObservation().getObjectsList().stream().filter(o -> o.getId() == x.getSourceId())
+                            .map(o -> o.getZone() + " " + o.getCharacteristics().getName()).findFirst().orElse("none") + ")").toList());
+                }
                 boolean newKind = !ROOT_OBSERVATION_KINDS.containsAll(kinds);
                 ROOT_OBSERVATION_KINDS.addAll(kinds);
                 if (newKind && ROOT_OBSERVATION_SAMPLES.size() < 40) {
