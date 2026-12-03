@@ -380,8 +380,39 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names {
         case "measure" -> Boundary.MEASURE;
         default -> throw new IllegalArgumentException("magicdosa.search.boundary: on, first-request or measure");
     };
-    /** Whose request the boundary value is: the active player's (who is asked first in the new turn) or the root seat's. */
-    static final boolean BOUNDARY_ROOT_VIEW = "root".equals(System.getProperty("magicdosa.search.boundaryView", "active"));
+    /**
+     * Whose information set every leaf is valued in (2026-12-04 audit-search F1): {@code root} (default) values each leaf
+     * (tree exit, combat leaf, horizon) as the root seat sees it; {@code asked} (property
+     * {@code magicdosa.search.leafView=asked}) values it as the seat asked there, as before. That seat was mostly the
+     * opponent, whose view of the root seat's hidden hand is a belief average, so holding a land, discarding one or not
+     * attacking looked better than playing it out. Recorded as SearchRun.leaf_view. Not final: tests switch it.
+     */
+    public static boolean LEAF_ROOT_VIEW = switch (System.getProperty("magicdosa.search.leafView", "root")) {
+        case "root" -> true;
+        case "asked" -> false;
+        default -> throw new IllegalArgumentException("magicdosa.search.leafView: root or asked");
+    };
+    /**
+     * Whose request the boundary value is: the active player's (who is asked first in the new turn) or the root seat's.
+     * Unset: as {@link #LEAF_ROOT_VIEW} (the root seat by default, the active seat with leafView=asked).
+     */
+    static boolean boundaryRootView() {
+        String v = System.getProperty("magicdosa.search.boundaryView", "");
+        return v.isEmpty() ? LEAF_ROOT_VIEW : "root".equals(v);
+    }
+
+    /**
+     * Tests only (2026-12-04 F1): every leaf valuation's request seat and kind ("exit", "combat", "horizon", "playout"),
+     * as valued; null in play.
+     */
+    public static volatile java.util.function.BiConsumer<String, Integer> LEAF_TRACE;
+
+    private static void traceLeaf(String kind, int seat) {
+        java.util.function.BiConsumer<String, Integer> t = LEAF_TRACE;
+        if (t != null) {
+            t.accept(kind, seat);
+        }
+    }
     private static final java.util.concurrent.atomic.DoubleAdder BOUNDARY_DIFF = new java.util.concurrent.atomic.DoubleAdder();
     private static final java.util.concurrent.atomic.LongAdder BOUNDARY_N = new java.util.concurrent.atomic.LongAdder();
     /** {@link #combatLeafSetting} measurement: requests the combat playouts answered, over the JVM. */
@@ -395,7 +426,7 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names {
 
     /**
      * The value at the turn boundary for the root seat, without the new turn's legal actions: the observation of the
-     * seat that is asked first in the new turn (the active player; {@link #BOUNDARY_ROOT_VIEW}: the root seat), in the
+     * seat that is asked first in the new turn (the active player; {@link #boundaryRootView}: the root seat, the default since 2026-12-04 F1), in the
      * header the first request would have (priority in the upkeep, held by the active player, one of one), with a single
      * pass candidate the network's policy output is not read for. Only the value head is used; the encoder and the model
      * are the ones every request goes through ({@code ForgeGameSession.reask}, {@code Evaluator.evaluate}).
@@ -403,7 +434,20 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names {
     private double boundaryValue(ForgeGameSession s, Game copy) {
         long t = magicdosa.agent.Timing.start(); // measurement only
         int active = copy.getRegisteredPlayers().indexOf(copy.getPhaseHandler().getPlayerTurn());
-        int seat = BOUNDARY_ROOT_VIEW ? rootSeat : active;
+        int seat = boundaryRootView() ? rootSeat : active;
+        double v = seatValue(s, copy, seat, active, magicdosa.protocol.v1.Step.STEP_UPKEEP);
+        traceLeaf("horizon", seat);
+        magicdosa.agent.Timing.addHistogram("search.boundaryValue", t);
+        return seat == rootSeat ? v : 1 - v;
+    }
+
+    /**
+     * The network's value of the copy's state for {@code seat}, from that seat's own observation (its information set),
+     * without legal actions: a priority request with a single pass candidate whose policy output is not read, priority
+     * shown with {@code prioritySeat}, the step {@code step} (null: the current one). The candidates of a request the
+     * other seat is asked would name its hidden cards, so a leaf valued for the root seat never takes them.
+     */
+    private double seatValue(ForgeGameSession s, Game copy, int seat, int prioritySeat, magicdosa.protocol.v1.Step step) {
         DecisionRequest header = DecisionRequest.newBuilder().setGameId(root.getGameId()).setSeat(seat)
             .setType(DecisionType.DECISION_TYPE_PRIORITY)
             .setConstraints(SelectionConstraints.newBuilder().setMin(1).setMax(1))
@@ -411,11 +455,30 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names {
             .build();
         DecisionRequest r = s.reask(header);
         magicdosa.protocol.v1.Observation.Builder o = r.getObservation().toBuilder();
-        o.getGameBuilder().setStep(magicdosa.protocol.v1.Step.STEP_UPKEEP).setPrioritySeat(active);
+        if (step != null) {
+            o.getGameBuilder().setStep(step);
+        }
+        o.getGameBuilder().setPrioritySeat(prioritySeat);
         r = CombatFeatures.attach(r.toBuilder().setObservation(o).build(), copy, s);
-        double v = leafNetwork.evaluate(r, List.of(0), List.of()).value();
-        magicdosa.agent.Timing.addHistogram("search.boundaryValue", t);
-        return seat == rootSeat ? v : 1 - v;
+        return leafNetwork.evaluate(r, List.of(0), List.of()).value();
+    }
+
+    /**
+     * The leaf value for the root seat of request {@code r} (2026-12-04 F1): the root seat's own request is valued as it
+     * is (with its candidates); the other seat's is valued as the root seat sees that state ({@link #seatValue}), unless
+     * {@link #LEAF_ROOT_VIEW} is off (then the other seat's view, flipped, as before).
+     */
+    private double leafFor(DecisionRequest r, ForgeGameSession s, Game copy, double askedSeatValue, String kind) {
+        if (r.getSeat() == rootSeat) {
+            traceLeaf(kind, rootSeat);
+            return askedSeatValue;
+        }
+        if (!LEAF_ROOT_VIEW) {
+            traceLeaf(kind, r.getSeat());
+            return 1 - askedSeatValue;
+        }
+        traceLeaf(kind, rootSeat);
+        return seatValue(s, copy, rootSeat, r.getSeat(), null);
     }
 
     /**
@@ -1685,9 +1748,12 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names {
                 }
                 if (!stepCandidates.isEmpty()) {
                     long tn = magicdosa.agent.Timing.start();
-                    double v = leafNetwork.evaluate(CombatFeatures.attach(r, copyGame, session), stepCandidates, List.of()).value();
+                    // the asked seat's own request only where it is the value (the root seat's, or the old view)
+                    double v = r.getSeat() == rootSeat || !LEAF_ROOT_VIEW
+                        ? leafNetwork.evaluate(CombatFeatures.attach(r, copyGame, session), stepCandidates, List.of()).value()
+                        : Double.NaN;
+                    leafValue = leafFor(r, session, copyGame, v, combatPlayout ? "combat" : playout() ? "playout" : "horizon");
                     magicdosa.agent.Timing.addHistogram("search.leafNetwork", tn);
-                    leafValue = r.getSeat() == rootSeat ? v : 1 - v;
                     throw new LeafReached();
                 }
             }
@@ -1907,14 +1973,17 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names {
                             stepCandidates.add(-1);
                         }
                         long tn = magicdosa.agent.Timing.start();
-                        magicdosa.agent.model.Evaluator.Evaluation e =
-                            leafNetwork.evaluate(CombatFeatures.attach(r, copyGame, session), stepCandidates, chosen);
-                        double v = e.value();
-                        magicdosa.agent.Timing.addHistogram("search.leafNetwork", tn);
-                        if (policyPrior) {
-                            chooser.leafPriors(e.priors()); // the new node's prior, from this same evaluation
+                        double v = Double.NaN;
+                        if (r.getSeat() == rootSeat || !LEAF_ROOT_VIEW || policyPrior) {
+                            magicdosa.agent.model.Evaluator.Evaluation e =
+                                leafNetwork.evaluate(CombatFeatures.attach(r, copyGame, session), stepCandidates, chosen);
+                            v = e.value();
+                            if (policyPrior) {
+                                chooser.leafPriors(e.priors()); // the new node's prior, from this same evaluation
+                            }
                         }
-                        leafValue = r.getSeat() == rootSeat ? v : 1 - v;
+                        leafValue = leafFor(r, session, copyGame, v, "exit");
+                        magicdosa.agent.Timing.addHistogram("search.leafNetwork", tn);
                         if (DEPTH_STATS) {
                             count("depth network: leaf seat " + (r.getSeat() == rootSeat ? "root's" : "other's") + " "
                                 + r.getType().name().replace("DECISION_TYPE_", ""));

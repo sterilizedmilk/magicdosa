@@ -764,3 +764,48 @@ network, 12 per candidate).
     leaf network values the position with the spell still on the stack.
   - Fixing it would need the leaf to play the stack out first, as the combat leaf plays out combat. That is a design
     decision.
+
+## Leaves valued as the root seat (2026-12-04 audit-search F1, protocol 37, shard schema 10; `-Dmagicdosa.search.leafView`)
+
+**The defect.** With a leaf network a simulation ends in one of three places. Each leaf was valued in the information
+set of the seat asked there, which was mostly the opponent:
+- the first request after a tree exit;
+- the first request after a combat leaf's playout;
+- the horizon's boundary request, built for the active seat of the new turn.
+
+The flips (1 − v) and the backup were right. The opponent's observation values the root seat's hidden hand at its
+belief average, so the choices that deploy or reveal the root seat's resources were valued too low: playing a land,
+discarding a weak card, attacking.
+
+**The fix (default `root`).**
+- A leaf the root seat is asked keeps its own request, with its candidates.
+- A leaf the other seat is asked is valued as the root seat's request at that state (`seatValue`): the root seat's own
+  observation, priority shown with the seat really asked, and a single pass candidate whose policy output is not read.
+  The other seat's candidates would name its hidden cards, so they are never used.
+- The horizon's boundary request is the root seat's (`boundaryView` defaults to the leaf view).
+- `-Dmagicdosa.search.leafView=asked` restores the old view.
+- `SearchRun.leaf_view` and the shard column `search_leaf_view` record it: 1 asked, 2 root, 0 not recorded or no leaf
+  network.
+
+**Real roots** (gen0-c305 postfix main-search-vs-argmax, gen0 leaf widened to encoder 11 by `bench_leaf.py`, 12 per
+candidate; the old view reproduces the logged Q exactly):
+
+| root | old view (asked) | root view |
+| --- | --- | --- |
+| pfm-15-g1 D7, turn 2, no land in play, 2 Mountains in hand | pass 0.570 / land 0.548: **pass** | pass 0.660 / land 0.697: **Mountain** |
+| pfm-15-g1 D8, main 2 | pass 0.586 / land 0.520: pass | pass 0.633 / land 0.655: **Mountain** |
+| pfm-15-g1 D9, cleanup discard, 8 cards, no land in play | **Mountain** 0.528 | Mountains 0.631, best 0.642: **not a Mountain** |
+| pfm-21-g1 D37, DRC attack into an empty board | attack 0.500 / no attack 0.510 | attack 0.5645 / no attack 0.5663 |
+
+- **D37 stays a near tie:** 0.002 is within this budget's noise (audit F2), and the root seat's own view barely tells
+  the two apart.
+- **Not the cause there:** valuing every leaf through the same pass-only root-seat request gives the same numbers.
+- **What the audit measured differently:** with the old exit view and only the horizon at the root view (the audit's
+  `boundaryView=root`), the result was attack 0.556 / no attack 0.497. The no-attack arm's leaves were then valued
+  from the opponent's view.
+
+Tests (`LeafViewTest`):
+- every tree-exit, combat-leaf and horizon leaf of a scenario is valued as the root seat, and with the old view some
+  are not;
+- pfm-15-g1 D7 plays the land and D9 keeps the Mountains, and the old view still passes at D7. It needs the widened
+  gen0 leaf (`-Dmagicdosa.test.gen0Leaf`) and is skipped without it.

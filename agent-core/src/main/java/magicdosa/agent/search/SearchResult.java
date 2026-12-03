@@ -217,7 +217,10 @@ public final class SearchResult {
             .setQFloorTree(config.gumbel() == null ? 0f : (float) config.gumbel().qFloorTree())
             .setCombatLeaf(recordedCombatLeaf(config))
             .setRootArms(ForgeSearchGame.ROOT_ARMS).setCopyKnowledge(ForgeSearchGame.INHERIT_KNOWLEDGE)
-            .setNodeKey(nodeKey(config)).setDepthMean((float) depthMean).setDepthMax(depthMax)
+            .setNodeKey(nodeKey(config))
+            .setLeafView(magicdosa.agent.model.LeafNetwork.fileName().isEmpty() ? magicdosa.protocol.v1.LeafView.LEAF_VIEW_UNSPECIFIED
+                : ForgeSearchGame.LEAF_ROOT_VIEW ? magicdosa.protocol.v1.LeafView.LEAF_VIEW_ROOT_SEAT
+                : magicdosa.protocol.v1.LeafView.LEAF_VIEW_ASKED_SEAT).setDepthMean((float) depthMean).setDepthMax(depthMax)
             .setReducedBudget(reducedBudget()).setFullBudget(fullBudget)
             .setFullBudgetP(randomization == null ? 0f : (float) randomization.fullP())
             .setReducedBudgetFraction(randomization == null ? 0f : (float) randomization.reducedFraction())).build();

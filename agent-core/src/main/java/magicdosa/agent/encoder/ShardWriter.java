@@ -57,7 +57,7 @@ public final class ShardWriter {
 
     private static final List<String> INT_COLS = List.of("game_number", "seat", "acting_seat", "decision_type", "step",
         "steps", "bundle_step", "decider", "prior", "search_skip_reason", "search_rollout", "search_horizon", "search_leaf_evaluation", "search_status", "search_tree_reuse", "kill_check", "kill_check_approximate", "search_algorithm", "search_gumbel_noise", "not_teacher_choice", "payment_format",
-        "search_gumbel_k", "search_q_normalize", "search_combat_leaf", "search_root_arms", "search_copy_knowledge", "search_node_key", "search_depth_max", "chosen",
+        "search_gumbel_k", "search_q_normalize", "search_combat_leaf", "search_root_arms", "search_copy_knowledge", "search_node_key", "search_depth_max", "search_leaf_view", "chosen",
         "end_reason", "turns", "oov");
     private static final List<String> FLOAT_COLS = List.of("search_c_visit", "search_c_scale", "search_q_floor",
         "search_q_floor_tree", "search_depth_mean");
@@ -91,8 +91,10 @@ public final class ShardWriter {
      * backed-up simulation; NaN / 0 without search), search_simulations and search_failed_sims (simulations started and not
      * backed up; 0 without search). Older shards read 0 for the key, NaN / 0 for the depths, 0 for the counts (not
      * recorded); shards.search_health summarizes them.
+     * 10 (protocol 37, 2026-12-04 audit-search F1): search_leaf_view (0 not recorded or no leaf network, 1 the seat
+     * asked at the leaf, 2 the root seat). Older shards read 0.
      */
-    public static final int SHARD_SCHEMA_VERSION = 9;
+    public static final int SHARD_SCHEMA_VERSION = 10;
 
     /** {@code search_status}: no search decision on this step (another decider, or no method recorded). */
     public static final int STATUS_NONE = 0;
@@ -354,6 +356,7 @@ public final class ShardWriter {
         r.put("search_node_key", run == null ? 0 : run.getNodeKeyValue()); // shard schema 9 (protocol 35)
         r.put("search_depth_mean", run == null ? Float.NaN : run.getDepthMean());
         r.put("search_depth_max", run == null ? 0 : run.getDepthMax());
+        r.put("search_leaf_view", run == null ? 0 : run.getLeafViewValue()); // shard schema 10 (protocol 37)
         r.put("search_leaf_model", run == null ? "" : run.getLeafModel());
         r.put("search_leaf_model_sha256", run == null ? "" : run.getLeafModelSha256());
         r.put("kill_check", d.response().getKillCheckValue());    // per decision: the same on every step of it
