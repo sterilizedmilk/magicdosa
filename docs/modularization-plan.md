@@ -34,8 +34,8 @@ Options:
   form one inheritance chain ending in the existing class name. Method and field declarations move verbatim; `this`
   is the same object; `StateCopy` still sees every field (it walks superclasses); `new`, `instanceof` and
   `AgentPlayerController.manaOnly(..)`-style static uses compile unchanged. The only edits besides moves are
-  `private` → package-private on members used across layers and, where a lower layer calls upward, an `abstract`
-  declaration of the callee. A move-only diff proves the step (`git diff --color-moved`), and the harnesses confirm it.
+  `private` → package-private on members used across layers, an `abstract` declaration of the callee where a lower
+  layer calls upward, and the constructor threading of section 6.3 (MOD2): strictly move-only is not possible. A move-only diff proves the step (`git diff --color-moved`), and the harnesses confirm it.
   Cost: a 6-9 deep chain is a mechanical seam, not a final architecture.
 - **B. Collaborators.** Helper objects holding a back-reference. Cleaner, but every moved body needs qualifier edits
   (`session.` → `c.session.`), state either stays behind or must be registered with both checkpoints, and the diff is
@@ -59,6 +59,9 @@ Rules that hold under A (and are the review checklist of each step):
    `SEARCH_ONLY`, `OPEN_LOOKS_OUT`, `HANG_TEST_AT`, `HANG_TEST_FIRED`, `UNKNOWN_ANSWER`, `stopped`, `departures`,
    `repairHosts`).
 6. `@Subscribe onEvent` stays in the final public `ForgeGameSession` (Guava finds it by reflection).
+7. A body that calls `super.x(..)` from a method other than `x` sits in the layer that overrides `x` or below it
+   (section 6.3, MOD1).
+8. A member that is `protected` today stays `protected`, and every override keeps `@Override` (section 6.3, MOD3).
 
 ## 2. Target 1: `AgentPlayerController`
 
@@ -240,6 +243,49 @@ when a collaborator that holds mutable state is not registered for checkpointing
 Under A the same test is still worth having with an empty registered-collaborator list: it then asserts that no
 field of ours reachable from a checkpoint root holds unregistered mutable state beyond the allow-list, which is
 today's situation for `EntityIds`, `GameFacts` and `ObservationBuilder`.
+
+### 6.3 Adapter audit notes (audit-adapter-1203 §11, on plan ab588d3)
+
+The audit read today's code and confirmed: the recording and delegation paths (`decide` → `session.ask` /
+`resolveDelegation` / `record`, `forgeAi(..)`, `ObservedAiController`'s reporters and final wrappers) stay intact under
+a chain because `this` is the same object; no code reflects on our controllers' fields by name; no instance field
+initialiser depends on another's order. Its findings, now rules of the controller step:
+
+- **MOD1: `super.x()` changes meaning with the layer it sits in.** `AgentPlayerController` has ~100 `super.` calls.
+  Almost all are inside the override of the same method, so they move with it and still reach `ObservedAiController`
+  (Forge AI, reported). A `super.x(..)` in a *different* method is the danger: placed in a layer above the one that
+  overrides `x`, it would call our own override instead of Forge AI (the teacher label becomes the agent's own
+  answer, or the call recurses), with no compile error. Today there are three, all in the announce / modes family:
+  `announceNumber` (1928) and `forgeAiAnnounce` (1938) → `super.answerAnnounceRequirements`, and `weighedModes`
+  (2122) → `super.answerChooseModeForAbility`. Rule 7: such a body stays in the layer of `x`'s override or below
+  it; with the table of section 2 all three are in `AgentCastChoices` together with both overrides. Check per commit:
+  a script lists every `super.<m>(` whose enclosing method is not `<m>` (lambdas count as their enclosing method)
+  and, for each, the layer of the call and the layer of the chain's override of `<m>`; the list is taken again
+  after the fix branches merge.
+- **MOD2: constructors and `decider`.** `ObservedAiController` has no no-arg constructor
+  (`super(game, player, lobbyPlayer, session, true)`), so every abstract layer needs a constructor that passes the
+  same arguments up: one added constructor per layer, no other statement. `private final Player decider` (157) is
+  assigned in `AgentPlayerController`'s constructor; a final field can only be assigned in its declaring class, so
+  either `decider` stays in the concrete class with an abstract accessor below (edits its readers: rejected), or it
+  moves to `AgentDecisionBase` and that layer's constructor takes over the assignment statement unchanged (chosen;
+  the statement moves, the field keeps name, type and finality, so the `StateCopy` census is unchanged). These are
+  the only non-move edits and are listed in each commit message.
+- **MOD3: overrides from another package.** `ForgeSearchGame.controller` (agent-core) creates an anonymous
+  `AgentPlayerController` that overrides `cheatShuffle`, and on `search-failed-cause` also `protected sourceInKind`.
+  The collision script of section 6 only looks inside the chain. Rule 8: both stay `protected` (never narrowed to
+  package-private, which would silently turn the override into a new method) and the anonymous class keeps
+  `@Override` on both; the check greps every subclass of the three targets outside `adapter/forge`
+  (today only this one) and compiles agent-core in the same step.
+- **MOD4 (information):** record-format string literals are covered by rule 3; confirmed by the audit.
+- **MOD5: members arriving with the fix branches.** `unlessCostDecided` (no-delegation) is written by the
+  unless-cost answer (`answerPayCostToPreventEffect`, cast choices) and read by `applyManaToCost` (mana payment), so
+  it goes in the lower of the two layers or in `AgentDecisionBase`; with the order of section 2 that is
+  `AgentManaPayment` (below `AgentCastChoices`). `activated` and `sourceInKind` (search-failed-cause) belong to
+  `AgentManaPayment`.
+
+Under B the same points apply in another form: a collaborator cannot write `super.x()` at all, so the three
+cross-method calls need a controller-side bridge that calls `super` from the controller class (an edit to list),
+and `cheatShuffle` / `sourceInKind` must stay methods of the controller itself.
 
 ## 7. Duplicated "replay what was recorded" logic (listed only; merging is a separate planning item)
 
