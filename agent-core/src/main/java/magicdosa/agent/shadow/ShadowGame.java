@@ -3029,6 +3029,21 @@ public final class ShadowGame {
                 }
                 out.addChosen(j);
             }
+            if (request.getType() != real.getType() || !ForgeGameSession.answerFits(request, out.build())) {
+                // the real answer does not answer this shadow request (in recovery 3 the requests are paired in order,
+                // without the fingerprint; an empty real answer passes the candidate mapping as it is): the shadow cannot
+                // go on in this turn. Before, the decision layer refused the answer and the shadow ended in an error for
+                // the rest of the game (audit-adapter S1: "answer [] breaks the request's constraints" against a
+                // PRIORITY; gen0-c4, likely hgen0-47-g1)
+                String why = "decision " + real.getDecisionId() + ": the real answer " + resp.getChosenList() + " to a "
+                    + real.getType() + " does not answer the shadow's " + request.getType() + " "
+                    + text(request.getConstraints());
+                if (stage != 3 && !forcedRegeneration) {
+                    escalate(real, why);
+                }
+                lastTry.put(id, false);
+                throw new Unwind(why, Unwind.Kind.NEXT_TURN, real.getObservation().getGame().getTurn());
+            }
             if (beliefSamples) {
                 revealsAhead(real.getAppliedSeq());
             }

@@ -2766,6 +2766,11 @@ public final class ForgeGameSession {
         return new Asked(request, response, null);
     }
 
+    /** Whether {@code resp} answers {@code req} within its constraints (what {@link #ask} checks; the shadow, tests). */
+    public static boolean answerFits(DecisionRequest req, DecisionResponse resp) {
+        return valid(req, resp);
+    }
+
     private static boolean valid(DecisionRequest req, DecisionResponse resp) {
         if (resp == null || resp.getDecisionId() != req.getDecisionId()) {
             return false;
