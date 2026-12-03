@@ -679,6 +679,7 @@ public final class ForgeGameSession {
      */
     private void swapRemembered(Card a, Card b) {
         swapCardLinks(a, b);
+        boolean moved = false;
         for (Card c : game.getCardsInGame()) {
             boolean ra = c.isRemembered(a);
             boolean rb = c.isRemembered(b);
@@ -689,6 +690,14 @@ public final class ForgeGameSession {
             Card now = ra ? b : a;
             c.removeRemembered(was);
             c.addRemembered(now);
+            moved = true;
+        }
+        if (moved) {
+            // a static ability over the remembered cards (Expressive Iteration's MayPlay) applied itself to the card
+            // that went away: Forge applies it anew only when it checks the static abilities, which nothing does before
+            // the seat is asked again (nk-0-g2 turn 13, 2026-12-03: the Channeler cast from exile not found, the effect
+            // remembering it, its mayPlay empty)
+            game.getAction().checkStaticAbilities(false);
         }
     }
 
