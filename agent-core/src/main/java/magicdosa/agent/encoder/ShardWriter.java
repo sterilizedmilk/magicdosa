@@ -160,6 +160,9 @@ public final class ShardWriter {
         magicdosa.protocol.v1.Decider who = r.getStepsCount() > 0
             && r.getSteps(0).getDecider() != magicdosa.protocol.v1.Decider.DECIDER_UNSPECIFIED
             ? r.getSteps(0).getDecider() : magicdosa.protocol.v1.Decider.DECIDER_INTENDED_DELEGATION;
+        // an answer the decision layer gave in place of Forge AI's own (audit S4) stays marked on every step, so the
+        // shards' not_teacher_choice keeps it out of the imitation policy (audit 2026-12-03, finding 3)
+        boolean substituted = r.getStepsCount() > 0 && r.getSteps(0).getSubstituted();
         magicdosa.protocol.v1.SelectionConstraints c = q.getConstraints();
         List<Integer> remaining = new ArrayList<>();
         for (int i = 0; i < q.getCandidatesCount(); i++) {
@@ -187,7 +190,7 @@ public final class ShardWriter {
             }
             boolean doneAllowed = magicdosa.agent.search.ForgeSearchGame.mayStop(q, chosen)
                 && !(c.getMin() == 1 && c.getMax() == 1);
-            DecisionStep.Builder s = DecisionStep.newBuilder().setDecider(who);
+            DecisionStep.Builder s = DecisionStep.newBuilder().setDecider(who).setSubstituted(substituted);
             for (int i : fit) {
                 s.addCandidates(StepCandidate.newBuilder().setIndex(i));
             }
@@ -207,7 +210,7 @@ public final class ShardWriter {
             && !(c.getMin() == 1 && c.getMax() == 1);
         List<Integer> fit = magicdosa.agent.search.ForgeSearchGame.fits(q, remaining, chosen);
         if (chosen.size() < c.getMax() && doneAllowed && !fit.isEmpty()) {
-            DecisionStep.Builder s = DecisionStep.newBuilder().setDecider(who);
+            DecisionStep.Builder s = DecisionStep.newBuilder().setDecider(who).setSubstituted(substituted);
             for (int i : fit) {
                 s.addCandidates(StepCandidate.newBuilder().setIndex(i));
             }

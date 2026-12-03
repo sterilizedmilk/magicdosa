@@ -140,7 +140,8 @@ public final class ImitationShards {
         DecisionResponse in = r;
         if ((r.getStepsCount() == 0 || r.getSteps(0).getDecider() == Decider.DECIDER_UNSPECIFIED)
                 && decider != Decider.DECIDER_UNSPECIFIED) {
-            in = r.toBuilder().clearSteps().addSteps(DecisionStep.newBuilder().setDecider(decider)).build();
+            in = r.toBuilder().clearSteps().addSteps(DecisionStep.newBuilder().setDecider(decider)
+                .setSubstituted(r.getStepsCount() > 0 && r.getSteps(0).getSubstituted())).build(); // audit S4 marker kept
         }
         return ShardWriter.withSteps(q, in);
     }

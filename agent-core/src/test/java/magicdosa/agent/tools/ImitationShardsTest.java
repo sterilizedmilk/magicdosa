@@ -24,6 +24,26 @@ class ImitationShardsTest {
         return q.build();
     }
 
+    /** The audit S4 marker (the layer answered in place of Forge AI) survives the rebuild (audit 2026-12-03, finding 3). */
+    @Test
+    void aSubstitutedAnswerStaysMarkedOnEveryStep() {
+        DecisionResponse r = DecisionResponse.newBuilder().addChosen(1).addChosen(0)
+            .addSteps(DecisionStep.newBuilder().setDecider(Decider.DECIDER_INTENDED_DELEGATION).setSubstituted(true)).build();
+        DecisionResponse s = ImitationShards.withSteps(request(3, 0, 3), r, Decider.DECIDER_INTENDED_DELEGATION);
+        assertEquals(3, s.getStepsCount());
+        s.getStepsList().forEach(st -> assertTrue(st.getSubstituted()));
+        // the log record's decider stands in for an unnamed one, the marker still kept
+        DecisionResponse unnamed = DecisionResponse.newBuilder().addChosen(0)
+            .addSteps(DecisionStep.newBuilder().setSubstituted(true)).build();
+        DecisionResponse u = ImitationShards.withSteps(request(2, 1, 1), unnamed, Decider.DECIDER_INTENDED_DELEGATION);
+        assertTrue(u.getSteps(0).getSubstituted());
+        assertEquals(Decider.DECIDER_INTENDED_DELEGATION, u.getSteps(0).getDecider());
+        // an answer that is Forge AI's own stays unmarked
+        DecisionResponse own = ImitationShards.withSteps(request(2, 1, 1), DecisionResponse.newBuilder().addChosen(0).build(),
+            Decider.DECIDER_INTENDED_DELEGATION);
+        assertTrue(!own.getSteps(0).getSubstituted());
+    }
+
     @Test
     void aMultiSelectBecomesOneStepPerPickThenDone() {
         DecisionResponse r = DecisionResponse.newBuilder().addChosen(2).addChosen(0)
