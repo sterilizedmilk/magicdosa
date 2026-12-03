@@ -1826,15 +1826,23 @@ public class AgentPlayerController extends ObservedAiController {
                 return false; // nothing asked: Forge's own check before paying (payCostDuringAbilityResolve)
             }
         }
-        DecisionContext.Builder ctx = context(sa).setEnginePrompt("unless " + cost.toSimpleString());
+        // the prompt from the parts, not Cost.toSimpleString: a part with a variable amount (Wrath of the Skies'
+        // PayEnergy<Y>) fails in its toString (Integer.parseInt("Y"), 12-03 audit B1); getAbilityAmount computes it
+        DecisionContext.Builder ctx = context(sa);
+        StringBuilder prompt = new StringBuilder("unless");
         for (CostPart part : cost.getCostParts()) {
             if (part instanceof CostPartMana) {
-                ctx.setManaCost(((CostPartMana) part).getManaCostFor(sa).toString());
+                String mana = ((CostPartMana) part).getManaCostFor(sa).toString();
+                ctx.setManaCost(mana);
+                prompt.append(' ').append(mana);
             } else {
-                ctx.addUnlessCost(magicdosa.protocol.v1.UnlessCostPart.newBuilder().setKind(unlessCostKind(part))
-                    .setAmount(Math.max(0, part.getAbilityAmount(sa))));
+                String kind = unlessCostKind(part);
+                int amount = Math.max(0, part.getAbilityAmount(sa));
+                ctx.addUnlessCost(magicdosa.protocol.v1.UnlessCostPart.newBuilder().setKind(kind).setAmount(amount));
+                prompt.append(' ').append(kind).append(' ').append(amount);
             }
         }
+        ctx.setEnginePrompt(prompt.toString());
         java.util.function.Supplier<Boolean> forgeAiPays = () -> forgeAi(() ->
             forge.ai.SpellApiToAi.Converter.get(sa).willPayUnlessCost(player, sa, cost, alreadyPaid, allPayers)
                 && ComputerUtilCost.canPayCost(cost, sa, player, true));
