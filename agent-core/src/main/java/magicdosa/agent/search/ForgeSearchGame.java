@@ -1237,6 +1237,13 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names {
                 if (other != null) {
                     return other;
                 }
+                if (r.getType() != DecisionType.DECISION_TYPE_PRIORITY) {
+                    // what its replayed action set off asks it (since 197acf0; sgen1-6-g1: ordering its own triggers,
+                    // then a Dragon's Rage Channeler surveil): Forge AI answers, as the other seat's requests before an
+                    // unanchored root are answered (counted "before the root"; the root observation check shows the
+                    // effect on the root)
+                    return null;
+                }
                 throw new IllegalStateException("replay: the other seat asked " + r.getType());
             }
             if (replayed >= anchor.replay().size()) {
