@@ -548,3 +548,23 @@ def test_shadow_cause_cli_and_stops_on_the_baseline_generation(root):
     with open(f, "a", encoding="utf-8") as h:   # the shadow fix session edits the file directly
         h.write("# a comment\nIllegalState in Replay.peek\tupstream 24\n")
     assert [c["cause"] for c in league.shadow_causes(league.League(root))] == ["bug 12, fixed", "upstream 24"]
+
+
+
+def test_league_at_runs_under_git_bash_not_wsl(monkeypatch, tmp_path):
+    """audit-python P17: the default is Git Bash, never WSL's System32 bash; a configured bash is checked."""
+    fake_git_bash = tmp_path / "Git" / "bin" / "bash.exe"
+    fake_git_bash.parent.mkdir(parents=True)
+    fake_git_bash.write_text("")
+    monkeypatch.setattr(loop.os, "name", "nt")
+    monkeypatch.setattr(loop, "GIT_BASH", (str(tmp_path / "missing.exe"), str(fake_git_bash)))
+    monkeypatch.setattr(loop.shutil, "which", lambda name: "C:/Windows/System32/bash.exe" if name == "bash" else None)
+    assert loop.resolve_bash(None) == str(fake_git_bash)
+    with pytest.raises(loop.StepFailed, match="WSL"):
+        loop.resolve_bash("bash")                       # a plain "bash" on PATH is WSL's here
+    assert loop.resolve_bash(str(fake_git_bash)) == str(fake_git_bash)
+    with pytest.raises(loop.StepFailed, match="not found"):
+        loop.resolve_bash(str(tmp_path / "nope.exe"))
+    monkeypatch.setattr(loop, "GIT_BASH", (str(tmp_path / "missing.exe"),))
+    with pytest.raises(loop.StepFailed, match="no Git Bash found"):
+        loop.resolve_bash(None)

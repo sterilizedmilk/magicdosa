@@ -43,6 +43,7 @@ import math
 import os
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -58,7 +59,9 @@ DEFAULT_LOOP: Dict = {
     "chain_dir": "E:/magicdosa-runs/chain",
     "forge_gui": "E:/workspace/magicdosa/forge/forge-gui",
     "java": "E:/jdk/jdk17/bin/java",
-    "bash": "bash",
+    # league-at.sh runs under this bash. None (default): Git Bash (on Windows a plain "bash" is WSL's System32 bash,
+    # which cannot read Windows paths: gen1 12-03 exit 127; audit-python P17); a path or a name on PATH when set
+    "bash": None,
     "python": sys.executable,
     "decks": "E:/workspace/magicdosa/decks",
     "deck": "IzzetProwess.dck",
@@ -99,6 +102,46 @@ class StepFailed(RuntimeError):
 
 class Stopped(RuntimeError):
     pass
+
+
+GIT_BASH = ("C:/Program Files/Git/bin/bash.exe", "C:/Program Files/Git/usr/bin/bash.exe",
+            "C:/Program Files (x86)/Git/bin/bash.exe")
+
+
+def _wsl_bash(path: str) -> bool:
+    p = path.replace("\\", "/").lower()
+    return os.name == "nt" and ("/system32/" in p or "/windowsapps/" in p)
+
+
+def resolve_bash(configured: Optional[str]) -> str:
+    """The bash that runs league-at.sh (audit-python P17): loop.bash when set (a path, or a name on PATH), else Git
+    Bash (Windows: the usual install paths, then next to git on PATH; elsewhere bash on PATH). WSL's bash
+    (System32, WindowsApps) is refused: it cannot read the Windows paths league-at.sh is given. StepFailed when
+    nothing usable is found, naming what was tried."""
+    tried = []
+    if configured:
+        found = configured if Path(configured).is_file() else shutil.which(configured)
+        if found and not _wsl_bash(found):
+            return found
+        raise StepFailed(f"league.json loop.bash {configured!r}: " + (f"{found} is WSL's bash" if found else
+                         "not found") + "; set it to Git Bash's bash.exe (C:/Program Files/Git/bin/bash.exe)")
+    if os.name == "nt":
+        cands = list(GIT_BASH)
+        git = shutil.which("git")
+        if git:
+            root = Path(git).resolve().parent.parent
+            cands += [str(root / "bin" / "bash.exe"), str(root / "usr" / "bin" / "bash.exe")]
+        for c in cands:
+            tried.append(c)
+            if Path(c).is_file():
+                return c
+    else:
+        found = shutil.which("bash")
+        if found:
+            return found
+        tried.append("bash on PATH")
+    raise StepFailed("no Git Bash found for league-at.sh (tried " + ", ".join(tried) + "); install Git for Windows or "
+                     "set league.json loop.bash to its bash.exe")
 
 
 # ---------------------------------------------------------------- command execution
@@ -548,7 +591,7 @@ class Loop:
         else:
             env["SPRT_WORKERS"] = str(self.cfg["parallel"]["workers"])
         script = str(Path(self.cfg["chain_dir"]) / "league-at.sh")
-        return {"argv": [self.cfg["bash"], script, str(self.root), self.gen, str(self.cfg["build"]), only],
+        return {"argv": [resolve_bash(self.cfg.get("bash")), script, str(self.root), self.gen, str(self.cfg["build"]), only],
                 "env": env, "log": self.log(f"league-at-{only}")}
 
     def runs_done(self, what: Callable[[Dict], bool]) -> List[str]:

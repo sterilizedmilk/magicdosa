@@ -514,7 +514,7 @@ The steps run in this order:
 4. `export`: ONNX of `best.pt`.
 5. `register`.
 6. `alarms-policy`: entropy and KL on the holdout.
-7. `promotion-run`: `league-at.sh promote` with `NO_DECIDE=1`.
+7. `promotion-run`: `league-at.sh promote` with `NO_DECIDE=1`. `league-at.sh` runs under Git Bash: `loop.bash` when set (a path, or a name on PATH), else Git for Windows' `bash.exe` (its usual install paths, then next to `git`). WSL's System32 bash is refused because it cannot read the Windows paths (12-03 gen1: exit 127; audit-python P17). With no usable bash the step stops with an error that names what was tried.
 8. `benchmark-runs`: `league-at.sh bench`.
 9. `bench-summary`.
 10. `alarms`: now with behaviour and win rate against the champion's benchmark.
