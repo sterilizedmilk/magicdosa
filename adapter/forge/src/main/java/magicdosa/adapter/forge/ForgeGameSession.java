@@ -377,11 +377,24 @@ public final class ForgeGameSession {
         from.game.getStack().forEach(theirs::add);
         List<SpellAbilityStackInstance> ours = new ArrayList<>();
         game.getStack().forEach(ours::add);
-        if (theirs.size() == ours.size()) {
-            for (int i = 0; i < ours.size(); i++) {
-                long src = from.ids.sourceOf(theirs.get(i), 0);
-                if (src != 0 && from.ids.cardOf(src) == null) {
-                    ids.setSource(ours.get(i), goneId.applyAsLong(src));
+        // the stack lists top first; a copy of an older game (a search anchor) holds only the items that were on the stack
+        // then, the bottom of from's: those are matched, by their hosts' Forge card numbers (the copier keeps them;
+        // 2026-12-03, audit G8: a fetch land's ability over Mishra's Bauble's, the copy anchored before the fetch named
+        // the Bauble's ability by the Bauble's object of now)
+        int offset = theirs.size() - ours.size();
+        if (offset >= 0) {
+            boolean same = true;
+            for (int i = 0; i < ours.size() && same; i++) {
+                Card mine = ours.get(i).getSpellAbility().getHostCard();
+                Card other = theirs.get(offset + i).getSpellAbility().getHostCard();
+                same = mine != null && other != null && mine.getId() == other.getId();
+            }
+            if (same) {
+                for (int i = 0; i < ours.size(); i++) {
+                    long src = from.ids.sourceOf(theirs.get(offset + i), 0);
+                    if (src != 0 && from.ids.cardOf(src) == null) {
+                        ids.setSource(ours.get(i), goneId.applyAsLong(src));
+                    }
                 }
             }
         }
