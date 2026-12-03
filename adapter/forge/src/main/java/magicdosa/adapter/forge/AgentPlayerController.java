@@ -108,10 +108,11 @@ public class AgentPlayerController extends ObservedAiController {
     final CostOrder costOrder = new CostOrder(this);
     final PriorityWindow priorityWindow = new PriorityWindow(this);
     final CastChoices castChoices = new CastChoices(this);
+    final CardChoices cardChoices = new CardChoices(this);
 
     @Override
     protected List<Object> checkpointParts() {
-        return List.of(castPlan, manaPayment, costOrder, priorityWindow, castChoices);
+        return List.of(castPlan, manaPayment, costOrder, priorityWindow, castChoices, cardChoices);
     }
 
     static final SelectionConstraints ONE = SelectionConstraints.newBuilder().setMin(1).setMax(1).build();
@@ -143,7 +144,7 @@ public class AgentPlayerController extends ObservedAiController {
     static final int REPEAT_CAP = 200;
 
     /** The agent seat that decides: the player itself, or the agent seat that controls it (deck item 4). */
-    private final Player decider;
+    final Player decider;
 
     public AgentPlayerController(Game game, Player player, LobbyPlayer lobbyPlayer, ForgeGameSession session) {
         this(game, player, lobbyPlayer, session, player);
@@ -1367,72 +1368,6 @@ public class AgentPlayerController extends ObservedAiController {
         }
     }
 
-    // ---- choices while something resolves (Q9 multi-selects; hidden cards are shown to the chooser first) ----
-
-    /** Cards chosen from {@code options}, {@code min}..{@code max}; null when agent-core gave no usable answer. */
-    private <T extends Card> List<T> chooseCards(String method, List<T> options, int min, int max, boolean ordered,
-                                                 SpellAbility sa, String prompt,
-                                                 java.util.function.Supplier<? extends java.util.Collection<?>> forgeAi) {
-        session.showTo(decider, options);
-        List<Candidate> candidates = new ArrayList<>();
-        for (Card c : options) {
-            candidates.add(Candidate.newBuilder().setCardId(session.ids().idOf(c)).build());
-        }
-        List<Integer> chosen = session.whileShown(decider, options, () -> decide(DecisionType.DECISION_TYPE_CHOOSE_CARDS, method,
-            candidates, SelectionConstraints.newBuilder().setMin(min).setMax(max).setOrdered(ordered).build(),
-            context(sa).setEnginePrompt(prompt == null ? method : prompt).build(),
-            () -> forgeAi == null ? null : indicesOf(options, forgeAi.get())));
-        if (chosen == null) {
-            return null;
-        }
-        List<T> out = new ArrayList<>();
-        chosen.forEach(i -> out.add(options.get(i)));
-        return out;
-    }
-
-    /** Players and cards chosen from {@code options}; candidates are object references. */
-    private <T extends GameEntity> List<T> chooseEntities(String method, List<T> options, int min, int max,
-                                                          SpellAbility sa, String prompt,
-                                                          java.util.function.Supplier<? extends java.util.Collection<?>> forgeAi) {
-        List<Card> cards = new ArrayList<>();
-        options.forEach(o -> {
-            if (o instanceof Card c) {
-                cards.add(c);
-            }
-        });
-        session.showTo(decider, cards);
-        List<Candidate> candidates = new ArrayList<>();
-        for (T o : options) {
-            candidates.add(Candidate.newBuilder().setTarget(session.ref(o)).build());
-        }
-        List<Integer> chosen = session.whileShown(decider, cards, () -> decide(DecisionType.DECISION_TYPE_CHOOSE_CARDS, method,
-            candidates, between(min, max), context(sa).setEnginePrompt(prompt == null ? method : prompt).build(),
-            () -> forgeAi == null ? null : indicesOf(options, forgeAi.get())));
-        if (chosen == null) {
-            return null;
-        }
-        List<T> out = new ArrayList<>();
-        chosen.forEach(i -> out.add(options.get(i)));
-        return out;
-    }
-
-    private boolean yesNo(String method, SpellAbility sa, String prompt, java.util.function.BooleanSupplier forgeAi) {
-        List<Integer> chosen = decide(DecisionType.DECISION_TYPE_CHOOSE_OPTION, method,
-            List.of(option(0, "no"), option(1, "yes")), ONE, context(sa).setEnginePrompt(prompt == null ? method : prompt).build(),
-            () -> List.of(forgeAi.getAsBoolean() ? 1 : 0));
-        if (chosen == null) {
-            throw new NoAnswer();
-        }
-        return chosen.get(0) == 1;
-    }
-
-    /** No usable answer from agent-core (already recorded as an unintended fallback): Forge AI answers. */
-    private static final class NoAnswer extends RuntimeException {
-        NoAnswer() {
-            super(null, null, false, false);
-        }
-    }
-
     @Override
     protected CardCollectionView answerChooseCardsForEffect(CardCollectionView sourceList, SpellAbility sa, String title, int min,
                                                    int max, boolean isOptional, Map<String, Object> params) {
@@ -1442,7 +1377,7 @@ public class AgentPlayerController extends ObservedAiController {
         if (hi == 0 || (lo == hi && hi == options.size())) {
             return new CardCollection(options.subList(0, hi));
         }
-        List<Card> chosen = chooseCards("chooseCardsForEffect", options, lo, hi, false, sa, title,
+        List<Card> chosen = cardChoices.chooseCards("chooseCardsForEffect", options, lo, hi, false, sa, title,
             () -> forgeAi(() -> super.answerChooseCardsForEffect(sourceList, sa, title, min, max, isOptional, params)));
         return chosen == null ? forgeAi(() -> super.answerChooseCardsForEffect(sourceList, sa, title, min, max, isOptional, params))
             : new CardCollection(chosen);
@@ -1460,7 +1395,7 @@ public class AgentPlayerController extends ObservedAiController {
         if (options.size() == 1 && !isOptional) {
             return options.get(0);
         }
-        List<T> chosen = chooseEntities("chooseSingleEntityForEffect", options, isOptional ? 0 : 1, 1, sa, title,
+        List<T> chosen = cardChoices.chooseEntities("chooseSingleEntityForEffect", options, isOptional ? 0 : 1, 1, sa, title,
             () -> one(forgeAi(() -> super.answerChooseSingleEntityForEffect(optionList, delayedReveal, sa, title, isOptional,
                 relatedPlayer, params))));
         if (chosen == null) {
@@ -1480,7 +1415,7 @@ public class AgentPlayerController extends ObservedAiController {
         if (hi == 0 || (lo == hi && hi == options.size())) {
             return new ArrayList<>(options.subList(0, hi));
         }
-        List<T> chosen = chooseEntities("chooseEntitiesForEffect", options, lo, hi, sa, title,
+        List<T> chosen = cardChoices.chooseEntities("chooseEntitiesForEffect", options, lo, hi, sa, title,
             () -> forgeAi(() -> super.answerChooseEntitiesForEffect(optionList, min, max, delayedReveal, sa, title, relatedPlayer, params)));
         return chosen == null
             ? forgeAi(() -> super.answerChooseEntitiesForEffect(optionList, min, max, delayedReveal, sa, title, relatedPlayer, params))
@@ -1491,7 +1426,7 @@ public class AgentPlayerController extends ObservedAiController {
     protected Card answerChooseSingleCardForZoneChange(ZoneType destination, List<ZoneType> origin, SpellAbility sa,
                                               CardCollection fetchList, DelayedReveal delayedReveal, String selectPrompt,
                                               boolean isOptional, Player decider) {
-        declinedZoneChange = false;
+        cardChoices.declinedZoneChange = false;
         List<Card> options = byEntityId(fetchList);
         if (options.isEmpty()) {
             return null;
@@ -1499,24 +1434,16 @@ public class AgentPlayerController extends ObservedAiController {
         if (options.size() == 1 && !isOptional) {
             return options.get(0);
         }
-        List<Card> chosen = chooseCards("chooseSingleCardForZoneChange", options, isOptional ? 0 : 1, 1, false, sa, selectPrompt,
+        List<Card> chosen = cardChoices.chooseCards("chooseSingleCardForZoneChange", options, isOptional ? 0 : 1, 1, false, sa, selectPrompt,
             () -> one(forgeAi(() -> super.answerChooseSingleCardForZoneChange(destination, origin, sa, fetchList, delayedReveal,
                 selectPrompt, isOptional, decider))));
         if (chosen == null) {
             return forgeAi(() -> super.answerChooseSingleCardForZoneChange(destination, origin, sa, fetchList, delayedReveal,
                 selectPrompt, isOptional, decider));
         }
-        declinedZoneChange = chosen.isEmpty();
+        cardChoices.declinedZoneChange = chosen.isEmpty();
         return chosen.isEmpty() ? null : chosen.get(0);
     }
-
-    /**
-     * The seat just declined to take a card in a library search (answered "done" with none): Forge then asks "Cancel
-     * search?" (ChangeZoneEffect, confirmAction ChangeZoneGeneral), and "no" only asks the same selection again, which
-     * adds no outcome and let a search loop on the pair (gate 1 step 3, 2026-11-26: 168 rounds in one game). The
-     * confirmation takes the seat's own answer: yes.
-     */
-    private boolean declinedZoneChange;
 
     @Override
     protected List<Card> answerChooseCardsForZoneChange(ZoneType destination, List<ZoneType> origin, SpellAbility sa,
@@ -1528,7 +1455,7 @@ public class AgentPlayerController extends ObservedAiController {
         if (hi == 0 || (lo == hi && hi == options.size())) {
             return new ArrayList<>(options.subList(0, hi));
         }
-        List<Card> chosen = chooseCards("chooseCardsForZoneChange", options, lo, hi, false, sa, selectPrompt,
+        List<Card> chosen = cardChoices.chooseCards("chooseCardsForZoneChange", options, lo, hi, false, sa, selectPrompt,
             () -> forgeAi(() -> super.answerChooseCardsForZoneChange(destination, origin, sa, fetchList, min, max,
                 delayedReveal, selectPrompt, decider)));
         return chosen == null ? forgeAi(() -> super.answerChooseCardsForZoneChange(destination, origin, sa, fetchList, min, max,
@@ -1538,27 +1465,15 @@ public class AgentPlayerController extends ObservedAiController {
     @Override
     protected CardCollectionView answerChoosePermanentsToSacrifice(SpellAbility sa, int min, int max, CardCollectionView validTargets,
                                                           String message) {
-        return chooseGroup("choosePermanentsToSacrifice", validTargets, min, max, sa, message,
+        return cardChoices.chooseGroup("choosePermanentsToSacrifice", validTargets, min, max, sa, message,
             () -> super.answerChoosePermanentsToSacrifice(sa, min, max, validTargets, message));
     }
 
     @Override
     protected CardCollectionView answerChoosePermanentsToDestroy(SpellAbility sa, int min, int max, CardCollectionView validTargets,
                                                         String message) {
-        return chooseGroup("choosePermanentsToDestroy", validTargets, min, max, sa, message,
+        return cardChoices.chooseGroup("choosePermanentsToDestroy", validTargets, min, max, sa, message,
             () -> super.answerChoosePermanentsToDestroy(sa, min, max, validTargets, message));
-    }
-
-    private CardCollectionView chooseGroup(String method, CardCollectionView valid, int min, int max, SpellAbility sa,
-                                           String prompt, java.util.function.Supplier<CardCollectionView> forgeAi) {
-        List<Card> options = byEntityId(valid);
-        int lo = Math.min(min, options.size());
-        int hi = Math.min(max, options.size());
-        if (hi == 0 || (lo == hi && hi == options.size())) {
-            return new CardCollection(options.subList(0, hi));
-        }
-        List<Card> chosen = chooseCards(method, options, lo, hi, false, sa, prompt, () -> forgeAi(forgeAi));
-        return chosen == null ? forgeAi(forgeAi) : new CardCollection(chosen);
     }
 
     @Override
@@ -1570,7 +1485,7 @@ public class AgentPlayerController extends ObservedAiController {
         if (hi == 0 || (lo == hi && hi == options.size())) {
             return new CardCollection(options.subList(0, hi));
         }
-        List<Card> chosen = chooseCards("chooseCardsToDiscardFrom", options, lo, hi, false, sa, "discard",
+        List<Card> chosen = cardChoices.chooseCards("chooseCardsToDiscardFrom", options, lo, hi, false, sa, "discard",
             () -> forgeAi(() -> super.answerChooseCardsToDiscardFrom(playerDiscard, sa, validCards, min, max, delayedReveal)));
         return chosen == null
             ? forgeAi(() -> super.answerChooseCardsToDiscardFrom(playerDiscard, sa, validCards, min, max, delayedReveal))
@@ -1583,7 +1498,7 @@ public class AgentPlayerController extends ObservedAiController {
         if (numDiscard >= hand.size()) {
             return new CardCollection(hand);
         }
-        List<Card> chosen = chooseCards("chooseCardsToDiscardToMaximumHandSize", hand, numDiscard, numDiscard, false, null, "cleanup discard",
+        List<Card> chosen = cardChoices.chooseCards("chooseCardsToDiscardToMaximumHandSize", hand, numDiscard, numDiscard, false, null, "cleanup discard",
             () -> forgeAi(() -> super.answerChooseCardsToDiscardToMaximumHandSize(numDiscard)));
         return chosen == null ? forgeAi(() -> super.answerChooseCardsToDiscardToMaximumHandSize(numDiscard)) : new CardCollection(chosen);
     }
@@ -1591,15 +1506,15 @@ public class AgentPlayerController extends ObservedAiController {
     @Override
     protected boolean answerConfirmAction(SpellAbility sa, PlayerActionConfirmMode mode, String message, List<String> options,
                                  Card cardToShow, Map<String, Object> params) {
-        boolean declined = declinedZoneChange;
-        declinedZoneChange = false;
+        boolean declined = cardChoices.declinedZoneChange;
+        cardChoices.declinedZoneChange = false;
         if (declined && mode == PlayerActionConfirmMode.ChangeZoneGeneral) {
             return true; // "cancel search?" right after the seat took no card: its own answer
         }
         try {
-            return yesNo("confirmAction", sa, message,
+            return cardChoices.yesNo("confirmAction", sa, message,
                 () -> forgeAi(() -> super.answerConfirmAction(sa, mode, message, options, cardToShow, params)));
-        } catch (NoAnswer e) {
+        } catch (CardChoices.NoAnswer e) {
             return forgeAi(() -> super.answerConfirmAction(sa, mode, message, options, cardToShow, params));
         }
     }
@@ -1608,9 +1523,9 @@ public class AgentPlayerController extends ObservedAiController {
     protected boolean answerConfirmReplacementEffect(ReplacementEffect replacementEffect, SpellAbility effectSA, GameEntity affected,
                                             String question) {
         try {
-            return yesNo("confirmReplacementEffect", effectSA, question,
+            return cardChoices.yesNo("confirmReplacementEffect", effectSA, question,
                 () -> forgeAi(() -> super.answerConfirmReplacementEffect(replacementEffect, effectSA, affected, question)));
-        } catch (NoAnswer e) {
+        } catch (CardChoices.NoAnswer e) {
             return forgeAi(() -> super.answerConfirmReplacementEffect(replacementEffect, effectSA, affected, question));
         }
     }
@@ -1769,7 +1684,7 @@ public class AgentPlayerController extends ObservedAiController {
         }
         int hi = cost == null || cost.getTotalMana() == null || cost.getTotalMana().isNoCost() ? max : payable;
         final int offeredMax = Math.min(hi, 30);
-        return numberFrom("chooseNumberForKeywordCost", 0, hi, sa, prompt, () -> {
+        return cardChoices.numberFrom("chooseNumberForKeywordCost", 0, hi, sa, prompt, () -> {
             int v = forgeAiNumberForKeywordCost(sa, cost, keyword, prompt, max);
             if (v > offeredMax) {
                 // Forge AI counts its untapped sources too; this seat pays from the pool (mana activated first)
@@ -1782,25 +1697,8 @@ public class AgentPlayerController extends ObservedAiController {
 
     @Override
     protected int answerChooseNumberForCostReduction(SpellAbility sa, int min, int max) {
-        return numberFrom("chooseNumberForCostReduction", min, max, sa, "cost reduction",
+        return cardChoices.numberFrom("chooseNumberForCostReduction", min, max, sa, "cost reduction",
             () -> super.answerChooseNumberForCostReduction(sa, min, max));
-    }
-
-    private int numberFrom(String method, int min, int max, SpellAbility sa, String prompt,
-                           java.util.function.Supplier<Integer> forgeAi) {
-        if (max <= min) {
-            return min;
-        }
-        int hi = Math.min(max, min + 30);
-        List<Candidate> candidates = new ArrayList<>();
-        for (int v = min; v <= hi; v++) {
-            candidates.add(Candidate.newBuilder().setOption(OptionCandidate.newBuilder().setIndex(v - min).setX(v)
-                .setLabel("number")).build());
-        }
-        List<Integer> chosen = decide(DecisionType.DECISION_TYPE_CHOOSE_OPTION, method, candidates, ONE,
-            context(sa).setEnginePrompt(prompt == null ? method : prompt).build(),
-            () -> { Integer v = forgeAi(forgeAi); return v == null || v < min || v - min >= candidates.size() ? null : List.of(v - min); });
-        return chosen == null ? forgeAi(forgeAi) : min + chosen.get(0);
     }
 
     /** Opening-hand actions (Gemstone Caverns, Leylines): any of them, in the chosen order. */
@@ -1855,7 +1753,7 @@ public class AgentPlayerController extends ObservedAiController {
                 return pair;
             }
         };
-        List<Card> leave = chooseCards(method + ":" + away, cards, 0, cards.size(), false, null, away, () -> ai.get().getRight());
+        List<Card> leave = cardChoices.chooseCards(method + ":" + away, cards, 0, cards.size(), false, null, away, () -> ai.get().getRight());
         if (leave == null) {
             return forgeAi(forgeAi);
         }
@@ -1864,8 +1762,8 @@ public class AgentPlayerController extends ObservedAiController {
         // a delegated order is Forge AI's, narrowed to the cards this seat actually kept or set apart: when the first step
         // was not Forge AI's (a search tree's), its whole arrangement names other cards and matched no candidate (every
         // "rollout answer matched no candidate: CHOOSE_CARDS" in gate 1 step 1)
-        List<Card> top = order(method + ":top", stay, () -> inOrderOf(stay, ai.get().getLeft(), ai.get().getRight()));
-        List<Card> bottom = order(method + ":" + away + " order", leave, () -> inOrderOf(leave, ai.get().getRight(), ai.get().getLeft()));
+        List<Card> top = cardChoices.order(method + ":top", stay, () -> CardChoices.inOrderOf(stay, ai.get().getLeft(), ai.get().getRight()));
+        List<Card> bottom = cardChoices.order(method + ":" + away + " order", leave, () -> CardChoices.inOrderOf(leave, ai.get().getRight(), ai.get().getLeft()));
         if (top == null || bottom == null) {
             return forgeAi(forgeAi);
         }
@@ -1874,40 +1772,13 @@ public class AgentPlayerController extends ObservedAiController {
         return ImmutablePair.of(new CardCollection(top), new CardCollection(bottom));
     }
 
-    /** {@code cards} in the order the {@code preferred} lists give them (first list first), the rest after in their own order. */
-    private static List<Card> inOrderOf(List<Card> cards, java.util.Collection<Card> first, java.util.Collection<Card> second) {
-        List<Card> out = new ArrayList<>();
-        for (java.util.Collection<Card> list : List.of(first, second)) {
-            for (Card c : list) {
-                if (cards.contains(c) && !out.contains(c)) {
-                    out.add(c);
-                }
-            }
-        }
-        for (Card c : cards) {
-            if (!out.contains(c)) {
-                out.add(c);
-            }
-        }
-        return out;
-    }
-
-    /** The order of {@code cards}, asked when there is more than one; null when agent-core gave no usable answer. */
-    private List<Card> order(String method, List<Card> cards,
-                             java.util.function.Supplier<? extends java.util.Collection<?>> forgeAi) {
-        if (cards.size() < 2) {
-            return cards;
-        }
-        return chooseCards(method, cards, cards.size(), cards.size(), true, null, method, forgeAi);
-    }
-
     @Override
     protected boolean answerWillPutCardOnTop(Card c) {
         session.showTo(decider, List.of(c));
         try {
             return session.whileShown(decider, List.of(c),
-                () -> yesNo("willPutCardOnTop", null, "put on top", () -> forgeAi(() -> super.answerWillPutCardOnTop(c))));
-        } catch (NoAnswer e) {
+                () -> cardChoices.yesNo("willPutCardOnTop", null, "put on top", () -> forgeAi(() -> super.answerWillPutCardOnTop(c))));
+        } catch (CardChoices.NoAnswer e) {
             return forgeAi(() -> super.answerWillPutCardOnTop(c));
         }
     }
@@ -1917,7 +1788,7 @@ public class AgentPlayerController extends ObservedAiController {
         if (cards.size() < 2 || (destinationZone != ZoneType.Library && destinationZone != ZoneType.Graveyard)) {
             return forgeAi(() -> super.answerOrderMoveToZoneList(cards, destinationZone, source));
         }
-        List<Card> ordered = order("orderMoveToZoneList:" + destinationZone, toList(cards),
+        List<Card> ordered = cardChoices.order("orderMoveToZoneList:" + destinationZone, toList(cards),
             () -> forgeAi(() -> super.answerOrderMoveToZoneList(cards, destinationZone, source)));
         if (ordered != null && destinationZone == ZoneType.Library) {
             session.facts().orderedBy(session.seat(decider), ordered);
@@ -2417,34 +2288,14 @@ public class AgentPlayerController extends ObservedAiController {
                 }
             }
         }
-        return nameFrom("chooseCardName", names, sa, message, () -> super.answerChooseCardName(sa, cpp, valid, message));
+        return cardChoices.nameFrom("chooseCardName", names, sa, message, () -> super.answerChooseCardName(sa, cpp, valid, message));
     }
 
     @Override
     protected String answerChooseCardName(SpellAbility sa, List<ICardFace> faces, String message) {
         Map<String, String> names = new java.util.TreeMap<>();
         faces.forEach(f -> names.putIfAbsent(session.keys().oracleIdByName(f.getName()), f.getName()));
-        return nameFrom("chooseCardName(faces)", names, sa, message, () -> super.answerChooseCardName(sa, faces, message));
-    }
-
-    private String nameFrom(String method, Map<String, String> names, SpellAbility sa, String message,
-                            java.util.function.Supplier<String> forgeAi) {
-        if (names.size() <= 1) {
-            return names.isEmpty() ? forgeAi(forgeAi) : names.values().iterator().next();
-        }
-        List<String> oracles = new ArrayList<>(names.keySet());
-        List<Candidate> candidates = new ArrayList<>();
-        oracles.forEach(o -> candidates.add(Candidate.newBuilder().setNamedOracleId(o).build()));
-        List<Integer> chosen = decide(DecisionType.DECISION_TYPE_NAME, method, candidates, ONE,
-            context(sa).setEnginePrompt(message == null ? "name a card" : message).build(),
-            () -> { String n = forgeAi(forgeAi);
-                for (int k = 0; k < oracles.size(); k++) {
-                    if (names.get(oracles.get(k)).equals(n)) {
-                        return List.of(k);
-                    }
-                }
-                return null; });
-        return chosen == null ? forgeAi(forgeAi) : names.get(oracles.get(chosen.get(0)));
+        return cardChoices.nameFrom("chooseCardName(faces)", names, sa, message, () -> super.answerChooseCardName(sa, faces, message));
     }
 
     /** A type: for creature types, those of the creatures in the deciding player's 75 (Cavern of Souls). */
