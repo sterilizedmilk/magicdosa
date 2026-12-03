@@ -407,6 +407,15 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names {
      */
     public static volatile java.util.function.BiConsumer<String, Integer> LEAF_TRACE;
 
+    /**
+     * Measurement switch (audit-search remark on F1, 2026-12-04; {@code -Dmagicdosa.search.leafHeader=true}): every leaf,
+     * the root seat's own requests too, valued through the root-seat pass-only request ({@link #seatValue}), so no leaf
+     * carries its request's decision context, type or step into the value. Off (default): a root-seat leaf keeps its own
+     * request. The value head reads no candidate tokens (pooled observation only); the forms differ only by the
+     * context token, decision type and step the encoder takes from the request (about 0.005-0.01 in Q on pfm-15-g1).
+     */
+    static final boolean LEAF_HEADER_ALWAYS = Boolean.getBoolean("magicdosa.search.leafHeader");
+
     private static void traceLeaf(String kind, int seat) {
         java.util.function.BiConsumer<String, Integer> t = LEAF_TRACE;
         if (t != null) {
@@ -469,6 +478,10 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names {
      * {@link #LEAF_ROOT_VIEW} is off (then the other seat's view, flipped, as before).
      */
     private double leafFor(DecisionRequest r, ForgeGameSession s, Game copy, double askedSeatValue, String kind) {
+        if (LEAF_HEADER_ALWAYS && LEAF_ROOT_VIEW) {
+            traceLeaf(kind, rootSeat);
+            return seatValue(s, copy, rootSeat, r.getSeat(), null); // one form for every leaf
+        }
         if (r.getSeat() == rootSeat) {
             traceLeaf(kind, rootSeat);
             return askedSeatValue;
@@ -1749,7 +1762,7 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names {
                 if (!stepCandidates.isEmpty()) {
                     long tn = magicdosa.agent.Timing.start();
                     // the asked seat's own request only where it is the value (the root seat's, or the old view)
-                    double v = r.getSeat() == rootSeat || !LEAF_ROOT_VIEW
+                    double v = (r.getSeat() == rootSeat && !LEAF_HEADER_ALWAYS) || !LEAF_ROOT_VIEW
                         ? leafNetwork.evaluate(CombatFeatures.attach(r, copyGame, session), stepCandidates, List.of()).value()
                         : Double.NaN;
                     leafValue = leafFor(r, session, copyGame, v, combatPlayout ? "combat" : playout() ? "playout" : "horizon");
@@ -1974,7 +1987,7 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names {
                         }
                         long tn = magicdosa.agent.Timing.start();
                         double v = Double.NaN;
-                        if (r.getSeat() == rootSeat || !LEAF_ROOT_VIEW || policyPrior) {
+                        if ((r.getSeat() == rootSeat && !LEAF_HEADER_ALWAYS) || !LEAF_ROOT_VIEW || policyPrior) {
                             magicdosa.agent.model.Evaluator.Evaluation e =
                                 leafNetwork.evaluate(CombatFeatures.attach(r, copyGame, session), stepCandidates, chosen);
                             v = e.value();
