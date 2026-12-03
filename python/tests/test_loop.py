@@ -110,8 +110,38 @@ class Fake(loop.Executor):
         return self._league_runs(j, lambda p: "cycle" in p)
 
 
+def versions_class(path, protocol, extra=None):
+    """A minimal compiled class with `static final int PROTOCOL = protocol` (and the `extra` int fields), as the
+    frozen build's protocol/target/classes/magicdosa/protocol/Versions.class."""
+    import struct
+    fields = {"PROTOCOL": protocol, **(extra or {})}
+    pool = [bytes([1]) + struct.pack(">H", 8) + b"Versions", bytes([7]) + struct.pack(">H", 1),
+            bytes([1]) + struct.pack(">H", 16) + b"java/lang/Object", bytes([7]) + struct.pack(">H", 3),
+            bytes([1]) + struct.pack(">H", 1) + b"I", bytes([1]) + struct.pack(">H", 13) + b"ConstantValue",
+            bytes([6]) + struct.pack(">d", 1.5)]          # a double takes two pool slots
+    slots = 9                                          # entries 1-7 (the double at 7 and 8)
+    out_fields = []
+    for name, value in fields.items():
+        pool.append(bytes([1]) + struct.pack(">H", len(name)) + name.encode())
+        pool.append(bytes([3]) + struct.pack(">i", value))
+        out_fields.append(struct.pack(">HHHHHIH", 0x19, slots, 5, 1, 6, 2, slots + 1))
+        slots += 2
+    body = (bytes.fromhex("cafebabe") + struct.pack(">HHH", 0, 61, slots) + b"".join(pool)
+            + struct.pack(">HHHH", 0x21, 2, 4, 0) + struct.pack(">H", len(out_fields)) + b"".join(out_fields)
+            + struct.pack(">HH", 0, 0))
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(body)
+
+
+def frozen_build(chain, build, protocol):
+    versions_class(chain / "builds" / build / "protocol" / "target" / "classes" / "magicdosa" / "protocol"
+                   / "Versions.class", protocol)
+
+
 @pytest.fixture
 def root(tmp_path):
+    from magicdosa import versions
+    frozen_build(tmp_path / "chain", "abc123", versions.PROTOCOL_VERSION)
     r = tmp_path / "league"
     r.mkdir()
     cfg = {"holdout": {"kind": "runs", "runs": []},
@@ -568,3 +598,25 @@ def test_league_at_runs_under_git_bash_not_wsl(monkeypatch, tmp_path):
     monkeypatch.setattr(loop, "GIT_BASH", (str(tmp_path / "missing.exe"),))
     with pytest.raises(loop.StepFailed, match="no Git Bash found"):
         loop.resolve_bash(None)
+
+
+
+def test_protocol_of_python_and_the_frozen_build_must_match(root, tmp_path):
+    """audit-python N1: before loop run (and the holdout), versions.PROTOCOL_VERSION against the build's
+    Versions.PROTOCOL; refused on a mismatch or a missing build."""
+    from magicdosa import versions
+    f = tmp_path / "V.class"
+    versions_class(f, 41, {"ENCODER": 12})
+    assert loop.class_int_constant(f, "PROTOCOL") == 41 and loop.class_int_constant(f, "ENCODER") == 12
+    assert loop.class_int_constant(f, "VOCAB") is None
+    loop.Loop(root, executor=Fake()).check_protocol()     # the fixture's build: same protocol
+    frozen_build(tmp_path / "chain", "abc123", versions.PROTOCOL_VERSION - 1)
+    with pytest.raises(loop.StepFailed, match="protocol mismatch: build abc123 has Versions.PROTOCOL"):
+        loop.Loop(root, executor=Fake()).run()
+    with pytest.raises(loop.StepFailed, match="protocol mismatch"):
+        loop.Loop(root, executor=Fake()).make_holdout()
+    cfg = json.loads((root / "league.json").read_text())
+    cfg["loop"]["build"] = "pending-GO"
+    (root / "league.json").write_text(json.dumps(cfg))
+    with pytest.raises(loop.StepFailed, match="frozen build pending-GO: no "):
+        loop.Loop(root, executor=Fake(), dry_run=True).run()

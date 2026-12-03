@@ -445,6 +445,8 @@ archive that lacks a file the run reads (`sprt_status.py` among them, which `lea
 
 The steps run in this order:
 
+Before any step (and before `loop holdout`) the loop checks that this Python package and the frozen build speak the same protocol: `versions.PROTOCOL_VERSION` against the build's `Versions.PROTOCOL`, read from `<chain_dir>/builds/<build>/protocol/target/classes/magicdosa/protocol/Versions.class` without a JVM. It refuses on a mismatch or a missing build (audit-python N1).
+
 1. `selfplay`: the champion against itself in HeadToHead, search 1× on both sides with the champion's model.
    It uses `selfplay.props` (Gumbel noise on). The search horizon and the combat leaf are agent-core defaults
    (direction A1), not self-play properties: self-play, promotion, benchmark and gates must search alike. The run is

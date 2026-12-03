@@ -104,6 +104,54 @@ class Stopped(RuntimeError):
     pass
 
 
+def class_int_constant(class_file: str | Path, field: str) -> Optional[int]:
+    """The value of a `static final int` field of a compiled Java class (its ConstantValue attribute), read from the
+    class file without a JVM. None when the field or its constant is not there."""
+    import struct
+    b = Path(class_file).read_bytes()
+    if b[:4] != bytes.fromhex("cafebabe"):
+        raise ValueError(f"{class_file}: not a class file")
+    pos = 8
+    (count,) = struct.unpack_from(">H", b, pos)
+    pos += 2
+    pool: Dict[int, object] = {}
+    i = 1
+    sizes = {7: 2, 8: 2, 9: 4, 10: 4, 11: 4, 12: 4, 15: 3, 16: 2, 17: 4, 18: 4, 19: 2, 20: 2}
+    while i < count:
+        tag = b[pos]
+        pos += 1
+        if tag == 1:
+            (n,) = struct.unpack_from(">H", b, pos)
+            pool[i] = b[pos + 2:pos + 2 + n].decode("utf-8", "replace")
+            pos += 2 + n
+        elif tag == 3:
+            pool[i] = struct.unpack_from(">i", b, pos)[0]
+            pos += 4
+        elif tag == 4:
+            pos += 4
+        elif tag in (5, 6):
+            pos += 8
+            i += 1                      # longs and doubles take two pool slots
+        else:
+            pos += sizes[tag]
+        i += 1
+    pos += 6                            # access flags, this class, super class
+    (n_if,) = struct.unpack_from(">H", b, pos)
+    pos += 2 + 2 * n_if
+    (n_fields,) = struct.unpack_from(">H", b, pos)
+    pos += 2
+    for _ in range(n_fields):
+        _flags, name, _desc, n_attr = struct.unpack_from(">HHHH", b, pos)
+        pos += 8
+        for _ in range(n_attr):
+            aname, alen = struct.unpack_from(">HI", b, pos)
+            if pool.get(name) == field and pool.get(aname) == "ConstantValue":
+                value = pool.get(struct.unpack_from(">H", b, pos + 6)[0])
+                return value if isinstance(value, int) else None
+            pos += 6 + alen
+    return None
+
+
 GIT_BASH = ("C:/Program Files/Git/bin/bash.exe", "C:/Program Files/Git/usr/bin/bash.exe",
             "C:/Program Files (x86)/Git/bin/bash.exe")
 
@@ -256,9 +304,27 @@ class Loop:
         text = tpl.read_text(encoding="utf-8").strip() if tpl.exists() else "__CLASSES__"
         return text.replace("__CLASSES__", str(Path(self.cfg["chain_dir"]) / "builds" / b).replace("/", "\\"))
 
+    def check_protocol(self) -> None:
+        """N1 (audit-python): this Python package and the frozen build must speak the same protocol. Compares
+        versions.PROTOCOL_VERSION with the build's Versions.PROTOCOL (read from its Versions.class) and refuses on a
+        mismatch, or when the build is not there."""
+        from . import versions
+        b = self.cfg["build"]
+        if not b:
+            raise StepFailed("league.json loop.build (a frozen build hash) is not set")
+        f = Path(self.cfg["chain_dir"]) / "builds" / str(b) / "protocol" / "target" / "classes" / "magicdosa" /             "protocol" / "Versions.class"
+        if not f.is_file():
+            raise StepFailed(f"frozen build {b}: no {f} (freeze-build.sh, or set league.json loop.build)")
+        java = class_int_constant(f, "PROTOCOL")
+        if java != versions.PROTOCOL_VERSION:
+            raise StepFailed(f"protocol mismatch: build {b} has Versions.PROTOCOL {java}, this Python package "
+                             f"versions.PROTOCOL_VERSION {versions.PROTOCOL_VERSION}; freeze the code of the build's "
+                             f"commit (freeze-code.sh) or point loop.build at a build of this code")
+
     # run
     def run(self, until: Optional[str] = None) -> str:
         """Runs the remaining steps; returns "finished", "stopped" or the step it stopped before (--until)."""
+        self.check_protocol()
         if self.lg.state["champion"] is None:
             raise StepFailed("the league has no champion: register the first generation with --bootstrap")
         now = self.lg.state["champion"]
@@ -475,6 +541,7 @@ class Loop:
         """The phase-4 holdout (pre-gen0 audit B4): a dedicated self-play run of the champion (the bootstrap gen0) on
         a seed block of its own, `holdout.games` games, never in the training buffer; its shards freeze holdout.txt.
         Played once, before the first generation; refused when holdout.txt already has shards."""
+        self.check_protocol()
         if self.lg.state["champion"] is None:
             raise StepFailed("the league has no champion: register the first generation with --bootstrap")
         if league.holdout_shards(self.lg):
