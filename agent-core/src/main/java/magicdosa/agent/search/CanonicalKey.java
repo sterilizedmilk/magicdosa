@@ -51,27 +51,29 @@ public final class CanonicalKey {
      * copy of one search starts from the same shadow and knows the same (copy_knowledge).
      */
     public static Canon node(DecisionRequest r) {
-        return canon(ForgeSearchGame.infoMessage(r), r, null, true);
+        return canon(ForgeSearchGame.infoMessage(r), r, null);
     }
 
     /** Diagnosis: the renumbered message {@link #node} hashes. */
     public static Message nodeMessage(DecisionRequest r) {
         Message[] out = new Message[1];
-        canon(ForgeSearchGame.infoMessage(r), r, out, true);
+        canon(ForgeSearchGame.infoMessage(r), r, out);
         return out[0];
     }
 
     private static Canon of(DecisionRequest r, Message[] keep) {
-        return canon(sessionFree(ForgeSearchGame.infoMessage(r)), r, keep, false);
+        return canon(sessionFree(ForgeSearchGame.infoMessage(r)), r, keep);
     }
 
     /**
-     * {@code apart}: a candidate naming an object the key does not hold (its ID would become 0: a card the seat does not
-     * know) is kept apart from the others of the same name by its place among them, so no such candidate is lost to
-     * "a key offered twice is one action" (audit-search T1). The seat cannot tell those objects apart, so their order
-     * is no information; {@link Canon#outsideRefs} counts them.
+     * A candidate naming an object the key does not hold (its ID would become 0) is never lost to "a key offered twice
+     * is one action" (audit-search T1): when the request's observation shows the object (tree reuse's key leaves out
+     * the library, so a fetch's or a scry's cards), the name carries its content (IDs blanked), so different cards keep
+     * different names and identical ones share one; when it does not (a card the seat does not know), the name gets
+     * its place among the candidates of the same name, the seat being unable to tell those objects apart.
+     * {@link Canon#outsideRefs} counts such candidates.
      */
-    private static Canon canon(Message info, DecisionRequest r, Message[] keep, boolean apart) {
+    private static Canon canon(Message info, DecisionRequest r, Message[] keep) {
         Map<Long, String> content = new HashMap<>();
         collect(info, content);
         List<Map.Entry<Long, String>> order = new ArrayList<>(content.entrySet());
@@ -87,12 +89,28 @@ public final class CanonicalKey {
         String key = magicdosa.agent.shadow.Fingerprint.hash(canonical);
         List<String> names = new ArrayList<>();
         Map<String, Integer> seen = new HashMap<>();
+        Map<Long, String> shown = null;
         int outside = 0;
         for (Candidate c : r.getCandidatesList()) {
             String name = com.google.protobuf.TextFormat.shortDebugString(renumber(c, ordinal));
-            if (apart && refersOutside(c, ordinal)) {
+            if (refersOutside(c, ordinal)) {
                 outside++;
-                name = name + " ~" + seen.merge(name, 1, Integer::sum);
+                if (shown == null) {
+                    shown = new HashMap<>();
+                    collect(r.getObservation(), shown);
+                }
+                List<Long> ids = new ArrayList<>();
+                ids(c, ids);
+                StringBuilder by = new StringBuilder();
+                boolean known = true;
+                for (long id : ids) {
+                    if (id != 0 && !ordinal.containsKey(id)) {
+                        String obj = shown.get(id);
+                        known &= obj != null;
+                        by.append(" | ").append(obj);
+                    }
+                }
+                name = known ? name + by : name + " ~" + seen.merge(name, 1, Integer::sum);
             }
             names.add(name);
         }

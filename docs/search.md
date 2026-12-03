@@ -648,12 +648,17 @@ first request after the root. In gen1 u0 (20 shard files), 602 of 817 searches h
 its entity IDs renumbered by the order of the objects' contents.
 - Its actions are named the same way.
 - A later step of a multi-step selection is keyed by the chosen candidates' canonical names, sorted unless the order is
-  the answer. Before, it was keyed by candidate index, and a copy may list the candidates in another order.
+  the answer. Before, it was keyed by candidate index, and a copy may list the candidates in another order. The root's
+  own later steps are keyed by the root's names as well (audit-search remark a).
 - `-Dmagicdosa.search.nodeKey=raw` restores the old key, for comparison and to reproduce older runs.
 - `SearchRun.node_key` and the shard column `search_node_key` record it: 1 raw, 2 canonical, 0 not recorded. Protocol 34
   and older read 0, meaning raw.
 - With UCB1 and tree reuse on, nodes were already keyed by `CanonicalKey.of`, and that path is unchanged; it is recorded
   as `node_key` 3 (reuse). With reuse measured (`treeReuse=measure`), nodes use the raw key and record 1.
+  Tree reuse's key leaves the library out. A candidate naming a library card used to become `card_id: 0`, and all such
+  candidates collapsed into one action (audit-search remark b). Such candidates are now named by the card's content as
+  the observation shows it. A card the observation does not show keeps its place among candidates of the same name.
+  `CanonicalKeyTest.libraryCandidatesKeepApartUnderTheReuseKey` covers this.
 - `SearchRun.depth_mean` / `depth_max` (shard `search_depth_mean`, `search_depth_max`) record the tree steps per backed-up
   simulation (the walk's path, the root's steps included), because the node count alone cannot show that the tree grows.
   The MG scenario: raw 1.0 / 1, canonical 1.875 / 3.
