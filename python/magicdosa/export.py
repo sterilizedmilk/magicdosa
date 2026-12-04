@@ -45,7 +45,8 @@ OUTPUT_AXES = {"policy_logits": {0: "batch", 1: "candidates"}, "value": {0: "bat
 
 
 def export_onnx(net: PlayNet, example: Mapping[str, np.ndarray], path: Path | str, model_name: str,
-                feature_names: Mapping[str, Sequence[str]] | None = None, opset: int = 18) -> Path:
+                feature_names: Mapping[str, Sequence[str]] | None = None, opset: int = 18,
+                value_target: str = "mc") -> Path:
     """Writes `net` as ONNX to `path`, traced on `example` (a shards.training_batch(...)['inputs'])."""
     import onnx
 
@@ -65,6 +66,9 @@ def export_onnx(net: PlayNet, example: Mapping[str, np.ndarray], path: Path | st
     meta = {"protocol_version": str(versions.PROTOCOL_VERSION), "encoder_version": str(versions.ENCODER_VERSION),
             "vocab_version": str(versions.VOCAB_VERSION), "model_version": str(versions.MODEL_VERSION),
             "model_name": model_name,
+            # F4 (2026-12-04): what the value head learned (magicdosa.value_target); the league compares and
+            # promotes only within one value_target
+            "value_target": value_target,
             "inputs": ",".join(MODEL_INPUTS)}
     for group, names in (feature_names or {}).items():
         meta[group + "_features"] = ",".join(names)
@@ -114,7 +118,8 @@ def main(argv=None) -> None:
     net = PlayNet(ModelConfig(**ck["config"]))
     net.load_state_dict(ck["state"])
     example = shards.training_batch(table, range(min(4, table.num_rows)))["inputs"]
-    print(export_onnx(net, example, a.out, a.name, names))
+    from .value_target import from_checkpoint
+    print(export_onnx(net, example, a.out, a.name, names, value_target=from_checkpoint(ck)))
 
 
 if __name__ == "__main__":

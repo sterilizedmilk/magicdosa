@@ -80,12 +80,15 @@ def evaluate(net, paths: List[Path], batch_size: int = 512) -> Dict[str, object]
     net.eval()
     hit, n_type, hit_type, multi_hit, multi_n = 0, {}, {}, 0, 0
     ce, n = 0.0, 0
+    from .value_target import GapAccumulator
     v_all, r_all, own_all, cls_all, aux_all = [], [], [], [], []
+    gap = GapAccumulator()
     rng = np.random.default_rng(0)
     with torch.no_grad():
         for b in imitation.stream(paths, batch_size, rng, shuffle=False):
             out = losses(net, b)
             y = b["targets"]
+            gap.add(out["value_out"].numpy(), y["gap_self"], y["gap_next"], y["my_turn"], y["value_mask"])
             pred = out["logits"].argmax(-1).numpy()
             ok = (pred == y["chosen"]) & y["policy_mask"]
             k = int(y["policy_mask"].sum())
@@ -113,7 +116,8 @@ def evaluate(net, paths: List[Path], batch_size: int = 512) -> Dict[str, object]
     base = float(r.mean()) if len(r) else 0.0
     own = np.concatenate(own_all) if own_all else np.zeros(0, np.int64)
     cls = np.concatenate(cls_all) if cls_all else np.zeros(0, np.int64)
-    extra = {"by_own_turn": outcome.value_by_bucket(v, r, own), "draw_rate": outcome.draw_rate(cls)}
+    extra = {"by_own_turn": outcome.value_by_bucket(v, r, own), "draw_rate": outcome.draw_rate(cls),
+             "time_gap": gap.result()}
     if aux_all:
         extra["aux"] = outcome.aux_by_bucket(np.concatenate(aux_all), cls, own)
     return {**extra,
@@ -152,6 +156,15 @@ def main(argv: Iterable[str] | None = None) -> None:
     p.add_argument("--aux-outcome-weight", type=float, default=0.25,
                    help="weight of the auxiliary outcome-within-a-horizon loss relative to the value loss "
                         "(magicdosa.outcome; 0: no auxiliary head)")
+    p.add_argument("--value-target", default="mc", choices=("mc", "boundary-lambda"),
+                   help="value target (magicdosa.value_target, F4): mc = the game result; boundary-lambda = "
+                        "lambda * result + (1 - lambda) * V'(the seat's turn-boundary row next turn)")
+    p.add_argument("--value-lambda", type=float, default=0.3, help="lambda of boundary-lambda")
+    p.add_argument("--value-target-net", default="",
+                   help="checkpoint of the fixed target network V' (boundary-lambda); generation 0: the network "
+                        "trained on the result")
+    p.add_argument("--no-boundary-value-rows", action="store_true",
+                   help="leave the turn-boundary rows (shard schema 11) out of the value loss")
     p.add_argument("--ablate", default="",
                    help="comma-separated input ablations (model.ABLATIONS: rest, potential_cast, enc10); "
                         "the network ignores those inputs, also in the exported ONNX")
@@ -195,6 +208,27 @@ def main(argv: Iterable[str] | None = None) -> None:
         (out / "fill-check.json").write_text(json.dumps(js, indent=1), encoding="utf-8")
         if not ok:
             raise SystemExit("fill check failed (training data and live agent-core fill inputs differently):\n" + text)
+    from . import value_target
+    has_boundary = any(shards.boundary_rows(imitation.read_imitation_shard(p)).any() for p in split.train[:20])
+    if a.value_target != "mc" and not has_boundary:
+        raise SystemExit("--value-target boundary-lambda needs turn-boundary rows (shard schema 11; ImitationShards "
+                         "--boundary)")
+    spec = value_target.Spec(kind=a.value_target, lam=a.value_lambda if a.value_target != "mc" else 1.0,
+                             boundary_rows=has_boundary and not a.no_boundary_value_rows,
+                             target_sha=value_target.sha256(a.value_target_net) if a.value_target_net else "")
+    vprime = None
+    if spec.kind != value_target.MC:
+        if not a.value_target_net:
+            raise SystemExit("--value-target boundary-lambda needs --value-target-net")
+        cache = out / "value-target-cache.json"
+        vprime = value_target.load_cache(cache, spec.target_sha)
+        if vprime is None:
+            t1 = time.time()
+            vprime = value_target.precompute(a.value_target_net, split.train, read=imitation.read_imitation_shard)
+            value_target.save_cache(cache, vprime, spec.target_sha)
+            print(json.dumps({"event": "value_target_cache", "boundary_rows": len(vprime),
+                              "seconds": round(time.time() - t1, 1)}), flush=True)
+    vt = (spec, vprime)
     first = imitation.read_imitation_shard(split.train[0])
     features = {g: shards.feature_names(first, g) for g in ("global", "token", "candidate")}
     config = ModelConfig(vocab=shards.vocab_sizes(a.vocab),
@@ -222,7 +256,7 @@ def main(argv: Iterable[str] | None = None) -> None:
         log.flush()
         print(json.dumps(entry), flush=True)
 
-    write({"event": "start", "split": split.summary(), "train_rows": rows, "steps": total, "eval_at": eval_at,
+    write({"event": "start", "value_target": spec.to_json(), "split": split.summary(), "train_rows": rows, "steps": total, "eval_at": eval_at,
            "threads": a.threads, "params": sum(p.numel() for p in net.parameters()), "args": vars(a)})
     rng = np.random.default_rng(a.seed)
     fresh = lambda: {"policy": 0.0, "value": 0.0, "aux": 0.0, "top1": 0.0, "n": 0}
@@ -233,10 +267,11 @@ def main(argv: Iterable[str] | None = None) -> None:
     def save(file):
         torch.save({"config": config.__dict__, "state": net.state_dict(), "step": step,
                     "model_version": versions.MODEL_VERSION, "encoder_version": versions.ENCODER_VERSION,
-                    "vocab_version": versions.VOCAB_VERSION, "features": features}, out / file)
+                    "vocab_version": versions.VOCAB_VERSION, "features": features,
+                    "value_target": spec.to_json()}, out / file)
 
     while step < total:
-        for b in imitation.stream(split.train, a.batch, rng, value_per_game=a.value_positions_per_game):
+        for b in imitation.stream(split.train, a.batch, rng, value_per_game=a.value_positions_per_game, vt=vt):
             net.train()
             terms = losses(net, b)
             loss = terms["policy"] + terms["value"]
@@ -275,6 +310,8 @@ def main(argv: Iterable[str] | None = None) -> None:
                 for bucket, m in ev["by_own_turn"].items():
                     point[f"val_auc_own{bucket}"] = m.get("auc")
                     point[f"val_ece_own{bucket}"] = m.get("ece")
+                for part in ("own_turn", "opponent_turn"):
+                    point[f"val_time_gap_{part}"] = ev["time_gap"][part]["mean"]
                 if "aux" in ev:
                     for k, m in ev["aux"]["all"].items():
                         point[f"val_aux{k}_log_loss"] = m["log_loss"]
