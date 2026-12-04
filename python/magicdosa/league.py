@@ -405,7 +405,10 @@ def buffer_runs(lg: League) -> List[str]:
 
 def value_target_of(checkpoint: str | Path) -> str:
     """The value target a checkpoint's value head learned (magicdosa.value_target; 'mc' before F4)."""
-    import torch
+    try:
+        import torch
+    except ImportError:   # the league runs without torch (system env); the trainer's env records the real target
+        return "unknown (torch not installed)"
     from .value_target import from_checkpoint
     try:
         ck = torch.load(str(checkpoint), map_location="cpu")
