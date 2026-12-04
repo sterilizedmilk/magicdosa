@@ -77,14 +77,26 @@ public record SearchConfig(long budget, double exploration, boolean opponentInTr
      * normalizer (GumbelMath) where the root's answer is picked: sequential halving, the final answer and the answers of
      * the later steps. {@code qFloorTree} ({@code -Dmagicdosa.search.qFloorTree}): the same floor in the completed-Q
      * selection below the root. Both 0 by default: the plain stretch, the search as before (gates, evaluation).
+     * {@code priorMix} (2026-12-05 user decision "탐색 보장", protocol 39, {@code -Dmagicdosa.search.priorMix}): with the
+     * policy prior, the root's prior is (1 - priorMix) x the policy head + priorMix x uniform over the root's arms, so
+     * moves imitation cannot teach (Forge AI never plays them) still get a real share of the root's prior. 0.2 by
+     * default with {@code prior=policy}; only with the policy prior (the uniform prior has nothing to mix). The root
+     * only: nodes below it and later steps keep the plain policy head.
      */
     public record Gumbel(boolean noise, int maxK, double cVisit, double cScale, boolean normalize, boolean policyPrior,
-                         double qFloor, double qFloorTree) {
+                         double qFloor, double qFloorTree, double priorMix) {
         public Gumbel {
             if (maxK < 1 || cVisit < 0 || cScale <= 0 || !(qFloor >= 0) || !(qFloorTree >= 0)
-                || Double.isInfinite(qFloor) || Double.isInfinite(qFloorTree)) {
+                || Double.isInfinite(qFloor) || Double.isInfinite(qFloorTree) || !(priorMix >= 0 && priorMix <= 1)
+                || (priorMix > 0 && !policyPrior)) {
                 throw new IllegalArgumentException("bad Gumbel settings");
             }
+        }
+
+        /** No prior mix (the policy head as it is, or the uniform prior). */
+        public Gumbel(boolean noise, int maxK, double cVisit, double cScale, boolean normalize, boolean policyPrior,
+                      double qFloor, double qFloorTree) {
+            this(noise, maxK, cVisit, cScale, normalize, policyPrior, qFloor, qFloorTree, 0);
         }
 
         /** No floor (the plain min-max stretch everywhere). */
@@ -97,15 +109,23 @@ public record SearchConfig(long budget, double exploration, boolean opponentInTr
             this(noise, maxK, cVisit, cScale, normalize, false);
         }
 
-        /** The same settings with the policy-head prior on or off. */
+        /** The same settings with the policy-head prior on or off (off drops the prior mix). */
         public Gumbel withPolicyPrior(boolean on) {
-            return new Gumbel(noise, maxK, cVisit, cScale, normalize, on, qFloor, qFloorTree);
+            return new Gumbel(noise, maxK, cVisit, cScale, normalize, on, qFloor, qFloorTree, on ? priorMix : 0);
         }
 
         /** The same settings with the normalizer floors {@code root} (root answers) and {@code tree} (below the root). */
         public Gumbel withQFloor(double root, double tree) {
-            return new Gumbel(noise, maxK, cVisit, cScale, normalize, policyPrior, root, tree);
+            return new Gumbel(noise, maxK, cVisit, cScale, normalize, policyPrior, root, tree, priorMix);
         }
+
+        /** The same settings with the root prior's uniform share {@code mix} (the policy prior only). */
+        public Gumbel withPriorMix(double mix) {
+            return new Gumbel(noise, maxK, cVisit, cScale, normalize, policyPrior, qFloor, qFloorTree, mix);
+        }
+
+        /** The default uniform share of the root's prior with the policy prior (2026-12-05 user decision: start at 20%). */
+        public static final double PRIOR_MIX = 0.2;
 
         public static final double C_VISIT = GumbelMath.C_VISIT, C_SCALE = GumbelMath.C_SCALE;
         public static final int MAX_K = 16;
@@ -114,7 +134,7 @@ public record SearchConfig(long budget, double exploration, boolean opponentInTr
          * From {@code magicdosa.search.algorithm} (gumbel, the default, or ucb1: null), {@code .gumbelNoise} (default
          * false: evaluation and gates; self-play sets true), {@code .gumbelK}, {@code .cVisit}, {@code .cScale},
          * {@code .gumbelNormalize} (default true), {@code .prior} (uniform, the default, or policy), {@code .qFloor} and
-         * {@code .qFloorTree} (default 0).
+         * {@code .qFloorTree} (default 0), {@code .priorMix} (with prior=policy; default {@link #PRIOR_MIX}).
          */
         public static Gumbel fromSystemProperties() {
             String a = System.getProperty("magicdosa.search.algorithm", "gumbel");
@@ -134,7 +154,8 @@ public record SearchConfig(long budget, double exploration, boolean opponentInTr
                 Double.parseDouble(System.getProperty("magicdosa.search.cScale", Double.toString(C_SCALE))),
                 Boolean.parseBoolean(System.getProperty("magicdosa.search.gumbelNormalize", "true")), policy,
                 Double.parseDouble(System.getProperty("magicdosa.search.qFloor", "0")),
-                Double.parseDouble(System.getProperty("magicdosa.search.qFloorTree", "0")));
+                Double.parseDouble(System.getProperty("magicdosa.search.qFloorTree", "0")),
+                policy ? Double.parseDouble(System.getProperty("magicdosa.search.priorMix", Double.toString(PRIOR_MIX))) : 0);
         }
 
         /** "uniform" (false) or "policy" (true); anything else is refused. */
@@ -185,7 +206,7 @@ public record SearchConfig(long budget, double exploration, boolean opponentInTr
             + rolloutName(rollout) + ", horizon " + horizonName(horizon) + ", leaf " + leafName(leafEvaluation)
             + (gumbel == null ? ", ucb1" : ", gumbel k" + gumbel.maxK() + (gumbel.noise() ? " noise" : "")
                 + " cVisit " + gumbel.cVisit() + " cScale " + gumbel.cScale() + (gumbel.normalize() ? " normalized" : "")
-                + (gumbel.policyPrior() ? " policy prior" : "")
+                + (gumbel.policyPrior() ? " policy prior" + (gumbel.priorMix() > 0 ? " mix " + gumbel.priorMix() : "") : "")
                 + (gumbel.qFloor() > 0 ? " qFloor " + gumbel.qFloor() : "")
                 + (gumbel.qFloorTree() > 0 ? " qFloorTree " + gumbel.qFloorTree() : ""));
     }

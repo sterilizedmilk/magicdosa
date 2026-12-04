@@ -469,6 +469,10 @@ message SearchRun {
   // turn_playout_max_requests: requests the playout answers before the network values the one asked (0: no cap).
   TurnPlayout turn_playout = 35;
   uint32 turn_playout_max_requests = 36;
+  // protocol 40 (2026-12-05 user decision "탐색 보장"): the uniform share mixed into the root's policy prior,
+  // prior = (1 - prior_mix) x policy head + prior_mix x uniform over the root's arms. 0 without the policy prior and in
+  // protocol 39 and older runs (the policy head as it was). CandidateStats.prior holds the mixed root logits.
+  float prior_mix = 37;
 }
 
 enum TurnPlayout {

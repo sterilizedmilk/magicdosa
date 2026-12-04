@@ -556,6 +556,36 @@ Gumbel MuZero does; UCB1 refuses it, and a search with no leaf model refuses it 
 - **When to turn it on:** only for a champion with a passing prior-health verdict (docs/league.md, "Prior health");
   the league loop refuses `-Dmagicdosa.search.prior=policy` otherwise.
 
+### Uniform share in the root prior (2026-12-05 user decision "탐색 보장", protocol 39, shard schema 11)
+
+gen0's search prior is the policy head. The head learns from Forge AI, which never plays some moves (Mishra's Bauble,
+Slickshot plot), so it gives them almost no prior, and the search would almost never look at them. With the policy
+prior, the root's prior is
+
+  prior(arm) = (1 - mix) x p(arm) / sum p + mix / arms
+
+over the root's arms (an arm's p is its members' summed policy, as above), and its logit is the log of that
+(`IsMcts.rootLogits(..., mix)`). `-Dmagicdosa.search.priorMix`, **0.2 by default with `prior=policy`** (the user's
+starting value), 0 turns it off; the uniform prior has nothing to mix (refused above 0). The root only: tree nodes and
+the later steps of a multi-step root decision keep the plain head.
+
+- **Why a mix, not a minimum probability per candidate** (the user left the choice to the simpler one): the mix is one
+  affine step that stays a distribution, so nothing is renormalized and nothing interacts with the arms' log-sum-exp; a
+  floor has to clip and renormalize, which moves every other candidate's prior by an amount that depends on how many
+  were clipped. Both give a never-played move at least a fixed share (mix: mix / arms; a 20% mix over 10 arms is a 2%
+  floor), so the floor would buy nothing extra.
+- **What it does with noise off (gates, evaluation):** the mix is monotone in p, so the order of the arms is unchanged:
+  the top-k that enters sequential halving is the same set. What changes is the logit gap that a completed-Q bonus has
+  to beat at each halving cut and at the answer: a move at p = 1e-7 sits about 16 logits below the head's choice, out of
+  reach of sigma(q) (at most (c_visit + max N) x c_scale, about 5-12 at 1x); mixed at 20% over 6 arms it sits about 3.4
+  logits below and wins on value (`GumbelPriorTest.theMixLetsAMoveTheHeadNeverPlaysWinOnItsValue`). With more arms than
+  gumbelK (16) a never-played move outside the top 16 is still not entered with noise off; Gumbel noise (self-play)
+  enters it.
+- **Records:** `SearchRun.prior_mix` (shard `search_prior_mix`; 0 without the policy prior and in protocol 38 and older
+  runs, NaN without search) and the search's describe line ("policy prior mix 0.2"). `CandidateStats.prior` /
+  `cand_prior` hold the mixed root logits, the prior the search used, so the completed-Q target
+  softmax(logits + sigma(q_tilde)) is the search's own improved policy, mix included.
+
 ## Budget randomization (2026-11-30 directive "처리량" item 3, protocol 29, shard schema 6; self-play only)
 
 KataGo-style playout cap randomization, the first step of the planning doc "탐색 예산 배분과 속도": search games are
