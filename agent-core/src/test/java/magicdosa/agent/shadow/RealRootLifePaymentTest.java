@@ -45,6 +45,15 @@ class RealRootLifePaymentTest {
 
     /** The search response of decision {@code root} of the log, the rest of the log followed as recorded. */
     private static DecisionResponse searchRoot(String log, long root, boolean canonical) throws Exception {
+        return searchRoot(log, root, canonical, new FlatNetwork(), "flat");
+    }
+
+    /**
+     * The search response (12 per candidate, Gumbel, noise off) of decision {@code root} of the test resource {@code log},
+     * with leaf network {@code net}: the deciding seat's shadow follows the record up to the root, then searches it.
+     */
+    static DecisionResponse searchRoot(String log, long root, boolean canonical, magicdosa.agent.model.Evaluator net,
+                                       String netName) throws Exception {
         Path file = Path.of(RealRootLifePaymentTest.class.getResource(log).toURI());
         List<LogRecord> records = GameRecord.read(file);
         LogHeader h = records.get(0).getHeader();
@@ -59,7 +68,7 @@ class RealRootLifePaymentTest {
         boolean was = ForgeSearchGame.NODE_KEY_CANONICAL;
         ForgeSearchGame.NODE_KEY_CANONICAL = canonical;
         ShadowGame.SEARCH_ONLY = java.util.Set.of(root);
-        magicdosa.agent.model.LeafNetwork.use(new FlatNetwork(), "flat");
+        magicdosa.agent.model.LeafNetwork.use(net, netName);
         try {
             LiveShadow shadow = new LiveShadow(hello, seat, Scenario.keys(), new RandomPolicy(), SearchConfig.of(12));
             // the order agent-core received the game in (as SearchReplay)
