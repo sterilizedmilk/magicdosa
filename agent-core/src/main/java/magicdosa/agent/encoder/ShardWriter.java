@@ -93,7 +93,7 @@ public final class ShardWriter {
      * recorded); shards.search_health summarizes them.
      * 10 (protocol 37, 2026-12-04 audit-search F1): search_leaf_view (0 not recorded or no leaf network, 1 the seat
      * asked at the leaf, 2 the root seat). Older shards read 0.
-     * 11 (protocol 39, 2026-12-05 user decision): search_prior_mix (the uniform share of the root's policy prior; NaN
+     * 11 (protocol 40, 2026-12-05 user decision): search_prior_mix (the uniform share of the root's policy prior; NaN
      * without search). Older shards read 0 where a search ran (no mix existed), else NaN.
      */
     public static final int SHARD_SCHEMA_VERSION = 11;

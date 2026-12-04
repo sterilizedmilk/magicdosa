@@ -556,7 +556,7 @@ Gumbel MuZero does; UCB1 refuses it, and a search with no leaf model refuses it 
 - **When to turn it on:** only for a champion with a passing prior-health verdict (docs/league.md, "Prior health");
   the league loop refuses `-Dmagicdosa.search.prior=policy` otherwise.
 
-### Uniform share in the root prior (2026-12-05 user decision "탐색 보장", protocol 39, shard schema 11)
+### Uniform share in the root prior (2026-12-05 user decision "탐색 보장", protocol 40, shard schema 11)
 
 gen0's search prior is the policy head. The head learns from Forge AI, which never plays some moves (Mishra's Bauble,
 Slickshot plot), so it gives them almost no prior, and the search would almost never look at them. With the policy

@@ -73,7 +73,7 @@ COMPATIBLE_PROTOCOLS = (15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 
 # (simulations started, not backed up). Older shards read 0, NaN, 0, 0, 0. shards.search_health summarizes them. Older shards read 0.
 # 10 (protocol 37): search_leaf_view (0 not recorded or no leaf network, 1 the seat asked at the leaf, 2 the root seat).
 # Older shards read 0.
-# 11 (protocol 39): search_prior_mix (the uniform share of the root's policy prior; NaN without search). Older shards read
+# 11 (protocol 40): search_prior_mix (the uniform share of the root's policy prior; NaN without search). Older shards read
 # 0 where a search ran, NaN elsewhere.
 SHARD_SCHEMA_VERSION = 11
 # Encoder 6 (2026-11-29, protocol 21): the combat summary columns at the end of 'global' (combat_known first).
