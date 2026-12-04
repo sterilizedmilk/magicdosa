@@ -462,6 +462,10 @@ message SearchRun {
   // combat leaf, horizon). UNSPECIFIED in protocol 36 and older runs, and without a leaf network: those valued the seat
   // asked at the leaf (mostly the opponent), as ASKED_SEAT.
   LeafView leaf_view = 34;
+  // protocol 39 (2026-12-05 user decision "탐색 보장"): the uniform share mixed into the root's policy prior,
+  // prior = (1 - prior_mix) x policy head + prior_mix x uniform over the root's arms. 0 without the policy prior and in
+  // protocol 38 and older runs (the policy head as it was). CandidateStats.prior holds the mixed root logits.
+  float prior_mix = 35;
 }
 
 enum LeafView {

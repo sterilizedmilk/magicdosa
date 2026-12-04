@@ -256,6 +256,94 @@ class GumbelPriorTest {
     }
 
     @Test
+    void theRootPriorMixesInAUniformShareOverTheArms() {
+        // 2026-12-05 user decision "탐색 보장": prior = (1 - mix) x policy head + mix x uniform over the root's arms
+        SearchGame g = new Flat(3, new float[] {0.1f, 0f, 0.9f});
+        Map<String, Double> mixed = IsMcts.rootLogits(g, g.rootActions(), Map.of(), 0.2);
+        assertEquals(Math.log(0.8 * 0.1 + 0.2 / 3), mixed.get("a0"), 1e-6);
+        assertEquals(Math.log(0.2 / 3), mixed.get("a1"), 1e-6);      // a move the head never plays still gets mix / arms
+        assertEquals(Math.log(0.8 * 0.9 + 0.2 / 3), mixed.get("a2"), 1e-6);
+        assertEquals(1.0, mixed.values().stream().mapToDouble(Math::exp).sum(), 1e-6);
+        // arms: a1 joins a0's arm, so two arms share the uniform part
+        SearchGame armed = new Flat(3, new float[] {0.1f, 0.1f, 0.8f});
+        Map<String, Double> byArm = IsMcts.rootLogits(armed, armed.rootActions(), Map.of("a1", "a0"), 0.2);
+        assertEquals(Math.log(0.8 * 0.2 + 0.1), byArm.get("a0"), 1e-6);
+        assertEquals(byArm.get("a0"), byArm.get("a1"));
+        assertEquals(Math.log(0.8 * 0.8 + 0.1), byArm.get("a2"), 1e-6);
+        // no mix: the policy head as before
+        Map<String, Double> plain = IsMcts.rootLogits(g, g.rootActions(), Map.of(), 0);
+        assertEquals(IsMcts.rootLogits(g, g.rootActions(), Map.of()), plain);
+        assertEquals(Math.log(0.9), plain.get("a2"), 1e-6);
+    }
+
+    /** Seat 0 picks a0..a(n-1): a0 is worth 1, the rest 0.5. */
+    record OneGood(int n, float[] priors) implements SearchGame {
+        @Override
+        public int rootSeat() {
+            return 0;
+        }
+
+        @Override
+        public List<String> rootActions() {
+            List<String> out = new ArrayList<>();
+            for (int i = 0; i < n; i++) {
+                out.add("a" + i);
+            }
+            return out;
+        }
+
+        @Override
+        public float[] rootPriors() {
+            return priors;
+        }
+
+        @Override
+        public Simulation determinize(SplittableRandom rng) {
+            return chooser -> chooser.choose(new Decision(0, "root", rootActions())) == 0 ? 1.0 : 0.5;
+        }
+    }
+
+    @Test
+    void theMixLetsAMoveTheHeadNeverPlaysWinOnItsValue() {
+        // the head gives the best move a0 almost nothing (a move imitation cannot teach): the plain policy prior's logit
+        // gap outweighs any completed-Q bonus, the 20% mix brings it within reach
+        float[] p = {1e-7f, 0.2f, 0.2f, 0.2f, 0.2f, 0.2f};
+        for (long seed = 1; seed <= 8; seed++) {
+            SearchResult plain = new IsMcts(oneX(gumbel(false, true))).search(new OneGood(6, p), seed);
+            SearchResult mixed = new IsMcts(oneX(gumbel(false, true).withPriorMix(0.2))).search(new OneGood(6, p), seed);
+            assertTrue(plain.chosen() != 0, seed + ": " + plain);
+            assertEquals(0, mixed.chosen(), seed + ": " + mixed);
+            // recorded: the mix on the run, the mixed logit per candidate
+            assertEquals(0.2f, mixed.method().getRan().getPriorMix(), 1e-7);
+            assertEquals(0f, plain.method().getRan().getPriorMix());
+            List<CandidateStats> stats = SearchResult.candidateStats(mixed.steps.get(0));
+            for (int i = 0; i < p.length; i++) {
+                assertEquals(Math.log(0.8 * p[i] + 0.2 / 6), stats.get(i).getPrior(), 1e-5);
+            }
+        }
+    }
+
+    @Test
+    void theMixDefaultsTo20PercentWithThePolicyPriorOnly() {
+        assertEquals(0, SearchConfig.Gumbel.fromSystemProperties().priorMix());   // uniform prior: nothing to mix
+        System.setProperty("magicdosa.search.prior", "policy");
+        try {
+            assertEquals(0.2, SearchConfig.Gumbel.fromSystemProperties().priorMix());
+            System.setProperty("magicdosa.search.priorMix", "0.05");
+            assertEquals(0.05, SearchConfig.Gumbel.fromSystemProperties().priorMix());
+            System.setProperty("magicdosa.search.priorMix", "0");
+            assertEquals(0, SearchConfig.Gumbel.fromSystemProperties().priorMix());
+        } finally {
+            System.clearProperty("magicdosa.search.prior");
+            System.clearProperty("magicdosa.search.priorMix");
+        }
+        assertThrows(IllegalArgumentException.class, () -> gumbel(false, false).withPriorMix(0.2));
+        assertThrows(IllegalArgumentException.class, () -> gumbel(false, true).withPriorMix(1.5));
+        assertEquals(0, gumbel(false, true).withPriorMix(0.2).withPolicyPrior(false).priorMix());
+        assertTrue(SearchConfig.of(1).withGumbel(gumbel(false, true).withPriorMix(0.2)).describe().contains("mix 0.2"));
+    }
+
+    @Test
     void thePolicyPriorNeedsANetwork() {
         assertThrows(IllegalStateException.class, () -> new IsMcts(oneX(gumbel(false, true))).search(new TwoPly(4), 1));
     }

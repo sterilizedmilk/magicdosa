@@ -156,7 +156,8 @@ public final class IsMcts {
             out.inheritedNodes = inherited.nodes();
             simulations = Math.max(budget - root.visits, n);
         }
-        Map<String, Double> rootLogits = gumbel != null && gumbel.policyPrior() ? rootLogits(game, rootActions, arms) : null;
+        Map<String, Double> rootLogits = gumbel != null && gumbel.policyPrior()
+            ? rootLogits(game, rootActions, arms, gumbel.priorMix()) : null;
         root.logits = rootLogits;
         Halving halving = gumbel == null ? null
             : new Halving(representatives, gumbel, budget, seed, game.rootValue(), rootLogits);
@@ -258,6 +259,19 @@ public final class IsMcts {
      * arm's logit. Refused when the game has no network policy for the root.
      */
     static Map<String, Double> rootLogits(SearchGame game, List<String> rootActions, Map<String, String> arms) {
+        return rootLogits(game, rootActions, arms, 0);
+    }
+
+    /**
+     * {@link #rootLogits(SearchGame, List, Map)} with a uniform share {@code mix} (2026-12-05 user decision "탐색 보장",
+     * {@link SearchConfig.Gumbel#priorMix()}): each arm's prior becomes (1 - mix) x its policy mass (renormalized over
+     * the arms) + mix / arms, the log of it its logit. A mix rather than a minimum probability per candidate: one line,
+     * the result is a distribution without renormalizing, and with noise off the order of the arms (top-k at the root)
+     * is unchanged, so 0 and a mix differ only in how far apart the logits are. Every member of an arm keeps the arm's
+     * logit.
+     */
+    static Map<String, Double> rootLogits(SearchGame game, List<String> rootActions, Map<String, String> arms,
+                                          double mix) {
         float[] p = game.rootPriors();
         if (p == null || p.length != rootActions.size()) {
             throw new IllegalStateException("magicdosa.search.prior=policy: no network policy for the root decision"
@@ -282,6 +296,20 @@ public final class IsMcts {
                 sum += Math.exp(x - top);
             }
             out.put(e.getKey(), top + Math.log(sum));
+        }
+        if (mix > 0) {
+            double top = Double.NEGATIVE_INFINITY;
+            for (double x : out.values()) {
+                top = Math.max(top, x);
+            }
+            double total = 0;
+            for (double x : out.values()) {
+                total += Math.exp(x - top);
+            }
+            int k = out.size();
+            for (Map.Entry<String, Double> e : out.entrySet()) {
+                e.setValue(Math.log((1 - mix) * Math.exp(e.getValue() - top) / total + mix / k));
+            }
         }
         for (String a : rootActions) {
             out.put(a, out.get(arms.getOrDefault(a, a)));
