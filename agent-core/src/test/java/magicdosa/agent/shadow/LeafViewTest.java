@@ -58,7 +58,9 @@ class LeafViewTest {
     private static Map<String, List<Integer>> leaves(boolean rootView) throws Exception {
         Map<String, List<Integer>> out = Collections.synchronizedMap(new TreeMap<>());
         boolean was = ForgeSearchGame.LEAF_ROOT_VIEW;
+        String turnPlayout = ForgeSearchGame.TURN_PLAYOUT;
         ForgeSearchGame.LEAF_ROOT_VIEW = rootView;
+        ForgeSearchGame.TURN_PLAYOUT = "off"; // tree exits and combat leaves valued where they are (protocol 38)
         ForgeSearchGame.LEAF_TRACE = (kind, seat) -> out.computeIfAbsent(kind, k -> Collections.synchronizedList(new ArrayList<>())).add(seat);
         magicdosa.agent.model.LeafNetwork.use(new FlatNetwork(), "flat");
         try {
@@ -69,6 +71,7 @@ class LeafViewTest {
             magicdosa.agent.model.LeafNetwork.use(null, "");
             ForgeSearchGame.LEAF_TRACE = null;
             ForgeSearchGame.LEAF_ROOT_VIEW = was;
+            ForgeSearchGame.TURN_PLAYOUT = turnPlayout;
         }
         return out;
     }
@@ -117,7 +120,9 @@ class LeafViewTest {
     void theLandIsPlayedAndKeptOnARealRoot() throws Exception {
         magicdosa.agent.model.Evaluator net = gen0();
         boolean was = ForgeSearchGame.LEAF_ROOT_VIEW;
+        String turnPlayout = ForgeSearchGame.TURN_PLAYOUT;
         try {
+            ForgeSearchGame.TURN_PLAYOUT = "off"; // F1's measurement: leaves valued where they are (protocol 38)
             ForgeSearchGame.LEAF_ROOT_VIEW = true;
             DecisionResponse d7 = RealRootLifePaymentTest.searchRoot("pfm-15-g1.pb.gz", 7, true, net, "gen0-c305-e11");
             double[] q7 = q(d7, 3);
@@ -135,6 +140,35 @@ class LeafViewTest {
             assertEquals(List.of(0), old.getChosenList(), "old view: " + java.util.Arrays.toString(q(old, 3)));
         } finally {
             ForgeSearchGame.LEAF_ROOT_VIEW = was;
+            ForgeSearchGame.TURN_PLAYOUT = turnPlayout;
+        }
+    }
+
+    /**
+     * The same real root with the turn playout (2026-12-05, audit-search F4 option 가, the default): the pass arm is played
+     * on by gen0's policy head to the turn boundary and valued there, as the land arm is. Without it (protocol 38, the
+     * test above) the pass arm stopped at the root seat's next decision this turn and was valued 0.02 above the land arm
+     * with the old view. Measured 12-05: pass 0.674, Mountain 0.662; the policy head can still play the land later in the turn
+     * along the pass arm, so the two arms end in near the same state and are valued near the same. The check is that
+     * they are, not which arm wins a near tie.
+     */
+    @Test
+    void bothArmsAreValuedAtTheTurnBoundaryOnARealRoot() throws Exception {
+        magicdosa.agent.model.Evaluator net = gen0();
+        boolean was = ForgeSearchGame.LEAF_ROOT_VIEW;
+        String turnPlayout = ForgeSearchGame.TURN_PLAYOUT;
+        try {
+            ForgeSearchGame.LEAF_ROOT_VIEW = true;
+            ForgeSearchGame.TURN_PLAYOUT = "policy";
+            DecisionResponse d7 = RealRootLifePaymentTest.searchRoot("pfm-15-g1.pb.gz", 7, true, net, "gen0-c305-e11");
+            String why = "turn playout D7 Q pass/Mountain/Mountain " + java.util.Arrays.toString(q(d7, 3)) + " chosen "
+                + d7.getChosenList();
+            System.out.println(why);
+            double[] q = q(d7, 3);
+            assertTrue(Math.abs(q[0] - q[1]) < 0.05, why);
+        } finally {
+            ForgeSearchGame.LEAF_ROOT_VIEW = was;
+            ForgeSearchGame.TURN_PLAYOUT = turnPlayout;
         }
     }
 }
