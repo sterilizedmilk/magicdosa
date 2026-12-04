@@ -809,3 +809,38 @@ Tests (`LeafViewTest`):
   are not;
 - pfm-15-g1 D7 plays the land and D9 keeps the Mountains, and the old view still passes at D7. It needs the widened
   gen0 leaf (`-Dmagicdosa.test.gen0Leaf`) and is skipped without it.
+
+## Horizon leaves and in-turn leaves on one scale (2026-12-04 audit-search F4, shard schema 11)
+
+**The defect.** A simulation stops at its first request out of the tree, so arms are valued at different moments. A
+"pass" arm ends at the root seat's next decision this turn, while a "play the land" arm walks through existing nodes
+to the horizon (the next turn's upkeep). The gen0 value net rated the same line +0.081 higher mid-own-turn than at
+the next turn start, higher in 20 of 21 searches (f1u-10-g2). With F1's root view, that gap alone decided the arms, and
+the search skipped lands (16.6%) and free damage.
+
+**Two causes**, measured on gen0-c305 held-out games (decision rows against the same seat's first row next turn):
+- a turn-phase bias inside the data: own-turn main-phase rows drop by 0.02–0.03 at the next turn, and opponent-turn
+  rows rise by about as much;
+- the horizon request is out of the training distribution. Priority requests come only when there is something
+  besides passing (Q14), so a pass-only request at the opponent's upkeep never appears in the data.
+
+**The fix is in the value target**, not in the search (user decision 12-04, instead of playing out to a boundary).
+- **Turn-boundary rows:** `BoundaryHeader` builds the search's horizon request. The shadow game builds the same
+  request for its viewer at every turn start, and the shard writer appends these as value-only rows (`row_kind` 1).
+  `ImitationShards --boundary` adds them to logged games.
+- **Target:** `magicdosa.value_target` (docs/python-training.md) makes a decision row learn the value its seat
+  expects at the next turn start.
+
+The search is unchanged: it values the horizon exactly as before, and the network learns that request.
+
+**Offline measurement (12-04, gen0-c305 10k games + boundary rows, 2 epochs each; report
+`E:/magicdosa-runs/metrics/f4-value-target-1204.md`).** A = gen0 (`mc`), B = `mc+boundary`, C3/C6 = `boundary-lambda`
+0.3 / 0.6.
+- Held-out time gap (decision row − its seat's boundary row next turn), own turn / opponent turn: A +0.031 / −0.013,
+  B +0.020 / −0.012, C3 +0.011 / −0.003, C6 +0.019 / −0.008. Value BCE: A 0.450, B 0.449, C3 0.436, C6 0.438; ECE
+  0.017 / 0.012 / 0.013 / 0.011. No calibration loss.
+- **The search-leaf gap does not close.** f1u-10-g2 replay, in-turn leaves minus horizon leaves per search (30
+  searches): gen0 +0.067, B +0.075, C3 +0.061, C6 +0.107. These leaves are different states, not the same state asked
+  at two moments: a pass arm's leaf is a later decision of the root seat in the same turn, with the land still
+  playable. The value of that state assumes the land gets played later, so passing looks free.
+- 50 F1 roots replayed (land offered 48, attack 2): land played gen0 0, B 9, C3 9, C6 4; attack gen0 0, B/C3/C6 1.
