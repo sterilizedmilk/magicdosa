@@ -88,6 +88,24 @@ public final class Fingerprint {
     /** The protocol whose observations carry encoder 11's facts (plotted, extra combats, library tops, ...). */
     public static final int ENCODER11_PROTOCOL = 36;
 
+    /** The encoder whose observations carry those facts (protocol 36 on main). */
+    public static final int ENCODER11 = 11;
+
+    /**
+     * The main-line protocol a record replays as. Protocol numbers were taken on branches too: the encoder-10
+     * measurement builds (gen0-c305's F1 diagnostics, 6c3e075) wrote protocol 37 for their leaf view without
+     * protocol 36's observation fields, which main numbered first. A record whose encoder predates 11 is read as
+     * protocol 35 at most (every replay rule below 36 holds for it: payUnlessCost from 34, optional costs asked while
+     * listing before 38). A header without an encoder (a test's) keeps its protocol.
+     */
+    public static int recordProtocol(int protocol, int encoder) {
+        return encoder != 0 && encoder < ENCODER11 && protocol >= ENCODER11_PROTOCOL ? ENCODER11_PROTOCOL - 1 : protocol;
+    }
+
+    public static int recordProtocol(magicdosa.protocol.v1.LogHeader h) {
+        return recordProtocol(h.getProtocolVersion(), h.getEncoderVersion());
+    }
+
     /**
      * A record written before protocol 36 has none of its observation fields: both sides of a comparison leave them
      * out (they would differ on every decision: the older engine left them unset). {@code protocol} 0: the current one.

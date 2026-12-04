@@ -82,7 +82,7 @@ class RealRootLifePaymentTest {
             }
         }
         Hello hello = Hello.newBuilder().setGameId(h.getGameId()).setMatchId(h.getMatchId()).setGameNumber(h.getGameNumber())
-            .setMode(h.getMode()).addAgentSeats(seat).setProtocolVersion(h.getProtocolVersion()).build();
+            .setMode(h.getMode()).addAgentSeats(seat).setProtocolVersion(Fingerprint.recordProtocol(h)).build();
         boolean was = ForgeSearchGame.NODE_KEY_CANONICAL;
         ForgeSearchGame.NODE_KEY_CANONICAL = canonical;
         ShadowGame.SEARCH_ONLY = java.util.Set.of(root);

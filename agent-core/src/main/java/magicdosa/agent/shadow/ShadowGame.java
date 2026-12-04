@@ -2510,7 +2510,7 @@ public final class ShadowGame {
         session = new ForgeGameSession(game, rec.header.getMatchId(), rec.header.getGameNumber(), decks, won, Set.of(viewer),
             new Client(), keys, LogSink.DISCARD, rec.header.getMode(), rec.header.getGameSeed());
         // an older record's seat answered unless costs as its protocol did (payUnlessCost from protocol 34)
-        session.recordProtocol(rec.header.getProtocolVersion());
+        session.recordProtocol(Fingerprint.recordProtocol(rec.header));
         session.recordedTriggerTargets(this::recordedTriggerTargets);
         session.recordedShuffle(this::recordedShuffle);
         for (Player p : game.getRegisteredPlayers()) {
@@ -2871,7 +2871,7 @@ public final class ShadowGame {
                             .setSeat(viewer).build()).getObservation()).build();
                     }
                 }
-                int protocol = rec.header.getProtocolVersion(); // protocol 36: an older record lacks its fields
+                int protocol = Fingerprint.recordProtocol(rec.header); // protocol 36: an older record lacks its fields
                 var a = Fingerprint.forRecord(Fingerprint.normalise(real.snapshot()), protocol);
                 var b = Fingerprint.forRecord(Fingerprint.normalise(s), protocol);
                 if (beliefSamples) {
@@ -3021,7 +3021,7 @@ public final class ShadowGame {
             }
             compared();
             long tf = magicdosa.agent.Timing.start();
-            int protocol = rec.header.getProtocolVersion(); // protocol 36: an older record lacks its fields
+            int protocol = Fingerprint.recordProtocol(rec.header); // protocol 36: an older record lacks its fields
             DecisionRequest a = Fingerprint.forRecord(Fingerprint.normalise(real), protocol);
             DecisionRequest b = Fingerprint.forRecord(Fingerprint.normalise(reordered ? poolCandidatesInPoolOrder(request) : request), protocol);
             if (beliefSamples && real.getType() == magicdosa.protocol.v1.DecisionType.DECISION_TYPE_CHOOSE_CARDS) {

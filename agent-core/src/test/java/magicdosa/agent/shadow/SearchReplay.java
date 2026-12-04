@@ -141,7 +141,7 @@ public final class SearchReplay {
         List<Integer> seats = List.of(seat);
         Hello hello = Hello.newBuilder().setGameId(h.getGameId()).setMatchId(h.getMatchId())
             .setGameNumber(h.getGameNumber()).setMode(h.getMode()).addAllAgentSeats(seats)
-            .setProtocolVersion(h.getProtocolVersion()).build(); // an older record replays as its protocol did
+            .setProtocolVersion(Fingerprint.recordProtocol(h)).build(); // an older record replays as its protocol did
         LiveShadow shadow = new LiveShadow(hello, hello.getAgentSeats(0), keys, new RandomPolicy(), config);
         // the order agent-core received the game in (as LiveReplay)
         List<Object[]> stream = new ArrayList<>();
