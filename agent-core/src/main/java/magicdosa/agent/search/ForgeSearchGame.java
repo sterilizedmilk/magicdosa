@@ -200,6 +200,42 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names {
     }
 
     /**
+     * Turn playout (2026-12-05 user decision on audit-search F4, option 가; default {@code policy}): with a leaf network, a
+     * simulation that leaves the tree inside the root seat's turn is not valued there. The leaf network's policy head
+     * (its most probable candidate, each seat on its own request) answers both seats until the turn boundary, which the
+     * horizon then values ({@link #boundaryValue}, the root seat's information set), so a "pass" arm that stops at the
+     * root seat's next decision this turn and an arm that walks to the horizon are valued at the same moment. Types the
+     * search always delegates ({@link #DELEGATED}: mana payment) stay as everywhere in the copy. A game that ends on the
+     * way is valued exactly. {@code off} (property {@code magicdosa.search.turnPlayout=off}) values the exit at once, as in
+     * protocol 38. It takes the place of the combat leaf for in-turn exits. Recorded as SearchRun.turn_playout.
+     */
+    public static volatile String TURN_PLAYOUT = turnPlayout(System.getProperty("magicdosa.search.turnPlayout", "policy"));
+
+    /**
+     * The turn playout's length (SearchRun.turn_playout_max_requests): after this many requests answered by the policy
+     * head the network values the next request asked, wherever it is (property
+     * {@code magicdosa.search.turnPlayoutMaxRequests}); 0 (default): no cap, the playout reaches the turn boundary.
+     */
+    public static volatile int TURN_PLAYOUT_MAX_REQUESTS = Integer.getInteger("magicdosa.search.turnPlayoutMaxRequests", 0);
+
+    static String turnPlayout(String v) {
+        return switch (v) {
+            case "policy", "on", "true" -> "policy";
+            case "off", "false", "" -> "off";
+            default -> throw new IllegalArgumentException("magicdosa.search.turnPlayout: policy or off, not " + v);
+        };
+    }
+
+    /** Whether this search plays in-turn tree exits on to the turn boundary ({@link #TURN_PLAYOUT}). */
+    boolean turnPlayoutOn() {
+        return leafNetwork != null && !playout() && TURN_PLAYOUT.equals("policy");
+    }
+
+    /** {@link #TURN_PLAYOUT} measurement over the JVM: simulations played on, and the requests the playouts answered. */
+    public static final java.util.concurrent.atomic.LongAdder TURN_PLAYOUTS = new java.util.concurrent.atomic.LongAdder();
+    public static final java.util.concurrent.atomic.LongAdder TURN_PLAYOUT_STEPS = new java.util.concurrent.atomic.LongAdder();
+
+    /**
      * Combat leaf (2026-11-29 user directive, item 1: confirmed kills left unclosed; on by default since the user's
      * 2026-11-29 decision after the measurement in docs/search.md): with a network leaf, the combat leaf ({@code
      * -Dmagicdosa.search.combatLeaf=forge-ai}, the default, or {@code random}) keeps a simulation that leaves the tree
@@ -1131,7 +1167,7 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names {
             boolean plain = false;
             boolean opponentTurnBegan = false;
             while (!copy.isGameOver() && client.leafValue == null) {
-                if (!plain && !playout() && !client.combatPlayout
+                if (!plain && !playout() && !client.combatPlayout && !client.turnPlayout
                         && rollout == magicdosa.protocol.v1.RolloutPolicy.ROLLOUT_POLICY_PLAIN_FORGE_AI && chooser.outOfTree()) {
                     // the rollout from here on is Forge's own play (between loop steps: no controller call is under way)
                     plain = true;
@@ -1154,6 +1190,12 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names {
                         client.valueNext = true; // the boundary: the network values the next request
                         count("playout boundary");
                     }
+                } else if (client.turnPlayout && horizon == magicdosa.protocol.v1.SearchHorizon.SEARCH_HORIZON_NONE
+                        && ph.getTurn() > client.rootTurnAt) {
+                    // no horizon cuts the walk: the turn playout still ends at the turn boundary, valued as a horizon is
+                    client.leafValue = boundaryValue(s, copy);
+                    count("turn playout: boundary value without a horizon");
+                    break;
                 } else if (horizon != magicdosa.protocol.v1.SearchHorizon.SEARCH_HORIZON_NONE && ph.getTurn() > rootTurn
                         && (horizon == magicdosa.protocol.v1.SearchHorizon.SEARCH_HORIZON_NEXT_TURN || ph.getPlayerTurn() == me)) {
                     if (leafNetwork == null) {
@@ -1204,6 +1246,12 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names {
                 count("combat leaf: " + (client.leafValue != null ? "valued after combat" : copy.isGameOver() ? "game over"
                     : "horizon"));
                 COMBAT_PLAYOUT_STEPS.add(client.combatRequests);
+            }
+            if (client.turnPlayout) {
+                count("turn playout: " + (copy.isGameOver() ? "game over" : client.valueNext ? "cut, valued at a request"
+                    : "valued at the turn boundary"));
+                TURN_PLAYOUTS.increment();
+                TURN_PLAYOUT_STEPS.add(client.turnPlayoutRequests);
             }
             if (client.leafValue != null) {
                 count("leaf: network");
@@ -1298,6 +1346,10 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names {
         boolean combatPlayout;
         /** Requests the combat playout answered (measurement). */
         int combatRequests;
+        /** {@link #TURN_PLAYOUT}: the walk left the tree inside the root seat's turn; the policy head plays to the boundary. */
+        boolean turnPlayout;
+        /** Requests the turn playout answered ({@link #TURN_PLAYOUT_MAX_REQUESTS}, measurement). */
+        int turnPlayoutRequests;
         /** {@link #DEPTH_STATS}: tree steps chosen, requests after the root, and the copy's turn and phase at the root. */
         int treeSteps;
         int requests;
@@ -1739,6 +1791,9 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names {
             if (combatPlayout && !valueNext && !inCombat(copyGame.getPhaseHandler())) {
                 valueNext = true; // combat damage is over: the network values this request
             }
+            if (turnPlayout && !valueNext && TURN_PLAYOUT_MAX_REQUESTS > 0 && turnPlayoutRequests >= TURN_PLAYOUT_MAX_REQUESTS) {
+                valueNext = true; // the playout's length is reached: the network values this request
+            }
             if (valueNext && askedRoot && r.getCandidatesCount() > 0) {
                 List<Integer> all = new ArrayList<>();
                 for (int i = 0; i < r.getCandidatesCount(); i++) {
@@ -1754,7 +1809,8 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names {
                     double v = r.getSeat() == rootSeat || !LEAF_ROOT_VIEW
                         ? leafNetwork.evaluate(CombatFeatures.attach(r, copyGame, session), stepCandidates, List.of()).value()
                         : Double.NaN;
-                    leafValue = leafFor(r, session, copyGame, v, combatPlayout ? "combat" : playout() ? "playout" : "horizon");
+                    leafValue = leafFor(r, session, copyGame, v, combatPlayout ? "combat" : playout() ? "playout"
+                        : turnPlayout ? "turn-playout-cut" : "horizon");
                     magicdosa.agent.Timing.addHistogram("search.leafNetwork", tn);
                     throw new LeafReached();
                 }
@@ -1798,6 +1854,10 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names {
             if (!isRoot && combatPlayout) {
                 combatRequests++;
                 return fastAnswer(r, out, combatLeaf);
+            }
+            if (!isRoot && turnPlayout) {
+                turnPlayoutRequests++;
+                return fastAnswer(r, out, "policy");
             }
             if (!isRoot && chooser.outOfTree() && playout()) {
                 return playoutAnswer(r, out);
@@ -1960,7 +2020,16 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names {
                         path.add(actions.get(pick));
                     }
                     rootChosen |= isRoot;
-                    if (leafNetwork != null && !playout() && chooser.outOfTree() && combatLeafOn()
+                    if (turnPlayoutOn() && chooser.outOfTree() && copyGame.getPhaseHandler().getTurn() == rootTurnAt) {
+                        // the walk left the tree inside the root seat's turn: the policy head plays on to the turn
+                        // boundary, valued there as the horizon is (TURN_PLAYOUT)
+                        turnPlayout = true;
+                        if (policyPrior && priors != null) {
+                            chooser.leafPriors(priors.get()); // the new node's prior, as a valued exit gives it
+                        }
+                        count("turn playout: tree exit " + r.getType().name().replace("DECISION_TYPE_", "")
+                            + (inCombat(copyGame.getPhaseHandler()) ? " in combat" : ""));
+                    } else if (leafNetwork != null && !playout() && chooser.outOfTree() && combatLeafOn()
                             && inCombat(copyGame.getPhaseHandler())) {
                         // the walk left the tree inside combat: played on until combat damage is over (COMBAT_LEAF)
                         combatPlayout = true;
@@ -1992,12 +2061,16 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names {
                         }
                         throw new LeafReached();
                     }
-                    if (chooser.outOfTree() && !playout() && !combatPlayout) {
+                    if (chooser.outOfTree() && !playout() && !combatPlayout && !turnPlayout) {
                         session.quiet(); // the walk left the tree at this decision
                     }
                     if (pick == Chooser.ROLLOUT) {
                         if (chosen.isEmpty() && playout()) {
                             return playoutAnswer(r, out);
+                        }
+                        if (chosen.isEmpty() && turnPlayout) {
+                            turnPlayoutRequests++;
+                            return fastAnswer(r, out, "policy");
                         }
                         if (chosen.isEmpty() && combatPlayout) {
                             combatRequests++;

@@ -221,6 +221,9 @@ public final class SearchResult {
             .setLeafView(magicdosa.agent.model.LeafNetwork.fileName().isEmpty() ? magicdosa.protocol.v1.LeafView.LEAF_VIEW_UNSPECIFIED
                 : ForgeSearchGame.LEAF_ROOT_VIEW ? magicdosa.protocol.v1.LeafView.LEAF_VIEW_ROOT_SEAT
                 : magicdosa.protocol.v1.LeafView.LEAF_VIEW_ASKED_SEAT).setDepthMean((float) depthMean).setDepthMax(depthMax)
+            .setTurnPlayout(recordedTurnPlayout())
+            .setTurnPlayoutMaxRequests(recordedTurnPlayout() == magicdosa.protocol.v1.TurnPlayout.TURN_PLAYOUT_POLICY
+                ? ForgeSearchGame.TURN_PLAYOUT_MAX_REQUESTS : 0)
             .setReducedBudget(reducedBudget()).setFullBudget(fullBudget)
             .setFullBudgetP(randomization == null ? 0f : (float) randomization.fullP())
             .setReducedBudgetFraction(randomization == null ? 0f : (float) randomization.reducedFraction())).build();
@@ -243,6 +246,18 @@ public final class SearchResult {
     /** Protocol 29: the budget randomization gave this root less than its full budget (a value-only decision). */
     public boolean reducedBudget() {
         return budget < fullBudget;
+    }
+
+    /**
+     * Protocol 39: the turn playout in effect (unspecified without a leaf network, off with the leaf-playout experiment
+     * or the switch). With it on, in-turn tree exits never reach the combat leaf.
+     */
+    public static magicdosa.protocol.v1.TurnPlayout recordedTurnPlayout() {
+        if (magicdosa.agent.model.LeafNetwork.fileName().isEmpty()) {
+            return magicdosa.protocol.v1.TurnPlayout.TURN_PLAYOUT_UNSPECIFIED;
+        }
+        return ForgeSearchGame.LEAF_PLAYOUT.isEmpty() && ForgeSearchGame.TURN_PLAYOUT.equals("policy")
+            ? magicdosa.protocol.v1.TurnPlayout.TURN_PLAYOUT_POLICY : magicdosa.protocol.v1.TurnPlayout.TURN_PLAYOUT_OFF;
     }
 
     /** Protocol 22: the combat leaf in effect (off without a leaf network or with the leaf-playout experiment). */

@@ -24,6 +24,24 @@ import org.junit.jupiter.api.Test;
  */
 class LifePaymentSearchTest {
 
+    /**
+     * These checks value the tree with a flat network whose policy head means nothing: under the turn playout (the
+     * default since protocol 39) that policy would play the pass arm on (and cast the spell at 2 life), so they run
+     * with in-turn exits valued where they are, as in protocol 38.
+     */
+    private String turnPlayout;
+
+    @org.junit.jupiter.api.BeforeEach
+    void turnPlayoutOff() {
+        turnPlayout = magicdosa.agent.search.ForgeSearchGame.TURN_PLAYOUT;
+        magicdosa.agent.search.ForgeSearchGame.TURN_PLAYOUT = "off";
+    }
+
+    @org.junit.jupiter.api.AfterEach
+    void turnPlayoutBack() {
+        magicdosa.agent.search.ForgeSearchGame.TURN_PLAYOUT = turnPlayout;
+    }
+
     /** A leaf network that knows nothing: every request is worth 0.5 to the seat asked. */
     private static final class FlatNetwork implements magicdosa.agent.model.Evaluator {
         @Override

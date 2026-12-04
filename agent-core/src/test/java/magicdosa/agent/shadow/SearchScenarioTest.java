@@ -414,9 +414,16 @@ class SearchScenarioTest {
         return killWithLeaf(name, combatLeaf, magicdosa.protocol.v1.SearchHorizon.SEARCH_HORIZON_NEXT_TURN);
     }
 
-    /** {@code combatLeaf} null: the property unset (the horizon's default). */
+    /** The combat leaf's checks: the turn playout off (protocol 38), so in-turn tree exits reach the combat leaf. */
     private static java.util.Map<String, Integer> killWithLeaf(String name, String combatLeaf,
                                                                magicdosa.protocol.v1.SearchHorizon horizon) throws Exception {
+        return killWithLeaf(name, combatLeaf, horizon, "off");
+    }
+
+    /** {@code combatLeaf} null: the property unset (the horizon's default); {@code turnPlayout}: policy or off. */
+    private static java.util.Map<String, Integer> killWithLeaf(String name, String combatLeaf,
+                                                               magicdosa.protocol.v1.SearchHorizon horizon,
+                                                               String turnPlayout) throws Exception {
         Scenario s = new Scenario(name, 5, 0);
         s.seat(0).deck("Mountain", 30).deck("Monastery Swiftspear", 30)
             .library("Mountain", "Mountain", "Mountain", "Mountain")
@@ -432,6 +439,8 @@ class SearchScenarioTest {
         if (combatLeaf != null) {
             System.setProperty("magicdosa.search.combatLeaf", combatLeaf);
         }
+        String wasTurnPlayout = magicdosa.agent.search.ForgeSearchGame.TURN_PLAYOUT;
+        magicdosa.agent.search.ForgeSearchGame.TURN_PLAYOUT = turnPlayout;
         try {
             ShadowGame.Result r = s.play(1);
             LiveShadow.Stats st = s.stats;
@@ -442,7 +451,41 @@ class SearchScenarioTest {
         } finally {
             System.clearProperty("magicdosa.search.combatLeaf");
             magicdosa.agent.model.LeafNetwork.use(null, "");
+            magicdosa.agent.search.ForgeSearchGame.TURN_PLAYOUT = wasTurnPlayout;
         }
+    }
+
+    /**
+     * Turn playout (2026-12-05 user decision on audit-search F4, option 가, the default): a walk that leaves the tree in
+     * the root seat's turn is played on by the leaf network's policy head, never Forge AI, to the turn boundary. The
+     * other seat is at 2 life against three attackers, so lethal lines end the game in the playout (valued 1); the
+     * combat leaf is never reached, no tree exit is valued where it is, and a cap on the playout's length values the
+     * request it stops at. Without a horizon the playout still ends at the turn boundary.
+     */
+    @Test
+    void anInTurnTreeExitIsPlayedOnByThePolicyHeadToTheTurnBoundary() throws Exception {
+        java.util.Map<String, Integer> on = killWithLeaf("search-turn-playout-0", null,
+            magicdosa.protocol.v1.SearchHorizon.SEARCH_HORIZON_NEXT_TURN, "policy");
+        assertTrue(on.keySet().stream().anyMatch(k -> k.startsWith("turn playout: tree exit")), on.toString());
+        assertTrue(on.getOrDefault("turn playout: game over", 0) > 0, on.toString());
+        assertTrue(on.getOrDefault("turn playout: valued at the turn boundary", 0) > 0, on.toString());
+        assertTrue(on.keySet().stream().anyMatch(k -> k.startsWith("playout policy")), on.toString());
+        assertTrue(on.keySet().stream().noneMatch(k -> k.startsWith("combat leaf")), on.toString());
+        assertTrue(on.keySet().stream().noneMatch(k -> k.startsWith("rollout PRIORITY")
+            || k.startsWith("rollout DECLARE")), on.toString());
+        assertTrue(on.keySet().stream().noneMatch(k -> k.startsWith("depth network")), on.toString());
+        int was = magicdosa.agent.search.ForgeSearchGame.TURN_PLAYOUT_MAX_REQUESTS;
+        magicdosa.agent.search.ForgeSearchGame.TURN_PLAYOUT_MAX_REQUESTS = 1;
+        try {
+            java.util.Map<String, Integer> cut = killWithLeaf("search-turn-playout-1", null,
+                magicdosa.protocol.v1.SearchHorizon.SEARCH_HORIZON_NEXT_TURN, "policy");
+            assertTrue(cut.getOrDefault("turn playout: cut, valued at a request", 0) > 0, cut.toString());
+        } finally {
+            magicdosa.agent.search.ForgeSearchGame.TURN_PLAYOUT_MAX_REQUESTS = was;
+        }
+        java.util.Map<String, Integer> none = killWithLeaf("search-turn-playout-2", null,
+            magicdosa.protocol.v1.SearchHorizon.SEARCH_HORIZON_NONE, "policy");
+        assertTrue(none.getOrDefault("turn playout: boundary value without a horizon", 0) > 0, none.toString());
     }
 
     /**

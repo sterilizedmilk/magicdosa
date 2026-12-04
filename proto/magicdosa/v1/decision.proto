@@ -462,6 +462,19 @@ message SearchRun {
   // combat leaf, horizon). UNSPECIFIED in protocol 36 and older runs, and without a leaf network: those valued the seat
   // asked at the leaf (mostly the opponent), as ASKED_SEAT.
   LeafView leaf_view = 34;
+  // protocol 39 (2026-12-05 user decision on audit-search F4, option 가): a simulation that leaves the tree inside the root
+  // seat's turn is not valued there; the leaf network's policy head answers both seats (types the search always
+  // delegates stay Forge AI's) until the turn boundary, valued there as the horizon is, so every arm is valued at the
+  // same moment. UNSPECIFIED in protocol 38 and older runs and without a leaf network (each leaf valued where it was).
+  // turn_playout_max_requests: requests the playout answers before the network values the one asked (0: no cap).
+  TurnPlayout turn_playout = 35;
+  uint32 turn_playout_max_requests = 36;
+}
+
+enum TurnPlayout {
+  TURN_PLAYOUT_UNSPECIFIED = 0; // protocol 38 and older, or no leaf network
+  TURN_PLAYOUT_OFF = 1;         // in-turn tree exits valued at once (protocol 38's way)
+  TURN_PLAYOUT_POLICY = 2;      // played on by the policy head to the turn boundary (default from protocol 39)
 }
 
 enum LeafView {
