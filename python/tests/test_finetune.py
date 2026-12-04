@@ -223,6 +223,7 @@ def test_league_defaults_from_generation_entry(tmp_path):
     d = finetune.league_defaults(f)
     assert d == {"lr": 1e-3, "weight_decay": 1e-4, "value_weight": 1.0, "policy_weight": 1.0,
                  "balance_matchups": True, "value_positions_per_game": 32,
+                 "value_target": "boundary-lambda", "value_lambda": 0.6,   # F4, user decision 2026-12-05
                  "epochs": 0.5}  # 2 passes per sample over a 4-generation buffer
     f.write_text(json.dumps({"generation": {"optimizer": "sgd"}}))
     with pytest.raises(ValueError):
@@ -249,7 +250,8 @@ def test_main_with_league_config(table, config, tmp_path):
     ex.write_text(str(d / "w0" / "shards-x1" / "s0-g1.arrow") + "\n")
     out = tmp_path / "out"
     finetune.main(["--league-config", str(cfg), "--exclude", str(ex), "--runs", str(d), "--init", str(init),
-                   "--out", str(out), "--val", "0.3", "--test", "0.3", "--batch", "16", "--threads", "1"])
+                   "--out", str(out), "--val", "0.3", "--test", "0.3", "--batch", "16", "--threads", "1",
+                   "--value-target", "mc"])   # the test shards have no turn-boundary rows
     start = json.loads((out / "log.jsonl").read_text().splitlines()[0])
     assert start["args"]["epochs"] == 0.5 and start["args"]["lr"] == 1e-3 and start["args"]["balance_matchups"]
     assert start["args"]["weight_decay"] == 1e-4 and start["excluded_holdout_shards"] == 1

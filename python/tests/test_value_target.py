@@ -102,7 +102,9 @@ def test_pretrain_boundary_lambda_records_its_target(table, tmp_path):
     base = ["--runs", str(d), "--vocab", str(VOCAB), "--threads", "1", "--max-steps", "2", "--batch", "8",
             "--d-model", "16", "--layers", "1", "--heads", "2", "--holdout", "0.2", "--val", "0.2", "--evals", "1",
             "--no-fill-check"]
-    pretrain.main(base + ["--out", str(tmp_path / "mc")])
+    with pytest.raises(SystemExit, match="value-target-net"):   # the default (boundary-lambda 0.6) needs V'
+        pretrain.main(base + ["--out", str(tmp_path / "none")])
+    pretrain.main(base + ["--out", str(tmp_path / "mc"), "--value-target", "mc"])
     ck = torch.load(str(tmp_path / "mc" / "best.pt"), map_location="cpu")
     assert value_target.from_checkpoint(ck) == "mc+boundary"
     m = json.loads((tmp_path / "mc" / "metrics.json").read_text())

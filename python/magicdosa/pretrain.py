@@ -156,10 +156,11 @@ def main(argv: Iterable[str] | None = None) -> None:
     p.add_argument("--aux-outcome-weight", type=float, default=0.25,
                    help="weight of the auxiliary outcome-within-a-horizon loss relative to the value loss "
                         "(magicdosa.outcome; 0: no auxiliary head)")
-    p.add_argument("--value-target", default="mc", choices=("mc", "boundary-lambda"),
+    p.add_argument("--value-target", default="boundary-lambda", choices=("mc", "boundary-lambda"),
                    help="value target (magicdosa.value_target, F4): mc = the game result; boundary-lambda = "
                         "lambda * result + (1 - lambda) * V'(the seat's turn-boundary row next turn)")
-    p.add_argument("--value-lambda", type=float, default=0.3, help="lambda of boundary-lambda")
+    p.add_argument("--value-lambda", type=float, default=0.6,
+                   help="lambda of boundary-lambda (default 0.6, user decision 2026-12-05)")
     p.add_argument("--value-target-net", default="",
                    help="checkpoint of the fixed target network V' (boundary-lambda); generation 0: the network "
                         "trained on the result")
@@ -219,7 +220,8 @@ def main(argv: Iterable[str] | None = None) -> None:
     vprime = None
     if spec.kind != value_target.MC:
         if not a.value_target_net:
-            raise SystemExit("--value-target boundary-lambda needs --value-target-net")
+            raise SystemExit("--value-target boundary-lambda (the default) needs --value-target-net: generation 0 first "
+                         "trains V' with --value-target mc, then the real run passes it")
         cache = out / "value-target-cache.json"
         vprime = value_target.load_cache(cache, spec.target_sha)
         if vprime is None:

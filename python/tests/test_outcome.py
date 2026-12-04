@@ -108,7 +108,8 @@ def test_pretrain_reports_buckets_and_aux(table, tmp_path, weight):
     out = tmp_path / "out"
     pretrain.main(["--runs", str(d), "--out", str(out), "--no-fill-check", "--threads", "1", "--max-steps", "2", "--evals", "1",
                    "--batch", "32", "--d-model", "32", "--layers", "1", "--heads", "2", "--holdout", "0.1",
-                   "--val", "0.4", "--log-every", "1", "--aux-outcome-weight", weight])
+                   "--val", "0.4", "--log-every", "1", "--aux-outcome-weight", weight,
+                   "--value-target", "mc"])
     m = json.loads((out / "metrics.json").read_text())
     assert set(m["val"]["by_own_turn"]) == {"1-3", "4-6", "7+"}
     ck = torch.load(str(out / "best.pt"), map_location="cpu")

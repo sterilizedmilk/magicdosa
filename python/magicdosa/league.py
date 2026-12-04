@@ -99,7 +99,10 @@ DEFAULT_CONFIG: Dict = {
     "generation": {"games": 500, "buffer_generations": 4, "balance_matchups": True, "passes_per_sample": 2,
                    "value_positions_per_game": 32,
                    "optimizer": "adamw", "lr": 1e-3, "weight_decay": 1e-4, "policy_weight": 1.0, "value_weight": 1.0,
-                   "promote_every_generation": True},
+                   "promote_every_generation": True,
+                   # value target (F4, user decision 2026-12-05: lambda 0.6, the higher of the two close candidates
+                   # while the value net is rough); V' is the champion (finetune --init)
+                   "value_target": "boundary-lambda", "value_lambda": 0.6},
     # Self-play exploration (user directive 2026-11-29 item 6): Gumbel noise only, no opening randomisation, pure
     # self-play (the champion against itself). Recorded for the loop runner; `props` go on every self-play run.
     "selfplay": {"exploration": "gumbel-noise", "opening_randomisation": False, "opponents": "self",

@@ -114,7 +114,7 @@ def test_pretrain_keeps_best_by_validation_value_loss(table, tmp_path):
     out = tmp_path / "out"
     pretrain.main(["--runs", str(d), "--out", str(out), "--no-fill-check", "--threads", "1", "--max-steps", "4", "--evals", "2",
                    "--batch", "32", "--d-model", "32", "--layers", "1", "--heads", "2", "--holdout", "0.1",
-                   "--val", "0.4", "--log-every", "1000"])
+                   "--val", "0.4", "--log-every", "1000", "--value-target", "mc"])
     curves = json.loads((out / "curves.json").read_text())
     assert [c["step"] for c in curves] == [2, 4] and all("val_auc" in c and "val_ece" in c for c in curves)
     assert (out / "best.pt").exists() and (out / "curves.csv").exists()

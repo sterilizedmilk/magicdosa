@@ -452,7 +452,11 @@ Code: `magicdosa/outcome.py`, `PlayNet.outcome` (`ModelConfig.aux_outcome`), `pr
 ## Time-consistent value target (2026-12-04 audit-search F4, shard schema 11)
 
 Code: `magicdosa/value_target.py`. Options on `pretrain` and `finetune`: `--value-target mc|boundary-lambda`,
-`--value-lambda` (0.3), `--value-target-net`, `--no-boundary-value-rows`. Why: docs/search.md, F4 section.
+`--value-lambda`, `--value-target-net`, `--no-boundary-value-rows`. Why: docs/search.md, F4 section.
+Default (user decision 2026-12-05): `boundary-lambda` with lambda 0.6 in pretrain, finetune and the league loop
+(league.json `generation.value_target` / `value_lambda`). pretrain needs `--value-target-net` (generation 0: first
+train V' with `--value-target mc`); finetune uses `--init` (the champion). Shards without turn-boundary rows need
+`--value-target mc`.
 
 - **Turn-boundary rows** (`shards.boundary_rows`, `row_kind` 1) are each seat's value-only request at every turn
   start, the request the search values its horizon with. They are never policy rows. They are value rows (target: the

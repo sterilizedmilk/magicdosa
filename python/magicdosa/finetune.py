@@ -149,7 +149,7 @@ def league_defaults(path: str | Path) -> Dict[str, object]:
         raise ValueError(f"optimizer {g['optimizer']}: finetune only has AdamW")
     out: Dict[str, object] = {}
     for k in ("lr", "weight_decay", "value_weight", "policy_weight", "balance_matchups", "value_positions_per_game",
-              "q_floor"):
+              "q_floor", "value_target", "value_lambda"):
         if k in g:
             out[k] = g[k]
     if "passes_per_sample" in g:
@@ -477,9 +477,10 @@ def main(argv: Iterable[str] | None = None) -> None:
     p.add_argument("--lr", type=float, default=3e-4)
     p.add_argument("--weight-decay", type=float, default=1e-2)
     p.add_argument("--value-weight", type=float, default=1.0)
-    p.add_argument("--value-target", default="mc", choices=("mc", "boundary-lambda"),
+    p.add_argument("--value-target", default="boundary-lambda", choices=("mc", "boundary-lambda"),
                    help="value target (magicdosa.value_target, F4); boundary-lambda needs shard schema 12 rows")
-    p.add_argument("--value-lambda", type=float, default=0.3, help="lambda of boundary-lambda")
+    p.add_argument("--value-lambda", type=float, default=0.6,
+                   help="lambda of boundary-lambda (default 0.6, user decision 2026-12-05)")
     p.add_argument("--value-target-net", default="", help="fixed target network V' (default: --init, the champion)")
     p.add_argument("--no-boundary-value-rows", action="store_true",
                    help="leave the turn-boundary rows out of the value loss")
