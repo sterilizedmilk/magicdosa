@@ -358,7 +358,7 @@ public class GameCopier {
                 if (origSa.usesTargeting()) {
                     try {
                         for (GameObject o : origSa.getTargets()) {
-                            newSa.getTargets().add(map.map(o));
+                            newSa.getTargets().add(stackTarget(o, map, newGame));
                         }
                     } catch (final RuntimeException e) {
                         // a target that is not in the copy (it left the game meanwhile): leave this entry out rather
@@ -383,6 +383,39 @@ public class GameCopier {
                 stackMap.put(origSa, newSa);
             }
         } 
+    }
+
+    /**
+     * A spell's target in the copy. A card target that is no longer the object the spell targeted (a token that died: it
+     * left the game, rule 111.7; a card that changed zones: a new object, 400.7) has no copy: it becomes a stand-in in no
+     * zone, an illegal target in the copy as in the original (the spell does on resolution what Forge does with an
+     * illegal target). Before, the entry was left out and the copy failed ("Couldn't map Monk Token", then "stack not
+     * copied: 0 of 1": a Cori-Steel Cutter Monk that died with a spell on it; 24 failed copies in F1 run 1, 2026-12-04).
+     */
+    private GameObject stackTarget(GameObject o, IEntityMap map, Game newGame) {
+        if (o instanceof Card c && !cardMap.containsKey(c)) {
+            Card current = origGame.getCardState(c, null);
+            Card mapped = current == null ? null : cardMap.get(current);
+            if (mapped != null && c.equalsWithGameTimestamp(current)) {
+                return mapped; // the same object, its last known state named
+            }
+            return standIn(c, newGame);
+        }
+        return map.map(o);
+    }
+
+    private final Map<Card, Card> standIns = new java.util.IdentityHashMap<>();
+
+    /** A card of the original that is no object of the copy: id -1, its name and controller, in no zone. */
+    private Card standIn(Card k, Game copiedGame) {
+        return standIns.computeIfAbsent(k, x -> {
+            Card fake = new Card(-1, copiedGame);
+            fake.setName(x.getName());
+            if (x.getController() != null) {
+                fake.setController(playerMap.get(x.getController()), 0);
+            }
+            return fake;
+        });
     }
 
     private RegisteredPlayer clonePlayer(RegisteredPlayer p) {
@@ -1696,7 +1729,6 @@ public class GameCopier {
      */
     private class CombatObjectMap implements IEntityMap {
         private final Game copiedGame;
-        private final Map<Card, Card> standIns = new java.util.IdentityHashMap<>();
 
         CombatObjectMap(Game copiedGame) {
             this.copiedGame = copiedGame;
@@ -1710,14 +1742,7 @@ public class GameCopier {
         @Override
         public GameObject map(GameObject o) {
             if (o instanceof Card c && !cardMap.containsKey(c) && origGame.getCardState(c, null) == null) {
-                return standIns.computeIfAbsent(c, k -> {
-                    Card fake = new Card(-1, copiedGame);
-                    fake.setName(k.getName());
-                    if (k.getController() != null) {
-                        fake.setController(playerMap.get(k.getController()), 0);
-                    }
-                    return fake;
-                });
+                return standIn(c, copiedGame);
             }
             return find(o);
         }
