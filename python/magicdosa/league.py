@@ -695,18 +695,22 @@ def holdout_value(checkpoint: str | Path, tables) -> Dict:
     from .diag import _batches
     from .measure import value_errors
     from .model import to_tensors
+    from . import value_target
     net, _ = finetune.load_net(checkpoint)
     net.eval()
     has_aux = getattr(net.config, "aux_outcome", False)
     v_all, y_all, own_all, cls_all, aux_all = [], [], [], [], []
+    gap = value_target.GapAccumulator()
     facts = {}
     with torch.no_grad():
         for t, rows, x in _batches(tables):
             _, v, pooled = net(to_tensors(x))
             keep = shards.value_target_rows(t)[rows]
             if id(t) not in facts:
-                facts = {id(t): (outcome.own_turns(t), outcome.targets(t))}
-            own, cls = facts[id(t)]
+                facts = {id(t): (outcome.own_turns(t), outcome.targets(t), value_target.boundary_keys(t),
+                                 value_target.next_boundary_keys(t), value_target.my_turn(t))}
+            own, cls, bk, nk, mine = facts[id(t)]
+            gap.add(v.numpy(), bk[rows], nk[rows], mine[rows], keep)
             v_all.append(v.numpy()[keep])
             y_all.append(shards.value_targets(t)[rows][keep])
             own_all.append(own[rows][keep])
@@ -716,7 +720,8 @@ def holdout_value(checkpoint: str | Path, tables) -> Dict:
     v, y = np.concatenate(v_all), np.concatenate(y_all)
     own, cls = np.concatenate(own_all), np.concatenate(cls_all)
     out = {**value_errors(v, y), "auc": finetune.auc(v, y), "by_own_turn": outcome.value_by_bucket(v, y, own),
-           "draw_rate": outcome.draw_rate(cls)}
+           "draw_rate": outcome.draw_rate(cls), "time_gap": gap.result(),
+           "value_target": value_target.from_checkpoint(torch.load(str(checkpoint), map_location="cpu"))}
     if has_aux:
         out["aux"] = outcome.aux_by_bucket(np.concatenate(aux_all), cls, own)
     return out
@@ -750,10 +755,13 @@ def write_value_trend(lg: League) -> None:
              "Value head on the holdout's value rows, per generation. Buckets are the deciding seat's OWN turns "
              "(1-3, 4-6, 7+; rows before its first turn are in 1-3), not game turns. The auxiliary head's columns "
              "are its three-class log loss (win within k / opponent wins within k / not over) at k = 2, 4, 8 game "
-             "turns, all rows. Observation only: no alarm reads this table.", "",
-             "| generation | rows | AUC | ECE | BCE | AUC 1-3 / 4-6 / 7+ | ECE 1-3 / 4-6 / 7+ | rows 1-3 / 4-6 / 7+ "
-             "| aux log loss k=2 / 4 / 8 (base rate) | draw rate |",
-             "| --- | ---: | ---: | ---: | ---: | --- | --- | --- | --- | ---: |"]
+             "turns, all rows. Time gap (F4): mean of V(decision row) - V(its seat's turn-boundary row next turn), "
+             "rows in the seat's own turn / the opponent's turn (needs shard schema 11 holdout games; '-' without). "
+             "Generations with another value target are not comparable (value target column). "
+             "Observation only: no alarm reads this table.", "",
+             "| generation | value target | rows | AUC | ECE | BCE | AUC 1-3 / 4-6 / 7+ | ECE 1-3 / 4-6 / 7+ "
+             "| rows 1-3 / 4-6 / 7+ | aux log loss k=2 / 4 / 8 (base rate) | draw rate | time gap own / opp. turn |",
+             "| --- | --- | ---: | ---: | ---: | ---: | --- | --- | --- | --- | ---: | --- |"]
     for g in lg.state["generations"]:
         f = lg.gen_dir(g) / "value.json"
         if not f.exists():
@@ -763,11 +771,14 @@ def write_value_trend(lg: League) -> None:
         aux = (v.get("aux") or {}).get("all") or {}
         aux_s = " / ".join(f"{_f(aux[k]['log_loss'])} ({_f(aux[k]['base_log_loss'])})" for k in ("2", "4", "8")
                            if k in aux) or "-"
-        lines.append(f"| {g} | {v.get('rows', 0)} | {_f(v.get('auc'))} | {_f(v.get('ece'))} | {_f(v.get('bce'))} | "
+        tg = v.get("time_gap") or {}
+        gap_s = " / ".join(_f((tg.get(k) or {}).get("mean")) for k in ("own_turn", "opponent_turn")) if tg else "-"
+        lines.append(f"| {g} | {v.get('value_target', 'mc')} | {v.get('rows', 0)} | {_f(v.get('auc'))} | "
+                     f"{_f(v.get('ece'))} | {_f(v.get('bce'))} | "
                      + " / ".join(_f(b.get(k, {}).get("auc")) for k in buckets) + " | "
                      + " / ".join(_f(b.get(k, {}).get("ece")) for k in buckets) + " | "
                      + " / ".join(str(b.get(k, {}).get("rows", 0)) for k in buckets)
-                     + f" | {aux_s} | {_f(v.get('draw_rate'))} |")
+                     + f" | {aux_s} | {_f(v.get('draw_rate'))} | {gap_s} |")
     (lg.root / "value-trend.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
