@@ -460,6 +460,23 @@ public final class LiveShadow implements ShadowGame.Live {
         return searchConfig;
     }
 
+    /** Turn -> the viewer's turn-boundary header (shard schema 11); kept across shadow restarts. */
+    private final java.util.TreeMap<Integer, DecisionRequest> boundaries = new java.util.TreeMap<>();
+
+    @Override
+    public void boundary(int turn, DecisionRequest header) {
+        synchronized (lock) {
+            boundaries.put(turn, header);
+        }
+    }
+
+    /** The turn-boundary headers the shadow built, by turn (after {@link #gameOver}: the whole game's). */
+    public java.util.List<DecisionRequest> boundaryHeaders() {
+        synchronized (lock) {
+            return new ArrayList<>(boundaries.values());
+        }
+    }
+
     @Override
     public void searched(magicdosa.agent.search.SearchResult r, Map<String, Integer> counts) {
         synchronized (lock) {

@@ -131,7 +131,8 @@ def imitation_targets(table: pa.Table, rows: np.ndarray) -> Dict[str, np.ndarray
         "outcome": outcome.targets(table)[rows],
         "own_turn": outcome.own_turns(table)[rows],
         "chosen": table.column("chosen").to_numpy()[rows].astype(np.int64),
-        "policy_mask": ~np.isin(dtype, shards.NOT_PLAY_POLICY) & ~not_teacher_choice(table)[rows],
+        "policy_mask": (~np.isin(dtype, shards.NOT_PLAY_POLICY) & ~not_teacher_choice(table)[rows]
+                        & ~shards.boundary_rows(table)[rows]),
         "result": shards.value_targets(table)[rows],
         "value_mask": shards.value_target_rows(table)[rows],
         "n_candidates": shards.list_lengths(table, "cand_kind")[rows],

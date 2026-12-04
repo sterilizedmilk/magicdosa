@@ -57,7 +57,7 @@ public final class ShardWriter {
 
     private static final List<String> INT_COLS = List.of("game_number", "seat", "acting_seat", "decision_type", "step",
         "steps", "bundle_step", "decider", "prior", "search_skip_reason", "search_rollout", "search_horizon", "search_leaf_evaluation", "search_status", "search_tree_reuse", "kill_check", "kill_check_approximate", "search_algorithm", "search_gumbel_noise", "not_teacher_choice", "payment_format",
-        "search_gumbel_k", "search_q_normalize", "search_combat_leaf", "search_root_arms", "search_copy_knowledge", "search_node_key", "search_depth_max", "search_leaf_view", "chosen",
+        "search_gumbel_k", "search_q_normalize", "search_combat_leaf", "search_root_arms", "search_copy_knowledge", "search_node_key", "search_depth_max", "search_leaf_view", "row_kind", "game_turn", "chosen",
         "end_reason", "turns", "oov");
     private static final List<String> FLOAT_COLS = List.of("search_c_visit", "search_c_scale", "search_q_floor",
         "search_q_floor_tree", "search_depth_mean");
@@ -93,8 +93,19 @@ public final class ShardWriter {
      * recorded); shards.search_health summarizes them.
      * 10 (protocol 37, 2026-12-04 audit-search F1): search_leaf_view (0 not recorded or no leaf network, 1 the seat
      * asked at the leaf, 2 the root seat). Older shards read 0.
+     * 11 (2026-12-04 audit-search F4, time-consistent value target): row_kind (0 a decision step, 1 a turn-boundary
+     * header: value only, never a policy target, {@link #ROW_BOUNDARY}) and game_turn (the observation's game turn,
+     * not capped like the "turn" feature). Older shards read row_kind 0 and game_turn from the "turn" feature.
      */
-    public static final int SHARD_SCHEMA_VERSION = 10;
+    public static final int SHARD_SCHEMA_VERSION = 11;
+
+    /** {@code row_kind}: a decision step. */
+    public static final int ROW_DECISION = 0;
+    /**
+     * {@code row_kind}: a turn-boundary header (shard schema 11): the seat's value-only request at the start of a turn
+     * ({@code magicdosa.agent.search.BoundaryHeader#turnStart}), the request the search values its horizon with.
+     */
+    public static final int ROW_BOUNDARY = 1;
 
     /** {@code search_status}: no search decision on this step (another decider, or no method recorded). */
     public static final int STATUS_NONE = 0;
@@ -243,6 +254,15 @@ public final class ShardWriter {
 
     /** {@code extra}: more schema metadata (e.g. "reproducible": false where the shadow's hang safeguard fired). */
     public Path write(Hello hello, List<Decided> decided, GameOver over, Map<String, String> extra) throws IOException {
+        return write(hello, decided, List.of(), over, extra);
+    }
+
+    /**
+     * {@code boundaries}: the seat's turn-boundary headers (shard schema 11), written after the decision rows as
+     * value-only rows ({@link #ROW_BOUNDARY}); empty without a shadow.
+     */
+    public Path write(Hello hello, List<Decided> decided, List<DecisionRequest> boundaries, GameOver over,
+                      Map<String, String> extra) throws IOException {
         Map<String, PrivilegedRecord> privileged = new HashMap<>();
         for (PrivilegedRecord p : over.getPrivilegedList()) {
             privileged.put(p.getDecisionId() + "/" + p.getSeat(), p);
@@ -269,6 +289,9 @@ public final class ShardWriter {
                     chosen.add(picked.getIndex());
                 }
             }
+        }
+        for (DecisionRequest b : boundaries) {
+            rows.add(boundaryRow(hello, b, over));
         }
         Files.createDirectories(dir);
         Path file = dir.resolve(hello.getGameId() + ".arrow");
@@ -298,6 +321,22 @@ public final class ShardWriter {
         meta.putAll(extra);
         write(file, rows, meta);
         return file;
+    }
+
+    /**
+     * A turn-boundary header's row (shard schema 11): encoded as the search's leaf network encodes it (the request as
+     * built, one step offering its single pass candidate, nothing chosen before), value only: no decider, no search, no
+     * privileged labels, {@code row_kind} {@link #ROW_BOUNDARY}, {@code decision_id} 0.
+     */
+    private Map<String, Object> boundaryRow(Hello hello, DecisionRequest b, GameOver over) {
+        long oovStart = encoder.vocab().oovCountOnThisThread();
+        Encoder.Encoded e = encoder.encode(b);
+        int oov = (int) (encoder.vocab().oovCountOnThisThread() - oovStart);
+        DecisionStep step = DecisionStep.newBuilder().addCandidates(StepCandidate.newBuilder().setIndex(0)).setChosen(0).build();
+        Decided d = new Decided(b, DecisionResponse.newBuilder().setGameId(b.getGameId()).addSteps(step).build());
+        Map<String, Object> r = row(hello, d, e, step, 0, 1, new ArrayList<>(), null, over, oov);
+        r.put("row_kind", ROW_BOUNDARY);
+        return r;
     }
 
     private Map<String, Object> row(Hello hello, Decided d, Encoder.Encoded e, DecisionStep step, int s, int steps,
@@ -357,6 +396,8 @@ public final class ShardWriter {
         r.put("search_depth_mean", run == null ? Float.NaN : run.getDepthMean());
         r.put("search_depth_max", run == null ? 0 : run.getDepthMax());
         r.put("search_leaf_view", run == null ? 0 : run.getLeafViewValue()); // shard schema 10 (protocol 37)
+        r.put("row_kind", ROW_DECISION); // shard schema 11
+        r.put("game_turn", q.getObservation().getGame().getTurn());
         r.put("search_leaf_model", run == null ? "" : run.getLeafModel());
         r.put("search_leaf_model_sha256", run == null ? "" : run.getLeafModelSha256());
         r.put("kill_check", d.response().getKillCheckValue());    // per decision: the same on every step of it

@@ -162,7 +162,8 @@ public final class GameSession {
         }
         if (agent.shards() != null) {
             try {
-                agent.shards().write(hello, decided, g, shadow == null ? java.util.Map.of()
+                agent.shards().write(hello, decided, shadow == null ? java.util.List.of() : shadow.boundaryHeaders(), g,
+                    shadow == null ? java.util.Map.of()
                     : java.util.Map.of("reproducible", String.valueOf(shadow.reproducible()),
                         "shadow_error", shadow.shadowErrorLine()));
                 agent.shardWritten(true);
