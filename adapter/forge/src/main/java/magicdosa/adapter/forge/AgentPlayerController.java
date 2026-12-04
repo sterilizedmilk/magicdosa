@@ -1060,7 +1060,27 @@ public class AgentPlayerController extends ObservedAiController {
     }
 
     @Override
-    protected List<OptionalCostValue> answerChooseOptionalCosts(SpellAbility choosen, List<OptionalCostValue> optionalCostValues) {
+    protected List<OptionalCostValue> answerChooseOptionalCosts(SpellAbility choosen, List<OptionalCostValue> offered) {
+        // 2026-12-04 audit R2 (kicker charged twice): Forge's listing of the seat's abilities
+        // (ComputerUtilAbility.getOriginalAndAltCostAbilities, used by legalActions) asks this too and keeps only the
+        // ability with the chosen costs. Answered there, a kicked candidate was asked again when cast
+        // (PlaySpellAbility.chooseOptionalAdditionalCosts), and getOptionalCostValues still offers the costs it carries,
+        // so "kick" twice added the kicker twice. A listing or cost check gets no optional cost (the candidate is the
+        // base spell, the cast asks once), and a cost the ability already carries is never offered again.
+        // a record from before protocol 38 (replayed by a shadow) was asked while listing and never filtered: as then
+        boolean before = !session.optionalCostsOnceOnly();
+        if (checkingCosts && !before) {
+            return List.of();
+        }
+        List<OptionalCostValue> optionalCostValues = new ArrayList<>();
+        for (OptionalCostValue v : offered) {
+            if (before || !choosen.isOptionalCostPaid(v.getType())) {
+                optionalCostValues.add(v);
+            }
+        }
+        if (optionalCostValues.isEmpty()) {
+            return List.of();
+        }
         // each payable combination is one option (there are at most a few optional costs)
         List<List<OptionalCostValue>> combos = new ArrayList<>();
         int n = Math.min(optionalCostValues.size(), 4);
