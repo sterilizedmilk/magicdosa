@@ -194,6 +194,17 @@ public final class ForgeGameSession {
         return recordProtocol == 0 || recordProtocol >= UNLESS_COST_PROTOCOL;
     }
 
+    /**
+     * Whether optional costs are asked once per cast (protocol 38, audit R2): not while the seat's abilities are listed
+     * and never for a cost the ability already carries. A record from before asked them while listing too.
+     */
+    public boolean optionalCostsOnceOnly() {
+        return recordProtocol == 0 || recordProtocol >= OPTIONAL_COSTS_ONCE_PROTOCOL;
+    }
+
+    /** The protocol from which optional costs are asked once per cast (audit R2). */
+    public static final int OPTIONAL_COSTS_ONCE_PROTOCOL = 38;
+
     /** The protocol that made a non-mana unless cost a decision (payUnlessCost). */
     public static final int UNLESS_COST_PROTOCOL = 34;
 
