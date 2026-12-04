@@ -809,3 +809,48 @@ Tests (`LeafViewTest`):
   are not;
 - pfm-15-g1 D7 plays the land and D9 keeps the Mountains, and the old view still passes at D7. It needs the widened
   gen0 leaf (`-Dmagicdosa.test.gen0Leaf`) and is skipped without it.
+
+## Turn playout: every arm valued at the turn boundary (2026-12-05 audit-search F4, option 가, protocol 39)
+
+**The defect (F4).** A simulation stops at its first request out of the tree. A "pass" arm therefore stopped at the root
+seat's next decision in the same turn, while an arm that walks on through existing nodes was valued at the horizon (the
+next turn's upkeep). The value net compared two moments on one scale. With F1's root view, that gap alone decided many
+arms, and the search skipped lands (16.6%) and free damage. A time-consistent value target alone did not fix it (12-04,
+branch `claude/value-time-consistent`, `E:/magicdosa-runs/metrics/f4-value-target-1204.md`).
+
+**The fix (user decision 12-05).** With a leaf network, a walk that leaves the tree inside the root seat's turn is not
+valued there.
+- The leaf network's policy head plays on (argmax, each seat on its own request, never Forge AI) until the turn
+  boundary.
+- The boundary is then valued as the horizon is (`boundaryValue`, the root seat's information set).
+- A game that ends on the way is valued exactly. Mana payment stays delegated, as everywhere in a copy.
+- In-turn exits no longer reach the combat leaf. Without a horizon, the playout still ends at the turn boundary.
+
+**Switches**, recorded as `SearchRun.turn_playout` and `turn_playout_max_requests`; not in the shards:
+- `-Dmagicdosa.search.turnPlayout=policy` (the default) or `off` (protocol 38's way).
+- `-Dmagicdosa.search.turnPlayoutMaxRequests=N` sets the playout's length: after N requests the network values the
+  request asked. 0, the default, means no cap.
+
+**Measured** (12-05) on the 50 F1 roots: 48 with a land offered, 2 attack roots. The search used 12 per candidate, 1×,
+Gumbel, noise off, reproducible mode, leaf gen0-c305. The F1 logs predate protocol 36, and main's shadow matches none of
+their decisions, so these runs used the encoder-10 build they were played on (6c3e075) with this commit
+cherry-picked onto it.
+
+| | off (protocol 38) | turn playout |
+| --- | --- | --- |
+| land played at the root | 0/48 (main1 0/28, main2 0/20) | 15/48 (main1 11/28, main2 4/20) |
+| attack roots attacked | 0/2 | 1/2 |
+| leaves valued inside the turn | 3,444 of 3,444 | 0. The leaves are 3,130 turn boundaries and 314 game ends |
+| thread CPU per simulation | 36.0 ms | 111.1 ms (×3.1); about 14 policy-head requests per simulation |
+| nodes / mean depth / depth-1 share | 65.2 / 1.82 / 0.52 | 65.9 / 1.73 / 0.54 |
+| failures / search errors | 0 / 0 | 0 / 0 |
+
+- **In main1,** the two arms now end at the same moment and are often near ties. The policy head can still play the land
+  later in the turn along the pass arm.
+- **In main2,** the last chance, the pass arm is still preferred at most roots. Both arms are now valued at the same
+  boundary, so this is the value net's own judgment of a land in hand against a land in play, not a timing artefact.
+
+Tests:
+- `SearchScenarioTest.anInTurnTreeExitIsPlayedOnByThePolicyHeadToTheTurnBoundary` checks that there is no combat
+  leaf, no Forge AI rollout and no tree exit valued in place. It also covers the cap and the case without a horizon.
+- `LeafViewTest.bothArmsAreValuedAtTheTurnBoundaryOnARealRoot`: pfm-15-g1 D7, pass 0.674 against Mountain 0.662.
