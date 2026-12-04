@@ -3,6 +3,7 @@
 PROTOCOL_VERSION = 37
 # 37 on the measurement-only branch claude/leaf-root-view-e10: da11845's protocol 35 + SearchRun.leaf_view (audit-search
 # F1), no encoder 11. Shard schema 10 (search_leaf_view); protocol 35 shards are read as is (0).
+# + SearchRun.prior_mix (measure/f4-turnplayout-mix-e10; protocol 40 on main): shard schema 11 (search_prior_mix).
 # 35 (2026-12-03, audit G5): SearchRun.node_key, how the search keyed its tree nodes below the root (canonical, the new
 # default, or raw as before). Shard schema 9 (search_node_key); protocol 33 and 34 shards are read as is (0: not
 # recorded, the raw key). 34 is payUnlessCost's (DecisionContext.unless_cost; no shard tensor change).
@@ -61,7 +62,9 @@ COMPATIBLE_PROTOCOLS = (15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 
 # (simulations started, not backed up). Older shards read 0, NaN, 0, 0, 0. shards.search_health summarizes them. Older shards read 0.
 # 10 (protocol 37): search_leaf_view (0 not recorded or no leaf network, 1 the seat asked at the leaf, 2 the root seat).
 # Older shards read 0.
-SHARD_SCHEMA_VERSION = 10
+# 11 (protocol 39): search_prior_mix (the uniform share of the root's policy prior; NaN without search). Older shards read
+# 0 where a search ran, NaN elsewhere.
+SHARD_SCHEMA_VERSION = 11
 # Encoder 6 (2026-11-29, protocol 21): the combat summary columns at the end of 'global' (combat_known first).
 # Encoder 7 (2026-11-29, protocol 25): decision-context token (kind 5), available-mana 'global' columns, current
 # characteristics, mode multi-hot, potential casts, token fallback key, attribute lists (attr_*). docs/encoder.md.

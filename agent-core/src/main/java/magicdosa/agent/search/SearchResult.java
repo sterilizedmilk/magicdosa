@@ -215,6 +215,7 @@ public final class SearchResult {
             .setQNormalize(config.gumbel() != null && config.gumbel().normalize())
             .setQFloor(config.gumbel() == null ? 0f : (float) config.gumbel().qFloor())
             .setQFloorTree(config.gumbel() == null ? 0f : (float) config.gumbel().qFloorTree())
+            .setPriorMix(config.gumbel() == null ? 0f : (float) config.gumbel().priorMix())
             .setCombatLeaf(recordedCombatLeaf(config))
             .setRootArms(ForgeSearchGame.ROOT_ARMS).setCopyKnowledge(ForgeSearchGame.INHERIT_KNOWLEDGE)
             .setNodeKey(nodeKey(config))

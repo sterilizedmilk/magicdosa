@@ -60,7 +60,7 @@ public final class ShardWriter {
         "search_gumbel_k", "search_q_normalize", "search_combat_leaf", "search_root_arms", "search_copy_knowledge", "search_node_key", "search_depth_max", "search_leaf_view", "chosen",
         "end_reason", "turns", "oov");
     private static final List<String> FLOAT_COLS = List.of("search_c_visit", "search_c_scale", "search_q_floor",
-        "search_q_floor_tree", "search_depth_mean");
+        "search_q_floor_tree", "search_depth_mean", "search_prior_mix");
     private static final List<String> STRING_COLS = List.of("search_leaf_model", "search_leaf_model_sha256");
     private static final List<String> FLOAT_LISTS = List.of("global", "token_feat", "attr_value", "cand_feat",
         "visit_ratio", "cand_q", "cand_prior");
@@ -93,8 +93,10 @@ public final class ShardWriter {
      * recorded); shards.search_health summarizes them.
      * 10 (protocol 37, 2026-12-04 audit-search F1): search_leaf_view (0 not recorded or no leaf network, 1 the seat
      * asked at the leaf, 2 the root seat). Older shards read 0.
+     * 11 (protocol 39, 2026-12-05 user decision): search_prior_mix (the uniform share of the root's policy prior; NaN
+     * without search). Older shards read 0 where a search ran (no mix existed), else NaN.
      */
-    public static final int SHARD_SCHEMA_VERSION = 10;
+    public static final int SHARD_SCHEMA_VERSION = 11;
 
     /** {@code search_status}: no search decision on this step (another decider, or no method recorded). */
     public static final int STATUS_NONE = 0;
@@ -350,6 +352,7 @@ public final class ShardWriter {
         // shard schema 8: the completed-Q normalizer floors (protocol 33)
         r.put("search_q_floor", run == null ? Float.NaN : run.getQFloor());
         r.put("search_q_floor_tree", run == null ? Float.NaN : run.getQFloorTree());
+        r.put("search_prior_mix", run == null ? Float.NaN : run.getPriorMix()); // shard schema 11 (protocol 39)
         r.put("search_combat_leaf", run == null ? 0 : run.getCombatLeafValue());
         r.put("search_root_arms", run != null && run.getRootArms() ? 1 : 0);
         r.put("search_copy_knowledge", run != null && run.getCopyKnowledge() ? 1 : 0);
