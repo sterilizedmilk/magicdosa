@@ -75,7 +75,10 @@ COMPATIBLE_PROTOCOLS = (15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 
 # Older shards read 0.
 # 11 (protocol 40): search_prior_mix (the uniform share of the root's policy prior; NaN without search). Older shards read
 # 0 where a search ran, NaN elsewhere.
-SHARD_SCHEMA_VERSION = 11
+# 12 (2026-12-04 audit-search F4, time-consistent value target): row_kind (0 a decision step, 1 a turn-boundary header:
+# the seat's value-only request at a turn start, the search's horizon request; never a policy target) and game_turn
+# (the observation's game turn, uncapped). Older shards read row_kind 0 and game_turn from the "turn" feature.
+SHARD_SCHEMA_VERSION = 12
 # Encoder 6 (2026-11-29, protocol 21): the combat summary columns at the end of 'global' (combat_known first).
 # Encoder 7 (2026-11-29, protocol 25): decision-context token (kind 5), available-mana 'global' columns, current
 # characteristics, mode multi-hot, potential casts, token fallback key, attribute lists (attr_*). docs/encoder.md.

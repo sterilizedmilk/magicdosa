@@ -110,6 +110,12 @@ public final class ShadowGame {
         public int mementos, libraryCorrections, hostRepairs;
         public long mementoNanos, restoreNanos;
         public final Map<Fingerprint.Level, Integer> mismatchesByLevel = new TreeMap<>();
+        /**
+         * Turn-boundary headers (shard schema 12, 2026-12-04 F4): per game turn, the viewer's value-only request at the
+         * start of that turn ({@link magicdosa.agent.search.BoundaryHeader#turnStart}), the serialized DecisionRequest,
+         * as last built (a recovery that replays the turn builds it again). Off: {@code -Dmagicdosa.shadow.boundaryRows=false}.
+         */
+        public final TreeMap<Integer, byte[]> boundaryHeaders = new TreeMap<>();
         public int criticalMismatches, minorOnlyMismatches;
         public int snapshots, snapshotsMatched;
         public int events, eventsMatched;
@@ -222,6 +228,10 @@ public final class ShadowGame {
 
         /** A search answered the pending request: counted by outcome. */
         default void searched(magicdosa.agent.search.SearchResult result, java.util.Map<String, Integer> counts) {
+        }
+
+        /** The viewer's turn-boundary header of turn {@code turn} (shard schema 12); a later one replaces it. */
+        default void boundary(int turn, DecisionRequest header) {
         }
     }
 
@@ -2235,6 +2245,10 @@ public final class ShadowGame {
 
     private void loop() {
         PhaseHandler ph = game.getPhaseHandler();
+        if (ph.getTurn() > 0 && !result.boundaryHeaders.containsKey(ph.getTurn()) && game.getStack().isEmpty()
+                && (ph.getPhase() == PhaseType.UNTAP || ph.getPhase() == PhaseType.UPKEEP)) {
+            boundary(); // a rebuild at the start of a turn: the loop did not cross into it
+        }
         while (!game.isGameOver()) {
             // the turn-start checkpoint: a loop boundary in the cleanup step of the turn before (2026-11-10 decision)
             if (ph.getPhase() == PhaseType.CLEANUP && game.getStack().isEmpty()) {
@@ -2242,10 +2256,34 @@ public final class ShadowGame {
             }
             int turn = ph.getTurn();
             ph.mainLoopStep();
-            if (ph.getTurn() != turn && candidate != null) {
-                turnStart = candidate;
-                candidate = null;
+            if (ph.getTurn() != turn) {
+                boundary();
+                if (candidate != null) {
+                    turnStart = candidate;
+                    candidate = null;
+                }
             }
+        }
+    }
+
+    /** Builds after every turn change; off for measurement ({@code -Dmagicdosa.shadow.boundaryRows=false}). */
+    private static final boolean BOUNDARY_ROWS = Boolean.parseBoolean(
+        System.getProperty("magicdosa.shadow.boundaryRows", "true"));
+
+    /**
+     * The viewer's turn-boundary header of the turn that just began (shard schema 12, 2026-12-04 F4): the loop step
+     * after which the turn number changed is where the search values its horizon ({@code ForgeSearchGame}), and the
+     * header is the same value-only request ({@link magicdosa.agent.search.BoundaryHeader#turnStart}). Read only:
+     * the observation is rebuilt, nothing is decided or changed.
+     */
+    private void boundary() {
+        if (!BOUNDARY_ROWS || game.isGameOver()) {
+            return;
+        }
+        DecisionRequest h = magicdosa.agent.search.BoundaryHeader.turnStart(session, game, rec.header.getGameId(), viewer);
+        result.boundaryHeaders.put(game.getPhaseHandler().getTurn(), h.toByteArray());
+        if (live != null) {
+            live.boundary(game.getPhaseHandler().getTurn(), h);
         }
     }
 

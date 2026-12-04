@@ -118,35 +118,57 @@ def not_teacher_choice(table: pa.Table) -> np.ndarray:
     return table.column(NOT_TEACHER_CHOICE).to_numpy(zero_copy_only=False).astype(bool)
 
 
-def imitation_targets(table: pa.Table, rows: np.ndarray) -> Dict[str, np.ndarray]:
+def imitation_targets(table: pa.Table, rows: np.ndarray, vt=None) -> Dict[str, np.ndarray]:
     """Policy target = chosen candidate of the step, for the decision types the play module's policy learns
     (not mulligan, bottom cards, play/draw, sideboard: those come from the value net or the match module), and not for
     rows marked as not the teacher's choice. Value target = game result of the deciding seat
     (shards.value_target_rows), per row: a shard of a game may hold both seats' rows. `outcome` is the auxiliary
-    outcome-within-a-horizon class and `own_turn` the deciding seat's own turn count (magicdosa.outcome)."""
-    from . import outcome
-    dtype = table.column("decision_type").to_numpy()[rows]
-    return {
+    outcome-within-a-horizon class and `own_turn` the deciding seat's own turn count (magicdosa.outcome).
+    `vt` (training): (value_target.Spec, target-network boundary values): the value rows and targets of that spec
+    (turn-boundary rows, the lambda mix; magicdosa.value_target). None: the result on the decision rows, the rows every
+    evaluation reads. `gap_self` / `gap_next` / `my_turn` feed value_target.GapAccumulator."""
+    whole = _per_table(table, vt)
+    return {k: v[rows] for k, v in whole.items()}
+
+
+_CACHE: Dict[str, object] = {"table": None, "vt": None, "targets": None}
+
+
+def _per_table(table: pa.Table, vt) -> Dict[str, np.ndarray]:
+    """imitation_targets over every row of `table`, computed once per table (a stream cuts one table into many
+    batches)."""
+    if _CACHE["table"] is table and _CACHE["vt"] is vt:
+        return _CACHE["targets"]
+    from . import outcome, value_target
+    dtype = table.column("decision_type").to_numpy()
+    spec, vprime = vt if vt is not None else (None, None)
+    out = {
         # auxiliary "outcome within a horizon" class (magicdosa.outcome); read on the value rows only
-        "outcome": outcome.targets(table)[rows],
-        "own_turn": outcome.own_turns(table)[rows],
-        "chosen": table.column("chosen").to_numpy()[rows].astype(np.int64),
-        "policy_mask": ~np.isin(dtype, shards.NOT_PLAY_POLICY) & ~not_teacher_choice(table)[rows],
-        "result": shards.value_targets(table)[rows],
-        "value_mask": shards.value_target_rows(table)[rows],
-        "n_candidates": shards.list_lengths(table, "cand_kind")[rows],
+        "outcome": outcome.targets(table),
+        "own_turn": outcome.own_turns(table),
+        "chosen": table.column("chosen").to_numpy().astype(np.int64),
+        "policy_mask": (~np.isin(dtype, shards.NOT_PLAY_POLICY) & ~not_teacher_choice(table)
+                        & ~shards.boundary_rows(table)),
+        "result": value_target.targets(table, spec, vprime),
+        "value_mask": value_target.value_rows(table, spec),
+        "n_candidates": shards.list_lengths(table, "cand_kind"),
+        "gap_self": value_target.boundary_keys(table),
+        "gap_next": value_target.next_boundary_keys(table),
+        "my_turn": value_target.my_turn(table),
     }
+    _CACHE.update(table=table, vt=vt, targets=out)
+    return out
 
 
-def batch(table: pa.Table, rows: np.ndarray) -> Dict[str, Dict[str, np.ndarray]]:
+def batch(table: pa.Table, rows: np.ndarray, vt=None) -> Dict[str, Dict[str, np.ndarray]]:
     """{'inputs', 'targets'} for the given rows. Privileged columns are not read: generation 0 trains no critic."""
     b = shards.make_batch(table, rows)
     inputs = {k: b[k].astype(np.int64) if b[k].dtype.kind == "i" else b[k] for k in shards.MODEL_INPUTS}
-    return {"inputs": inputs, "targets": imitation_targets(table, rows)}
+    return {"inputs": inputs, "targets": imitation_targets(table, rows, vt)}
 
 
 def stream(paths: Sequence[Path], batch_size: int, rng: np.random.Generator, games_per_chunk: int = 48,
-           shuffle: bool = True, value_per_game: int = 0) -> Iterator[Dict[str, Dict[str, np.ndarray]]]:
+           shuffle: bool = True, value_per_game: int = 0, vt=None) -> Iterator[Dict[str, Dict[str, np.ndarray]]]:
     """Batches over the given games: chunks of games read together. When shuffling, rows of a chunk are bucketed by
     token count (sorted with a little noise, cut into batches, batch order shuffled) so that a batch pads little.
     `value_per_game` > 0: the value loss reads at most that many rows of each game, drawn anew on every pass
@@ -164,7 +186,7 @@ def stream(paths: Sequence[Path], batch_size: int, rng: np.random.Generator, gam
             keep = value_subsample(np.arange(table.num_rows), games, value_per_game, rng)
 
         def out(rows):
-            b = batch(table, rows)
+            b = batch(table, rows, vt)
             if keep is not None:
                 b["targets"]["value_mask"] = b["targets"]["value_mask"] & keep[rows]
             return b

@@ -403,6 +403,36 @@ def buffer_runs(lg: League) -> List[str]:
     return [r for e in sp if e["generation"] in keep for r in e["runs"]]
 
 
+def value_target_of(checkpoint: str | Path) -> str:
+    """The value target a checkpoint's value head learned (magicdosa.value_target; 'mc' before F4)."""
+    import torch
+    from .value_target import from_checkpoint
+    try:
+        ck = torch.load(str(checkpoint), map_location="cpu")
+    except Exception as e:   # noqa: BLE001 (a file torch cannot read names no value target)
+        return f"unreadable ({type(e).__name__})"
+    return from_checkpoint(ck) if isinstance(ck, dict) else "unreadable (not a checkpoint)"
+
+
+def generation_value_target(lg: "League", name: str) -> str:
+    """The registered generation's value target (meta.json; read from its checkpoint for older registrations)."""
+    meta = json.loads((lg.gen_dir(name) / "meta.json").read_text(encoding="utf-8"))
+    return meta.get("value_target") or value_target_of(lg.gen_dir(name) / "model.pt")
+
+
+def check_value_target(lg: "League", name: str, other: Optional[str], accept: Optional[str]) -> Optional[str]:
+    """None when generations `name` and `other` learned the same value target (or `other` is None), else the reason
+    they may not be compared or promoted over each other without saying so (F4, coordinator 2026-12-04): a value
+    net's numbers mean something else under another target. `accept` (a reason given) lets it through."""
+    if other is None:
+        return None
+    a, b = generation_value_target(lg, name), generation_value_target(lg, other)
+    if a == b or accept:
+        return None
+    return (f"value target differs: {name} learned {a}, {other} learned {b}; give a reason "
+            f"(--accept-value-target) to compare or promote across value targets")
+
+
 def register(lg: League, name: str, checkpoint: str, onnx: str, build: str, data: str = "", seeds: str = "",
              split: Optional[str] = None, bootstrap: bool = False, train_log: Optional[str] = None) -> Dict:
     if name in lg.state["generations"]:
@@ -424,7 +454,8 @@ def register(lg: League, name: str, checkpoint: str, onnx: str, build: str, data
             "checkpoint": {"source": str(checkpoint), "sha256": _sha(d / "model.pt")},
             "onnx": {"source": str(onnx), "sha256": _sha(d / "model.onnx")},
             "training_data": data, "training_seeds": seeds, "holdout_overlap": len(overlap),
-            "training_log": str(train_log) if train_log else None}
+            "training_log": str(train_log) if train_log else None,
+            "value_target": value_target_of(d / "model.pt")}
     (d / "meta.json").write_text(json.dumps(meta, indent=1, ensure_ascii=False), encoding="utf-8")
     lg.state["generations"][name] = {"status": "candidate", "parent": lg.state["champion"], "registered": meta["registered"]}
     lg.event("registered", name, parent=lg.state["champion"], build=build, holdout_overlap=len(overlap))
@@ -664,18 +695,22 @@ def holdout_value(checkpoint: str | Path, tables) -> Dict:
     from .diag import _batches
     from .measure import value_errors
     from .model import to_tensors
+    from . import value_target
     net, _ = finetune.load_net(checkpoint)
     net.eval()
     has_aux = getattr(net.config, "aux_outcome", False)
     v_all, y_all, own_all, cls_all, aux_all = [], [], [], [], []
+    gap = value_target.GapAccumulator()
     facts = {}
     with torch.no_grad():
         for t, rows, x in _batches(tables):
             _, v, pooled = net(to_tensors(x))
             keep = shards.value_target_rows(t)[rows]
             if id(t) not in facts:
-                facts = {id(t): (outcome.own_turns(t), outcome.targets(t))}
-            own, cls = facts[id(t)]
+                facts = {id(t): (outcome.own_turns(t), outcome.targets(t), value_target.boundary_keys(t),
+                                 value_target.next_boundary_keys(t), value_target.my_turn(t))}
+            own, cls, bk, nk, mine = facts[id(t)]
+            gap.add(v.numpy(), bk[rows], nk[rows], mine[rows], keep)
             v_all.append(v.numpy()[keep])
             y_all.append(shards.value_targets(t)[rows][keep])
             own_all.append(own[rows][keep])
@@ -685,7 +720,8 @@ def holdout_value(checkpoint: str | Path, tables) -> Dict:
     v, y = np.concatenate(v_all), np.concatenate(y_all)
     own, cls = np.concatenate(own_all), np.concatenate(cls_all)
     out = {**value_errors(v, y), "auc": finetune.auc(v, y), "by_own_turn": outcome.value_by_bucket(v, y, own),
-           "draw_rate": outcome.draw_rate(cls)}
+           "draw_rate": outcome.draw_rate(cls), "time_gap": gap.result(),
+           "value_target": value_target.from_checkpoint(torch.load(str(checkpoint), map_location="cpu"))}
     if has_aux:
         out["aux"] = outcome.aux_by_bucket(np.concatenate(aux_all), cls, own)
     return out
@@ -719,10 +755,13 @@ def write_value_trend(lg: League) -> None:
              "Value head on the holdout's value rows, per generation. Buckets are the deciding seat's OWN turns "
              "(1-3, 4-6, 7+; rows before its first turn are in 1-3), not game turns. The auxiliary head's columns "
              "are its three-class log loss (win within k / opponent wins within k / not over) at k = 2, 4, 8 game "
-             "turns, all rows. Observation only: no alarm reads this table.", "",
-             "| generation | rows | AUC | ECE | BCE | AUC 1-3 / 4-6 / 7+ | ECE 1-3 / 4-6 / 7+ | rows 1-3 / 4-6 / 7+ "
-             "| aux log loss k=2 / 4 / 8 (base rate) | draw rate |",
-             "| --- | ---: | ---: | ---: | ---: | --- | --- | --- | --- | ---: |"]
+             "turns, all rows. Time gap (F4): mean of V(decision row) - V(its seat's turn-boundary row next turn), "
+             "rows in the seat's own turn / the opponent's turn (needs shard schema 12 holdout games; '-' without). "
+             "Generations with another value target are not comparable (value target column). "
+             "Observation only: no alarm reads this table.", "",
+             "| generation | value target | rows | AUC | ECE | BCE | AUC 1-3 / 4-6 / 7+ | ECE 1-3 / 4-6 / 7+ "
+             "| rows 1-3 / 4-6 / 7+ | aux log loss k=2 / 4 / 8 (base rate) | draw rate | time gap own / opp. turn |",
+             "| --- | --- | ---: | ---: | ---: | ---: | --- | --- | --- | --- | ---: | --- |"]
     for g in lg.state["generations"]:
         f = lg.gen_dir(g) / "value.json"
         if not f.exists():
@@ -732,11 +771,14 @@ def write_value_trend(lg: League) -> None:
         aux = (v.get("aux") or {}).get("all") or {}
         aux_s = " / ".join(f"{_f(aux[k]['log_loss'])} ({_f(aux[k]['base_log_loss'])})" for k in ("2", "4", "8")
                            if k in aux) or "-"
-        lines.append(f"| {g} | {v.get('rows', 0)} | {_f(v.get('auc'))} | {_f(v.get('ece'))} | {_f(v.get('bce'))} | "
+        tg = v.get("time_gap") or {}
+        gap_s = " / ".join(_f((tg.get(k) or {}).get("mean")) for k in ("own_turn", "opponent_turn")) if tg else "-"
+        lines.append(f"| {g} | {v.get('value_target', 'mc')} | {v.get('rows', 0)} | {_f(v.get('auc'))} | "
+                     f"{_f(v.get('ece'))} | {_f(v.get('bce'))} | "
                      + " / ".join(_f(b.get(k, {}).get("auc")) for k in buckets) + " | "
                      + " / ".join(_f(b.get(k, {}).get("ece")) for k in buckets) + " | "
                      + " / ".join(str(b.get(k, {}).get("rows", 0)) for k in buckets)
-                     + f" | {aux_s} | {_f(v.get('draw_rate'))} |")
+                     + f" | {aux_s} | {_f(v.get('draw_rate'))} | {gap_s} |")
     (lg.root / "value-trend.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
@@ -1307,7 +1349,7 @@ def alarms(lg: League, name: str, use_policy: bool = True, policy_fn=policy_outp
 
 def promote(lg: League, name: str, results: list, accept_alarms: Optional[str] = None,
             excluded: Optional[Dict] = None, health: Optional[Dict] = None,
-            accept_health: Optional[str] = None) -> Dict:
+            accept_health: Optional[str] = None, accept_value_target: Optional[str] = None) -> Dict:
     """SPRT verdict + alarms + run health (direction A5) -> promoted, rejected or held. `excluded` (matches given up
     on) and `health` (run_health of the promotion run) are recorded in promotion.json; an unhealthy run holds the
     verdict, whichever way it went, unless `accept_health` gives a reason."""
@@ -1321,6 +1363,13 @@ def promote(lg: League, name: str, results: list, accept_alarms: Optional[str] =
                 "score": v.score(), "decided_by": v.reason, "settings": {"p0": s.p0, "p1": s.p1, "alpha": s.alpha,
                 "beta": s.beta, "cap_games": s.cap_games, "cap_score": s.cap_score},
                 "excluded_matches": {str(k): r for k, r in sorted((excluded or {}).items())}, "health": health}
+    vt_problem = check_value_target(lg, name, champ, accept_value_target)
+    if vt_problem:
+        g["status"] = "held"
+        decision.update(outcome="held", reason=vt_problem)
+        return _record(lg, name, decision, event="held")
+    if accept_value_target:
+        decision["value_target_accepted"] = accept_value_target
     if v.result == "running":
         decision["outcome"] = "not decided"
         decision["reason"] = f"{v.matches} matches, run not finished (cap {s.cap_text()})"
@@ -1421,6 +1470,8 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
         if c == "promote":
             s.add_argument("--accept-alarms")
             s.add_argument("--accept-health", help="reason to use a promotion run whose summaries report problems")
+            s.add_argument("--accept-value-target",
+                           help="reason to promote over a champion whose value head learned another value target")
     s = sub.add_parser("gen0-acceptance"); s.add_argument("root"); s.add_argument("name")
     s.add_argument("--runs", default="E:/magicdosa-runs/league-runs")
     s.add_argument("--summary", action="store_true", help="decide from the finished runs and the holdout")
@@ -1491,7 +1542,7 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
             raise SystemExit("no champion to play against (register with --bootstrap)")
         results, excluded = run_results(lg, p[0]["dir"])
         d = promote(lg, a.name, results, a.accept_alarms, excluded=excluded, health=run_health(p[0]["dir"]),
-                    accept_health=a.accept_health)
+                    accept_health=a.accept_health, accept_value_target=a.accept_value_target)
         print(f"{d['outcome']}: {d['reason']}\n{d['verdict']}")
     elif a.cmd == "rollback":
         print(f"champion is now {rollback(lg, a.to, a.reason)}")

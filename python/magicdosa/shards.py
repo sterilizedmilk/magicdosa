@@ -132,6 +132,13 @@ def with_schema2_columns(table: pa.Table) -> pa.Table:
     if "search_depth_mean" not in table.column_names:   # tree steps per simulation, not recorded before
         table = table.append_column(pa.field("search_depth_mean", pa.float32(), nullable=False),
                                     pa.array(np.full(n, np.nan, dtype=np.float32)))
+    # shard schema 12 (F4): row kind (older shards hold decision rows only) and the uncapped game turn
+    if "row_kind" not in table.column_names:
+        table = table.append_column(pa.field("row_kind", pa.int32(), nullable=False),
+                                    pa.array(np.zeros(n, dtype=np.int32)))
+    if "game_turn" not in table.column_names:
+        table = table.append_column(pa.field("game_turn", pa.int32(), nullable=False),
+                                    pa.array(_turn_feature(table)))
     # shard schema 8 (protocol 33): the completed-Q normalizer floors; older searches ran without one (0), no search NaN
     # shard schema 11 (protocol 40): the root prior's uniform share, the same way (older searches mixed nothing)
     for name in ("search_q_floor", "search_q_floor_tree", "search_prior_mix"):
@@ -140,6 +147,27 @@ def with_schema2_columns(table: pa.Table) -> pa.Table:
             table = table.append_column(pa.field(name, pa.float32(), nullable=False),
                                         pa.array(np.where(searched, 0, np.nan).astype(np.float32)))
     return table
+
+
+ROW_DECISION = 0
+ROW_BOUNDARY = 1   # shard schema 12: a turn-boundary header (agent-core ShardWriter.ROW_BOUNDARY)
+
+
+def _turn_feature(table: pa.Table) -> np.ndarray:
+    """The game turn from the "turn" global feature (min(40, turn) / 40), for shards before schema 12."""
+    if table.num_rows == 0:
+        return np.zeros(0, dtype=np.int32)
+    names = feature_names(table, "global")
+    g = table.column("global").to_numpy(zero_copy_only=False)
+    i = names.index("turn")
+    return np.array([int(round(float(r[i]) * 40)) for r in g], dtype=np.int32)
+
+
+def boundary_rows(table: pa.Table) -> np.ndarray:
+    """Turn-boundary header rows (shard schema 12, F4): value only, never a policy target."""
+    if "row_kind" not in table.column_names:
+        return np.zeros(table.num_rows, dtype=bool)
+    return table.column("row_kind").to_numpy() == ROW_BOUNDARY
 
 
 def reduced_budget_rows(table: pa.Table) -> np.ndarray:
@@ -210,7 +238,8 @@ def policy_rows(table: pa.Table) -> np.ndarray:
     decider = table.column("decider").to_numpy()
     prior = table.column("prior").to_numpy()
     searched = table.column("search_ran").to_numpy(zero_copy_only=False)
-    return (decider == DECIDER_MODEL) & ((prior != PRIOR_UNIFORM) | searched) & ~reduced_budget_rows(table)
+    return ((decider == DECIDER_MODEL) & ((prior != PRIOR_UNIFORM) | searched) & ~reduced_budget_rows(table)
+            & ~boundary_rows(table))
 
 
 def list_lengths(table: pa.Table, name: str) -> np.ndarray:
@@ -331,7 +360,7 @@ def policy_target_rows(table: pa.Table) -> np.ndarray:
     has_visits = list_lengths(table, "visit_ratio") > 0
     dtype = table.column("decision_type").to_numpy()
     return ((decider == DECIDER_MODEL) & has_visits & ~np.isin(dtype, NOT_PLAY_POLICY)
-            & ~reduced_budget_rows(table))
+            & ~reduced_budget_rows(table) & ~boundary_rows(table))
 
 
 DECIDER_UNINTENDED_FALLBACK = 3
@@ -350,9 +379,10 @@ def fallback_games(table: pa.Table) -> np.ndarray:
 def value_target_rows(table: pa.Table) -> np.ndarray:
     """Rows with a play-module value target (the result of that game, not the match): rows of every decider
     (model, intended delegation; the design excludes delegated rows from the policy only), draws included (target
-    0.5, `value_targets`), not sideboard rows (rewarded by the match), no row of a game with an unintended fallback."""
+    0.5, `value_targets`), not sideboard rows (rewarded by the match), no row of a game with an unintended fallback.
+    Turn-boundary header rows (shard schema 12) are left out here; the time-consistent value target reads them."""
     dtype = table.column("decision_type").to_numpy()
-    return ~np.isin(dtype, NOT_PLAY_VALUE) & ~fallback_games(table)
+    return ~np.isin(dtype, NOT_PLAY_VALUE) & ~fallback_games(table) & ~boundary_rows(table)
 
 
 def value_targets(table: pa.Table) -> np.ndarray:

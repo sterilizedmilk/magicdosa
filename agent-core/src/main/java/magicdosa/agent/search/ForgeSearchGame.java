@@ -484,18 +484,7 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names {
      * other seat is asked would name its hidden cards, so a leaf valued for the root seat never takes them.
      */
     private double seatValue(ForgeGameSession s, Game copy, int seat, int prioritySeat, magicdosa.protocol.v1.Step step) {
-        DecisionRequest header = DecisionRequest.newBuilder().setGameId(root.getGameId()).setSeat(seat)
-            .setType(DecisionType.DECISION_TYPE_PRIORITY)
-            .setConstraints(SelectionConstraints.newBuilder().setMin(1).setMax(1))
-            .addCandidates(Candidate.newBuilder().setPass(magicdosa.protocol.v1.PassCandidate.getDefaultInstance()))
-            .build();
-        DecisionRequest r = s.reask(header);
-        magicdosa.protocol.v1.Observation.Builder o = r.getObservation().toBuilder();
-        if (step != null) {
-            o.getGameBuilder().setStep(step);
-        }
-        o.getGameBuilder().setPrioritySeat(prioritySeat);
-        r = CombatFeatures.attach(r.toBuilder().setObservation(o).build(), copy, s);
+        DecisionRequest r = BoundaryHeader.request(s, copy, root.getGameId(), seat, prioritySeat, step);
         return leafNetwork.evaluate(r, List.of(0), List.of()).value();
     }
 

@@ -449,6 +449,35 @@ Code: `magicdosa/outcome.py`, `PlayNet.outcome` (`ModelConfig.aux_outcome`), `pr
   auxiliary head's three-class log loss, base-rate log loss and ECE of P(win within k) and P(opponent wins within k)
   per bucket and k. `league value-trend` keeps the per-generation table (docs/league.md). No alarm rule yet.
 
+## Time-consistent value target (2026-12-04 audit-search F4, shard schema 11)
+
+Code: `magicdosa/value_target.py`. Options on `pretrain` and `finetune`: `--value-target mc|boundary-lambda`,
+`--value-lambda` (0.3), `--value-target-net`, `--no-boundary-value-rows`. Why: docs/search.md, F4 section.
+
+- **Turn-boundary rows** (`shards.boundary_rows`, `row_kind` 1) are each seat's value-only request at every turn
+  start, the request the search values its horizon with. They are never policy rows. They are value rows (target: the
+  result) unless `--no-boundary-value-rows`. They join the 32-per-game value pool with the decision rows.
+- **`boundary-lambda`:** a decision row of seat s in game turn T learns
+  `lambda * result + (1 - lambda) * V'(seat s's boundary row in turn T + 1)`.
+  - V' is a fixed target network: gen0 uses the network trained on the result; finetune defaults to `--init`, the
+    champion.
+  - Rows whose seat has no later boundary row (the game ended that turn) learn the result.
+  - `lambda` 1 is `mc`.
+  - The target network values every boundary row once per run (pretrain caches them in `value-target-cache.json`).
+- **Validation is unchanged:** value BCE, ECE and AUC are on the decision rows against the result. So `best.pt` and
+  policy_excess pick as before, and numbers stay comparable across targets.
+- **The time gap** is reported beside them (`time_gap`): V(decision row) − V(its seat's boundary row next turn), in
+  the seat's own turn and in the opponent's turn. It is in pretrain curves, `league.holdout_value` and the value-trend
+  table.
+- **`value_target`** (e.g. `mc`, `mc+boundary`, `boundary-lambda+boundary(lambda=0.3)`) is written to checkpoints,
+  ONNX metadata and league registration. The model version is unchanged (no structure change).
+  - `league promote` holds a candidate whose value target differs from the champion's unless
+    `--accept-value-target <reason>` is given.
+
+- **Measured (12-04, gen0-c305):** `boundary-lambda` 0.3 lowers the held-out time gap (own turn +0.031 → +0.011)
+  and value BCE (0.450 → 0.436) without calibration loss, but it does not close the in-turn/horizon gap of search
+  leaves (docs/search.md, F4). No default changes yet; the target choice is open.
+
 ## Placeholders
 
 Everything here exists only to make the pipeline run. None of it is a design decision.

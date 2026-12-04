@@ -754,3 +754,19 @@ def test_budget_randomization_is_refused_outside_self_play(lg, tmp_path, monkeyp
         league.plan(lg, "gen4", tmp_path / "runs")
     with pytest.raises(SystemExit, match="gen0 acceptance run .*self-play only"):
         league.gen0_runs(lg, "gen4", tmp_path / "runs")
+
+
+def test_promotion_is_held_across_value_targets_unless_accepted(lg):
+    """F4 (2026-12-04): generations whose value heads learned different targets are not promoted over each other
+    without a reason."""
+    _alarms(lg)
+    for name, vt in (("gen3", "mc"), ("gen4", "boundary-lambda+boundary(lambda=0.3)")):
+        f = lg.gen_dir(name) / "meta.json"
+        meta = json.loads(f.read_text(encoding="utf-8"))
+        meta["value_target"] = vt
+        f.write_text(json.dumps(meta), encoding="utf-8")
+    d = league.promote(lg, "gen4", [(0, 2), (0, 2), (2, 1)] * 100)
+    assert d["outcome"] == "held" and "value target differs" in d["reason"] and lg.state["champion"] == "gen3"
+    lg.state["generations"]["gen4"]["status"] = "candidate"
+    d = league.promote(lg, "gen4", [(0, 2), (0, 2), (2, 1)] * 100, accept_value_target="F4 switch, user decision")
+    assert d["outcome"] == "promoted" and d["value_target_accepted"].startswith("F4")

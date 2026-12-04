@@ -189,7 +189,7 @@ def policy_mask(table, rows: np.ndarray, target: Dict[str, object] | None = None
 
 
 def batch(table, rows: np.ndarray, value_only: bool = False,
-          target: Dict[str, object] | None = None) -> Dict[str, Dict[str, np.ndarray]]:
+          target: Dict[str, object] | None = None, vt=None) -> Dict[str, Dict[str, np.ndarray]]:
     """Model inputs and targets, padded to the candidate width. Nothing privileged. `policy_target` is the visit
     ratios or the completed-Q distribution (targets.completed_q) per `target`; `visit_ratio` is kept for diagnostics."""
     from . import shards, targets
@@ -219,16 +219,19 @@ def batch(table, rows: np.ndarray, value_only: bool = False,
                                       c_scale=target["c_scale"], q_normalize=target.get("q_normalize", True),
                                       q_floor=target.get("q_floor", 0.0))
             pt[pm] = targets.split_classes(arm, cls[pm], mask[pm])
+    result, vmask = y["result"], y["value_mask"]
+    if vt is not None:   # (result per row, value mask per row) of the table under a value_target.Spec (training)
+        result, vmask = vt[0][rows], vt[1][rows]
     return {"inputs": b["inputs"], "targets": {"policy_target": pt, "visit_ratio": vr, "policy_mask": pm,
-                                                "result": y["result"], "value_mask": y["value_mask"], "turn": turn}}
+                                                "result": result, "value_mask": vmask, "turn": turn}}
 
 
 def batches(table, rows: np.ndarray, size: int, rng, shuffle: bool, value_only: bool = False,
-            target: Dict[str, object] | None = None):
+            target: Dict[str, object] | None = None, vt=None):
     from . import shards
     if not shuffle:
         for j in range(0, len(rows), size):
-            b = batch(table, rows[j:j + size], value_only, target)
+            b = batch(table, rows[j:j + size], value_only, target, vt)
             b["rows"] = rows[j:j + size]
             yield b
         return
@@ -238,7 +241,7 @@ def batches(table, rows: np.ndarray, size: int, rng, shuffle: bool, value_only: 
     rng.shuffle(starts)
     for j in starts:
         r = np.sort(order[j:j + size])
-        b = batch(table, r, value_only, target)
+        b = batch(table, r, value_only, target, vt)
         b["rows"] = r
         yield b
 
@@ -474,6 +477,12 @@ def main(argv: Iterable[str] | None = None) -> None:
     p.add_argument("--lr", type=float, default=3e-4)
     p.add_argument("--weight-decay", type=float, default=1e-2)
     p.add_argument("--value-weight", type=float, default=1.0)
+    p.add_argument("--value-target", default="mc", choices=("mc", "boundary-lambda"),
+                   help="value target (magicdosa.value_target, F4); boundary-lambda needs shard schema 12 rows")
+    p.add_argument("--value-lambda", type=float, default=0.3, help="lambda of boundary-lambda")
+    p.add_argument("--value-target-net", default="", help="fixed target network V' (default: --init, the champion)")
+    p.add_argument("--no-boundary-value-rows", action="store_true",
+                   help="leave the turn-boundary rows out of the value loss")
     p.add_argument("--val", type=float, default=0.1)
     p.add_argument("--test", type=float, default=0.1)
     p.add_argument("--imitation", nargs="*", default=[], help="imitation run dirs: value rows only")
@@ -558,6 +567,18 @@ def main(argv: Iterable[str] | None = None) -> None:
         (out / "metrics.json").write_text(json.dumps(metrics, indent=1))
         return
 
+    from . import value_target
+    vt_net = a.value_target_net or a.init
+    has_boundary = bool(shards.boundary_rows(tables["train"]).any())
+    if a.value_target != "mc" and not has_boundary:
+        raise SystemExit("--value-target boundary-lambda needs turn-boundary rows (shard schema 12)")
+    spec = value_target.Spec(kind=a.value_target, lam=a.value_lambda if a.value_target != "mc" else 1.0,
+                             boundary_rows=has_boundary and not a.no_boundary_value_rows,
+                             target_sha=value_target.sha256(vt_net) if a.value_target != "mc" else "")
+    vprime = value_target.precompute_tables(vt_net, [tables["train"]]) if a.value_target != "mc" else None
+    vt = (value_target.targets(tables["train"], spec, vprime), value_target.value_rows(tables["train"], spec))
+    write({"event": "value_target", **spec.to_json(), "target_net": vt_net if vprime is not None else None,
+           "boundary_rows": int(shards.boundary_rows(tables["train"]).sum())})
     net, _ = load_net(a.init, features)
     if a.reset_policy_head:
         from .model import reset_policy_head
@@ -571,7 +592,8 @@ def main(argv: Iterable[str] | None = None) -> None:
     def save(name, epoch):
         torch.save({"config": ck["config"], "state": net.state_dict(), "epoch": epoch, "init": a.init,
                     "model_version": versions.MODEL_VERSION, "encoder_version": versions.ENCODER_VERSION,
-                    "vocab_version": versions.VOCAB_VERSION, "features": features}, out / name)
+                    "vocab_version": versions.VOCAB_VERSION, "features": features,
+                    "value_target": spec.to_json()}, out / name)
 
     # a fixed sample of training games, evaluated like validation (train curves without running averages)
     n_tr = len(split["val"]) if a.train_eval_games < 0 else a.train_eval_games
@@ -590,7 +612,7 @@ def main(argv: Iterable[str] | None = None) -> None:
             rows = balanced_rows(train_rows, labels_arr, rng) if a.balance_matchups else train_rows
             keep = value_subsample(train_rows, games_arr, a.value_positions_per_game, rng) \
                 if a.value_positions_per_game > 0 else None
-            for b in batches(tables["train"], rows, a.batch, rng, shuffle=True, target=target):
+            for b in batches(tables["train"], rows, a.batch, rng, shuffle=True, target=target, vt=vt):
                 if keep is not None:
                     b["targets"]["value_mask"] = b["targets"]["value_mask"] & keep[b["rows"]]
                 yield b
