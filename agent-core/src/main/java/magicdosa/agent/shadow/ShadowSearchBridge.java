@@ -244,11 +244,11 @@ final class ShadowSearchBridge {
         for (int s = 0; s < shadowGame.game.getRegisteredPlayers().size(); s++) {
             List<Integer> top = new ArrayList<>();
             Set<Long> listed = new java.util.HashSet<>();
-            for (long id : shadowGame.departures(s, anchorSeq, untilSeq)) {
-                if (id != ShadowGame.UNKNOWN && !listed.add(id)) {
+            for (long id : shadowGame.shadowLibrary.departures(s, anchorSeq, untilSeq)) {
+                if (id != ShadowLibrary.UNKNOWN && !listed.add(id)) {
                     continue; // looked at again (a dig shows its cards at each of its choices): one place
                 }
-                Card c = id == ShadowGame.UNKNOWN ? null : shadowGame.session.cardOfFormer(id);
+                Card c = id == ShadowLibrary.UNKNOWN ? null : shadowGame.session.cardOfFormer(id);
                 top.add(c == null ? -1 : c.getId());
             }
             out.put(s, top);

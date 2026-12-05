@@ -36,7 +36,7 @@ class ShadowStateCensusTest {
     }
 
     /** The classes that hold the shadow game's state. */
-    static final Class<?>[] CLASSES = {ShadowGame.class, ShadowSearchBridge.class};
+    static final Class<?>[] CLASSES = {ShadowGame.class, ShadowSearchBridge.class, ShadowLibrary.class};
 
     /** The {@code TurnPoint} components that are not record cursors: the turn and the game, session and controller state. */
     static final Set<String> GAME_STATE = Set.of("turn", "memento", "gaps", "session", "controllers");
@@ -50,9 +50,9 @@ class ShadowStateCensusTest {
     }
 
     static {
-        rows(On.SAVED, "ShadowGame.decisionIdx", "ShadowGame.opponentIdx", "ShadowGame.opponentUsed", "ShadowGame.shuffles",
+        rows(On.SAVED, "ShadowGame.decisionIdx", "ShadowGame.opponentIdx", "ShadowGame.opponentUsed", "ShadowLibrary.shuffles",
             "ShadowGame.lastShadowSeq", "ShadowGame.shadowEvents", "ShadowGame.shownIds");
-        rows(On.RESET, "ShadowGame.revealedThrough", "ShadowGame.plannedShuffle", "ShadowGame.reapplyKind",
+        rows(On.RESET, "ShadowGame.revealedThrough", "ShadowLibrary.plannedShuffle", "ShadowGame.reapplyKind",
             "ShadowGame.reapplyStart");
         // configuration and results
         rows(On.KEPT, "ShadowGame.live", "ShadowGame.rec", "ShadowGame.keys", "ShadowGame.forcedRegeneration",
@@ -63,7 +63,7 @@ class ShadowStateCensusTest {
         rows(On.KEPT, "ShadowGame.game", "ShadowGame.session", "ShadowGame.controllers");
         // the record: what has been read of it does not go back
         rows(On.KEPT, "ShadowGame.opponentRecord", "ShadowGame.ingestedSeq", "ShadowGame.startDecisionIdx",
-            "ShadowGame.realShuffles");
+            "ShadowLibrary.realShuffles");
         // recovery bookkeeping (the caller of restore sets the stage)
         rows(On.KEPT, "ShadowGame.recorder", "ShadowGame.candidate", "ShadowGame.turnStart", "ShadowGame.stage",
             "ShadowGame.stageCause", "ShadowGame.stageTurn", "ShadowGame.lastComparedTurn", "ShadowGame.rebuiltTurn",
@@ -71,11 +71,12 @@ class ShadowStateCensusTest {
         // search: invalidated by the recovery counters they are compared with
         rows(On.KEPT, "ShadowSearchBridge.anchorGame", "ShadowSearchBridge.anchorAt", "ShadowSearchBridge.anchorRecoveries", "ShadowSearchBridge.anchorSeq",
             "ShadowSearchBridge.reusePrev", "ShadowSearchBridge.reusePrevTurn", "ShadowSearchBridge.reusePrevRecoveries", "ShadowSearchBridge.justSearched",
-            "ShadowSearchBridge.justSearchedGame", "ShadowGame.searchLooks", "ShadowGame.searchSeqs");
+            "ShadowSearchBridge.justSearchedGame", "ShadowLibrary.searchLooks", "ShadowLibrary.searchSeqs");
         rows(On.KEPT, "ShadowGame.searchBridge", "ShadowSearchBridge.shadowGame"); // the collaborator and its back-reference
+        rows(On.KEPT, "ShadowGame.shadowLibrary", "ShadowLibrary.shadowGame"); // the collaborator and its back-reference
         // identities and libraries
         rows(On.KEPT, "ShadowGame.pendingReveals", "ShadowGame.heldByEffect", "ShadowGame.revealsAheadAfterRebuild",
-            "ShadowGame.libraryCorrections");
+            "ShadowLibrary.libraryCorrections");
     }
 
     @Test
