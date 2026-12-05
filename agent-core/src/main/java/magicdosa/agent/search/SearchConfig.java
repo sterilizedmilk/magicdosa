@@ -76,7 +76,10 @@ public record SearchConfig(long budget, double exploration, boolean opponentInTr
      * {@code qFloor} (2026-12-03 user decision, protocol 33, {@code -Dmagicdosa.search.qFloor}): the floor of the min-max
      * normalizer (GumbelMath) where the root's answer is picked: sequential halving, the final answer and the answers of
      * the later steps. {@code qFloorTree} ({@code -Dmagicdosa.search.qFloorTree}): the same floor in the completed-Q
-     * selection below the root. Both 0 by default: the plain stretch, the search as before (gates, evaluation).
+     * selection below the root. qFloor defaults to {@link #Q_FLOOR} since 2026-12-05 (search-noise study, user "고쳐":
+     * the plain stretch let a deterministic value edge of a few thousandths, below the leaf network's resolution, beat
+     * the prior; docs/search.md "Normalizer floor at the root"); {@code -Dmagicdosa.search.qFloor=0} is the old search.
+     * qFloorTree stays 0 (the plain stretch) by default.
      * {@code priorMix} (2026-12-05 user decision "탐색 보장", protocol 39, {@code -Dmagicdosa.search.priorMix}): with the
      * policy prior, the root's prior is (1 - priorMix) x the policy head + priorMix x uniform over the root's arms, so
      * moves imitation cannot teach (Forge AI never plays them) still get a real share of the root's prior. 0.2 by
@@ -124,6 +127,12 @@ public record SearchConfig(long budget, double exploration, boolean opponentInTr
             return new Gumbel(noise, maxK, cVisit, cScale, normalize, policyPrior, qFloor, qFloorTree, mix);
         }
 
+        /**
+         * The default floor of the root's min-max normalizer (2026-12-05, search-noise-1205.md): a Q spread under it is
+         * stretched to spread / Q_FLOOR of sigma's range, a spread of Q_FLOOR or more as before.
+         */
+        public static final double Q_FLOOR = 0.05;
+
         /** The default uniform share of the root's prior with the policy prior (2026-12-05 user decision: start at 20%). */
         public static final double PRIOR_MIX = 0.2;
 
@@ -133,8 +142,9 @@ public record SearchConfig(long budget, double exploration, boolean opponentInTr
         /**
          * From {@code magicdosa.search.algorithm} (gumbel, the default, or ucb1: null), {@code .gumbelNoise} (default
          * false: evaluation and gates; self-play sets true), {@code .gumbelK}, {@code .cVisit}, {@code .cScale},
-         * {@code .gumbelNormalize} (default true), {@code .prior} (uniform, the default, or policy), {@code .qFloor} and
-         * {@code .qFloorTree} (default 0), {@code .priorMix} (with prior=policy; default {@link #PRIOR_MIX}).
+         * {@code .gumbelNormalize} (default true), {@code .prior} (uniform, the default, or policy), {@code .qFloor}
+         * (default {@link #Q_FLOOR}; 0 the old plain stretch) and {@code .qFloorTree} (default 0), {@code .priorMix} (with
+         * prior=policy; default {@link #PRIOR_MIX}).
          */
         public static Gumbel fromSystemProperties() {
             String a = System.getProperty("magicdosa.search.algorithm", "gumbel");
@@ -153,7 +163,7 @@ public record SearchConfig(long budget, double exploration, boolean opponentInTr
                 Double.parseDouble(System.getProperty("magicdosa.search.cVisit", Double.toString(C_VISIT))),
                 Double.parseDouble(System.getProperty("magicdosa.search.cScale", Double.toString(C_SCALE))),
                 Boolean.parseBoolean(System.getProperty("magicdosa.search.gumbelNormalize", "true")), policy,
-                Double.parseDouble(System.getProperty("magicdosa.search.qFloor", "0")),
+                Double.parseDouble(System.getProperty("magicdosa.search.qFloor", Double.toString(Q_FLOOR))),
                 Double.parseDouble(System.getProperty("magicdosa.search.qFloorTree", "0")),
                 policy ? Double.parseDouble(System.getProperty("magicdosa.search.priorMix", Double.toString(PRIOR_MIX))) : 0);
         }

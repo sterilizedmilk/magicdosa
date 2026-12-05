@@ -1105,4 +1105,93 @@ class SearchScenarioTest {
             magicdosa.agent.model.LeafNetwork.use(null, "");
         }
     }
+
+    /**
+     * Search noise (2026-12-05, metrics/search-noise-1205.md): a fetch whose arms the value network values within a hair
+     * of each other. The prior puts 90% on the lands; the network's value grows by 0.002 for each card left in the root
+     * seat's library, so finding nothing ("done") is valued 0.002 above either land at the turn boundary, every
+     * simulation alike (a flat, deterministic tie, as the traced Izzet fetches were). The plain min-max stretch makes
+     * that 0.002 the whole sigma range and "done" wins over the prior; the root's normalizer floor
+     * ({@link SearchConfig.Gumbel#Q_FLOOR}, the default) keeps it 0.002 / floor of the range, so the prior's land wins.
+     */
+    @Test
+    void aFetchFindsALandOnAFlatValueTie() throws Exception {
+        assertTrue(fetchPick("search-fetch-tie-0", 0).isEmpty(), "the plain stretch: done wins the 0.002 edge");
+        assertEquals(1, fetchPick("search-fetch-tie-1", SearchConfig.Gumbel.Q_FLOOR).size(),
+            "the floored stretch: the prior's land");
+    }
+
+    /** The search's answer at the fetch's land choice, with the root's normalizer floor {@code qFloor}. */
+    private static java.util.List<Integer> fetchPick(String name, double qFloor) throws Exception {
+        Scenario s = new Scenario(name, 5, 0);
+        s.seat(0).deck("Island", 25).deck("Mountain", 25).deck("Scalding Tarn", 10)
+            .library("Mountain", "Island", "Mountain", "Island", "Mountain", "Island")
+            .battlefield("Island", "Mountain", "Scalding Tarn");
+        s.seat(1).deck("Forest", 60)
+            .library("Forest", "Forest", "Forest", "Forest")
+            .hand("Forest")
+            .battlefield("Forest");
+        boolean[] cracked = {false};
+        s.script = r -> {
+            if (r.getType() != magicdosa.protocol.v1.DecisionType.DECISION_TYPE_PRIORITY) {
+                return null; // the fetch's land choice is the search's
+            }
+            int pick = -1;
+            for (int i = 0; i < r.getCandidatesCount() && pick < 0; i++) {
+                var c = r.getCandidates(i);
+                if (!cracked[0] && c.hasActivateAbility() && !c.getActivateAbility().getManaAbility()) {
+                    pick = i;
+                    cracked[0] = true;
+                }
+            }
+            for (int i = 0; i < r.getCandidatesCount() && pick < 0; i++) {
+                if (r.getCandidates(i).hasPass()) {
+                    pick = i;
+                }
+            }
+            return pick < 0 ? null : magicdosa.protocol.v1.DecisionResponse.newBuilder().setGameId(r.getGameId())
+                .setDecisionId(r.getDecisionId()).addChosen(pick).build();
+        };
+        s.search = SearchConfig.of(12).perCandidate(12, 1).withGumbel(new SearchConfig.Gumbel(false,
+            SearchConfig.Gumbel.MAX_K, SearchConfig.Gumbel.C_VISIT, SearchConfig.Gumbel.C_SCALE, true, true, qFloor, 0,
+            SearchConfig.Gumbel.PRIOR_MIX));
+        magicdosa.agent.model.LeafNetwork.use(new magicdosa.agent.model.Evaluator() {
+            @Override
+            public Evaluation evaluate(magicdosa.protocol.v1.DecisionRequest request, java.util.List<Integer> candidates,
+                                       java.util.List<Integer> chosen) {
+                float[] p = new float[candidates.size()];
+                int lands = 0;
+                for (int c : candidates) {
+                    lands += c >= 0 ? 1 : 0;
+                }
+                boolean choice = request.getType() == magicdosa.protocol.v1.DecisionType.DECISION_TYPE_CHOOSE_CARDS
+                    && lands < candidates.size() && lands > 0;
+                for (int i = 0; i < p.length; i++) {
+                    p[i] = !choice ? 1f / p.length : candidates.get(i) < 0 ? 0.1f : 0.9f / lands;
+                }
+                int library = request.getObservation().getPlayers(request.getSeat()).getLibrarySize();
+                return new Evaluation(p, request.getSeat() == 0 ? 0.5 + 0.002 * library : 0.5);
+            }
+
+            @Override
+            public void close() {
+            }
+        }, "fetch-tie");
+        try {
+            s.play(1);
+            assertTrue(cracked[0], "the fetch was not cracked: " + s.stats.line());
+            for (int i = 0; i < s.requests.size(); i++) {
+                if (s.requests.get(i).getType() == magicdosa.protocol.v1.DecisionType.DECISION_TYPE_CHOOSE_CARDS) {
+                    var resp = s.responses.get(i);
+                    System.out.println(name + ": answer " + resp.getChosenList() + " " + resp.getStepsList().stream()
+                        .map(st -> com.google.protobuf.TextFormat.shortDebugString(st)).toList());
+                    assertTrue(resp.getSteps(0).getMethod().hasRan(), "the land choice was not searched");
+                    return resp.getChosenList();
+                }
+            }
+            throw new AssertionError("no land choice: " + s.stats.line());
+        } finally {
+            magicdosa.agent.model.LeafNetwork.use(null, "");
+        }
+    }
 }

@@ -640,9 +640,9 @@ alongside, so wall times are noisy): off 1596 simulations, search thread CPU 165
 
 "차이가 거의 차이 안나면 그 수도 둘 경우가 있어야해": moves whose completed Q are nearly equal must sometimes be played.
 `GumbelMath.normalized` takes the floor of the training target, q_tilde = (q_hat - min) / (max(max - min, floor) + 1e-8):
-- `-Dmagicdosa.search.qFloor` (default 0): where the root's answer is picked, i.e. sequential halving and the final
-  answer (g + logits + sigma), and the answers of a multi-step decision's later steps. Self-play sets 0.03, the
-  training target's floor.
+- `-Dmagicdosa.search.qFloor` (default 0 until 2026-12-05, now 0.05: "Normalizer floor at the root" below): where the
+  root's answer is picked, i.e. sequential halving and the final answer (g + logits + sigma), and the answers of a
+  multi-step decision's later steps. Self-play sets 0.03, the training target's floor.
 - `-Dmagicdosa.search.qFloorTree` (default 0): the completed-Q selection below the root.
 - 0 computes the plain stretch exactly as before (bit for bit, `GumbelMathTest`), so gates and evaluation are unchanged.
   With the noise off and a uniform prior the root floor changes nothing either: it scales every sigma by the same
@@ -924,3 +924,34 @@ The search is unchanged: it values the horizon exactly as before, and the networ
   at two moments: a pass arm's leaf is a later decision of the root seat in the same turn, with the land still
   playable. The value of that state assumes the land gets played later, so passing looks free.
 - 50 F1 roots replayed (land offered 48, attack 2): land played gen0 0, B 9, C3 9, C6 4; attack gen0 0, B/C3/C6 1.
+
+## Normalizer floor at the root, on by default (2026-12-05, user "고쳐"; metrics/search-noise-1205.md)
+
+`SearchConfig.Gumbel.Q_FLOOR` = 0.05 is now the default of `-Dmagicdosa.search.qFloor`; `-Dmagicdosa.search.qFloor=0`
+is the old search (the plain min-max stretch). Below the root nothing changes (`qFloorTree` stays 0). No protocol or
+shard change: `SearchRun.q_floor` and the shard column `search_q_floor` already record the value per search.
+
+Why (runs M and F of the mixed-prior re-confirmation, config B: policy prior + 0.2 mix, turn playout, noise off):
+- With the plain stretch, sigma's whole range ((50 + max N) x 0.1, about 6.5 logits at 12-18 visits) goes to whatever Q
+  spread the root's arms have, however small. About 20% of the final picks went against the prior's top survivor,
+  overriding a median prior margin of 2.2 logits on a median Q gap of 0.026-0.04; 31 picks in run F were decided by a
+  gap below the log's 3-decimal precision.
+- The gaps are mostly not noise: 44% of root arms back up the same value in every simulation. Per-simulation traces
+  (`-Dmagicdosa.search.simTrace`) show why: the deals differ, but with leafView=root the leaf is the root seat's own
+  observation at the turn boundary, and the opponent, answered by the policy head, acted in under 1% of those
+  playouts, so the sampled hidden cards never reach the network's input (one input digest per arm). No reused
+  determinization and no cache: the 24 arms with two digests and one value are token-order permutations.
+- So a Q edge of a few thousandths is the leaf network's own judgement of two nearly equal positions, below its
+  resolution, and the stretch made it decisive. The visible case: a fetch land finding nothing (9% of the search
+  seat's fetches, 0% for Forge AI and the network alone). The policy prior puts about 90% on a land, the mix floor
+  puts "done" and a basic Mountain at the same logit, the first halving round drops the prior's land on a small Q
+  deficit, and the final Mountain-vs-"done" tie goes to "done" by 0.002-0.02.
+- With the floor, a spread under 0.05 is stretched to spread / 0.05 of the range: the prior decides near-ties, a
+  spread of 0.05 or more is as before. Replayed with the floor (423 run F roots, same seeds): fetch "done" 22 -> 13 of
+  237, land played at land roots 52 -> 54 of 62, 26 answers of 423 changed, the search's own regret (best surviving Q
+  minus the answer's) 0.0059 -> 0.0062 mean (0.10: 63 changed, 7 fetch "done", regret 0.0079). f4-roots set: land
+  played 42 -> 44 of 48. Tree shape unchanged (nodes 31.4 -> 31.5, depth 2.60 -> 2.61, depth-1 share .356 -> .353).
+- With the noise off and a uniform prior (the speed bench) the floor changes nothing (all logits 0).
+- The rest of the fetch "done" picks are positions the leaf network itself values above the best land (14% of fetch
+  roots, paired probes): a value-network question, not the search's.
+
