@@ -759,6 +759,8 @@ gen1 logs).
   the land the real game tapped (`AgentPlayerController.sourceInKind`, decided once per step).
 - The other seat's recorded actions since the anchor (passes, casts, activations, land plays with their targets,
   mana payment and the cards paid as a cost, `cost_ids`) are replayed too (`Anchor.others`); the cards it cast or played stay in its hand in the deal.
+  A payment step neither game asks (one option) taps the source the recorded payment names (12-05: the land tapped
+  for one spell and sacrificed for the next is not among the cards the root shows tapped).
 - A stack item whose source has left its zone keeps an ID no object has (matched from the bottom of the stacks).
 - **Known gap (C1, audit-adapter):** other requests of the other seat that its replayed action sets off (ordering its own
   triggers, a surveil) go to the copy's Forge AI (counted "before the root"), not to the record's public answers. The

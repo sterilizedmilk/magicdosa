@@ -1105,6 +1105,13 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names {
                     }
                     count("replay: the recorded source is not in the copy's kind");
                 }
+                // a step neither game asks (one option) of the other seat's recorded action: the source its payment
+                // names (mod-0-g3 decision 119: the land tapped for one spell and sacrificed for the next, which the
+                // root no longer shows tapped)
+                Card paid = seat == rootSeat ? null : client.recordedSource(kind);
+                if (paid != null) {
+                    return paid;
+                }
                 // a step the real game did not ask (one option): a card of the kind the root shows tapped
                 for (Card c : kind) {
                     if (!c.isTapped() && tappedAtRoot().contains(c.getId())) {
@@ -1568,6 +1575,27 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names {
                 }
             }
             return -1;
+        }
+
+        /**
+         * Before the root: the untapped card of {@code kind} that the next source piece of the other seat's recorded
+         * payment names (the piece is then spent), null if it names none of them.
+         */
+        private Card recordedSource(List<Card> kind) {
+            List<magicdosa.protocol.v1.ManaPayment> pay = otherAction == null ? List.of()
+                : otherAction.hasCastSpell() ? otherAction.getCastSpell().getPaymentList()
+                : otherAction.getActivateAbility().getPaymentList();
+            for (int i = otherPayment; i < pay.size(); i++) {
+                Card was = pay.get(i).hasAbility() ? shadowSession.cardOfFormer(pay.get(i).getAbility().getSourceId()) : null;
+                for (Card c : kind) {
+                    if (was != null && !c.isTapped() && c.getId() == was.getId()) {
+                        otherPayment = i + 1;
+                        count("replay: the other seat's recorded source for a step not asked");
+                        return c;
+                    }
+                }
+            }
+            return null;
         }
 
         /** Before the root: the Forge card number of the source the recorded payment step tapped (-1: none). */
