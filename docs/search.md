@@ -586,6 +586,41 @@ the later steps of a multi-step root decision keep the plain head.
   `cand_prior` hold the mixed root logits, the prior the search used, so the completed-Q target
   softmax(logits + sigma(q_tilde)) is the search's own improved policy, mix included.
 
+### Hidetsugu's Second Rite: surviving by changing one's own life (2026-12-05 question, observation only)
+
+`RiteSurvivalScenarioTest` (agent-core, shadow package). The other seat casts Hidetsugu's Second Rite (Forge's script:
+10 damage if the target player has exactly 10 life) at the root seat, which has 10 life; the Rite is on the stack and the
+root seat has priority. Gumbel 1x (12 per candidate), two settings: config B (the policy prior with the 0.2 mix, leaf
+model C6-e11) and no model (uniform prior, Forge leaf). The Rite is in none of our decks, so it is not in
+`oracle-ids.tsv` or the vocabulary: the test adds its row to the test JVM's card table only, and C6-e11 sees it as an
+unknown card. The loss reaches the search only through the copies, where Forge resolves the Rite.
+
+| Case (life 10 unless noted) | Offered at the root | No model: arms (N, Q) → pick | Config B: arms (N, Q, prior logit) → pick | Life after |
+| --- | --- | --- | --- | --- |
+| 1. Bolt in hand, untapped Mountain | pass, cast Bolt; Bolt's TARGET offers seat 0 | pass 12/0.000, Bolt 12/0.051 → Bolt at seat 0 (target Q .062 vs .000) | pass 12/0.000/−0.11, Bolt 12/0.084/−2.30 → Bolt at seat 0 (.159 vs .000) | 7 |
+| 2. Mutagenic Growth, no untapped land | pass, cast Growth (Phyrexian paid with 2 life, the only payment) | pass 0.000, Growth 0.116 → Growth | pass 0.000, Growth 0.355 → Growth | 8 |
+| 3. Fiery Islet only, Bolt in hand | pass, cast Bolt, **the Islet's mana ability alone** | pass 6/0.000, Bolt 15/0.058, Islet 15/0.061 → Islet (U) | pass 6/0.000, Bolt 15/0.167, Islet 15/0.333 → Islet (R), then pass | 9 |
+| 4. Lava Dart, untapped Mountain | pass, cast Dart; Dart's TARGET offers seat 0 | pass 0.000, Dart 0.043 → Dart at seat 0 (.046 vs .011) | pass 0.000, Dart 0.145 → Dart at seat 0 (.240 vs .000) | 9 |
+| 5. Control, life 11, Bolt + Mountain | pass, cast Bolt | pass 0.057, Bolt 0.066 → Bolt at seat 1 | pass 0.394, Bolt 0.240 → pass | 11 |
+
+- **The loss is scored as a terminal:** every pass arm at 10 life has Q = 0.000 from games that ended in the copies
+  ("game over" counts 6-51 per run), not from the leaf; at 11 life no simulation ends the game.
+- **Case 3 (mana payment A′):** the engine offers the Islet's mana ability as a priority action on its own, so paying
+  1 life needs no spell. The search takes it (the mana empties unused); casting Bolt (paid by the Islet) is the other
+  surviving arm.
+- **Without the mix the search dies:** config B with `priorMix=0` (the policy head as it is) gives the Bolt a prior logit
+  of −13.54 against pass's −0.00 (Forge AI never bolts itself). The search still finds Q 0.082 against 0.000, but the
+  completed-Q bonus cannot close a 13.5-logit gap at 12 visits per arm: it passes and loses (life 0). With the 0.2 mix
+  the Bolt's logit is −2.30 (mix / arms = 0.1) and the value wins. This is the case the 12-05 "탐색 보장" mix is for.
+- **Prevention (reported, not asserted):** at 12 life on its own turn with Steam Vents in hand and nothing to cast, the
+  shock's "pay 2 life" choice is declined in all four runs (no model: don't pay Q .315 vs pay .233 with the Rite in the
+  opponent's deck list, .315 vs .285 with one Rite only; config B: .287 vs .243 in both, prior favours paying at −0.11).
+  Nothing Rite-specific does this: paying is simply worth less (life is valued, the tapped land costs nothing here). The
+  Rite is an instant, so a copy whose sample deals it to the opponent could punish paying within the turn (no model saw 3
+  and 1 game overs in the two variants, not attributed); the next-turn horizon never plays the opponent's own turn, and
+  config B's values are identical with and without the Rite in the deck list. Forge AI never cast the Rite (seat 0
+  stayed at 12).
+
 ## Budget randomization (2026-11-30 directive "처리량" item 3, protocol 29, shard schema 6; self-play only)
 
 KataGo-style playout cap randomization, the first step of the planning doc "탐색 예산 배분과 속도": search games are
