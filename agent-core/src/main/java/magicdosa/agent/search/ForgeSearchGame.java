@@ -547,6 +547,11 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names {
 
     /** Merge identical root candidates into one arm (default; {@code -Dmagicdosa.search.rootArms=false} to compare). */
     static final boolean ROOT_ARMS = Boolean.parseBoolean(System.getProperty("magicdosa.search.rootArms", "true"));
+    /**
+     * Root arms by {@link CanonicalKey#armName} (default, 2026-12-06: hand cards and plain lands compared loosely) or by
+     * the exact {@link CanonicalKey#contentName} as before ({@code -Dmagicdosa.search.armMerge=content}, for comparison).
+     */
+    static final boolean LOOSE_ARMS = !"content".equals(System.getProperty("magicdosa.search.armMerge", "loose"));
     /** Root actions that are identical to an earlier one (same action on objects of identical content) -> that one. */
     private final Map<String, String> rootArms = new HashMap<>();
 
@@ -797,7 +802,8 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names {
             if (!ROOT_ARMS || !rootActions.contains(name) || rootArms.containsKey(name)) {
                 continue;
             }
-            String rep = firstOfClass.computeIfAbsent(CanonicalKey.armName(root, root.getCandidates(i)), k -> name);
+            String rep = firstOfClass.computeIfAbsent(LOOSE_ARMS
+                ? CanonicalKey.armName(root, root.getCandidates(i)) : CanonicalKey.contentName(root, root.getCandidates(i)), k -> name);
             if (!rep.equals(name)) {
                 rootArms.put(name, rep);
             }
