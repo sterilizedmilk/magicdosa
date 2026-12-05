@@ -1471,8 +1471,17 @@ public class ReplayAiController extends ObservedAiController {
         return out;
     }
 
+    /** While a recorded "pay" unless cost is paid the agent seat's way ({@link #answerPayCostToPreventEffect}). */
+    private boolean payingRecordedUnless;
+
     @Override
     protected boolean answerConfirmPayment(forge.game.cost.CostPart costPart, String string, SpellAbility sa) {
+        if (payingRecordedUnless) {
+            // the recorded unless cost answered "pay": the agent seat confirmed its parts without being asked
+            // (AgentPlayerController, 12-03 audit B2), so the record holds no confirmPayment; Forge AI's own answer
+            // throws for it ("AI is not supposed to reach this code": Wrath of the Skies' energy, wrath-energy-g1)
+            return true;
+        }
         ResolutionChoice r = choice("confirmPayment");
         if (r == null && scripted) {
             // a cost of the recorded action played here: the real game paid it (Forge AI pays without being asked; its
@@ -1498,7 +1507,12 @@ public class ReplayAiController extends ObservedAiController {
         if (!paid && r != null && flag(r, false)) {
             // 12-03 audit (payUnlessCost): an agent seat chooses to pay costs Forge AI declines (Wrath of the Skies'
             // energy, a behold): paid as the agent seat pays it, its questions answered from the record
-            return forge.game.player.PlaySpellAbility.payCostDuringAbilityResolve(this, player, cost, sa, null);
+            payingRecordedUnless = true;
+            try {
+                return forge.game.player.PlaySpellAbility.payCostDuringAbilityResolve(this, player, cost, sa, null);
+            } finally {
+                payingRecordedUnless = false;
+            }
         }
         return paid;
     }

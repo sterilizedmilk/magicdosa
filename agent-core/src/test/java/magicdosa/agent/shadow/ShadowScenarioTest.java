@@ -18,6 +18,9 @@ class ShadowScenarioTest {
 
     private static void clean(ShadowGame.Result r) {
         String why = "samples: " + r.samples;
+        // a shadow that stopped on an error (wrath-energy before 12-05: the other seat's energy payment threw in
+        // Forge AI) matched every decision it reached
+        assertEquals(null, r.error, "shadow error: " + r.errorDetail);
         assertEquals(0, r.identitySwapFailures, why);
         assertEquals(r.decisions, r.decisionsMatched, why);
         assertEquals(r.snapshots, r.snapshotsMatched, why);
