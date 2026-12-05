@@ -125,7 +125,11 @@ public final class ShadowGame {
         public final TreeMap<Integer, byte[]> boundaryHeaders = new TreeMap<>();
         public int criticalMismatches, minorOnlyMismatches;
         public int snapshots, snapshotsMatched;
+        /** Shadow events, those found in order in the record (diagnostic; {@link ShadowGame#alignedEvent}). */
         public int events, eventsMatched;
+        /** Record events of the stream; those no shadow event matched, by kind ({@link ShadowGame#recordEventKind}). */
+        public int recordEvents;
+        public final Map<String, Integer> recordEventsUnmatched = new TreeMap<>();
         public int rebuilds;
         public final List<String> gaps = new ArrayList<>();
         /**
@@ -174,6 +178,8 @@ public final class ShadowGame {
             r.snapshotsMatched = snapshotsMatched;
             r.events = events;
             r.eventsMatched = eventsMatched;
+            r.recordEvents = recordEvents;
+            r.recordEventsUnmatched.putAll(recordEventsUnmatched);
             r.rebuilds = rebuilds;
             r.hostRepairs = hostRepairs;
             r.poolOrders = poolOrders;
@@ -358,6 +364,70 @@ public final class ShadowGame {
     private static final int FAULT_AT = Integer.getInteger("magicdosa.shadowFaultAt", 0);
     long lastShadowSeq;
     final List<Event> shadowEvents = new ArrayList<>();
+
+    /**
+     * The event comparison (diagnostic) in order, not by number: a shadow event is found among the next record events
+     * of the stream, sequence numbers aside. Compared by number, one event more or less in the record (a look the
+     * shadow cannot tell, below) put every later event of the stream out of step (F1 f1u-0-g1 seat 1: 181 of 864).
+     * Shadow sequence number to the record's it matched; a recovery that replays from an earlier point takes the
+     * matches after it back.
+     */
+    private final TreeMap<Long, Long> alignedTo = new TreeMap<>();
+    private long realCursor = Long.MIN_VALUE;
+    /** How far ahead in the record a shadow event is looked for. */
+    private static final int ALIGN_WINDOW = 64;
+
+    private Event alignedEvent(Event e) {
+        if (!alignedTo.isEmpty() && e.getSeq() <= alignedTo.lastKey()) {
+            alignedTo.tailMap(e.getSeq(), true).clear();
+            realCursor = alignedTo.isEmpty() ? Long.MIN_VALUE : alignedTo.lastEntry().getValue();
+        }
+        Event plain = e.toBuilder().clearSeq().build();
+        int looked = 0;
+        // the shadow starts at a snapshot, not at the record's first event: the first search starts near its number
+        long from = realCursor == Long.MIN_VALUE ? e.getSeq() - ALIGN_WINDOW : realCursor;
+        for (Event r : rec.events.tailMap(from, false).values()) {
+            if (looked++ >= ALIGN_WINDOW) {
+                break;
+            }
+            if (r.toBuilder().clearSeq().build().equals(plain)) {
+                realCursor = r.getSeq();
+                alignedTo.put(e.getSeq(), r.getSeq());
+                return r;
+            }
+        }
+        return null;
+    }
+
+    /**
+     * The record events no shadow event matched, by kind. {@code other seat's look}: a card the other seat looked at
+     * (its library searched, its scry), told to this stream without the card. The adapter tells it when it shows an
+     * agent seat cards to choose from; the shadow plays the other seat from the record, so it never shows that seat
+     * anything and cannot tell it (nor does a real game against Forge AI). Not a gap in what the shadow knows: the live
+     * shadow reads these events from the real stream (identities, seen cards); only its own stream lacks them.
+     */
+    static String recordEventKind(Event r, int viewer) {
+        if (r.getBodyCase() == Event.BodyCase.CARD_REVEALED
+                && r.getCardRevealed().getReason() == magicdosa.protocol.v1.RevealReason.REVEAL_REASON_LOOKED_AT
+                && !r.getCardRevealed().getRevealedToSeatsList().contains(viewer)) {
+            return "other seat's look";
+        }
+        return r.getBodyCase().toString().toLowerCase(java.util.Locale.ROOT);
+    }
+
+    private void tallyEvents() {
+        result.recordEvents = rec.events.size();
+        result.recordEventsUnmatched.clear();
+        java.util.Set<Long> matched = new java.util.HashSet<>(alignedTo.values());
+        long first = matched.stream().mapToLong(Long::longValue).min().orElse(Long.MAX_VALUE);
+        for (Event r : rec.events.values()) {
+            if (!matched.contains(r.getSeq())) {
+                // the shadow starts at the game-start snapshot: what the record has before it, the shadow never plays
+                String kind = r.getSeq() < first ? "before the shadow's start" : recordEventKind(r, viewer);
+                result.recordEventsUnmatched.merge(kind, 1, Integer::sum);
+            }
+        }
+    }
 
     /** Runs the shadow to the end of the record on its own game thread. */
     public Result run() {
@@ -598,6 +668,7 @@ public final class ShadowGame {
         result.decisions = firstTry.size();
         result.decisionsMatched = (int) firstTry.values().stream().filter(x -> x).count();
         result.decisionsMatchedAfterRecovery = (int) lastTry.values().stream().filter(x -> x).count();
+        tallyEvents();
     }
 
     int startDecisionIdx;
@@ -853,7 +924,7 @@ public final class ShadowGame {
                     }
                 }
             }
-            if (real != null && real.equals(e)) {
+            if (alignedEvent(e) != null) {
                 result.eventsMatched++;
             } else {
                 sample(result.eventSamples, "seq " + e.getSeq() + " real=" + text(real) + " shadow=" + text(e));

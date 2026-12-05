@@ -108,13 +108,14 @@ public class ReplayAiController extends ObservedAiController {
             Event e = source.peek(seat);
             if (e == null) {
                 source.mismatch(seat, "priority asked; the record has no more");
-                passed();
+                passed(false);
                 return null;
             }
             switch (e.getBodyCase()) {
                 case PASS_PRIORITY -> {
                     source.consume(seat);
-                    passed();
+                    // as recorded: the real seat's pass was the engine's when it had nothing but pass
+                    passed(e.getEngineHandled());
                     return null;
                 }
                 case CAST_SPELL, ACTIVATE_ABILITY, PLAY_LAND, ACTIVATE_MANA_ABILITY -> {
@@ -210,8 +211,8 @@ public class ReplayAiController extends ObservedAiController {
         }
     }
 
-    private void passed() {
-        session.action(player, false, b -> b.setPassPriority(PassPriority.newBuilder().setSeat(seat)));
+    private void passed(boolean engineHandled) {
+        session.action(player, engineHandled, b -> b.setPassPriority(PassPriority.newBuilder().setSeat(seat)));
     }
 
     private SpellAbility action(Event e) {
