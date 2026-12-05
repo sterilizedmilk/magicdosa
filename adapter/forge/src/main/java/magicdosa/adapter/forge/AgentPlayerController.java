@@ -110,10 +110,11 @@ public class AgentPlayerController extends ObservedAiController {
     final CastChoices castChoices = new CastChoices(this);
     final CardChoices cardChoices = new CardChoices(this);
     final TargetRequests targetRequests = new TargetRequests(this);
+    final TriggerOrder triggerOrder = new TriggerOrder(this);
 
     @Override
     protected List<Object> checkpointParts() {
-        return List.of(castPlan, paymentSteps, costOrder, priorityWindow, castChoices, cardChoices, targetRequests);
+        return List.of(castPlan, paymentSteps, costOrder, priorityWindow, castChoices, cardChoices, targetRequests, triggerOrder);
     }
 
     static final SelectionConstraints ONE = SelectionConstraints.newBuilder().setMin(1).setMax(1).build();
@@ -1222,92 +1223,14 @@ public class AgentPlayerController extends ObservedAiController {
 
     // ---- triggered abilities: order, optional triggers, their targets and costs ----
 
-    /**
-     * The order simultaneous triggers go on the stack (TRIGGER_ORDER, Q9 ordered selection): candidates are the IDs
-     * issued when they triggered; the first one picked resolves first. Copies that nothing tells apart are put on in
-     * Forge's order (no choice); other lists with an entry that has no trigger ID are left to Forge AI (an intended
-     * delegation, watched by AllPairings).
-     */
     @Override
     public List<SpellAbility> orderSimultaneousSa(List<SpellAbility> activePlayerSAs) {
-        if (activePlayerSAs.size() < 2) {
-            return activePlayerSAs;
-        }
-        List<Candidate> candidates = new ArrayList<>();
-        for (SpellAbility sa : activePlayerSAs) {
-            long id = session.triggerId(sa);
-            if (!sa.isTrigger() || id == 0) {
-                if (sameCopies(session, activePlayerSAs)) {
-                    // copies of one spell or ability that do not differ yet (replicate: Consign to Memory's copies get
-                    // their new targets after they are on the stack): every order is the same (audit 2026-11-29, S3)
-                    return activePlayerSAs;
-                }
-                // intended delegation, watched by AllPairings; reported as stacked (last to first)
-                List<SpellAbility> r = super.orderSimultaneousSa(activePlayerSAs);
-                reportTriggerOrder(r, true);
-                return r;
-            }
-            magicdosa.protocol.v1.TriggerSource.Builder src = magicdosa.protocol.v1.TriggerSource.newBuilder()
-                .setSourceId(session.ids().idOf(sa.getHostCard())); // protocol 25
-            AbilityKey key = session.keys().abilityKey(sa);
-            if (key != null) {
-                src.setAbility(key);
-            }
-            candidates.add(Candidate.newBuilder().setTriggeredAbilityId(id).setTriggerSource(src).build());
-        }
-        int n = activePlayerSAs.size();
-        List<Integer> chosen = decide(DecisionType.DECISION_TYPE_TRIGGER_ORDER, "orderSimultaneousSa", candidates,
-            SelectionConstraints.newBuilder().setMin(n).setMax(n).setOrdered(true).build(), null,
-            () -> indicesOf(activePlayerSAs, forgeAi(() -> super.orderSimultaneousSa(new ArrayList<>(activePlayerSAs)))));
-        if (chosen == null) {
-            // AiController.orderPlaySa removes entries from the list it is given (upstream candidate): a copy
-            List<SpellAbility> r = forgeAi(() -> super.orderSimultaneousSa(new ArrayList<>(activePlayerSAs)));
-            reportTriggerOrder(r, true); // stacked last to first below (no event before 2026-12-02)
-            return r;
-        }
-        List<SpellAbility> out = new ArrayList<>();
-        for (int i : chosen) {
-            out.add(activePlayerSAs.get(i));
-        }
-        // the event lists them in the order they go on the stack (TriggerOrderChoice: first = put on the stack first);
-        // orderAndPlaySimultaneousSa puts this list on the stack from its last entry to its first (the first chosen ends
-        // on top), so the event is the chosen order reversed (it was the chosen order: a shadow replaying this seat as
-        // the other seat stacked them the other way round, gate 1 step 3 n30-g1)
-        TriggerOrderChoice.Builder t = TriggerOrderChoice.newBuilder().setSeat(session.seat(player));
-        for (int k = chosen.size() - 1; k >= 0; k--) {
-            t.addAbilityIds(candidates.get(chosen.get(k)).getTriggeredAbilityId());
-        }
-        session.reportAction(b -> b.setTriggerOrder(t));
-        return out;
+        return triggerOrder.orderSimultaneousSa(activePlayerSAs);
     }
 
-    /**
-     * Whether every entry is a copy of the same spell or ability with the same choices so far (targets, X, modes, the
-     * permission to choose new targets): nothing tells the copies apart, so their order is no choice.
-     */
-    static boolean sameCopies(ForgeGameSession session, List<SpellAbility> entries) {
-        Object first = null;
-        for (SpellAbility sa : entries) {
-            if (!sa.isCopied()) {
-                return false;
-            }
-            List<Object> shown = new ArrayList<>();
-            shown.add(sa.isSpell() ? session.keys().spellKey(sa) : session.keys().abilityKey(sa));
-            shown.add(session.targets(sa));
-            shown.add(sa.getXManaCostPaid());
-            shown.add(sa.isMayChooseNewTargets());
-            List<String> modes = new ArrayList<>();
-            for (SpellAbility sub = sa.getSubAbility(); sub != null; sub = sub.getSubAbility()) {
-                modes.add(sub.getDescription());
-            }
-            shown.add(modes);
-            if (first == null) {
-                first = shown;
-            } else if (!first.equals(shown)) {
-                return false;
-            }
-        }
-        return first != null;
+    /** Forge AI's own orderSimultaneousSa (the super call of the body that moved to TriggerOrder). */
+    final List<SpellAbility> forgeAiOrderSimultaneousSa(List<SpellAbility> activePlayerSAs) {
+        return super.orderSimultaneousSa(activePlayerSAs);
     }
 
     /** This controller stacks the ordered list last to first and reports the order itself (orderSimultaneousSa). */
@@ -1316,36 +1239,9 @@ public class AgentPlayerController extends ObservedAiController {
         return false;
     }
 
-    /** Puts the seat's simultaneous triggers on the stack as a human player would: ordered, then each one set up. */
     @Override
     public void orderAndPlaySimultaneousSa(List<SpellAbility> activePlayerSAs) {
-        List<SpellAbility> entries = List.copyOf(activePlayerSAs);
-        session.beginStacking(entries);
-        try {
-            List<SpellAbility> ordered = orderSimultaneousSa(activePlayerSAs);
-            for (int i = ordered.size() - 1; i >= 0; i--) {
-                SpellAbility next = ordered.get(i);
-                if (next.isTrigger() && !next.isCopied()) {
-                    PlaySpellAbility.playSpellAbility(this, player, next);
-                } else {
-                    if (next.isCopied()) {
-                        if (next.isSpell()) {
-                            if (!next.getHostCard().isInZone(ZoneType.Stack)) {
-                                next.setHostCard(player.getGame().getAction().moveToStack(next.getHostCard(), next));
-                            } else {
-                                player.getGame().getStackZone().add(next.getHostCard());
-                            }
-                        }
-                        if (next.isMayChooseNewTargets()) {
-                            next.setupNewTargets(player);
-                        }
-                    }
-                    player.getGame().getStack().add(next);
-                }
-            }
-        } finally {
-            session.endStacking(entries);
-        }
+        triggerOrder.orderAndPlaySimultaneousSa(activePlayerSAs);
     }
 
     /** A static trigger (resolved at once, without the stack): its targets and costs are chosen like a cast's. */

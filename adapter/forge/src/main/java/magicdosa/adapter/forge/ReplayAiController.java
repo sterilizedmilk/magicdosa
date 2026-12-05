@@ -1603,7 +1603,7 @@ public class ReplayAiController extends ObservedAiController {
             return source.hasChoice(seat, "chooseNewTargetsFor");
         }
         Event next = source.peek(seat);
-        return AgentPlayerController.sameCopies(session, entries)
+        return TriggerOrder.sameCopies(session, entries)
             && (next == null || next.getBodyCase() != Event.BodyCase.TRIGGER_ORDER);
     }
 
