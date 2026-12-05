@@ -192,6 +192,8 @@ public final class ShadowCheck {
         Map<Fingerprint.Level, Long> byLevel = new TreeMap<>();
         Map<String, Long> ends = new TreeMap<>();
         Map<String, Long> gapKinds = new TreeMap<>();
+        long recordEvents = 0;
+        Map<String, Long> recordUnmatched = new TreeMap<>();
         for (ShadowGame.Result r : results) {
             decisions += r.decisions;
             afterRecovery += r.decisionsMatchedAfterRecovery;
@@ -210,6 +212,8 @@ public final class ShadowCheck {
             snapMatched += r.snapshotsMatched;
             events += r.events;
             evMatched += r.eventsMatched;
+            recordEvents += r.recordEvents;
+            r.recordEventsUnmatched.forEach((k, v) -> recordUnmatched.merge(k, (long) v, Long::sum));
             critical += r.criticalMismatches;
             minorOnly += r.minorOnlyMismatches;
             millis += r.millis;
@@ -264,7 +268,10 @@ public final class ShadowCheck {
                 s.println("library orders taken from the hidden state at a decision or turn start (verification 1): " + libFix);
                 s.println("mana pools put in the real (public) order at a decision: " + poolFix);
                 s.println("turn-start snapshots: " + snapMatched + " of " + snapshots + " match (" + pct(snapMatched, snapshots) + ")");
-                s.println("events (diagnostic): " + evMatched + " of " + events + " identical (" + pct(evMatched, events) + ")");
+                s.println("events (diagnostic, in order): " + evMatched + " of " + events + " shadow events found in the record ("
+                    + pct(evMatched, events) + "); record events no shadow event matched: "
+                    + recordUnmatched.values().stream().mapToLong(Long::longValue).sum() + " of " + recordEvents + " " + recordUnmatched
+                    + " (\"other seat's look\": told only to an agent seat's stream, never by the shadow)");
                 s.println("rebuilds: " + rebuilds + "; streams with builder gaps: " + withGaps);
                 s.println("ends: " + ends);
                 s.println("run errors: " + errors + "; time " + millis + " ms (sum over streams)");
