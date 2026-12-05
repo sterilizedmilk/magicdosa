@@ -220,6 +220,189 @@ public final class PriorInheritance {
     }
 
     /**
+     * Measurement only (exact-state reuse, 2026-12-06): every root-seat node below the played arm (the nodes
+     * {@link #inherit} looks among), compared with the next root's public state: the renumbered key message (L1 basic,
+     * L2 objects, plus the request's type and context, counted as L3) by {@link magicdosa.agent.shadow.Fingerprint#diff},
+     * and the candidates' canonical names (L3). Classes, each with the visits of the nodes in it, how many nodes, and as
+     * root candidate indices the top of the merged improved policy and the most visited action:
+     * {@code strict} no difference at all; {@code critical} only minor fields differ (the shadow check's "경미");
+     * {@code l12} L1 and L2 equal, whatever L3. {@code diff} lists the differing paths (indices dropped) of the most
+     * visited node that is not strict, {@code ms} the time of the comparison.
+     */
+    public static String exact(Previous prev, ForgeSearchGame next) {
+        long t0 = System.nanoTime();
+        IsMcts.Edge played = prev.tree().root.edges.get(prev.played());
+        if (played == null) {
+            return "exact=[no-arm]";
+        }
+        Deque<Map.Entry<String, IsMcts.Node>> queue = new ArrayDeque<>();
+        boolean continued = false;
+        for (Map.Entry<String, IsMcts.Node> e : played.next.entrySet()) {
+            IsMcts.Node n = e.getValue();
+            if (n.continuation && n.seat == prev.seat()) {
+                continued = true;
+                IsMcts.Edge done = n.edges.get(ForgeSearchGame.DONE);
+                if (done != null) {
+                    queue.addAll(done.next.entrySet());
+                }
+            }
+        }
+        if (!continued) {
+            queue.addAll(played.next.entrySet());
+        }
+        com.google.protobuf.Message rootMsg = derivedFree(next.rootNodeMessage());
+        String rootSig = next.rootNodeSignature();
+        String[] classes = {"strict", "critical", "l12"};
+        List<List<IsMcts.Node>> matched = new ArrayList<>();
+        for (int i = 0; i < classes.length; i++) {
+            matched.add(new ArrayList<>());
+        }
+        Set<IsMcts.Node> seen = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
+        long all = 0;
+        int nodes = 0;
+        IsMcts.Node worst = null;
+        List<String> worstDiff = null;
+        while (!queue.isEmpty()) {
+            Map.Entry<String, IsMcts.Node> q = queue.poll();
+            IsMcts.Node n = q.getValue();
+            if (!seen.add(n)) {
+                continue;
+            }
+            if (!n.continuation && n.seat == prev.seat() && n.visits > 0) {
+                String info = q.getKey().substring(q.getKey().indexOf('|') + 1);
+                com.google.protobuf.Message m = derivedFree(prev.game().nodeMessage(info));
+                if (m != null) {
+                    all += n.visits;
+                    nodes++;
+                    List<magicdosa.agent.shadow.Fingerprint.Diff> d = magicdosa.agent.shadow.Fingerprint.diff(rootMsg, m);
+                    boolean names = rootSig != null && rootSig.equals(prev.game().nodeSignature(info));
+                    boolean l12 = true;
+                    boolean critical = false;
+                    List<String> paths = new ArrayList<>();
+                    for (magicdosa.agent.shadow.Fingerprint.Diff x : d) {
+                        if (x.level() != magicdosa.agent.shadow.Fingerprint.Level.L3) {
+                            l12 = false;
+                        }
+                        critical |= x.critical();
+                        String path = x.level() + (x.critical() ? "!" : "~") + x.path().replaceAll("\\[[^\\]]*\\]|#-?\\d+", "");
+                        if (!paths.contains(path)) {
+                            paths.add(path);
+                        }
+                    }
+                    if (!names) {
+                        paths.add("L3!candidates");
+                    }
+                    if (d.isEmpty() && names) {
+                        matched.get(0).add(n);
+                    }
+                    if (!critical && names) {
+                        matched.get(1).add(n);
+                    }
+                    if (l12) {
+                        matched.get(2).add(n);
+                    }
+                    if (!(d.isEmpty() && names) && (worst == null || n.visits > worst.visits)) {
+                        worst = n;
+                        worstDiff = paths;
+                    }
+                }
+            }
+            for (IsMcts.Edge e : n.edges.values()) {
+                queue.addAll(e.next.entrySet());
+            }
+        }
+        StringBuilder b = new StringBuilder("exact=[all:").append(all).append('/').append(nodes);
+        for (int i = 0; i < classes.length; i++) {
+            b.append(' ').append(classes[i]).append(':').append(merged(matched.get(i), prev, next));
+        }
+        b.append(" diff:").append(worstDiff == null ? "-" : String.join(",", worstDiff.subList(0, Math.min(8, worstDiff.size()))));
+        b.append(" ms:").append(String.format(java.util.Locale.ROOT, "%.2f", (System.nanoTime() - t0) / 1e6));
+        b.append(" keyMs:").append(String.format(java.util.Locale.ROOT, "%.3f", prev.game().nodeMessageCount.get() == 0 ? 0.0
+            : prev.game().nodeMessageNanos.get() / 1e6 / prev.game().nodeMessageCount.get()));
+        return b.append(']').toString();
+    }
+
+    /**
+     * Without agent-core's own inputs derived from the state (combat summary, available mana, derived inputs, candidate
+     * outlooks): the real request carries them, a tree request does not (they are computed at the leaves only).
+     */
+    private static com.google.protobuf.Message derivedFree(com.google.protobuf.Message m) {
+        if (!(m instanceof magicdosa.protocol.v1.DecisionRequest r)) {
+            return m;
+        }
+        return r.toBuilder().clearCandidateOutlooks().setObservation(r.getObservation().toBuilder().clearCombatSummary()
+            .clearAvailableMana().clearOpponentAvailableMana().clearDerivedInputs()).build();
+    }
+
+    /** visits/nodes/piTop/mostVisited of the merged nodes (logits and value of the most visited one, edges summed). */
+    private static String merged(List<IsMcts.Node> nodes, Previous prev, ForgeSearchGame next) {
+        if (nodes.isEmpty()) {
+            return "0/0/-/-";
+        }
+        IsMcts.Node head = nodes.get(0);
+        long visits = 0;
+        Map<String, long[]> nByAct = new java.util.LinkedHashMap<>();
+        Map<String, Double> rByAct = new HashMap<>();
+        for (IsMcts.Node n : nodes) {
+            visits += n.visits;
+            if (n.visits > head.visits) {
+                head = n;
+            }
+            for (IsMcts.Edge e : n.edges.values()) {
+                nByAct.computeIfAbsent(e.action, k -> new long[1])[0] += e.visits;
+                rByAct.merge(e.action, e.reward, Double::sum);
+            }
+        }
+        Set<String> actions = new LinkedHashSet<>();
+        if (head.logits != null) {
+            actions.addAll(head.logits.keySet());
+        }
+        actions.addAll(nByAct.keySet());
+        List<String> acts = new ArrayList<>(actions);
+        int k = acts.size();
+        long[] n = new long[k];
+        double[] mean = new double[k];
+        double[] lg = head.logits == null ? null : new double[k];
+        for (int i = 0; i < k; i++) {
+            long[] v = nByAct.get(acts.get(i));
+            n[i] = v == null ? 0 : v[0];
+            mean[i] = n[i] == 0 ? Double.NaN : rByAct.get(acts.get(i)) / n[i];
+            if (lg != null) {
+                Double x = head.logits.get(acts.get(i));
+                lg[i] = x == null ? Double.NaN : x;
+            }
+        }
+        SearchConfig.Gumbel g = prev.gumbel();
+        double[] pi = GumbelMath.improvedPolicy(lg, n, mean, head.netValue, null, g.cVisit(), g.cScale(), g.normalize(),
+            g.qFloor());
+        String top = null;
+        String most = null;
+        double best = -1;
+        long mostN = -1;
+        for (int i = 0; i < k; i++) {
+            if (pi[i] > best) {
+                best = pi[i];
+                top = acts.get(i);
+            }
+            if (n[i] > mostN) {
+                mostN = n[i];
+                most = acts.get(i);
+            }
+        }
+        return visits + "/" + nodes.size() + "/" + rootIndex(top, next) + "/" + rootIndex(most, next);
+    }
+
+    /** The root candidate index whose canonical name is {@code name} ("done" -> -1 as the answer prints it); "?" if none. */
+    private static String rootIndex(String name, ForgeSearchGame next) {
+        for (String a : next.rootActions()) {
+            if (name != null && name.equals(next.rootNodeName(a))) {
+                return String.valueOf(next.rootCandidate(a));
+            }
+        }
+        return "?";
+    }
+
+    /**
      * The network's root policy {@code p} (by root action index) with the inherited improved policy over the actions it
      * names: those actions keep the network's total mass on them, shared in the improved policy's proportions; the
      * others keep the network's own. A total of 0 on either side leaves {@code p}.

@@ -557,7 +557,8 @@ final class ShadowSearchBridge {
             }
             if (magicdosa.agent.search.PriorInheritance.MEASURE) {
                 reuseMeasure = why.startsWith("found") || why.startsWith("not in") ? why.replace(' ', '_') + " "
-                    + magicdosa.agent.search.PriorInheritance.describe(inheritPrev, in, g) : why.replace(' ', '_');
+                    + magicdosa.agent.search.PriorInheritance.describe(inheritPrev, in, g) + " "
+                    + magicdosa.agent.search.PriorInheritance.exact(inheritPrev, g) : why.replace(' ', '_');
             }
         }
         // budget randomization (self-play only, off by default): a confirmed kill on the table always gets the full budget

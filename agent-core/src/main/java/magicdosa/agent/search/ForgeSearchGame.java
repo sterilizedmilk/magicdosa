@@ -608,6 +608,22 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names {
 
     /** Prior inheritance: the root seat's tree nodes (G5 key) -> their type and sorted canonical candidate names. */
     private final Map<String, String> nodeSignatures = new java.util.concurrent.ConcurrentHashMap<>();
+    /** Measurement only (reuseMeasure): the root seat's tree nodes (G5 key) -> the renumbered message the key hashes. */
+    private final Map<String, com.google.protobuf.Message> nodeMessages = new java.util.concurrent.ConcurrentHashMap<>();
+    /** Measurement only: time spent building {@link #nodeMessages} and how many were built. */
+    public final java.util.concurrent.atomic.AtomicLong nodeMessageNanos = new java.util.concurrent.atomic.AtomicLong();
+    public final java.util.concurrent.atomic.AtomicLong nodeMessageCount = new java.util.concurrent.atomic.AtomicLong();
+
+    /** Measurement only: a root-seat tree node's renumbered key message; null if not kept. */
+    public com.google.protobuf.Message nodeMessage(String info) {
+        return nodeMessages.get(info);
+    }
+
+    /** Measurement only: the root request's renumbered key message as a tree node of this seat would have it. */
+    public com.google.protobuf.Message rootNodeMessage() {
+        return CanonicalKey.nodeMessage(root);
+    }
+
     /** Prior inheritance: the root request's G5 node key and canonical candidate names, computed once. */
     private CanonicalKey.Canon rootNode;
 
@@ -1989,6 +2005,12 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names {
                 }
                 if (PriorInheritance.tracking() && r.getSeat() == rootSeat) {
                     nodeSignatures.putIfAbsent(info, signature(r.getType(), names)); // prior inheritance's fallback match
+                    if (PriorInheritance.MEASURE && !nodeMessages.containsKey(info)) {
+                        long tm = System.nanoTime();
+                        nodeMessages.putIfAbsent(info, CanonicalKey.nodeMessage(r)); // exact-state reuse measurement
+                        nodeMessageNanos.addAndGet(System.nanoTime() - tm);
+                        nodeMessageCount.incrementAndGet();
+                    }
                 }
                 if (NODE_KEY_STATS) {
                     count("node key: tree request " + r.getType().name().replace("DECISION_TYPE_", "")
