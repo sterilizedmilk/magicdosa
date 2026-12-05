@@ -47,9 +47,18 @@ public final class HeadToHead {
         return "forge-ai".equals(System.getProperty("magicdosa.agentPolicy" + side));
     }
 
+    /**
+     * Seat of side A in a match: seat 0 in even matches and seat 1 in odd ones, or always seat 0 with
+     * {@code -Dmagicdosa.h2hFixedSeats=true} (each side then always plays the same deck: side A deck0, side B deck1; the
+     * starting player of the first game still comes from the seed).
+     */
+    static int seatOfA(int match) {
+        return Boolean.getBoolean("magicdosa.h2hFixedSeats") ? 0 : match % 2;
+    }
+
     /** Agent seats of a match: the seats of the sides that have an agent-core (A sits in seat 0 in even matches). */
     static Set<Integer> agentSeats(int match, boolean plainA, boolean plainB) {
-        int seatOfA = match % 2;
+        int seatOfA = seatOfA(match);
         Set<Integer> seats = new java.util.TreeSet<>();
         if (!plainA) {
             seats.add(seatOfA);
@@ -191,10 +200,10 @@ public final class HeadToHead {
                 public Set<Integer> flatMonteCarloSeats(int match) {
                     Set<Integer> seats = new java.util.TreeSet<>();
                     if (flatA) {
-                        seats.add(match % 2);
+                        seats.add(seatOfA(match));
                     }
                     if (flatB) {
-                        seats.add(1 - match % 2);
+                        seats.add(1 - seatOfA(match));
                     }
                     return seats;
                 }
@@ -203,7 +212,7 @@ public final class HeadToHead {
                 public void beforeMatch(int match) {
                     DecisionClient ca = a == null ? null : a.client();
                     DecisionClient cb = b == null ? null : b.client();
-                    if (match % 2 == 0) {
+                    if (seatOfA(match) == 0) {
                         router.assign(ca, cb);
                     } else {
                         router.assign(cb, ca);
@@ -212,7 +221,7 @@ public final class HeadToHead {
 
                 @Override
                 public void afterMatch(int match, ForgeMatchRunner.Result r) {
-                    int seatOfA = match % 2;
+                    int seatOfA = seatOfA(match);
                     int wa = r.gamesWon()[seatOfA];
                     int wb = r.gamesWon()[1 - seatOfA];
                     synchronized (perMatch) {
