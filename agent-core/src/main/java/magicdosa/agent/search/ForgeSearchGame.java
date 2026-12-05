@@ -789,14 +789,15 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names {
         }
         // the root decision's first step: its fitting candidates and, where it may stop at once, "done"
         this.rootActions = List.copyOf(stepActions(rootNames, fitting(root, all, List.of()), doneAllowed(root, List.of())));
-        // identical candidates are one arm (2026-11-29 log review, finding 5): the first of each class stands for it
+        // identical candidates are one arm (2026-11-29 log review, finding 5): the first of each class stands for it;
+        // hand cards and plain lands compare by CanonicalKey.armName (2026-12-06, search-redundant-1206 item C)
         Map<String, String> firstOfClass = new HashMap<>();
         for (int i = 0; i < root.getCandidatesCount(); i++) {
             String name = rootNames.get(i);
             if (!ROOT_ARMS || !rootActions.contains(name) || rootArms.containsKey(name)) {
                 continue;
             }
-            String rep = firstOfClass.computeIfAbsent(CanonicalKey.contentName(root, root.getCandidates(i)), k -> name);
+            String rep = firstOfClass.computeIfAbsent(CanonicalKey.armName(root, root.getCandidates(i)), k -> name);
             if (!rep.equals(name)) {
                 rootArms.put(name, rep);
             }
