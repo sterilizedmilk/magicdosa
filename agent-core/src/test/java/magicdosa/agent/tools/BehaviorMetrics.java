@@ -87,6 +87,8 @@ public final class BehaviorMetrics {
         public int landMissed;
         public int priorityChoices;
         public int passed;
+        public int librarySearches;     // ⑨ a search of the own library for a card (a fetch land, a tutor) with cards offered
+        public int librarySearchNothing; // ⑨ ... answered with nothing ("done", fail to find)
         public long turns;
         public int confidentGames;
         public long confidentTurnsToEnd;
@@ -106,6 +108,8 @@ public final class BehaviorMetrics {
             landMissed += o.landMissed;
             priorityChoices += o.priorityChoices;
             passed += o.passed;
+            librarySearches += o.librarySearches;
+            librarySearchNothing += o.librarySearchNothing;
             turns += o.turns;
             confidentGames += o.confidentGames;
             confidentTurnsToEnd += o.confidentTurnsToEnd;
@@ -206,6 +210,17 @@ public final class BehaviorMetrics {
                             }
                         }
                     }
+                    case DECISION_TYPE_CHOOSE_CARDS -> {
+                        // ⑨ (search-noise 2026-12-05): a fetch land's or tutor's search of the own library that offered
+                        // cards and was answered with none (the engine's prompt names the library; metrics only)
+                        if (q.getContext().getEnginePrompt().contains("from your library") && q.getCandidatesCount() > 0
+                            && q.getConstraints().getMin() == 0) {
+                            t.librarySearches++;
+                            if (d.getAppliedList().isEmpty()) {
+                                t.librarySearchNothing++;
+                            }
+                        }
+                    }
                     default -> { }
                 }
             }
@@ -267,8 +282,8 @@ public final class BehaviorMetrics {
         List<String> out = new ArrayList<>();
         out.add("| matchup | mode | games | win % | ① kill not closed | ② free damage missed | ③ land not played"
             + " | ④ pass share | ⑤ mean turns | ⑤ turns from value ≥ 0.9 to end (games, won %)"
-            + " | ⑥ mana burned / turn | ⑦ colour screw | ⑧ mana left (b)+(c) |");
-        out.add("| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |");
+            + " | ⑥ mana burned / turn | ⑦ colour screw | ⑧ mana left (b)+(c) | ⑨ library search found nothing |");
+        out.add("| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |");
         groups.forEach((key, t) -> out.add(row(key.split("\t")[0], key.split("\t")[1], t)));
         return out;
     }
@@ -284,7 +299,7 @@ public final class BehaviorMetrics {
             + share(t.passed, t.priorityChoices) + " | "
             + String.format(Locale.ROOT, "%.1f", (double) t.turns / Math.max(1, t.games)) + " | " + confident + " | "
             + ManaWaste.burnedCell(t.mana, t.games, t.turns) + " | " + ManaWaste.screwCell(t.mana, t.games) + " | "
-            + ManaWaste.leftCell(t.mana) + " |";
+            + ManaWaste.leftCell(t.mana) + " | " + share(t.librarySearchNothing, t.librarySearches) + " |";
     }
 
     static String share(int k, int n) {

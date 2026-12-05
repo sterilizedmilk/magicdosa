@@ -116,7 +116,7 @@ class BehaviorMetricsTest {
         assertEquals(5, t.turns);
         assertEquals(1, t.confidentGames);
         assertEquals(2, t.confidentTurnsToEnd); // first root value >= 0.9 on turn 3, game ends turn 5
-        assertEquals("| A vs B | search | 1 | 100.0 | 50.0% (1/2) | 100.0% (1/1) | 50.0% (1/2) | 75.0% (3/4) | 5.0 | 2.0 (1, 100%) | 0.000 (0.00/game) | n/a (protocol < 25) | - |",
+        assertEquals("| A vs B | search | 1 | 100.0 | 50.0% (1/2) | 100.0% (1/1) | 50.0% (1/2) | 75.0% (3/4) | 5.0 | 2.0 (1, 100%) | 0.000 (0.00/game) | n/a (protocol < 25) | - | - |",
             BehaviorMetrics.row("A vs B", "search", t));
     }
 
@@ -140,7 +140,26 @@ class BehaviorMetricsTest {
     @Test
     void killCheckNotAvailableBeforeProtocol17() {
         Tally t = BehaviorMetrics.game(game(16), TYPES).get(0).tally();
-        assertEquals("| x | search | 1 | 100.0 | n/a (protocol < 17) | 100.0% (1/1) | 50.0% (1/2) | 75.0% (3/4) | 5.0 | 2.0 (1, 100%) | 0.000 (0.00/game) | n/a (protocol < 25) | - |",
+        assertEquals("| x | search | 1 | 100.0 | n/a (protocol < 17) | 100.0% (1/1) | 50.0% (1/2) | 75.0% (3/4) | 5.0 | 2.0 (1, 100%) | 0.000 (0.00/game) | n/a (protocol < 25) | - | - |",
             BehaviorMetrics.row("x", "search", t));
+    }
+
+    /** ⑨ (search-noise 2026-12-05): a search of the own library that offered cards, answered with nothing. */
+    @Test
+    void librarySearchFoundNothing() {
+        List<LogRecord> g = new ArrayList<>(game(17));
+        DecisionStep step = search(0.5f);
+        Candidate card = Candidate.newBuilder().setCardId(8).build();
+        for (int found = 0; found < 3; found++) {
+            LogRecord r = decision(2, 0, DecisionType.DECISION_TYPE_CHOOSE_CARDS, List.of(), List.of(card, card),
+                found == 0 ? List.of() : List.of(found - 1), step, KillCheckOutcome.KILL_CHECK_OUTCOME_NONE);
+            g.add(1, r.toBuilder().setDecision(r.getDecision().toBuilder().setRequest(r.getDecision().getRequest()
+                .toBuilder().setContext(magicdosa.protocol.v1.DecisionContext.newBuilder()
+                    .setEnginePrompt("Select a card from your library")))).build());
+        }
+        Tally t = BehaviorMetrics.game(g, TYPES).get(0).tally();
+        assertEquals(3, t.librarySearches);
+        assertEquals(1, t.librarySearchNothing);
+        assertEquals(0, BehaviorMetrics.game(game(17), TYPES).get(0).tally().librarySearches);
     }
 }
