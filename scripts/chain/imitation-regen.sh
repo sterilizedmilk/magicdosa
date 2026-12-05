@@ -13,6 +13,7 @@
 # runner entry point that runs RandomGames units on threads; not written yet, see docs/league.md "Imitation data").
 # Then ImitationShards converts the logs to Arrow shards tagged source=imitation:forge-ai: one shard per game holding
 # both seats' rows, each row with its seat and that seat's game result (ShardWriter: result = winner == row seat).
+# --boundary (shard schema 12): also writes the turn-boundary rows that boundary-lambda value training needs.
 # Audit S4 (the shadow Forge AI's chosen action was not a candidate, the layer answered pass): once the log marks those
 # records, the converter sets the shard column not_teacher_choice and magicdosa.imitation drops them from the policy
 # target (value target kept). Until the marker exists nothing is dropped. Out: $RUNS/imitation-gen0/{logs/u<i>, shards}.
@@ -56,5 +57,5 @@ done
 ok=$(ls $OUT/logs/u*/summary.txt 2>/dev/null | wc -l)
 [ "$ok" -eq "$UNITS" ] || { log "imitation-regen: only $ok of $UNITS units finished; rerun to resume"; exit 1; }
 ( cd $FORGE_GUI && $JAVA -Xmx4g --add-opens=java.base/java.nio=ALL-UNNAMED -Dfile.encoding=UTF-8 -cp "$CP" magicdosa.agent.tools.ImitationShards \
-    "$(cygpath -w $OUT/logs)" "$(cygpath -w $OUT/shards)" 4 > $OUT/convert.log 2>&1 )
+    "$(cygpath -w $OUT/logs)" "$(cygpath -w $OUT/shards)" 4 --boundary > $OUT/convert.log 2>&1 )
 log "imitation-regen: done, $(tail -1 $OUT/convert.log)"
