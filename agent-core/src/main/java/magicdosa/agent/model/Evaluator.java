@@ -26,6 +26,19 @@ public interface Evaluator extends AutoCloseable {
      */
     Evaluation evaluate(DecisionRequest request, List<Integer> candidates, List<Integer> chosen);
 
+    /**
+     * The exact input this evaluator reads for the step, for {@link NetworkCache}: equal inputs must give equal answers
+     * from {@link #evaluate(NetworkInput)}. Null (the default): this evaluator cannot say, and is never cached.
+     */
+    default NetworkInput input(DecisionRequest request, List<Integer> candidates, List<Integer> chosen) {
+        return null;
+    }
+
+    /** The answer to an input from {@link #input}; only evaluators that return inputs implement it. */
+    default Evaluation evaluate(NetworkInput input) {
+        throw new UnsupportedOperationException(getClass().getSimpleName() + " gives no inputs");
+    }
+
     /** The first step of {@code request}: all its candidates, nothing chosen yet. */
     default Evaluation evaluate(DecisionRequest request) {
         List<Integer> all = new java.util.ArrayList<>();
