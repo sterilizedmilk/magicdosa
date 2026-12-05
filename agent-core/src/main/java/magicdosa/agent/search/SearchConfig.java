@@ -199,11 +199,19 @@ public record SearchConfig(long budget, double exploration, boolean opponentInTr
 
     /** "12 per candidate x4" or "budget 40", the rollout policy, the horizon and the leaf evaluation. */
     public String describe() {
+        return describe(leafEvaluation);
+    }
+
+    /**
+     * {@link #describe()} naming the leaf evaluation the run used: the leaf network's when a model is loaded
+     * ({@code SearchResult.recordedLeafEvaluation}), where {@link #leafEvaluation} only says what a run without one uses.
+     */
+    public String describe(LeafEvaluation used) {
         if (networkAlone) {
             return "network alone (the leaf network's policy head at every search root)";
         }
         return (perCandidate == 0 ? "budget " + budget : perCandidate + " per candidate x" + multiplier) + ", rollout "
-            + rolloutName(rollout) + ", horizon " + horizonName(horizon) + ", leaf " + leafName(leafEvaluation)
+            + rolloutName(rollout) + ", horizon " + horizonName(horizon) + ", leaf " + leafName(used)
             + (gumbel == null ? ", ucb1" : ", gumbel k" + gumbel.maxK() + (gumbel.noise() ? " noise" : "")
                 + " cVisit " + gumbel.cVisit() + " cScale " + gumbel.cScale() + (gumbel.normalize() ? " normalized" : "")
                 + (gumbel.policyPrior() ? " policy prior" + (gumbel.priorMix() > 0 ? " mix " + gumbel.priorMix() : "") : "")

@@ -1105,6 +1105,13 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names {
                     }
                     count("replay: the recorded source is not in the copy's kind");
                 }
+                // a step neither game asks (one option) of the other seat's recorded action: the source its payment
+                // names (mod-0-g3 decision 119: the land tapped for one spell and sacrificed for the next, which the
+                // root no longer shows tapped)
+                Card paid = seat == rootSeat ? null : client.recordedSource(kind);
+                if (paid != null) {
+                    return paid;
+                }
                 // a step the real game did not ask (one option): a card of the kind the root shows tapped
                 for (Card c : kind) {
                     if (!c.isTapped() && tappedAtRoot().contains(c.getId())) {
@@ -1421,7 +1428,8 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names {
         /**
          * Before the root, the other seat as the record shows it since the anchor (audit G8 (a)): at a priority decision
          * its next recorded action (a pass; a cast, activation or land play, matched by the card's Forge card number and
-         * the spell or ability key), then that action's recorded targets and mana payment. Null: not answerable here.
+         * the spell or ability key), then that action's recorded targets, mana payment and the cards it paid as a cost
+         * ({@code cost_ids}). Null: not answerable here.
          */
         private DecisionResponse replayOther(DecisionRequest r, DecisionResponse.Builder out) {
             List<magicdosa.protocol.v1.Event> others = anchor.others();
@@ -1485,6 +1493,29 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names {
                     }
                     return null;
                 }
+                case DECISION_TYPE_CHOOSE_CARDS -> {
+                    // the cards its recorded action paid as a cost (sacrificed, discarded, exiled; mod-0-g3 decision
+                    // 119: a flashback Lava Dart's Mountain, where Forge AI sacrificed the other land in every copy)
+                    List<Long> costs = otherAction == null ? List.of()
+                        : otherAction.hasCastSpell() ? otherAction.getCastSpell().getCostIdsList()
+                        : otherAction.getActivateAbility().getCostIdsList();
+                    List<Integer> chosen = new ArrayList<>();
+                    for (long cost : costs) {
+                        for (int i = 0; i < r.getCandidatesCount(); i++) {
+                            if (!chosen.contains(i) && r.getCandidates(i).getActionCase() == Candidate.ActionCase.CARD_ID
+                                    && sameCard(cost, r.getCandidates(i).getCardId())) {
+                                chosen.add(i);
+                                break;
+                            }
+                        }
+                    }
+                    if (chosen.isEmpty() || chosen.size() < r.getConstraints().getMin()
+                            || chosen.size() > r.getConstraints().getMax()) {
+                        return null; // not a choice of those cards (or cards the root seat cannot name): Forge AI
+                    }
+                    count("replay: the other seat's recorded cost cards");
+                    return out.addAllChosen(chosen).build();
+                }
                 default -> {
                     return null;
                 }
@@ -1544,6 +1575,27 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names {
                 }
             }
             return -1;
+        }
+
+        /**
+         * Before the root: the untapped card of {@code kind} that the next source piece of the other seat's recorded
+         * payment names (the piece is then spent), null if it names none of them.
+         */
+        private Card recordedSource(List<Card> kind) {
+            List<magicdosa.protocol.v1.ManaPayment> pay = otherAction == null ? List.of()
+                : otherAction.hasCastSpell() ? otherAction.getCastSpell().getPaymentList()
+                : otherAction.getActivateAbility().getPaymentList();
+            for (int i = otherPayment; i < pay.size(); i++) {
+                Card was = pay.get(i).hasAbility() ? shadowSession.cardOfFormer(pay.get(i).getAbility().getSourceId()) : null;
+                for (Card c : kind) {
+                    if (was != null && !c.isTapped() && c.getId() == was.getId()) {
+                        otherPayment = i + 1;
+                        count("replay: the other seat's recorded source for a step not asked");
+                        return c;
+                    }
+                }
+            }
+            return null;
         }
 
         /** Before the root: the Forge card number of the source the recorded payment step tapped (-1: none). */
