@@ -408,6 +408,19 @@ public final class BehaviorMetrics {
 
     // --- main -----------------------------------------------------------------------------------------------------
 
+    /**
+     * The HeadToHead side of a seat ({@code --sides}): logs are named {@code <prefix>-<match>-g<game>.pb.gz} and side A
+     * sits in seat {@code match % 2} (HeadToHead.agentSeats); "?" for another name.
+     */
+    static String side(Path log, int seat) {
+        java.util.regex.Matcher m = java.util.regex.Pattern.compile("-(\\d+)-g\\d+\\.pb\\.gz$")
+            .matcher(log.getFileName().toString());
+        if (!m.find()) {
+            return "?";
+        }
+        return Integer.parseInt(m.group(1)) % 2 == seat ? "A" : "B";
+    }
+
     public static void main(String[] args) throws IOException {
         String label = "run";
         Path cards = Path.of("res/cardsfolder");
@@ -415,6 +428,7 @@ public final class BehaviorMetrics {
         Path casesOut = null;
         Path harmOut = null;
         int top = 10;
+        boolean sides = false;
         List<Path> inputs = new ArrayList<>();
         for (int i = 0; i < args.length; i++) {
             switch (args[i]) {
@@ -424,12 +438,13 @@ public final class BehaviorMetrics {
                 case "--cases" -> casesOut = Path.of(args[++i]);
                 case "--harm" -> harmOut = Path.of(args[++i]);
                 case "--top" -> top = Integer.parseInt(args[++i]);
+                case "--sides" -> sides = true;
                 default -> inputs.add(Path.of(args[i]));
             }
         }
         if (inputs.isEmpty() || !Files.isDirectory(cards)) {
             System.err.println("usage: BehaviorMetrics --label NAME [--cards res/cardsfolder] [--out table.md]"
-                + " [--cases burns.md [--top N]] [--harm harm.md] <log dir or file>...");
+                + " [--cases burns.md [--top N]] [--harm harm.md] [--sides] <log dir or file>...");
             System.exit(2);
         }
         Types types = new CardScripts(cards);
@@ -450,9 +465,10 @@ public final class BehaviorMetrics {
                     skipped++;
                 }
                 for (SeatResult s : seats) {
-                    groups.computeIfAbsent(s.matchup() + "\t" + s.mode(), k -> new Tally()).add(s.tally());
-                    all.computeIfAbsent("all\t" + s.mode(), k -> new Tally()).add(s.tally());
-                    burns.computeIfAbsent(s.mode(), k -> new ArrayList<>()).addAll(s.burns());
+                    String mode = sides ? s.mode() + " side " + side(f, s.seat()) : s.mode();
+                    groups.computeIfAbsent(s.matchup() + "\t" + mode, k -> new Tally()).add(s.tally());
+                    all.computeIfAbsent("all\t" + mode, k -> new Tally()).add(s.tally());
+                    burns.computeIfAbsent(mode, k -> new ArrayList<>()).addAll(s.burns());
                 }
             }
         }
