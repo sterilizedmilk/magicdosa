@@ -1987,7 +1987,7 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names {
                 if (canon.outsideRefs() > 0) {
                     count("node key: candidates naming objects outside the key " + r.getType().name().replace("DECISION_TYPE_", ""));
                 }
-                if (PriorInheritance.MODE != PriorInheritance.Mode.OFF && r.getSeat() == rootSeat) {
+                if (PriorInheritance.tracking() && r.getSeat() == rootSeat) {
                     nodeSignatures.putIfAbsent(info, signature(r.getType(), names)); // prior inheritance's fallback match
                 }
                 if (NODE_KEY_STATS) {

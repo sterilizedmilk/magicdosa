@@ -33,6 +33,17 @@ public final class PriorInheritance {
 
     public static volatile Mode MODE = mode(System.getProperty("magicdosa.search.inheritPrior", "policy"));
 
+    /**
+     * Measurement only (2026-12-06, re-search study, item E): find the previous tree's node even with the mode off and
+     * print what it held ({@link #describe}); the search itself is unchanged when the mode is off.
+     */
+    public static final boolean MEASURE = Boolean.getBoolean("magicdosa.search.reuseMeasure");
+
+    /** Whether the previous tree's node is looked up at all (the mode, or the measurement). */
+    public static boolean tracking() {
+        return MODE != Mode.OFF || MEASURE;
+    }
+
     static Mode mode(String s) {
         return switch (s) {
             case "off", "false" -> Mode.OFF;
@@ -54,12 +65,13 @@ public final class PriorInheritance {
      * with {@link Mode#POLICY_AND_Q} the (visits, summed reward) by root action (else null), and how the node matched
      * ("key" or "names").
      */
-    public record Inherited(Map<String, Double> policy, long visits, Map<String, double[]> q, String match) {
+    public record Inherited(Map<String, Double> policy, long visits, Map<String, double[]> q, String match,
+                            Map<String, Long> nodeVisits) {
     }
 
     /** The previous tree's node for {@code next}'s root and what it hands on; null when there is none. */
     public static Inherited inherit(Previous prev, ForgeSearchGame next) {
-        if (MODE == Mode.OFF || prev == null || prev.played() == null) {
+        if (!tracking() || prev == null || prev.played() == null) {
             return null;
         }
         IsMcts.Edge played = prev.tree().root.edges.get(prev.played());
@@ -156,12 +168,16 @@ public final class PriorInheritance {
         }
         Map<String, Double> policy = new HashMap<>();
         Map<String, double[]> qs = MODE == Mode.POLICY_AND_Q ? new HashMap<>() : null;
+        Map<String, Long> nodeVisits = new HashMap<>();
         for (int i = 0; i < rootActions.size(); i++) {
             String c = names.get(i);
             if (c == null || !byName.containsKey(c)) {
                 continue;
             }
             policy.put(rootActions.get(i), byName.get(c) / sharing.get(c));
+            if (statsByName.containsKey(c)) {
+                nodeVisits.put(rootActions.get(i), (long) statsByName.get(c)[0]);
+            }
             if (qs != null && statsByName.containsKey(c)) {
                 qs.put(rootActions.get(i), statsByName.get(c));
             }
@@ -169,7 +185,38 @@ public final class PriorInheritance {
         if (policy.isEmpty()) {
             return null;
         }
-        return new Inherited(policy, best.visits, qs, bestExact ? "key" : "names");
+        return new Inherited(policy, best.visits, qs, bestExact ? "key" : "names", nodeVisits);
+    }
+
+    /**
+     * Measurement only: the previous search's visits (its root, the played arm, the node found) and, as root candidate
+     * indices, the node's most visited action and its improved policy's top action. Identical candidates share a name,
+     * so the index is the first of them.
+     */
+    public static String describe(Previous prev, Inherited in, ForgeSearchGame next) {
+        IsMcts.Edge played = prev.tree().root.edges.get(prev.played());
+        StringBuilder b = new StringBuilder("prevVisits:").append(prev.tree().root.visits)
+            .append(" playedVisits:").append(played == null ? 0 : played.visits);
+        if (in == null) {
+            return b.append(" node:none").toString();
+        }
+        String top = null;
+        String visited = null;
+        for (String a : next.rootActions()) {
+            Double p = in.policy().get(a);
+            if (p != null && (top == null || p > in.policy().get(top))) {
+                top = a;
+            }
+            Long n = in.nodeVisits().get(a);
+            if (n != null && (visited == null || n > in.nodeVisits().get(visited))) {
+                visited = a;
+            }
+        }
+        return b.append(" node:").append(in.match()).append(" nodeVisits:").append(in.visits())
+            .append(" mapped:").append(in.policy().size()).append('/').append(next.rootActions().size())
+            .append(" piTop:").append(top == null ? "-" : next.rootCandidate(top))
+            .append(" mostVisited:").append(visited == null ? "-" : next.rootCandidate(visited))
+            .append(" mostVisitedN:").append(visited == null ? 0 : in.nodeVisits().get(visited)).toString();
     }
 
     /**

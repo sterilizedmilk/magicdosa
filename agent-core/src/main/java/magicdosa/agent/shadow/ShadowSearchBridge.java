@@ -323,7 +323,7 @@ final class ShadowSearchBridge {
             return b.build();
         }
         if (justSearched != null && justSearchedGame != null && shadowGame.live.search().gumbel() != null
-                && magicdosa.agent.search.PriorInheritance.MODE != magicdosa.agent.search.PriorInheritance.Mode.OFF) {
+                && magicdosa.agent.search.PriorInheritance.tracking()) {
             // prior inheritance: the action the seat played (with -Dfollow the recorded one); a multi-pick answered with
             // one candidate goes on through its "done" step
             String played = resp.getChosenCount() == 1 ? justSearchedGame.rootName(resp.getChosen(0)) : null;
@@ -537,8 +537,8 @@ final class ShadowSearchBridge {
                 inherited = magicdosa.agent.search.TreeReuse.inherit(reusePrev, found, g);
             }
         }
-        if (shadowGame.live.search().gumbel() != null
-                && magicdosa.agent.search.PriorInheritance.MODE != magicdosa.agent.search.PriorInheritance.Mode.OFF) {
+        String reuseMeasure = null; // measurement only (-Dmagicdosa.search.reuseMeasure)
+        if (shadowGame.live.search().gumbel() != null && magicdosa.agent.search.PriorInheritance.tracking()) {
             magicdosa.agent.search.PriorInheritance.Inherited in = null;
             String why;
             if (inheritPrev == null) {
@@ -551,8 +551,14 @@ final class ShadowSearchBridge {
                 in = magicdosa.agent.search.PriorInheritance.inherit(inheritPrev, g);
                 why = in == null ? "not in the previous tree" : "found by " + in.match();
             }
-            shadowGame.live.searched(null, Map.of("prior inheritance: " + why, 1));
-            mcts.inherit(in);
+            if (magicdosa.agent.search.PriorInheritance.MODE != magicdosa.agent.search.PriorInheritance.Mode.OFF) {
+                shadowGame.live.searched(null, Map.of("prior inheritance: " + why, 1));
+                mcts.inherit(in);
+            }
+            if (magicdosa.agent.search.PriorInheritance.MEASURE) {
+                reuseMeasure = why.startsWith("found") || why.startsWith("not in") ? why.replace(' ', '_') + " "
+                    + magicdosa.agent.search.PriorInheritance.describe(inheritPrev, in, g) : why.replace(' ', '_');
+            }
         }
         // budget randomization (self-play only, off by default): a confirmed kill on the table always gets the full budget
         boolean forceFull = magicdosa.agent.search.BudgetRandomization.SETTING != null && attackKillPossible(real);
@@ -583,6 +589,9 @@ final class ShadowSearchBridge {
                 d.append(" reuse=found(visits ").append(found.visits()).append(", depth ").append(found.depth())
                     .append(", matches ").append(found.matches())
                     .append(inherited == null ? "" : ", edges " + inherited.edgesTaken()).append(")");
+            }
+            if (reuseMeasure != null) {
+                d.append(" reuseMeasure=[").append(reuseMeasure).append("]");
             }
             d.append(" answer=").append(answer).append(" ms=").append(debugMs).append(" cpu=").append(debugCpuMs).append(" pcpu=").append(debugProcCpuMs);
             for (int i = 0; i < real.getCandidatesCount(); i++) {
