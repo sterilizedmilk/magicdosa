@@ -36,7 +36,7 @@ class ShadowStateCensusTest {
     }
 
     /** The classes that hold the shadow game's state. */
-    static final Class<?>[] CLASSES = {ShadowGame.class};
+    static final Class<?>[] CLASSES = {ShadowGame.class, ShadowSearchBridge.class};
 
     /** The {@code TurnPoint} components that are not record cursors: the turn and the game, session and controller state. */
     static final Set<String> GAME_STATE = Set.of("turn", "memento", "gaps", "session", "controllers");
@@ -69,9 +69,10 @@ class ShadowStateCensusTest {
             "ShadowGame.stageCause", "ShadowGame.stageTurn", "ShadowGame.lastComparedTurn", "ShadowGame.rebuiltTurn",
             "ShadowGame.startSnapshot", "ShadowGame.lastRebuildGaps", "ShadowGame.skipCause", "ShadowGame.pregame");
         // search: invalidated by the recovery counters they are compared with
-        rows(On.KEPT, "ShadowGame.anchorGame", "ShadowGame.anchorAt", "ShadowGame.anchorRecoveries", "ShadowGame.anchorSeq",
-            "ShadowGame.reusePrev", "ShadowGame.reusePrevTurn", "ShadowGame.reusePrevRecoveries", "ShadowGame.justSearched",
-            "ShadowGame.justSearchedGame", "ShadowGame.searchLooks", "ShadowGame.searchSeqs");
+        rows(On.KEPT, "ShadowSearchBridge.anchorGame", "ShadowSearchBridge.anchorAt", "ShadowSearchBridge.anchorRecoveries", "ShadowSearchBridge.anchorSeq",
+            "ShadowSearchBridge.reusePrev", "ShadowSearchBridge.reusePrevTurn", "ShadowSearchBridge.reusePrevRecoveries", "ShadowSearchBridge.justSearched",
+            "ShadowSearchBridge.justSearchedGame", "ShadowGame.searchLooks", "ShadowGame.searchSeqs");
+        rows(On.KEPT, "ShadowGame.searchBridge", "ShadowSearchBridge.shadowGame"); // the collaborator and its back-reference
         // identities and libraries
         rows(On.KEPT, "ShadowGame.pendingReveals", "ShadowGame.heldByEffect", "ShadowGame.revealsAheadAfterRebuild",
             "ShadowGame.libraryCorrections");

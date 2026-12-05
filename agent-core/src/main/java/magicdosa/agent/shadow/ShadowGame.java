@@ -52,6 +52,9 @@ import java.util.TreeMap;
  * points). Offline every answer is already in the record, so nothing parks; live, the sources would wait.
  */
 public final class ShadowGame {
+    // collaborators: each holds the state and logic of one family (their fields: ShadowStateCensusTest)
+    final ShadowSearchBridge searchBridge = new ShadowSearchBridge(this);
+
     /** Unwinds the shadow thread (an Error, so that Forge's catch (Exception) blocks do not swallow it). */
     static final class Unwind extends Error {
         /**
@@ -298,587 +301,12 @@ public final class ShadowGame {
     }
 
     /**
-     * Confirmed-kill checker (measurement only, never changes the answer): at the viewer's attack declaration, whether
-     * attacking with everything was a confirmed kill and whether the answer kept it; at its block declaration, whether
-     * the answer took lethal damage that some blocks would have prevented. Counted in the live stats ("kill: ...").
-     */
-    private DecisionResponse judgeCombat(DecisionRequest real, DecisionResponse resp) {
-        resp = magicdosa.agent.search.CombatFeatures.record(real, resp); // protocol 21, on every answer path
-        if (live == null || (real.getType() != magicdosa.protocol.v1.DecisionType.DECISION_TYPE_DECLARE_ATTACKERS
-                && real.getType() != magicdosa.protocol.v1.DecisionType.DECISION_TYPE_DECLARE_BLOCKERS)) {
-            return resp;
-        }
-        // protocol 17: the verdict, from the deciding seat's view, recorded on the answer
-        magicdosa.protocol.v1.KillCheckOutcome verdict = magicdosa.protocol.v1.KillCheckOutcome.KILL_CHECK_OUTCOME_UNSPECIFIED;
-        boolean approximate = false;
-        Map<String, Integer> out = new java.util.TreeMap<>();
-        try {
-            int actingSeat = real.hasActingSeat() ? real.getActingSeat() : real.getSeat();
-            Player me = game.getRegisteredPlayers().get(actingSeat);
-            if (real.getType() == magicdosa.protocol.v1.DecisionType.DECISION_TYPE_DECLARE_ATTACKERS) {
-                Player opp = me.getWeakestOpponent();
-                List<forge.game.card.Card> possible = new ArrayList<>();
-                List<forge.game.card.Card> chosen = new ArrayList<>();
-                for (int i = 0; i < real.getCandidatesCount(); i++) {
-                    var c = real.getCandidates(i);
-                    if (!c.hasAttack() || !c.getAttack().getDefender().hasPlayerSeat()) {
-                        continue; // planeswalkers and battles: not a kill
-                    }
-                    forge.game.card.Card a = session.cardOf(c.getAttack().getAttackerId());
-                    if (a == null) {
-                        continue;
-                    }
-                    if (!possible.contains(a)) {
-                        possible.add(a);
-                    }
-                    if (resp.getChosenList().contains(i) && !chosen.contains(a)) {
-                        chosen.add(a);
-                    }
-                }
-                magicdosa.agent.search.KillCheck.Outcome all = magicdosa.agent.search.KillCheck.evaluate(possible, opp);
-                int life = opp.getLife();
-                verifyKillCheck(out, "attack", possible, opp, all);
-                verdict = all.lethal(life) ? magicdosa.protocol.v1.KillCheckOutcome.KILL_CHECK_OUTCOME_KILL
-                    : magicdosa.protocol.v1.KillCheckOutcome.KILL_CHECK_OUTCOME_NONE;
-                approximate = all.lethal(life) && all.approximate();
-                if (all.lethal(life)) {
-                    out.put("kill: available", 1);
-                    if (!magicdosa.agent.search.KillCheck.evaluate(chosen, opp).lethal(life)) {
-                        out.put("kill: missed", 1);
-                    }
-                    if (all.approximate()) {
-                        out.put("kill: approximate", 1);
-                    }
-                }
-            } else {
-                forge.game.combat.Combat combat = game.getPhaseHandler().getCombat();
-                if (combat == null) {
-                    return resp;
-                }
-                List<forge.game.card.Card> attackers = new ArrayList<>();
-                for (forge.game.card.Card a : combat.getAttackers()) {
-                    if (combat.getDefenderByAttacker(a) == me) {
-                        attackers.add(a);
-                    }
-                }
-                Map<forge.game.card.Card, forge.game.card.Card> blockOf = new java.util.HashMap<>();
-                for (int i : resp.getChosenList()) {
-                    var c = real.getCandidates(i);
-                    if (c.hasBlock()) {
-                        forge.game.card.Card a = session.cardOf(c.getBlock().getAttackerId());
-                        forge.game.card.Card b = session.cardOf(c.getBlock().getBlockerId());
-                        if (a != null && b != null) {
-                            blockOf.putIfAbsent(a, b);
-                        }
-                    }
-                }
-                magicdosa.agent.search.KillCheck.Outcome best = magicdosa.agent.search.KillCheck.evaluate(attackers, me);
-                int life = me.getLife();
-                verifyKillCheck(out, "block", attackers, me, best);
-                verdict = best.lethal(life) ? magicdosa.protocol.v1.KillCheckOutcome.KILL_CHECK_OUTCOME_DEATH
-                    : magicdosa.protocol.v1.KillCheckOutcome.KILL_CHECK_OUTCOME_NONE;
-                approximate = best.lethal(life) && best.approximate();
-                int took = magicdosa.agent.search.KillCheck.damageWith(attackers, blockOf);
-                if (best.lethal(life)) {
-                    out.put("kill: lethal attack unpreventable", 1);
-                } else if (took >= life) {
-                    out.put("kill: preventable lethal taken", 1);
-                    if (best.approximate()) {
-                        out.put("kill: approximate", 1);
-                    }
-                }
-            }
-        } catch (RuntimeException e) {
-            out.put("kill: check failed: " + e.getClass().getSimpleName(), 1);
-            verdict = magicdosa.protocol.v1.KillCheckOutcome.KILL_CHECK_OUTCOME_UNSPECIFIED;
-            approximate = false;
-        }
-        if (!out.isEmpty()) {
-            live.searched(null, out);
-        }
-        return resp.toBuilder().setKillCheck(verdict).setKillCheckApproximate(approximate).build();
-    }
-
-    /**
-     * Budget randomization's floor rule (2026-11-30 directive "처리量" item 3): at the viewer's attack declaration, whether
-     * attacking with everything the candidates allow at the weakest opponent is a confirmed kill, the same verdict
-     * {@link #judgeCombat} records as {@code kill_check} KILL. Any other decision type: false. A checker failure counts
-     * as a kill (the full budget is the safe side).
-     */
-    private boolean attackKillPossible(DecisionRequest real) {
-        if (real.getType() != magicdosa.protocol.v1.DecisionType.DECISION_TYPE_DECLARE_ATTACKERS) {
-            return false;
-        }
-        try {
-            int actingSeat = real.hasActingSeat() ? real.getActingSeat() : real.getSeat();
-            Player me = game.getRegisteredPlayers().get(actingSeat);
-            Player opp = me.getWeakestOpponent();
-            List<forge.game.card.Card> possible = new ArrayList<>();
-            for (int i = 0; i < real.getCandidatesCount(); i++) {
-                var c = real.getCandidates(i);
-                if (!c.hasAttack() || !c.getAttack().getDefender().hasPlayerSeat()) {
-                    continue;
-                }
-                forge.game.card.Card a = session.cardOf(c.getAttack().getAttackerId());
-                if (a != null && !possible.contains(a)) {
-                    possible.add(a);
-                }
-            }
-            return magicdosa.agent.search.KillCheck.evaluate(possible, opp).lethal(opp.getLife());
-        } catch (RuntimeException e) {
-            return true;
-        }
-    }
-
-    /**
-     * Measurement only ({@code -Dmagicdosa.killVerify=true}): the checker's least damage, with the blocks it found, dealt
-     * by Forge on a copy (KillCheckCopy); counted as agreeing or differing, exact and approximate cases apart, so the
-     * checker's own error rate can be read from replays of existing logs.
-     */
-    private void verifyKillCheck(Map<String, Integer> out, String where, List<forge.game.card.Card> attackers,
-                                 Player defender, magicdosa.agent.search.KillCheck.Outcome o) {
-        if (!Boolean.getBoolean("magicdosa.killVerify") || attackers.isEmpty()) {
-            return;
-        }
-        String kind = o.approximate() ? "approximate" : "exact";
-        Integer copy;
-        try {
-            copy = magicdosa.agent.search.KillCheckCopy.damageOnCopy(game, attackers, defender, o.bestBlocks());
-        } catch (RuntimeException e) {
-            copy = null;
-        }
-        String verdict = copy == null ? "copy failed" : copy == o.minDamage() ? "agree" : "differ";
-        out.merge("kill verify: " + verdict + " (" + kind + ")", 1, Integer::sum);
-        System.out.println("KILLVERIFY " + where + " " + kind + " " + verdict + " checker=" + o.minDamage() + " copy=" + copy
-            + " life=" + defender.getLife() + " attackers=" + attackers.size() + " blocks=" + o.bestBlocks().size()
-            + (o.approximate() ? " factors=" + o.factors() : "") + " turn=" + game.getPhaseHandler().getTurn());
-    }
-
-    /** The viewer's last priority point (search): a copy of the shadow there and the record position of that decision. */
-    private Game anchorGame;
-    private int anchorAt = -1;
-    private int anchorRecoveries = -1;
-    /** The event the anchor's priority decision was asked after (the library tops since are taken from the record). */
-    private long anchorSeq;
-
-    /**
-     * An anchor taken since the last recovery (a recovery may have corrected the state the anchor copied) in the step
-     * the shadow is in now: the decisions inside an action come in the step of the priority decision that started it.
-     * An older anchor (the viewer was not asked since: auto passes, mana-only stops) would replay into another step and
-     * never reach the root (a cleanup discard searched from a priority turns earlier).
-     */
-    private boolean anchorValid() {
-        return anchorGame != null && anchorRecoveries == result.recoveries1 + result.recoveries2
-            && anchorGame.getPhaseHandler().getTurn() == game.getPhaseHandler().getTurn()
-            && anchorGame.getPhaseHandler().getPhase() == game.getPhaseHandler().getPhase();
-    }
-
-    /**
      * Copy fidelity (2026-12-02): per seat, the cards on top of its library at the anchor as the record shows them to the
      * viewer since ({@link #departures}: taken or looked at from the top, in that order), as the shadow's Forge card
      * numbers now; -1 for a card whose ID is hidden (put on the bottom by a scry) or that has no card now.
      */
     /** {@link #anchorTops} leaves the looks still open at the root out (default; off for the regression test only). */
     public static volatile boolean OPEN_LOOKS_OUT = true;
-
-    private java.util.Map<Integer, List<Integer>> anchorTops() {
-        // the looks still open at the root (the run of looked-at library cards at the end of the record, and the root's
-        // own request) are left out: whether they are a dig's top cards or a search's (whose shuffle comes after the
-        // choice) is not known yet; those cards are seen now, where they are now (trig2-1-g1: a fetch land's search
-        // listed its lands as top cards, and a land known at the bottom moved to the top in every copy)
-        long untilSeq = OPEN_LOOKS_OUT ? anchorSeq : Long.MAX_VALUE;
-        for (Event e : OPEN_LOOKS_OUT ? rec.events.tailMap(anchorSeq, false).values() : List.<Event>of()) {
-            boolean look = e.getBodyCase() == Event.BodyCase.CARD_REVEALED
-                && e.getCardRevealed().getZone() == magicdosa.protocol.v1.Zone.ZONE_LIBRARY;
-            if (!look) {
-                untilSeq = e.getSeq();
-            }
-        }
-        java.util.Map<Integer, List<Integer>> out = new java.util.HashMap<>();
-        for (int s = 0; s < game.getRegisteredPlayers().size(); s++) {
-            List<Integer> top = new ArrayList<>();
-            Set<Long> listed = new java.util.HashSet<>();
-            for (long id : departures(s, anchorSeq, untilSeq)) {
-                if (id != UNKNOWN && !listed.add(id)) {
-                    continue; // looked at again (a dig shows its cards at each of its choices): one place
-                }
-                Card c = id == UNKNOWN ? null : session.cardOfFormer(id);
-                top.add(c == null ? -1 : c.getId());
-            }
-            out.put(s, top);
-        }
-        return out;
-    }
-
-    /** Tree reuse ({@link magicdosa.agent.search.TreeReuse}): the seat's previous search, and where it stood. */
-    private magicdosa.agent.search.TreeReuse.Previous reusePrev;
-    private int reusePrevTurn = -1;
-    private int reusePrevRecoveries = -1;
-    /** The search {@link #searchedOnce} just ran (its tree and game), for {@link #reusePrev}. */
-    private magicdosa.agent.search.IsMcts justSearched;
-    private magicdosa.agent.search.ForgeSearchGame justSearchedGame;
-
-    /**
-     * Protocol 17: the run's root estimate, the leaf network's value of the root request over the first step's
-     * candidates when a leaf model is loaded (else the root mean stays). Recorded only; the search does not read it.
-     */
-    private static void rootEstimate(magicdosa.agent.search.SearchResult r, magicdosa.agent.search.ForgeSearchGame g,
-                                     DecisionRequest real) {
-        magicdosa.agent.model.Evaluator net = magicdosa.agent.model.LeafNetwork.get();
-        if (net == null || r.steps.isEmpty()) {
-            return;
-        }
-        List<Integer> candidates = new ArrayList<>();
-        for (String a : r.steps.get(0).actions()) {
-            candidates.add(g.rootCandidate(a));
-        }
-        long t = magicdosa.agent.Timing.start(); // measurement only
-        r.withRootEstimate(net.evaluate(real, candidates, List.of()).value());
-        magicdosa.agent.Timing.addHistogram("search.rootEstimate", t);
-    }
-
-    /** Tree reuse is on or measured, and the search is UCB1 (Gumbel's sequential halving starts fresh at every root). */
-    private boolean reuseOn() {
-        return magicdosa.agent.search.TreeReuse.MODE != magicdosa.agent.search.TreeReuse.Mode.OFF && live.search() != null
-            && live.search().gumbel() == null;
-    }
-
-    private DecisionResponse searched(DecisionRequest real) {
-        justSearched = null;
-        DecisionResponse resp;
-        try {
-            if (real.getDecisionId() == SEARCH_ERROR_TEST_AT && SEARCH_ERROR_TEST_FIRED.compareAndSet(false, true)) {
-                throw new StackOverflowError("test search error at decision " + SEARCH_ERROR_TEST_AT); // tests only
-            }
-            resp = searchedOnce(real);
-        } catch (Unwind | ThreadDeath u) {
-            throw u; // the shadow's own unwinds, the hang safeguard ending this thread
-        } catch (Throwable e) {
-            // an Error or exception of the search itself (OutOfMemoryError, StackOverflowError, the code around IsMcts:
-            // audit-adapter S1 item 3): the search runs on copies, the shadow game is as it was. This decision is a
-            // failed search (the network alone), logged in full and counted; before, the shadow ended in an error
-            reusePrev = null;
-            String detail = describe(e);
-            System.err.println("agent-core: search error game=" + rec.header.getGameId() + " seat=" + viewer + " decision "
-                + real.getDecisionId() + " " + real.getType() + " turn " + real.getObservation().getGame().getTurn()
-                + " thread=" + Thread.currentThread().getName() + "\n" + detail);
-            sample(result.samples, "decision " + real.getDecisionId() + ": search error " + e);
-            live.searched(null, java.util.Map.of("search error: " + e.getClass().getSimpleName(), 1));
-            DecisionResponse.Builder b = live.withoutShadow(real, "search failed").toBuilder();
-            for (int i = 0; i < b.getStepsCount(); i++) {
-                b.setSteps(i, b.getSteps(i).toBuilder().setMethod(b.getSteps(i).getMethod().toBuilder()
-                    .setSkipped(magicdosa.protocol.v1.SearchSkipReason.SEARCH_SKIP_REASON_SEARCH_FAILED)));
-            }
-            return b.build();
-        }
-        if (reuseOn() && justSearched != null) {
-            // the action the seat played (with -Dfollow the recorded one): the next search looks below it
-            String played = resp.getChosenCount() == 1 ? justSearchedGame.rootName(resp.getChosen(0)) : null;
-            reusePrev = played == null || justSearched.lastTree() == null ? null
-                : new magicdosa.agent.search.TreeReuse.Previous(justSearched.lastTree(), justSearchedGame, real.getSeat(), played);
-            reusePrevTurn = game.getPhaseHandler().getTurn();
-            reusePrevRecoveries = result.recoveries1 + result.recoveries2;
-        }
-        return resp;
-    }
-
-    /**
-     * The previous tree's node for this search's root, or null (counted): only within the turn of the previous search
-     * and with no shadow recovery since (a recovery may have corrected the state the tree was grown from).
-     */
-    private magicdosa.agent.search.TreeReuse.Found reuseFound(magicdosa.agent.search.ForgeSearchGame g) {
-        String why;
-        magicdosa.agent.search.TreeReuse.Found f = null;
-        if (reusePrev == null) {
-            why = "no previous tree";
-        } else if (reusePrevTurn != game.getPhaseHandler().getTurn()) {
-            why = "another turn";
-        } else if (reusePrevRecoveries != result.recoveries1 + result.recoveries2) {
-            why = "recovery since";
-        } else {
-            f = magicdosa.agent.search.TreeReuse.find(reusePrev, g.rootCanonKey());
-            why = f == null ? "not in the previous tree" : "found";
-            if (f == null) {
-                magicdosa.agent.search.TreeReuse.explainMiss(reusePrev, g.rootRequest());
-            }
-        }
-        live.searched(null, Map.of("tree reuse: " + why, 1));
-        return f;
-    }
-
-    /** A step with nothing to choose: search skipped, cause single candidate (no visit ratios, no statistics). */
-    static final magicdosa.protocol.v1.Method SINGLE_CANDIDATE = magicdosa.protocol.v1.Method.newBuilder()
-        .setPrior(magicdosa.protocol.v1.Prior.PRIOR_UNIFORM)
-        .setSkipped(magicdosa.protocol.v1.SearchSkipReason.SEARCH_SKIP_REASON_SINGLE_CANDIDATE).build();
-
-    /**
-     * P4′ (2026-12-02, protocol 31; user direction: the shadow's Forge AI tier is transitional, every decision ends up
-     * the network's): a search root the search cannot copy (a triggered ability or a copy on the stack, or a decision
-     * inside an action with no anchor) is answered by the policy head instead of the shadow's Forge AI. A switch,
-     * default off ({@code -Dmagicdosa.search.policyWhereUnsearchable=true}). Needs a model.
-     */
-    static boolean policyWhereUnsearchable() {
-        return Boolean.getBoolean("magicdosa.search.policyWhereUnsearchable");
-    }
-
-    /**
-     * Full P4 (2026-12-02): whether the stack keeps this request from being searched. A search copies the current
-     * shadow for the roots it copies now (priority, combat declarations, the cleanup discard) and any other request
-     * (counted as before); an inner root (a target, an option, cards chosen inside an action) is copied from its
-     * anchor, which was copied whole at the priority decision, so its stack now does not matter (off: {@code
-     * -Dmagicdosa.search.innerRootsFromAnchor=false}, every request needs a copyable stack, as before).
-     */
-    private boolean stackBlocks(DecisionRequest real) {
-        boolean fromAnchor = Boolean.parseBoolean(System.getProperty("magicdosa.search.innerRootsFromAnchor", "true"))
-            && magicdosa.agent.search.ForgeSearchGame.INNER_ROOTS.contains(real.getType())
-            && !magicdosa.agent.search.ForgeSearchGame.rootWithoutAnchor(real);
-        return !fromAnchor && !GameCopier.stackCopyable(game);
-    }
-
-    /** P4′: why this search root cannot be searched (the policy head answers it then), or null (searched, or not a root). */
-    private magicdosa.protocol.v1.SearchSkipReason unsearchable(DecisionRequest real) {
-        if (!policyWhereUnsearchable() || live.search() == null || live.search().networkAlone()) {
-            return null;
-        }
-        boolean withoutAnchor = magicdosa.agent.search.ForgeSearchGame.rootWithoutAnchor(real);
-        boolean inner = magicdosa.agent.search.ForgeSearchGame.INNER_ROOTS.contains(real.getType());
-        if (!withoutAnchor && !inner) {
-            return null; // not a search root (trigger order, damage assignment, mana payment, ...): unchanged
-        }
-        if (stackBlocks(real)) {
-            return magicdosa.protocol.v1.SearchSkipReason.SEARCH_SKIP_REASON_STACK_NOT_COPYABLE;
-        }
-        if (!withoutAnchor && !anchorValid()) {
-            return magicdosa.protocol.v1.SearchSkipReason.SEARCH_SKIP_REASON_NO_ANCHOR;
-        }
-        return null;
-    }
-
-    /** P4′: the policy head's answer to an unsearchable root, its steps marked search skipped for {@code why}. */
-    private DecisionResponse policyWhereUnsearchable(DecisionRequest real, magicdosa.protocol.v1.SearchSkipReason why) {
-        if (magicdosa.agent.search.ForgeSearchGame.forced(real)) {
-            live.searched(null, java.util.Map.of("single candidate", 1));
-            return DecisionResponse.newBuilder().setGameId(real.getGameId()).setDecisionId(real.getDecisionId()).addChosen(0)
-                .addSteps(magicdosa.protocol.v1.DecisionStep.newBuilder().setDecider(magicdosa.protocol.v1.Decider.DECIDER_MODEL)
-                    .addCandidates(magicdosa.protocol.v1.StepCandidate.newBuilder().setIndex(0))
-                    .setChosen(0).setMethod(SINGLE_CANDIDATE)).build();
-        }
-        magicdosa.agent.model.Evaluator net = magicdosa.agent.model.LeafNetwork.get();
-        if (net == null) {
-            throw new IllegalStateException("policy where unsearchable without a model (-Dmagicdosa.search.leafModel)");
-        }
-        long t0 = magicdosa.agent.Timing.start(); // measurement only
-        DecisionResponse resp = new magicdosa.agent.policy.NetworkPolicy(net, magicdosa.agent.model.LeafNetwork.fileName(),
-                magicdosa.agent.policy.NetworkPolicy.TEMPERATURE)
-            .decide(real);
-        magicdosa.agent.Timing.addHistogram("network.decision", t0);
-        DecisionResponse.Builder b = resp.toBuilder();
-        for (int i = 0; i < b.getStepsCount(); i++) {
-            b.setSteps(i, b.getSteps(i).toBuilder().setMethod(b.getSteps(i).getMethod().toBuilder().setSkipped(why)));
-        }
-        DecisionResponse follow = FOLLOW;
-        if (follow != null && follow.getDecisionId() == real.getDecisionId()) {
-            // measurement only (SearchReplay -Dfollow): the policy head answered, the shadow plays the recorded answer
-            live.searched(null, java.util.Map.of("policy head: " + (b.getChosenList().equals(follow.getChosenList())
-                ? "same as the log" : "differs from the log"), 1));
-            return follow;
-        }
-        return b.build();
-    }
-
-    private DecisionResponse searchedOnce(DecisionRequest real) {
-        if (real.getType() == magicdosa.protocol.v1.DecisionType.DECISION_TYPE_PRIORITY) {
-            // the anchor for searches of the decisions inside the action this priority decision may start
-            long ta = magicdosa.agent.Timing.start(); // measurement only
-            anchorGame = magicdosa.agent.search.ForgeSearchGame.anchorCopy(game);
-            anchorAt = rec.decisions.size(); // this decision joins the record there once answered
-            anchorRecoveries = result.recoveries1 + result.recoveries2;
-            anchorSeq = real.getAppliedSeq();
-            magicdosa.agent.Timing.add("search.anchorCopy", ta);
-        }
-        magicdosa.protocol.v1.DecisionStep.Builder step = magicdosa.protocol.v1.DecisionStep.newBuilder()
-            .setDecider(magicdosa.protocol.v1.Decider.DECIDER_MODEL);
-        for (int i = 0; i < real.getCandidatesCount(); i++) {
-            step.addCandidates(magicdosa.protocol.v1.StepCandidate.newBuilder().setIndex(i));
-        }
-        DecisionResponse.Builder out = DecisionResponse.newBuilder().setGameId(real.getGameId())
-            .setDecisionId(real.getDecisionId());
-        DecisionResponse followOnly = FOLLOW;
-        java.util.Set<Long> only = SEARCH_ONLY;
-        if (followOnly != null && only != null && followOnly.getDecisionId() == real.getDecisionId()
-                && !only.contains(real.getDecisionId())) {
-            return followOnly; // measurement only (SearchReplay): not a selected root, the recorded answer without search
-        }
-        if (magicdosa.agent.search.ForgeSearchGame.forced(real)) {
-            // one candidate that must be chosen (2026-11-28 user directive: any decision type, no budget spent)
-            step.setChosen(0).setMethod(SINGLE_CANDIDATE);
-            live.searched(null, java.util.Map.of("single candidate", 1));
-            return out.addChosen(0).addSteps(step).build();
-        }
-        if (live.search().networkAlone()) {
-            // gate 1 (2026-11-27): the policy head answers where the search would run, nothing else changes
-            magicdosa.agent.model.Evaluator net = magicdosa.agent.model.LeafNetwork.get();
-            if (net == null) {
-                throw new IllegalStateException("network alone without a model (-Dmagicdosa.search.leafModel)");
-            }
-            long t0 = magicdosa.agent.Timing.start(); // measurement only
-            DecisionResponse resp = new magicdosa.agent.policy.NetworkPolicy(net, magicdosa.agent.model.LeafNetwork.fileName(),
-                    magicdosa.agent.policy.NetworkPolicy.TEMPERATURE)
-                .decide(real);
-            magicdosa.agent.Timing.addHistogram("network.decision", t0);
-            live.searched(null, java.util.Map.of("network alone " + real.getType().name().replace("DECISION_TYPE_", ""), 1));
-            return resp;
-        }
-        List<Deck> decks = new ArrayList<>();
-        for (RegisteredPlayer rp : game.getMatch().getPlayers()) {
-            decks.add(rp.getDeck());
-        }
-        magicdosa.agent.search.ForgeSearchGame.Anchor anchor = null;
-        if (magicdosa.agent.search.ForgeSearchGame.INNER_ROOTS.contains(real.getType())
-                && !magicdosa.agent.search.ForgeSearchGame.rootWithoutAnchor(real)) {
-            List<magicdosa.protocol.v1.DecisionRecord> replay = new ArrayList<>();
-            for (int i = anchorAt; i < rec.decisions.size(); i++) {
-                replay.add(rec.decisions.get(i).record());
-            }
-            // the other seat's actions since the anchor (its passes, casts, activations and land plays, in order): the copy
-            // replays them too, or a spell it cast in response is missing at the root (audit G8 (a))
-            List<Event> others = new ArrayList<>();
-            for (Event e : rec.events.subMap(anchorSeq, false, real.getAppliedSeq(), true).values()) {
-                int seat = switch (e.getBodyCase()) {
-                    case PASS_PRIORITY -> e.getEngineHandled() ? -1 : (int) e.getPassPriority().getSeat();
-                    case CAST_SPELL -> (int) e.getCastSpell().getSeat();
-                    case ACTIVATE_ABILITY -> (int) e.getActivateAbility().getSeat();
-                    case PLAY_LAND -> (int) e.getPlayLand().getSeat();
-                    default -> -1;
-                };
-                if (seat >= 0 && seat != viewer) {
-                    others.add(e);
-                }
-            }
-            anchor = new magicdosa.agent.search.ForgeSearchGame.Anchor(anchorGame, replay, anchorTops(), others);
-        }
-        magicdosa.agent.search.ForgeSearchGame g = new magicdosa.agent.search.ForgeSearchGame(game, session, real, keys,
-            decks, gamesWon, rec.header.getMatchId(), rec.header.getGameNumber(), anchor).withSettings(live.search())
-            .withNetworkLeaf(magicdosa.agent.model.LeafNetwork.get());
-        long t0 = magicdosa.agent.Timing.start(); // measurement only
-        long debugStart = System.nanoTime(); // measurement only (the debug line)
-        long debugCpu = java.lang.management.ManagementFactory.getThreadMXBean().getCurrentThreadCpuTime(); // measurement only
-        long debugProcCpu = ((com.sun.management.OperatingSystemMXBean) java.lang.management.ManagementFactory.getOperatingSystemMXBean()).getProcessCpuTime(); // measurement only
-        magicdosa.agent.search.IsMcts mcts = new magicdosa.agent.search.IsMcts(live.search());
-        magicdosa.agent.search.TreeReuse.Inherited inherited = null;
-        magicdosa.agent.search.TreeReuse.Found found = null;
-        if (reuseOn()) {
-            found = reuseFound(g);
-            if (found != null && magicdosa.agent.search.TreeReuse.MODE == magicdosa.agent.search.TreeReuse.Mode.ON) {
-                inherited = magicdosa.agent.search.TreeReuse.inherit(reusePrev, found, g);
-            }
-        }
-        // budget randomization (self-play only, off by default): a confirmed kill on the table always gets the full budget
-        boolean forceFull = magicdosa.agent.search.BudgetRandomization.SETTING != null && attackKillPossible(real);
-        magicdosa.agent.search.SearchResult r = mcts.search(g, real.getSeed() ^ SEED_SALT, inherited, forceFull);
-        if (r.randomization != null) {
-            live.searched(null, Map.of(forceFull ? "budget: full (kill)" : r.reducedBudget() ? "budget: reduced"
-                : "budget: full", 1));
-        }
-        justSearched = mcts;
-        justSearchedGame = g;
-        long debugMs = (System.nanoTime() - debugStart) / 1_000_000;
-        long debugCpuMs = (java.lang.management.ManagementFactory.getThreadMXBean().getCurrentThreadCpuTime() - debugCpu) / 1_000_000;
-        long debugProcCpuMs = (((com.sun.management.OperatingSystemMXBean) java.lang.management.ManagementFactory.getOperatingSystemMXBean()).getProcessCpuTime() - debugProcCpu) / 1_000_000;
-        magicdosa.agent.Timing.addHistogram("search.decision", t0);
-        magicdosa.agent.search.SearchDepth.sampleHeap(); // measurement only
-        live.searched(r, g.counts);
-        if (r.searched()) {
-            live.searched(null, Map.of("root tie: " + r.rootTie().name().toLowerCase(java.util.Locale.ROOT), 1));
-        }
-        if (Boolean.getBoolean("magicdosa.search.debug")) {
-            StringBuilder d = new StringBuilder("search debug: decision " + real.getDecisionId() + " " + real.getType() + " turn "
-                + real.getObservation().getGame().getTurn() + " " + real.getObservation().getGame().getStep() + " " + r);
-            List<String> answer = new ArrayList<>();
-            for (magicdosa.agent.search.SearchResult.Step st : r.steps) {
-                answer.add(String.valueOf(g.rootCandidate(st.actions().get(st.chosen()))));
-            }
-            if (found != null) {
-                d.append(" reuse=found(visits ").append(found.visits()).append(", depth ").append(found.depth())
-                    .append(", matches ").append(found.matches())
-                    .append(inherited == null ? "" : ", edges " + inherited.edgesTaken()).append(")");
-            }
-            d.append(" answer=").append(answer).append(" ms=").append(debugMs).append(" cpu=").append(debugCpuMs).append(" pcpu=").append(debugProcCpuMs);
-            for (int i = 0; i < real.getCandidatesCount(); i++) {
-                d.append(" | [").append(i).append("] ").append(com.google.protobuf.TextFormat.shortDebugString(real.getCandidates(i)));
-            }
-            System.out.println(d);
-        }
-        if (!r.searched()) {
-            sample(result.samples, "decision " + real.getDecisionId() + ": " + r);
-            DecisionResponse alone = live.withoutShadow(real, "search failed");
-            DecisionResponse.Builder b = alone.toBuilder();
-            for (int i = 0; i < b.getStepsCount(); i++) {
-                b.setSteps(i, b.getSteps(i).toBuilder().setMethod(b.getSteps(i).getMethod().toBuilder()
-                    .setSkipped(magicdosa.protocol.v1.SearchSkipReason.SEARCH_SKIP_REASON_SEARCH_FAILED)));
-            }
-            return b.build();
-        }
-        rootEstimate(r, g, real);
-        // one protocol step per pick of the root decision (a multi-select's steps; one for a single pick), each with
-        // the visit ratios of its node
-        List<Integer> chosen = new ArrayList<>();
-        boolean done = false;
-        for (magicdosa.agent.search.SearchResult.Step s : r.steps) {
-            magicdosa.protocol.v1.DecisionStep.Builder b = magicdosa.protocol.v1.DecisionStep.newBuilder()
-                .setDecider(magicdosa.protocol.v1.Decider.DECIDER_MODEL).setMethod(r.method());
-            for (String a : s.actions()) {
-                int idx = g.rootCandidate(a);
-                b.addCandidates(idx < 0 ? magicdosa.protocol.v1.StepCandidate.newBuilder().setDone(true)
-                    : magicdosa.protocol.v1.StepCandidate.newBuilder().setIndex(idx));
-            }
-            if (s.actions().size() == 1) {
-                // a step of the decision with one action and no "done": forced, nothing was chosen here
-                b.setChosen(0).setMethod(SINGLE_CANDIDATE);
-            } else {
-                b.setChosen(s.chosen()).addAllVisitRatio(s.visitRatios())
-                    .addAllCandidateStats(magicdosa.agent.search.SearchResult.candidateStats(s));
-            }
-            out.addSteps(b);
-            int idx = g.rootCandidate(s.actions().get(s.chosen()));
-            if (idx < 0) {
-                done = true;
-                break;
-            }
-            chosen.add(idx);
-        }
-        if (!done && chosen.size() < real.getConstraints().getMax()) {
-            // the tree went no deeper: the rest of the selection is finished here (first fitting candidates until it
-            // may stop), recorded as steps without visit ratios
-            List<Integer> remaining = new ArrayList<>();
-            for (int i = 0; i < real.getCandidatesCount(); i++) {
-                if (!chosen.contains(i)) {
-                    remaining.add(i);
-                }
-            }
-            while (!magicdosa.agent.search.ForgeSearchGame.mayStop(real, chosen) && chosen.size() < real.getConstraints().getMax()) {
-                List<Integer> fit = magicdosa.agent.search.ForgeSearchGame.fits(real, remaining, chosen);
-                if (fit.isEmpty()) {
-                    break;
-                }
-                magicdosa.protocol.v1.DecisionStep.Builder b = magicdosa.protocol.v1.DecisionStep.newBuilder()
-                    .setDecider(magicdosa.protocol.v1.Decider.DECIDER_MODEL)
-                    .setMethod(fit.size() == 1 ? SINGLE_CANDIDATE : r.method()); // one fitting candidate, may not stop
-                for (int i : fit) {
-                    b.addCandidates(magicdosa.protocol.v1.StepCandidate.newBuilder().setIndex(i));
-                }
-                out.addSteps(b.setChosen(0));
-                chosen.add(fit.get(0));
-                remaining.remove(fit.get(0));
-            }
-        }
-        DecisionResponse follow = FOLLOW;
-        if (follow != null && follow.getDecisionId() == real.getDecisionId()) {
-            FOLLOW_OWN = out.addAllChosen(chosen).build(); // the search's own answer, for the kill checker
-            return follow; // measurement only (SearchReplay): the search ran, the shadow plays the recorded answer
-        }
-        return out.addAllChosen(chosen).build();
-    }
 
     /**
      * Measurement only ({@code SearchReplay} with {@code -Dfollow=true}): the recorded answer to the request being
@@ -929,15 +357,15 @@ public final class ShadowGame {
     /** The record marks an answer the shadow does not know (an unintended fallback of the real game) with this ID. */
     static final long UNKNOWN_ANSWER = 0;
 
-    private final Live live;
-    private final GameRecord rec;
-    private final CardKeys keys;
+    final Live live;
+    final GameRecord rec;
+    final CardKeys keys;
     private final boolean forcedRegeneration;
     private final boolean beliefSamples;
     /** IDs whose identity the real game has shown the viewer (identity swaps never take these cards). */
     private final Set<Long> shownIds = new java.util.HashSet<>();
-    private final Result result;
-    private final int viewer;
+    final Result result;
+    final int viewer;
     private final int opponent;
 
     // cursors into the record
@@ -950,10 +378,10 @@ public final class ShadowGame {
     private final Map<Integer, List<Long>> realShuffles = new java.util.HashMap<>();
     private final Set<Integer> opponentUsed = new java.util.HashSet<>();
 
-    private Game game;
-    private ForgeGameSession session;
+    Game game;
+    ForgeGameSession session;
     /** Games each seat has won in the match, as the rebuilt session has them (for search copies). */
-    private int[] gamesWon = new int[2];
+    int[] gamesWon = new int[2];
     private final List<StateCopy> controllers = new ArrayList<>();
 
     /** Everything a recovery ① needs to go back to the start of the turn. */
@@ -1446,7 +874,7 @@ public final class ShadowGame {
      * there (a dig: look at the top N), in that order, up to the next shuffle; a run of looks followed by a shuffle is
      * a search (the whole library), not the top. Public: which object a draw takes is known, not what it is.
      */
-    private List<Long> departures(int seat, long fromSeq) {
+    List<Long> departures(int seat, long fromSeq) {
         return departures(seat, fromSeq, Long.MAX_VALUE);
     }
 
@@ -1527,7 +955,7 @@ public final class ShadowGame {
     }
 
     /** {@link #departures(int, long)} from the record up to event {@code untilSeq} (decisions applied by then). */
-    private List<Long> departures(int seat, long fromSeq, long untilSeq) {
+    List<Long> departures(int seat, long fromSeq, long untilSeq) {
         List<Long> leaving = new ArrayList<>();
         int keptLeft = 0;
         int bottomed = 0;
@@ -1696,7 +1124,7 @@ public final class ShadowGame {
     }
 
     /** A slot in {@link #departures} for a card whose ID is hidden (put on the bottom by a scry). */
-    private static final long UNKNOWN = -1;
+    static final long UNKNOWN = -1;
 
     /**
      * Verification ②: library cards whose position the viewer knows (put on top or bottom where it saw them) take that
@@ -2688,7 +2116,7 @@ public final class ShadowGame {
     /** Differences kept per game for the report (-Dmagicdosa.shadowSamples, default 6). */
     private static final int SAMPLES = Integer.getInteger("magicdosa.shadowSamples", 6);
 
-    private void sample(List<String> where, String s) {
+    void sample(List<String> where, String s) {
         if (where.size() < SAMPLES) {
             where.add(s);
         }
@@ -2735,7 +2163,7 @@ public final class ShadowGame {
             }
             out.addSteps(magicdosa.protocol.v1.DecisionStep.newBuilder()
                 .setDecider(magicdosa.protocol.v1.Decider.DECIDER_INTENDED_DELEGATION).setSubstituted(substituted));
-            DecisionResponse delegatedAnswer = judgeCombat(real, out.build());
+            DecisionResponse delegatedAnswer = searchBridge.judgeCombat(real, out.build());
             live.answer(delegatedAnswer, "shadow Forge AI: " + engineDecision);
             decisionIdx++;
             afterAnswer(real);
@@ -3081,7 +2509,7 @@ public final class ShadowGame {
                 real = magicdosa.agent.search.CombatFeatures.attach(real, game, session);
                 magicdosa.agent.Timing.add("shadow.combatSummary", tc);
             }
-            magicdosa.protocol.v1.SearchSkipReason unsearchable = resp == null && stage != 3 ? unsearchable(real) : null;
+            magicdosa.protocol.v1.SearchSkipReason unsearchable = resp == null && stage != 3 ? searchBridge.unsearchable(real) : null;
             if (unsearchable != null) {
                 live.searched(null, java.util.Map.of("policy head: " + (unsearchable
                     == magicdosa.protocol.v1.SearchSkipReason.SEARCH_SKIP_REASON_STACK_NOT_COPYABLE
@@ -3089,7 +2517,7 @@ public final class ShadowGame {
                     + real.getType().name().replace("DECISION_TYPE_", ""), 1));
             }
             if (resp == null && stage != 3 && live.search() != null) {
-                String why = stackBlocks(real) ? GameCopier.stackNotCopyable(game) : null;
+                String why = searchBridge.stackBlocks(real) ? GameCopier.stackNotCopyable(game) : null;
                 if (why != null) {
                     live.searched(null, java.util.Map.of("stack not copyable: " + why, 1)); // its cause (full P4)
                 } else if (java.util.stream.StreamSupport.stream(game.getStack().spliterator(), false)
@@ -3098,13 +2526,13 @@ public final class ShadowGame {
                 }
             }
             if (resp == null) {
-                if (unsearchable == null && stage != 3 && live.search() != null && stackBlocks(real)) {
+                if (unsearchable == null && stage != 3 && live.search() != null && searchBridge.stackBlocks(real)) {
                     // a triggered ability (or a copy) on the stack: a search copy could not hold it; the shadow's Forge
                     // AI answers (an intended delegation), counted
                     live.searched(null, java.util.Map.of("delegated: stack holds what a copy cannot", 1));
                 }
-                if (unsearchable == null && stage != 3 && live.search() != null && !stackBlocks(real)
-                        && magicdosa.agent.search.ForgeSearchGame.INNER_ROOTS.contains(real.getType()) && !anchorValid()
+                if (unsearchable == null && stage != 3 && live.search() != null && !searchBridge.stackBlocks(real)
+                        && magicdosa.agent.search.ForgeSearchGame.INNER_ROOTS.contains(real.getType()) && !searchBridge.anchorValid()
                         && !magicdosa.agent.search.ForgeSearchGame.rootWithoutAnchor(real)) {
                     // inside an action whose priority decision the viewer was not asked in this step: no anchor to search
                     // from; the shadow's Forge AI answers (an intended delegation), counted
@@ -3128,13 +2556,13 @@ public final class ShadowGame {
                     live.answer(resp, "pregame value");
                 } else if (stage != 3 && unsearchable != null) {
                     // P4′ (switch, default off): a search root the search cannot copy, the policy head's
-                    resp = policyWhereUnsearchable(real, unsearchable);
-                    resp = judgeCombat(real, resp);
+                    resp = searchBridge.policyWhereUnsearchable(real, unsearchable);
+                    resp = searchBridge.judgeCombat(real, resp);
                     live.answer(resp, "policy head (unsearchable)");
                 } else if (stage != 3) {
-                    if (live.search() == null || stackBlocks(real)
+                    if (live.search() == null || searchBridge.stackBlocks(real)
                             || !(magicdosa.agent.search.ForgeSearchGame.rootWithoutAnchor(real)
-                                || magicdosa.agent.search.ForgeSearchGame.INNER_ROOTS.contains(real.getType()) && anchorValid())) {
+                                || magicdosa.agent.search.ForgeSearchGame.INNER_ROOTS.contains(real.getType()) && searchBridge.anchorValid())) {
                         // live, tracking: the shadow game's Forge AI answers (the decision layer maps its answer back);
                         // with search, the roots search does not take yet (inside an action) are delegated the same way
                         pendingReal = real;
@@ -3142,17 +2570,17 @@ public final class ShadowGame {
                         return DecisionResponse.getDefaultInstance();
                     }
                     FOLLOW_OWN = null;
-                    resp = searched(real);
+                    resp = searchBridge.searched(real);
                     DecisionResponse own = FOLLOW_OWN; // measurement only (SearchReplay -Dfollow): judge the search's answer
                     if (own != null && own.getDecisionId() == real.getDecisionId()) {
-                        judgeCombat(real, own);
+                        searchBridge.judgeCombat(real, own);
                     } else {
-                        resp = judgeCombat(real, resp);
+                        resp = searchBridge.judgeCombat(real, resp);
                     }
                     live.answer(resp, "search");
                 } else {
                     resp = live.withoutShadow(real, "search skipped: " + stageCause);
-                    resp = judgeCombat(real, resp);
+                    resp = searchBridge.judgeCombat(real, resp);
                     live.answer(resp, "without shadow");
                 }
                 decisionIdx++;
