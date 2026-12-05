@@ -141,7 +141,9 @@ def with_schema2_columns(table: pa.Table) -> pa.Table:
                                     pa.array(_turn_feature(table)))
     # shard schema 8 (protocol 33): the completed-Q normalizer floors; older searches ran without one (0), no search NaN
     # shard schema 11 (protocol 40): the root prior's uniform share, the same way (older searches mixed nothing)
-    for name in ("search_q_floor", "search_q_floor_tree", "search_prior_mix"):
+    # shard schema 13 (protocol 41): prior inheritance visits, the same way (older searches inherited nothing)
+    for name in ("search_q_floor", "search_q_floor_tree", "search_prior_mix", "search_prior_inherited_visits",
+                 "search_q_inherited_visits"):
         if name not in table.column_names:
             searched = ~np.isnan(table.column("search_c_scale").to_numpy(zero_copy_only=False).astype(np.float32))
             table = table.append_column(pa.field(name, pa.float32(), nullable=False),

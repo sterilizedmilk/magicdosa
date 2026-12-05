@@ -47,6 +47,9 @@ public final class IsMcts {
         long available;
         double reward;                // summed, from the point of view of the node's deciding seat
         double rewardSq;              // measurement only (ARM_STATS): summed squares of the same rewards
+        /** Prior inheritance with Q (PriorInheritance.Mode.POLICY_AND_Q): the previous search's visits and reward. */
+        long seedVisits;
+        double seedReward;
         final Map<String, Node> next = new HashMap<>();
 
         Edge(String action, long rank) {
@@ -158,7 +161,22 @@ public final class IsMcts {
             simulations = Math.max(budget - root.visits, n);
         }
         Map<String, Double> rootLogits = gumbel != null && gumbel.policyPrior()
-            ? rootLogits(game, rootActions, arms, gumbel.priorMix()) : null;
+            ? rootLogits(game, rootActions, arms, gumbel.priorMix(), inheritedPolicy) : null;
+        if (rootLogits != null && inheritedPolicy != null) {
+            out.priorInheritedVisits = inheritedVisits;
+        }
+        if (gumbel != null && inheritedQ != null) {
+            long seeded = 0;
+            for (Map.Entry<String, double[]> e : inheritedQ.entrySet()) {
+                Edge edge = root.edges.get(arms.getOrDefault(e.getKey(), e.getKey()));
+                if (edge != null && edge.seedVisits == 0 && e.getValue()[0] > 0) {
+                    edge.seedVisits = (long) e.getValue()[0];
+                    edge.seedReward = e.getValue()[1];
+                    seeded += edge.seedVisits;
+                }
+            }
+            out.qInheritedVisits = seeded;
+        }
         root.logits = rootLogits;
         Halving halving = gumbel == null ? null
             : new Halving(representatives, gumbel, budget, seed, game.rootValue(), rootLogits);
@@ -267,6 +285,19 @@ public final class IsMcts {
      * throwaway root: a paired estimate of the arms' difference. Neither changes the search's result.
      */
     static final boolean ARM_STATS = Boolean.getBoolean("magicdosa.search.armStats");
+
+    /** Prior inheritance ({@link PriorInheritance}): the previous search's improved policy by root action; null: none. */
+    private Map<String, Double> inheritedPolicy;
+    private long inheritedVisits;
+    /** With Q: the previous search's (visits, reward) by root action, used in the root's sigma; null: none. */
+    private Map<String, double[]> inheritedQ;
+
+    /** The next search's inherited prior (and Q), from {@link PriorInheritance#inherit}; null clears it. */
+    public void inherit(PriorInheritance.Inherited in) {
+        inheritedPolicy = in == null ? null : in.policy();
+        inheritedVisits = in == null ? 0 : in.visits();
+        inheritedQ = in == null ? null : in.q();
+    }
     static {
         if (magicdosa.agent.SimTrace.ON) {
             ForgeSearchGame.LEAF_TRACE = (kind, seat) -> magicdosa.agent.SimTrace.add("leaf " + kind + ", valued in seat "
@@ -342,10 +373,24 @@ public final class IsMcts {
      */
     static Map<String, Double> rootLogits(SearchGame game, List<String> rootActions, Map<String, String> arms,
                                           double mix) {
+        return rootLogits(game, rootActions, arms, mix, null);
+    }
+
+    /**
+     * {@link #rootLogits(SearchGame, List, Map, double)} with {@code inherited} (prior inheritance, 2026-12-05,
+     * {@link PriorInheritance}): the previous search's improved policy at this decision, by root action; the actions it
+     * names take the network policy's mass on them, shared as the improved policy shares it, the others keep the network's
+     * own; then the uniform mix as before. Null: the network's policy alone.
+     */
+    static Map<String, Double> rootLogits(SearchGame game, List<String> rootActions, Map<String, String> arms,
+                                          double mix, Map<String, Double> inherited) {
         float[] p = game.rootPriors();
         if (p == null || p.length != rootActions.size()) {
             throw new IllegalStateException("magicdosa.search.prior=policy: no network policy for the root decision"
                 + (p == null ? " (no leaf model loaded?)" : " (" + p.length + " priors for " + rootActions.size() + " actions)"));
+        }
+        if (inherited != null) {
+            p = PriorInheritance.blend(p, rootActions, inherited);
         }
         Map<String, List<Double>> byArm = new LinkedHashMap<>();
         java.util.Set<String> seen = new java.util.HashSet<>();
@@ -578,7 +623,8 @@ public final class IsMcts {
             double[] q = new double[edges.size()];
             for (int i = 0; i < n.length; i++) {
                 n[i] = edges.get(i).visits;
-                q[i] = n[i] == 0 ? Double.NaN : edges.get(i).reward / n[i];
+                Edge e = edges.get(i);
+                q[i] = n[i] == 0 ? Double.NaN : (e.reward + e.seedReward) / (n[i] + e.seedVisits);
             }
             double[] lg = null;
             if (logits != null) {

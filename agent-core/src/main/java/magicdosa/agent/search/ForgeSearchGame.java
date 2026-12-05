@@ -606,6 +606,48 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names {
         return DONE.equals(rootAction) ? rootAction : rootCanonByAction.get(rootAction);
     }
 
+    /** Prior inheritance: the root seat's tree nodes (G5 key) -> their type and sorted canonical candidate names. */
+    private final Map<String, String> nodeSignatures = new java.util.concurrent.ConcurrentHashMap<>();
+    /** Prior inheritance: the root request's G5 node key and canonical candidate names, computed once. */
+    private CanonicalKey.Canon rootNode;
+
+    private static String signature(DecisionType type, List<String> names) {
+        List<String> sorted = new ArrayList<>(names);
+        java.util.Collections.sort(sorted);
+        return type.name() + "|" + String.join("", sorted);
+    }
+
+    private CanonicalKey.Canon rootNode() {
+        if (rootNode == null) {
+            rootNode = CanonicalKey.node(root);
+        }
+        return rootNode;
+    }
+
+    /** Prior inheritance: the root request's key as a tree node of this seat would have it (G5). */
+    public String rootNodeKey() {
+        return rootNode().key();
+    }
+
+    /** Prior inheritance: the root's type and sorted canonical candidate names ({@link #nodeSignature}). */
+    public String rootNodeSignature() {
+        return signature(root.getType(), rootNode().candidates());
+    }
+
+    /** Prior inheritance: a root action's canonical name as a tree node names it ("done" as it is); null if unknown. */
+    public String rootNodeName(String rootAction) {
+        if (DONE.equals(rootAction)) {
+            return DONE;
+        }
+        int i = rootNames.indexOf(rootAction);
+        return i < 0 ? null : rootNode().candidates().get(i);
+    }
+
+    /** Prior inheritance: a root-seat tree node's type and sorted canonical candidate names; null if not kept. */
+    public String nodeSignature(String info) {
+        return nodeSignatures.get(info);
+    }
+
     /** The searched request. */
     public DecisionRequest rootRequest() {
         return root;
@@ -1944,6 +1986,9 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names {
                 names.addAll(canon.candidates());
                 if (canon.outsideRefs() > 0) {
                     count("node key: candidates naming objects outside the key " + r.getType().name().replace("DECISION_TYPE_", ""));
+                }
+                if (PriorInheritance.MODE != PriorInheritance.Mode.OFF && r.getSeat() == rootSeat) {
+                    nodeSignatures.putIfAbsent(info, signature(r.getType(), names)); // prior inheritance's fallback match
                 }
                 if (NODE_KEY_STATS) {
                     count("node key: tree request " + r.getType().name().replace("DECISION_TYPE_", "")

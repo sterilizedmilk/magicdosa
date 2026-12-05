@@ -950,3 +950,28 @@ Why (runs M and F of the mixed-prior re-confirmation, config B: policy prior + 0
 - The rest of the fetch "done" picks are positions the leaf network itself values above the best land (14% of fetch
   roots, paired probes): a value-network question, not the search's.
 
+
+## Prior inheritance between consecutive Gumbel searches (2026-12-05, user follow-up; protocol 41, shard schema 13)
+
+A Gumbel search starts a fresh tree (tree reuse is UCB1's: inherited visits would break the halving schedule). So a
+decision the seat's previous search already searched below the action it then played is judged again from the policy
+head alone: the fetch's activation search valued "activate, then Mountain" against "activate, then nothing", and the
+card choice that follows threw that away. `-Dmagicdosa.search.inheritPrior` (`PriorInheritance`):
+- `policy` (default): when the previous search of the seat (same turn, no shadow recovery since, a one-candidate
+  answer or a multi-pick's first card) holds this decision as a node of the seat below the played action, matched by
+  the tree's G5 node key or else by the decision type and its candidates' canonical names, that node's improved policy
+  (softmax(logits + sigma(q_tilde)), the completed-Q target's formula, the root's floor) becomes the root's prior: the
+  actions it names keep the policy head's total mass on them, shared in the improved policy's proportions; the uniform
+  mix (0.2) as before. No visits are inherited: the halving runs its own schedule.
+- `q`: also that node's visits and summed rewards in the root's sigma (the halving's and the answer's Q); the visit
+  schedule and the recorded visits stay this search's own.
+- `off`: the policy head alone (the search before).
+- Recorded: `SearchRun.prior_inherited_visits` (the node's visits, 0 none), `q_inherited_visits`; shard columns
+  `search_prior_inherited_visits`, `search_q_inherited_visits` (older shards read 0 where a search ran). Counted per
+  search as "prior inheritance: found by key / found by names / not in the previous tree / another turn / ...".
+
+Why the information set is the same: the hidden part of a fetch's choice is the seat's own library, which the earlier
+search's copies dealt anew each simulation. Its cards are the deck list minus the known zones, and its order is random
+(the fetch shuffles it anyway), so seeing the library at the choice adds nothing the earlier search lacked, unless a
+card had put library cards face down somewhere (none in the four decks). What the choice adds is only the root's own
+candidates, which the earlier node already had.

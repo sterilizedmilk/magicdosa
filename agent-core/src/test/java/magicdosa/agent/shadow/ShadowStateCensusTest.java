@@ -71,7 +71,8 @@ class ShadowStateCensusTest {
         // search: invalidated by the recovery counters they are compared with
         rows(On.KEPT, "ShadowSearchBridge.anchorGame", "ShadowSearchBridge.anchorAt", "ShadowSearchBridge.anchorRecoveries", "ShadowSearchBridge.anchorSeq",
             "ShadowSearchBridge.reusePrev", "ShadowSearchBridge.reusePrevTurn", "ShadowSearchBridge.reusePrevRecoveries", "ShadowSearchBridge.justSearched",
-            "ShadowSearchBridge.justSearchedGame", "ShadowLibrary.searchLooks", "ShadowLibrary.searchSeqs");
+            "ShadowSearchBridge.justSearchedGame", "ShadowLibrary.searchLooks", "ShadowLibrary.searchSeqs",
+            "ShadowSearchBridge.inheritPrev", "ShadowSearchBridge.inheritPrevTurn", "ShadowSearchBridge.inheritPrevRecoveries");
         rows(On.KEPT, "ShadowGame.searchBridge", "ShadowSearchBridge.shadowGame"); // the collaborator and its back-reference
         rows(On.KEPT, "ShadowGame.shadowLibrary", "ShadowLibrary.shadowGame"); // the collaborator and its back-reference
         rows(On.KEPT, "ShadowGame.shadowIdentity", "ShadowIdentity.shadowGame"); // the collaborator and its back-reference

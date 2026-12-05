@@ -103,7 +103,8 @@ def test_older_shards_read_no_normalizer_floor():
     (no floor existed) and NaN where none did, like search_c_scale."""
     table = shards.read_shard(SAMPLE)
     c_scale = table.column("search_c_scale").to_numpy(zero_copy_only=False)
-    for name in ("search_q_floor", "search_q_floor_tree", "search_prior_mix"):   # schema 11 reads the same way
+    for name in ("search_q_floor", "search_q_floor_tree", "search_prior_mix",   # schema 11 reads the same way
+                 "search_prior_inherited_visits", "search_q_inherited_visits"):   # and schema 13
         floor = table.column(name).to_numpy(zero_copy_only=False)
         assert np.array_equal(np.isnan(floor), np.isnan(c_scale))
         assert (floor[~np.isnan(floor)] == 0).all()

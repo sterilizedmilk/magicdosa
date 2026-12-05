@@ -41,6 +41,10 @@ public final class SearchResult {
     /** Tree reuse: root visits and nodes taken over from the previous search's tree (0 for a fresh tree). */
     public final long inheritedVisits;
     public final long inheritedNodes;
+    /** Prior inheritance (protocol 41): visits of the previous search's node whose improved policy became the prior. */
+    public final long priorInheritedVisits;
+    /** Prior inheritance with Q (protocol 41): previous-search visits seeded into the root's sigma. */
+    public final long qInheritedVisits;
     /** Gumbel: the candidates that entered sequential halving (0 with UCB1). */
     public final int gumbelK;
     /** Tree reuse was on for this search (its root may still be fresh: nothing to inherit). */
@@ -113,6 +117,8 @@ public final class SearchResult {
         this.depthHist = b.depthHist.clone();
         this.inheritedVisits = b.inheritedVisits;
         this.inheritedNodes = b.inheritedNodes;
+        this.priorInheritedVisits = b.priorInheritedVisits;
+        this.qInheritedVisits = b.qInheritedVisits;
         this.gumbelK = b.gumbelK;
         this.treeReuse = TreeReuse.MODE == TreeReuse.Mode.ON && b.config.gumbel() == null; // Gumbel starts fresh
         this.rootValue = rootValue;
@@ -216,6 +222,7 @@ public final class SearchResult {
             .setQFloor(config.gumbel() == null ? 0f : (float) config.gumbel().qFloor())
             .setQFloorTree(config.gumbel() == null ? 0f : (float) config.gumbel().qFloorTree())
             .setPriorMix(config.gumbel() == null ? 0f : (float) config.gumbel().priorMix())
+            .setPriorInheritedVisits(priorInheritedVisits).setQInheritedVisits(qInheritedVisits)
             .setCombatLeaf(recordedCombatLeaf(config))
             .setRootArms(ForgeSearchGame.ROOT_ARMS).setCopyKnowledge(ForgeSearchGame.INHERIT_KNOWLEDGE)
             .setNodeKey(nodeKey(config))
@@ -306,6 +313,8 @@ public final class SearchResult {
             + String.format(java.util.Locale.ROOT, " depth=%.3f/%d depthHist=%s", depthMean, depthMax,
                 java.util.Arrays.toString(depthHist).replace(" ", ""))
             + (inheritedVisits > 0 || inheritedNodes > 0 ? " inherited=" + inheritedVisits + "/" + inheritedNodes : "")
+            + (priorInheritedVisits > 0 ? " priorInherited=" + priorInheritedVisits : "")
+            + (qInheritedVisits > 0 ? " qInherited=" + qInheritedVisits : "")
             + " value=" + rootValue + " visits=" + java.util.Arrays.toString(visits) + " q=" + rootQ() + " tie=" + rootTie() + (problems.isEmpty() ? "" : " " + problems);
     }
 
@@ -314,6 +323,7 @@ public final class SearchResult {
         final long seed;
         long budget, iterations, determinizations, noDeterminization, rootMismatches, failures, nodes;
         long inheritedVisits, inheritedNodes;
+        long priorInheritedVisits, qInheritedVisits;
         long fullBudget;
         long depthSum, depthCount;
         int depthMax;

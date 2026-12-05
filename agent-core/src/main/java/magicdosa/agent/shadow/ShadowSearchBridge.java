@@ -258,6 +258,10 @@ final class ShadowSearchBridge {
 
     /** Tree reuse ({@link magicdosa.agent.search.TreeReuse}): the seat's previous search, and where it stood. */
     private magicdosa.agent.search.TreeReuse.Previous reusePrev;
+    /** Prior inheritance (Gumbel): this seat's previous search, its turn and the recoveries then. */
+    private magicdosa.agent.search.PriorInheritance.Previous inheritPrev;
+    private int inheritPrevTurn = -1;
+    private int inheritPrevRecoveries = -1;
     private int reusePrevTurn = -1;
     private int reusePrevRecoveries = -1;
     /** The search {@link #searchedOnce} just ran (its tree and game), for {@link #reusePrev}. */
@@ -304,6 +308,7 @@ final class ShadowSearchBridge {
             // audit-adapter S1 item 3): the search runs on copies, the shadow game is as it was. This decision is a
             // failed search (the network alone), logged in full and counted; before, the shadow ended in an error
             reusePrev = null;
+            inheritPrev = null;
             String detail = ShadowGame.describe(e);
             System.err.println("agent-core: search error game=" + shadowGame.rec.header.getGameId() + " seat=" + shadowGame.viewer + " decision "
                 + real.getDecisionId() + " " + real.getType() + " turn " + real.getObservation().getGame().getTurn()
@@ -316,6 +321,19 @@ final class ShadowSearchBridge {
                     .setSkipped(magicdosa.protocol.v1.SearchSkipReason.SEARCH_SKIP_REASON_SEARCH_FAILED)));
             }
             return b.build();
+        }
+        if (justSearched != null && justSearchedGame != null && shadowGame.live.search().gumbel() != null
+                && magicdosa.agent.search.PriorInheritance.MODE != magicdosa.agent.search.PriorInheritance.Mode.OFF) {
+            // prior inheritance: the action the seat played (with -Dfollow the recorded one); a multi-pick answered with
+            // one candidate goes on through its "done" step
+            String played = resp.getChosenCount() == 1 ? justSearchedGame.rootName(resp.getChosen(0)) : null;
+            inheritPrev = played == null || justSearched.lastTree() == null ? null
+                : new magicdosa.agent.search.PriorInheritance.Previous(justSearched.lastTree(), justSearchedGame,
+                    real.getSeat(), played, shadowGame.live.search().gumbel());
+            inheritPrevTurn = shadowGame.game.getPhaseHandler().getTurn();
+            inheritPrevRecoveries = shadowGame.result.recoveries1 + shadowGame.result.recoveries2;
+        } else if (justSearched == null) {
+            inheritPrev = null; // a decision answered without a search breaks the chain
         }
         if (reuseOn() && justSearched != null) {
             // the action the seat played (with -Dfollow the recorded one): the next search looks below it
@@ -518,6 +536,23 @@ final class ShadowSearchBridge {
             if (found != null && magicdosa.agent.search.TreeReuse.MODE == magicdosa.agent.search.TreeReuse.Mode.ON) {
                 inherited = magicdosa.agent.search.TreeReuse.inherit(reusePrev, found, g);
             }
+        }
+        if (shadowGame.live.search().gumbel() != null
+                && magicdosa.agent.search.PriorInheritance.MODE != magicdosa.agent.search.PriorInheritance.Mode.OFF) {
+            magicdosa.agent.search.PriorInheritance.Inherited in = null;
+            String why;
+            if (inheritPrev == null) {
+                why = "no previous search";
+            } else if (inheritPrevTurn != shadowGame.game.getPhaseHandler().getTurn()) {
+                why = "another turn";
+            } else if (inheritPrevRecoveries != shadowGame.result.recoveries1 + shadowGame.result.recoveries2) {
+                why = "recovery since";
+            } else {
+                in = magicdosa.agent.search.PriorInheritance.inherit(inheritPrev, g);
+                why = in == null ? "not in the previous tree" : "found by " + in.match();
+            }
+            shadowGame.live.searched(null, Map.of("prior inheritance: " + why, 1));
+            mcts.inherit(in);
         }
         // budget randomization (self-play only, off by default): a confirmed kill on the table always gets the full budget
         boolean forceFull = magicdosa.agent.search.BudgetRandomization.SETTING != null && attackKillPossible(real);

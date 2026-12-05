@@ -60,7 +60,8 @@ public final class ShardWriter {
         "search_gumbel_k", "search_q_normalize", "search_combat_leaf", "search_root_arms", "search_copy_knowledge", "search_node_key", "search_depth_max", "search_leaf_view", "row_kind", "game_turn", "chosen",
         "end_reason", "turns", "oov");
     private static final List<String> FLOAT_COLS = List.of("search_c_visit", "search_c_scale", "search_q_floor",
-        "search_q_floor_tree", "search_depth_mean", "search_prior_mix");
+        "search_q_floor_tree", "search_depth_mean", "search_prior_mix", "search_prior_inherited_visits",
+        "search_q_inherited_visits");
     private static final List<String> STRING_COLS = List.of("search_leaf_model", "search_leaf_model_sha256");
     private static final List<String> FLOAT_LISTS = List.of("global", "token_feat", "attr_value", "cand_feat",
         "visit_ratio", "cand_q", "cand_prior");
@@ -98,8 +99,11 @@ public final class ShardWriter {
      * 12 (2026-12-04 audit-search F4, time-consistent value target): row_kind (0 a decision step, 1 a turn-boundary
      * header: value only, never a policy target, {@link #ROW_BOUNDARY}) and game_turn (the observation's game turn,
      * not capped like the "turn" feature). Older shards read row_kind 0 and game_turn from the "turn" feature.
+     * 13 (protocol 41, 2026-12-05 prior inheritance): search_prior_inherited_visits, search_q_inherited_visits (the
+     * previous search's visits behind the root's inherited prior / seeded Q; 0 none, NaN without search). Older shards
+     * read 0 where a search ran, else NaN.
      */
-    public static final int SHARD_SCHEMA_VERSION = 12;
+    public static final int SHARD_SCHEMA_VERSION = 13;
 
     /** {@code row_kind}: a decision step. */
     public static final int ROW_DECISION = 0;
@@ -392,6 +396,9 @@ public final class ShardWriter {
         r.put("search_q_floor", run == null ? Float.NaN : run.getQFloor());
         r.put("search_q_floor_tree", run == null ? Float.NaN : run.getQFloorTree());
         r.put("search_prior_mix", run == null ? Float.NaN : run.getPriorMix()); // shard schema 11 (protocol 40)
+        // shard schema 13 (protocol 41): prior inheritance
+        r.put("search_prior_inherited_visits", run == null ? Float.NaN : (float) run.getPriorInheritedVisits());
+        r.put("search_q_inherited_visits", run == null ? Float.NaN : (float) run.getQInheritedVisits());
         r.put("search_combat_leaf", run == null ? 0 : run.getCombatLeafValue());
         r.put("search_root_arms", run != null && run.getRootArms() ? 1 : 0);
         r.put("search_copy_knowledge", run != null && run.getCopyKnowledge() ? 1 : 0);

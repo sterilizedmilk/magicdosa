@@ -473,6 +473,13 @@ message SearchRun {
   // prior = (1 - prior_mix) x policy head + prior_mix x uniform over the root's arms. 0 without the policy prior and in
   // protocol 39 and older runs (the policy head as it was). CandidateStats.prior holds the mixed root logits.
   float prior_mix = 37;
+  // protocol 41 (2026-12-05, prior inheritance, docs/search.md): the root's prior was the previous search's improved
+  // policy (completed-Q softmax) at the node of the previous tree that is this decision (the same seat, the same turn,
+  // below the action played), blended into the policy head and mixed with prior_mix as before; the visits of that node,
+  // 0 when nothing was inherited (and in protocol 40 and older runs). q_inherited_visits: with the Q variant, the
+  // previous search's visits whose mean value the root's sigma also counted (0: none).
+  uint64 prior_inherited_visits = 38;
+  uint64 q_inherited_visits = 39;
 }
 
 enum TurnPlayout {

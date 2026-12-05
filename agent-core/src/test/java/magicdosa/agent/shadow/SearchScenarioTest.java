@@ -1,5 +1,6 @@
 package magicdosa.agent.shadow;
 
+import magicdosa.agent.search.PriorInheritance;
 import magicdosa.agent.search.SearchConfig;
 import org.junit.jupiter.api.Test;
 
@@ -1187,6 +1188,122 @@ class SearchScenarioTest {
                         .map(st -> com.google.protobuf.TextFormat.shortDebugString(st)).toList());
                     assertTrue(resp.getSteps(0).getMethod().hasRan(), "the land choice was not searched");
                     return resp.getChosenList();
+                }
+            }
+            throw new AssertionError("no land choice: " + s.stats.line());
+        } finally {
+            magicdosa.agent.model.LeafNetwork.use(null, "");
+        }
+    }
+
+    /**
+     * Prior inheritance (2026-12-05, docs/search.md): the fetch's activation is searched first; its tree already holds the
+     * card choice below "activate", where a land is worth more than nothing (the network values each land the root seat
+     * controls at +0.1). The choice's network prior says the opposite (60% on "done", the library's two lands share 40%). With inheritance the choice's
+     * root prior is the activation search's improved policy at that node, so a land leads the prior; off, "done" does.
+     * The search's answer is a land either way (its own simulations see the same values).
+     */
+    @Test
+    void theFetchChoiceInheritsTheActivationsPlan() throws Exception {
+        PriorInheritance.Mode was = PriorInheritance.MODE;
+        try {
+            PriorInheritance.MODE = PriorInheritance.Mode.POLICY;
+            var on = fetchChoiceAfterActivation("search-fetch-inherit-0");
+            PriorInheritance.MODE = PriorInheritance.Mode.OFF;
+            var off = fetchChoiceAfterActivation("search-fetch-inherit-1");
+            assertTrue(on.getMethod().getRan().getPriorInheritedVisits() > 0, "nothing inherited: " + on);
+            assertEquals(0, off.getMethod().getRan().getPriorInheritedVisits());
+            assertTrue(bestLandPrior(on) > donePrior(on), "inherited: a land leads the prior " + on);
+            assertTrue(donePrior(off) > bestLandPrior(off), "the network's prior: done leads " + off);
+            assertTrue(on.getChosen() >= 0 && on.getCandidates(on.getChosen()).hasIndex(), "a land: " + on);
+        } finally {
+            PriorInheritance.MODE = was;
+        }
+    }
+
+    private static double donePrior(magicdosa.protocol.v1.DecisionStep st) {
+        for (int i = 0; i < st.getCandidatesCount(); i++) {
+            if (st.getCandidates(i).hasDone()) {
+                return st.getCandidateStats(i).getPrior();
+            }
+        }
+        throw new AssertionError("no done: " + st);
+    }
+
+    private static double bestLandPrior(magicdosa.protocol.v1.DecisionStep st) {
+        double best = Double.NEGATIVE_INFINITY;
+        for (int i = 0; i < st.getCandidatesCount(); i++) {
+            if (st.getCandidates(i).hasIndex()) {
+                best = Math.max(best, st.getCandidateStats(i).getPrior());
+            }
+        }
+        return best;
+    }
+
+    /** The searched step of the fetch's land choice, the activation scripted (and searched) before it. */
+    private static magicdosa.protocol.v1.DecisionStep fetchChoiceAfterActivation(String name) throws Exception {
+        Scenario s = new Scenario(name, 5, 0);
+        s.seat(0).deck("Island", 2).deck("Mountain", 2).deck("Scalding Tarn", 4).deck("Lightning Bolt", 52)
+            .library("Lightning Bolt", "Mountain", "Lightning Bolt", "Island", "Lightning Bolt", "Lightning Bolt")
+            .battlefield("Island", "Scalding Tarn");
+        s.seat(1).deck("Forest", 60)
+            .library("Forest", "Forest", "Forest", "Forest")
+            .hand("Forest")
+            .battlefield("Forest");
+        boolean[] cracked = {false};
+        s.script = r -> {
+            if (r.getType() != magicdosa.protocol.v1.DecisionType.DECISION_TYPE_PRIORITY) {
+                return null; // the choice is the search's
+            }
+            int pick = -1;
+            for (int i = 0; i < r.getCandidatesCount() && pick < 0; i++) {
+                var c = r.getCandidates(i);
+                if (!cracked[0] && c.hasActivateAbility() && !c.getActivateAbility().getManaAbility()) {
+                    pick = i;
+                    cracked[0] = true;
+                }
+            }
+            for (int i = 0; i < r.getCandidatesCount() && pick < 0; i++) {
+                if (r.getCandidates(i).hasPass()) {
+                    pick = i;
+                }
+            }
+            return pick < 0 ? null : magicdosa.protocol.v1.DecisionResponse.newBuilder().setGameId(r.getGameId())
+                .setDecisionId(r.getDecisionId()).addChosen(pick).build();
+        };
+        s.search = SearchConfig.of(12).perCandidate(12, 1).withGumbel(new SearchConfig.Gumbel(false,
+            SearchConfig.Gumbel.MAX_K, SearchConfig.Gumbel.C_VISIT, SearchConfig.Gumbel.C_SCALE, true, true,
+            SearchConfig.Gumbel.Q_FLOOR, 0, SearchConfig.Gumbel.PRIOR_MIX));
+        magicdosa.agent.model.LeafNetwork.use(new magicdosa.agent.model.Evaluator() {
+            @Override
+            public Evaluation evaluate(magicdosa.protocol.v1.DecisionRequest request, java.util.List<Integer> candidates,
+                                       java.util.List<Integer> chosen) {
+                float[] p = new float[candidates.size()];
+                boolean choice = request.getType() == magicdosa.protocol.v1.DecisionType.DECISION_TYPE_CHOOSE_CARDS
+                    && candidates.contains(-1) && candidates.size() > 1;
+                for (int i = 0; i < p.length; i++) {
+                    p[i] = !choice ? 1f / p.length : candidates.get(i) < 0 ? 0.6f : 0.4f / (p.length - 1);
+                }
+                long lands = request.getObservation().getObjectsList().stream().filter(o ->
+                    o.getZone() == magicdosa.protocol.v1.Zone.ZONE_BATTLEFIELD && o.getControllerSeat() == 0
+                        && o.getCharacteristics().getTypesList().contains("Land")).count();
+                double v = 0.2 + 0.1 * lands;
+                return new Evaluation(p, request.getSeat() == 0 ? v : 1 - v);
+            }
+
+            @Override
+            public void close() {
+            }
+        }, "fetch-inherit");
+        try {
+            s.play(1);
+            assertTrue(cracked[0], "the fetch was not cracked: " + s.stats.line());
+            System.out.println(name + ": " + s.stats.line());
+            for (int i = 0; i < s.requests.size(); i++) {
+                if (s.requests.get(i).getType() == magicdosa.protocol.v1.DecisionType.DECISION_TYPE_CHOOSE_CARDS) {
+                    var st = s.responses.get(i).getSteps(0);
+                    assertTrue(st.getMethod().hasRan(), "the land choice was not searched");
+                    return st;
                 }
             }
             throw new AssertionError("no land choice: " + s.stats.line());
