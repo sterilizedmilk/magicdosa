@@ -69,7 +69,10 @@ def parse(path):
             pcpu += int(m.group(3))
             # what the search computed (visits, root value, answer), without its times and the request's candidates;
             # the depth fields and q are left out too, so digests compare with rows from before they were printed
-            digest.update(re.sub(r" (seed|depth|depthHist|q)=\S+", "", m.group(1)).encode())
+            # since 12-05 the line names the leaf network when a model is loaded; before, it printed the setting a run
+            # without a model uses (forge-static in the bench): the digest keeps that text so rows still compare
+            said = re.sub(r", leaf network(-boundary)?,", ", leaf forge-static,", m.group(1))
+            digest.update(re.sub(r" (seed|depth|depthHist|q)=\S+", "", said).encode())
             h = health(m.group(1))
             if h:
                 started += h["started"]

@@ -301,7 +301,7 @@ public final class SearchResult {
 
     @Override
     public String toString() {
-        return "search budget=" + budget + (reducedBudget() ? " reduced of " + fullBudget : "") + " (" + config.describe() + ") seed=" + seed + " backedUp=" + determinizations + " noSample="
+        return "search budget=" + budget + (reducedBudget() ? " reduced of " + fullBudget : "") + " (" + config.describe(recordedLeafEvaluation(config)) + ") seed=" + seed + " backedUp=" + determinizations + " noSample="
             + noDeterminization + " rootMismatch=" + rootMismatches + " failures=" + failures + " nodes=" + nodes
             + String.format(java.util.Locale.ROOT, " depth=%.3f/%d depthHist=%s", depthMean, depthMax,
                 java.util.Arrays.toString(depthHist).replace(" ", ""))
