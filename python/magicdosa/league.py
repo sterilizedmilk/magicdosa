@@ -1437,7 +1437,36 @@ def promote(lg: League, name: str, results: list, accept_alarms: Optional[str] =
     lg.state["champion"] = name
     decision["outcome"] = "promoted"
     decision["reason"] = why
+    decision["prior_health"] = inherit_prior_health(lg, name, champ)
     return _record(lg, name, decision, event="promoted", previous=champ)
+
+
+def inherit_prior_health(lg: League, name: str, previous: Optional[str]) -> Dict:
+    """Prior health of a promoted generation (coordinator / user decision 2026-12-05, option a): it inherits the
+    previous champion's passing prior-health verdict only if its own alarms-policy check passed (policy_healthy: a
+    policy check ran and no policy alarm triggered, accepted alarms included). Written to
+    generations/<name>/prior-health.json with the source generation and the alarms result, and logged as an event
+    (prior-health-inherited / prior-health-not-inherited). A generation with its own verdict keeps it."""
+    f = lg.gen_dir(name) / "prior-health.json"
+    if f.exists():
+        own = json.loads(f.read_text(encoding="utf-8"))
+        return {"inherited": False, "reason": "own verdict", "passed": own.get("passed")}
+    prev_ok, prev_why = prior_healthy(lg, previous) if previous else (False, "no previous champion")
+    pol_ok, pol_why = policy_healthy(lg, name)
+    af = lg.gen_dir(name) / "alarms.json"
+    al = json.loads(af.read_text(encoding="utf-8")) if af.exists() else {}
+    alarms = {"policy_check": bool(al.get("policy")), "result": pol_why,
+              "policy_triggered": [t for t in al.get("triggered", []) if t.startswith("policy")]}
+    if prev_ok and pol_ok:
+        ph = {"generation": name, "time": _now(), "passed": True, "inherited_from": previous,
+              "source_verdict": prev_why, "alarms": alarms}
+        f.write_text(json.dumps(ph, indent=1, ensure_ascii=False), encoding="utf-8")
+        lg.event("prior-health-inherited", name, source=previous, alarms=pol_why)
+        return {"inherited": True, "source": previous, "alarms": alarms}
+    reason = "; ".join(w for ok, w in ((prev_ok, f"{previous}: {prev_why}"), (pol_ok, f"alarms-policy: {pol_why}"))
+                       if not ok)
+    lg.event("prior-health-not-inherited", name, source=previous, reason=reason)
+    return {"inherited": False, "source": previous, "reason": reason, "alarms": alarms}
 
 
 def _record(lg: League, name: str, decision: Dict, event: Optional[str] = None, **detail) -> Dict:

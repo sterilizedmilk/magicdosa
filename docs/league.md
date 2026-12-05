@@ -310,7 +310,13 @@ change gen0's own `passed`.
   self-play); value-greedy, network, random and Forge AI sides never get them. Default none. Acceptance, promotion
   and benchmarks are not refused for it; self-play and the holdout still need the champion's prior-health verdict.
 - The verdict belongs to one generation. A later champion has none until the same runs and the summary are made for
-  it (`gen0-acceptance <root> <name>` lists them for any generation).
+  it (`gen0-acceptance <root> <name>` lists them for any generation), except by inheritance:
+- **Inheritance** (2026-12-05, user decision option a): when `promote` makes a generation champion, it inherits the
+  previous champion's passing verdict only if its own alarms-policy check passed (`policy_healthy`: alarms.json has
+  the policy check and no policy alarm triggered; accepted policy alarms do not count). It is written to
+  `generations/<name>/prior-health.json` (`inherited_from`, the source verdict, the alarms result), to
+  promotion.json (`prior_health`) and to the event log (`prior-health-inherited`, or `prior-health-not-inherited`
+  with the reason). Without it, self-play with the policy prior is refused for that champion.
 
 ## Phase-4 gates
 

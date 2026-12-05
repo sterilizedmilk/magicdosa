@@ -103,6 +103,34 @@ def test_promote_replaces_champion_when_sprt_accepts_h1(lg):
     assert json.loads((lg.gen_dir("gen4") / "promotion.json").read_text(encoding="utf-8"))["outcome"] == "promoted"
 
 
+def test_a_promoted_generation_inherits_prior_health_only_after_a_clean_policy_check(lg, tmp_path):
+    # 2026-12-05 decision (a): the champion's passing prior-health verdict carries over when the new generation's
+    # alarms-policy check ran and triggered no policy alarm; recorded in prior-health.json and the event log
+    win = [(0, 2), (0, 2), (2, 1)] * 100
+    (lg.gen_dir("gen3") / "prior-health.json").write_text(json.dumps({"passed": True, "time": "t0"}))
+    (lg.gen_dir("gen4") / "alarms.json").write_text(json.dumps({"triggered": [], "policy": {"per_type": {}}}))
+    d = league.promote(lg, "gen4", win)
+    assert d["outcome"] == "promoted" and d["prior_health"]["inherited"] is True
+    assert d["prior_health"]["source"] == "gen3"
+    ph = json.loads((lg.gen_dir("gen4") / "prior-health.json").read_text(encoding="utf-8"))
+    assert ph["passed"] is True and ph["inherited_from"] == "gen3" and ph["alarms"]["policy_check"] is True
+    assert league.prior_healthy(lg, "gen4")[0]
+    assert [e for e in lg.state["events"] if e["event"] == "prior-health-inherited"][0]["source"] == "gen3"
+    # no inheritance: the policy check did not run (no holdout), or a policy alarm was accepted to promote anyway
+    for i, (alarms, accept) in enumerate([({"triggered": []}, None),
+                                          ({"triggered": ["policy entropy type 6 flat"], "policy": {"x": 1}}, "ok")]):
+        n = f"gen{5 + i}"
+        pt, onnx = _files(tmp_path, n)
+        league.register(lg, n, pt, onnx, "x")
+        (lg.gen_dir(n) / "alarms.json").write_text(json.dumps(alarms))
+        d = league.promote(lg, n, win, accept_alarms=accept)
+        assert d["outcome"] == "promoted" and d["prior_health"]["inherited"] is False, d
+        assert "alarms-policy" in d["prior_health"]["reason"]
+        assert not (lg.gen_dir(n) / "prior-health.json").exists() and not league.prior_healthy(lg, n)[0]
+    # and nothing to inherit once the chain is broken (gen6's champion gen5 has no verdict)
+    assert "gen5: " in [e for e in lg.state["events"] if e["event"] == "prior-health-not-inherited"][-1]["reason"]
+
+
 def test_promote_rejects_and_keeps_champion(lg):
     _alarms(lg)
     d = league.promote(lg, "gen4", [(0, 2), (2, 0), (2, 1)] * 170)  # 33%
