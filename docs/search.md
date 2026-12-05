@@ -946,7 +946,14 @@ Why (runs M and F of the mixed-prior re-confirmation, config B: policy prior + 0
   237, land played at land roots 52 -> 54 of 62, 26 answers of 423 changed, the search's own regret (best surviving Q
   minus the answer's) 0.0059 -> 0.0062 mean (0.10: 63 changed, 7 fetch "done", regret 0.0079). f4-roots set: land
   played 42 -> 44 of 48. Tree shape unchanged (nodes 31.4 -> 31.5, depth 2.60 -> 2.61, depth-1 share .356 -> .353).
-- With the noise off and a uniform prior (the speed bench) the floor changes nothing (all logits 0).
+- With the noise off and a uniform prior (the speed bench) the floor changes nothing (all logits 0). The bench's
+  search digest still changes, because the settings text on the debug line now reads `qFloor 0.05`; without it the
+  90 searches are identical.
+- Proof (2026-12-06, metrics/search-noise-1205.md "Proof"): SearchReplay roots-v3, config B: the floor build twice
+  different 0, with `qFloor=0` against main different 0. Search health unchanged (failure rate 0, depth-1 share .078,
+  depth 2.45 -> 2.46). SPRT floor against no floor (Gumbel 1x, config B, C6-e11 leaf, Izzet mirror, seeds 3,560,000+):
+  PASS at 243 matches, match score 58.0% (Wilson 51.7-64.1%), games 55.5%. Behaviour, no floor -> floor: free damage
+  missed 9.1% -> 4.1%, land not played 1.0% -> 0.2%, library search found nothing 6.0% -> 5.5%.
 - The rest of the fetch "done" picks are positions the leaf network itself values above the best land (14% of fetch
   roots, paired probes): a value-network question, not the search's.
 
