@@ -73,7 +73,7 @@ final class ShadowRecovery {
     boolean recover(ShadowGame.Unwind u, long firstSeq) {
         if (u.kind == ShadowGame.Unwind.Kind.END) {
             shadowGame.result.end = u.why;
-            shadowGame.eventCounts(firstSeq);
+            shadowGame.shadowCompare.eventCounts(firstSeq);
             return true;
         }
         if (u.kind == ShadowGame.Unwind.Kind.RESTORE && turnStart != null) {
@@ -95,7 +95,7 @@ final class ShadowRecovery {
                 // no later turn start: the rest of the game is decided without search
                 skipDecisions(shadowGame.rec.decisions.size());
                 shadowGame.result.end = u.why + " (no later turn start)";
-                shadowGame.eventCounts(firstSeq);
+                shadowGame.shadowCompare.eventCounts(firstSeq);
                 return true;
             }
             int from = shadowGame.decisionIdx;
@@ -563,13 +563,13 @@ final class ShadowRecovery {
         } else if (stage == 1) {
             stage = 2;
             shadowGame.result.recoveries2++;
-            shadowGame.result.recovery1Failed.merge(ShadowGame.kind(cause), 1, Integer::sum);
+            shadowGame.result.recovery1Failed.merge(ShadowCompare.kind(cause), 1, Integer::sum);
             throw new ShadowGame.Unwind("recovery 2 at " + where, ShadowGame.Unwind.Kind.RESTORE);
         }
         stage = 3;
         shadowGame.result.recoveries3++;
-        shadowGame.result.recovery2Failed.merge(ShadowGame.kind(cause), 1, Integer::sum);
-        skipCause = "recovery 2 did not hold: " + ShadowGame.kind(cause) + rebuildGaps();
+        shadowGame.result.recovery2Failed.merge(ShadowCompare.kind(cause), 1, Integer::sum);
+        skipCause = "recovery 2 did not hold: " + ShadowCompare.kind(cause) + rebuildGaps();
         shadowGame.sample(shadowGame.result.samples, "search skipped for the rest of turn " + real.getObservation().getGame().getTurn() + ": " + cause);
     }
 
@@ -594,12 +594,12 @@ final class ShadowRecovery {
         } else if (stage == 1) {
             stage = 2;
             shadowGame.result.recoveries2++;
-            shadowGame.result.recovery1Failed.merge(ShadowGame.kind(cause), 1, Integer::sum);
+            shadowGame.result.recovery1Failed.merge(ShadowCompare.kind(cause), 1, Integer::sum);
             throw new ShadowGame.Unwind("recovery 2 at " + where, ShadowGame.Unwind.Kind.RESTORE);
         }
         stage = 3;
         shadowGame.result.recoveries3++;
-        shadowGame.result.recovery2Failed.merge(ShadowGame.kind(cause), 1, Integer::sum);
+        shadowGame.result.recovery2Failed.merge(ShadowCompare.kind(cause), 1, Integer::sum);
         throw new ShadowGame.Unwind(cause, ShadowGame.Unwind.Kind.NEXT_TURN, turnNow);
     }
 }

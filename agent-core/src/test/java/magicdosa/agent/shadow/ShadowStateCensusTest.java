@@ -36,7 +36,7 @@ class ShadowStateCensusTest {
     }
 
     /** The classes that hold the shadow game's state. */
-    static final Class<?>[] CLASSES = {ShadowGame.class, ShadowSearchBridge.class, ShadowLibrary.class, ShadowIdentity.class, ShadowRecovery.class};
+    static final Class<?>[] CLASSES = {ShadowGame.class, ShadowSearchBridge.class, ShadowLibrary.class, ShadowIdentity.class, ShadowRecovery.class, ShadowCompare.class};
 
     /** The {@code TurnPoint} components that are not record cursors: the turn and the game, session and controller state. */
     static final Set<String> GAME_STATE = Set.of("turn", "memento", "gaps", "session", "controllers");
@@ -76,6 +76,7 @@ class ShadowStateCensusTest {
         rows(On.KEPT, "ShadowGame.shadowLibrary", "ShadowLibrary.shadowGame"); // the collaborator and its back-reference
         rows(On.KEPT, "ShadowGame.shadowIdentity", "ShadowIdentity.shadowGame"); // the collaborator and its back-reference
         rows(On.KEPT, "ShadowGame.shadowRecovery", "ShadowRecovery.shadowGame"); // the collaborator and its back-reference
+        rows(On.KEPT, "ShadowGame.shadowCompare", "ShadowCompare.shadowGame"); // the collaborator and its back-reference
         // identities and libraries
         rows(On.KEPT, "ShadowIdentity.pendingReveals", "ShadowIdentity.heldByEffect", "ShadowIdentity.revealsAheadAfterRebuild",
             "ShadowLibrary.libraryCorrections");

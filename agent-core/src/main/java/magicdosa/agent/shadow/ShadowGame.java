@@ -57,6 +57,7 @@ public final class ShadowGame {
     final ShadowLibrary shadowLibrary = new ShadowLibrary(this);
     final ShadowIdentity shadowIdentity = new ShadowIdentity(this);
     final ShadowRecovery shadowRecovery = new ShadowRecovery(this);
+    final ShadowCompare shadowCompare = new ShadowCompare(this);
 
     /** Unwinds the shadow thread (an Error, so that Forge's catch (Exception) blocks do not swallow it). */
     static final class Unwind extends Error {
@@ -239,68 +240,6 @@ public final class ShadowGame {
         /** The viewer's turn-boundary header of turn {@code turn} (shard schema 12); a later one replaces it. */
         default void boundary(int turn, DecisionRequest header) {
         }
-    }
-
-    /**
-     * Phase 3: IS-MCTS on copies of the shadow game at the real request (a priority decision of the viewer), answered
-     * in the real request's candidate order with the visit ratios and the search run. One candidate is not searched; a
-     * search whose simulations all failed answers by the network alone (the random policy), recorded as such.
-     */
-    /** {@link Result#derivedParity}: on with {@code -Dmagicdosa.shadow.derivedParity=true}. */
-    static final boolean DERIVED_PARITY = Boolean.getBoolean("magicdosa.shadow.derivedParity");
-
-    /** The derived-input parts agent-core records on an answer (DecisionResponse fields), compared one by one. */
-    private static final List<String> DERIVED_FIELDS = List.of("combat_summary", "available_mana",
-        "opponent_available_mana", "derived_inputs", "candidate_outlooks");
-
-    /**
-     * Measurement only: the derived inputs the logged answer carries (read on the real game by the runner) against the
-     * same reads on this shadow at the same decision; each message part compared field by field one level down
-     * ({@code derived_inputs.my_library}, ...), candidate outlooks as a whole list. Leaves the shadow as it was
-     * ({@code CombatFeatures.attach} reads only).
-     */
-    private void derivedParity(DecisionRequest real, DecisionResponse recorded) {
-        DecisionResponse empty = DecisionResponse.getDefaultInstance();
-        if (magicdosa.agent.search.CombatFeatures.record(real, empty) != empty) {
-            return; // the request itself carries them (agent-core's own log): nothing read on another game
-        }
-        boolean carries = recorded.hasCombatSummary() || recorded.hasAvailableMana() || recorded.hasOpponentAvailableMana()
-            || recorded.hasDerivedInputs() || recorded.getCandidateOutlooksCount() > 0;
-        if (!carries) {
-            result.derivedParityAbsent++;
-            return;
-        }
-        DecisionResponse mine = magicdosa.agent.search.CombatFeatures.record(
-            magicdosa.agent.search.CombatFeatures.attach(real, game, session), empty);
-        var desc = DecisionResponse.getDescriptor();
-        for (String name : DERIVED_FIELDS) {
-            var f = desc.findFieldByName(name);
-            if (f.isRepeated()) {
-                derivedCount(name, recorded.getField(f), mine.getField(f), real);
-                continue;
-            }
-            com.google.protobuf.Message a = (com.google.protobuf.Message) recorded.getField(f);
-            com.google.protobuf.Message b = (com.google.protobuf.Message) mine.getField(f);
-            derivedCount(name + ".(set)", recorded.hasField(f), mine.hasField(f), real);
-            for (var sf : f.getMessageType().getFields()) {
-                derivedCount(name + "." + sf.getName(), a.getField(sf), b.getField(sf), real);
-            }
-        }
-    }
-
-    private void derivedCount(String key, Object real, Object shadow, DecisionRequest at) {
-        boolean same = java.util.Objects.equals(real, shadow);
-        result.derivedParity.computeIfAbsent(key, k -> new long[2])[same ? 0 : 1]++;
-        if (!same && result.derivedParitySamples.size() < 40) {
-            result.derivedParitySamples.add("decision " + at.getDecisionId() + " " + at.getType() + " turn "
-                + at.getObservation().getGame().getTurn() + " " + key + ": real " + brief(real) + " | shadow " + brief(shadow));
-        }
-    }
-
-    private static String brief(Object o) {
-        String t = o instanceof com.google.protobuf.MessageOrBuilder m ? com.google.protobuf.TextFormat.shortDebugString(m)
-            : String.valueOf(o);
-        return t.length() > 300 ? t.substring(0, 300) + "..." : t;
     }
 
     /**
@@ -559,8 +498,8 @@ public final class ShadowGame {
                         continue;
                     }
                     result.end = game.isGameOver() ? "game over" : "loop ended";
-                    eventCounts(firstSeq);
-                    replayVerdict();
+                    shadowCompare.eventCounts(firstSeq);
+                    shadowCompare.replayVerdict();
                     return;
                 } catch (Throwable t) {
                     Unwind u = ShadowRecovery.unwind(t);
@@ -661,91 +600,9 @@ public final class ShadowGame {
         result.decisionsMatchedAfterRecovery = (int) lastTry.values().stream().filter(x -> x).count();
     }
 
-    private int startDecisionIdx;
+    int startDecisionIdx;
     /** Off: a search is known only by the shuffle that follows it (before 12-03; tests). */
     public static volatile boolean SEARCH_LOOKS_OUT = true;
-
-    private static String candidateIds(DecisionRequest r) {
-        List<String> out = new ArrayList<>();
-        for (var c : r.getCandidatesList()) {
-            out.add(c.hasTarget() ? "t" + c.getTarget().getEntityId() : String.valueOf(c.getCardId()));
-        }
-        return out.toString();
-    }
-
-    /**
-     * A mana payment asked before its pool was put in the real order: its pool candidates were listed in the pool's
-     * old order (a reask rebuilds the observation only). They take the pool's order now, as a request asked now lists
-     * them; other candidates keep their places.
-     */
-    private static DecisionRequest poolCandidatesInPoolOrder(DecisionRequest r) {
-        if (r.getType() != magicdosa.protocol.v1.DecisionType.DECISION_TYPE_MANA_PAYMENT) {
-            return r;
-        }
-        List<String> pool = new ArrayList<>();
-        for (var ps : r.getObservation().getPlayersList()) {
-            if (ps.getSeat() == r.getSeat()) {
-                ps.getManaPoolList().forEach(m -> pool.add(m.getColor() + "/" + m.getSourceId()));
-            }
-        }
-        List<Integer> slots = new ArrayList<>();
-        List<magicdosa.protocol.v1.Candidate> fromPool = new ArrayList<>();
-        for (int i = 0; i < r.getCandidatesCount(); i++) {
-            if (r.getCandidates(i).hasPoolMana()) {
-                slots.add(i);
-                fromPool.add(r.getCandidates(i));
-            }
-        }
-        java.util.function.ToIntFunction<magicdosa.protocol.v1.Candidate> at = c -> {
-            int k = pool.indexOf(c.getPoolMana().getColor() + "/" + c.getPoolMana().getSourceId());
-            return k < 0 ? Integer.MAX_VALUE : k;
-        };
-        List<magicdosa.protocol.v1.Candidate> sorted = new ArrayList<>(fromPool);
-        sorted.sort(java.util.Comparator.comparingInt(at));
-        if (sorted.equals(fromPool)) {
-            return r;
-        }
-        DecisionRequest.Builder b = r.toBuilder();
-        for (int i = 0; i < slots.size(); i++) {
-            b.setCandidates(slots.get(i), sorted.get(i));
-        }
-        return b.build();
-    }
-
-    private static DecisionRequest sortedCandidates(DecisionRequest r) {
-        List<magicdosa.protocol.v1.Candidate> c = new ArrayList<>(r.getCandidatesList());
-        c.sort(java.util.Comparator.comparing(com.google.protobuf.TextFormat::shortDebugString));
-        return r.toBuilder().clearCandidates().addAllCandidates(c).build();
-    }
-
-    /** Event-log replay (Q19): did the shadow reproduce the logged game, the other seat's decisions included? */
-    private void replayVerdict() {
-        int used = 0;
-        for (int i = 0; i < opponentRecord.size(); i++) {
-            if (i < opponentIdx || opponentUsed.contains(i)) {
-                used++;
-            }
-        }
-        result.opponentRecorded = opponentRecord.size();
-        result.opponentReplayed = used;
-        if (rec.gameOver != null && game.isGameOver()) {
-            magicdosa.protocol.v1.GameOver mine = session.outcome().toBuilder().setGameId(rec.gameOver.getGameId()).build();
-            result.endReal = com.google.protobuf.TextFormat.shortDebugString(rec.gameOver);
-            result.endShadow = com.google.protobuf.TextFormat.shortDebugString(mine);
-            result.sameEnd = mine.equals(rec.gameOver);
-        }
-        boolean allFirst = !firstTry.isEmpty() && firstTry.values().stream().allMatch(x -> x)
-            && firstTry.size() == rec.decisions.size() - startDecisionIdx;
-        result.reproduced = allFirst && result.recoveries1 + result.recoveries2 + result.recoveries3 == 0
-            && used == opponentRecord.size() && result.replayMismatches.isEmpty() && result.sameEnd;
-    }
-
-    /** A difference as a kind: its level and path, without the decision, IDs, indices and values. */
-    static String kind(String diff) {
-        return diff.replaceAll("^decision \\d+ (\\S+) turn \\d+ (\\S+): ", "$1 $2 ")
-            .replaceAll("^turn \\d+ start: ", "TURN-START ").replaceAll("#\\d+", "#").replaceAll("\\[\\d+\\]", "[]")
-            .replaceAll(": real=.*", "").replaceAll(" \\(seq \\d+\\)", "");
-    }
 
     /** Set by a rebuild at the game start: the shadow plays the rest of the game's start (draws, mulligans). */
     boolean pregame;
@@ -954,7 +811,7 @@ public final class ShadowGame {
             // recorded action is consumed by the controller that plays it
             Event next = opponentIdx < opponentRecord.size() ? opponentRecord.get(opponentIdx) : null;
             if (next != null && (e.getBodyCase() == Event.BodyCase.DECLARE_ATTACKERS
-                    || e.getBodyCase() == Event.BodyCase.DECLARE_BLOCKERS) && sameBody(next, e)) {
+                    || e.getBodyCase() == Event.BodyCase.DECLARE_BLOCKERS) && ShadowCompare.sameBody(next, e)) {
                 opponentIdx++;
             }
             // while the viewer controls the other seat (Emrakul, the Promised End), that seat's actions and choices
@@ -964,7 +821,7 @@ public final class ShadowGame {
             if (answerBearing(e, opponent) && other.isControlled()
                     && game.getRegisteredPlayers().indexOf(other.getControllingPlayer()) == viewer) {
                 for (int i = opponentIdx; i < opponentRecord.size() && i < opponentIdx + 200; i++) {
-                    if (!opponentUsed.contains(i) && sameBody(opponentRecord.get(i), e)) {
+                    if (!opponentUsed.contains(i) && ShadowCompare.sameBody(opponentRecord.get(i), e)) {
                         opponentUsed.add(i);
                         break;
                     }
@@ -1088,7 +945,7 @@ public final class ShadowGame {
                         // rebuilt for this turn and still different: what the builder cannot express (a gap)
                         shadowRecovery.stage = 3;
                         result.recoveries3++;
-                        String k = "rebuilt turn start differs: " + kind("turn " + turn + " start: " + diffs.stream()
+                        String k = "rebuilt turn start differs: " + ShadowCompare.kind("turn " + turn + " start: " + diffs.stream()
                             .filter(Fingerprint.Diff::critical).findFirst().orElse(diffs.get(0)));
                         result.recovery2Failed.merge(k, 1, Integer::sum);
                         shadowRecovery.skipCause = "recovery 2 did not hold: " + k + shadowRecovery.rebuildGaps();
@@ -1194,15 +1051,15 @@ public final class ShadowGame {
             long tf = magicdosa.agent.Timing.start();
             int protocol = Fingerprint.recordProtocol(rec.header); // protocol 36: an older record lacks its fields
             DecisionRequest a = Fingerprint.forRecord(Fingerprint.normalise(real), protocol);
-            DecisionRequest b = Fingerprint.forRecord(Fingerprint.normalise(reordered ? poolCandidatesInPoolOrder(request) : request), protocol);
+            DecisionRequest b = Fingerprint.forRecord(Fingerprint.normalise(reordered ? ShadowCompare.poolCandidatesInPoolOrder(request) : request), protocol);
             if (beliefSamples && real.getType() == magicdosa.protocol.v1.DecisionType.DECISION_TYPE_CHOOSE_CARDS) {
                 // verification ②: cards chosen from a hidden zone (a library search) come in that zone's order,
                 // which is hidden: the candidates are compared as a set (answers are matched by candidate anyway)
-                a = sortedCandidates(a);
-                b = sortedCandidates(b);
+                a = ShadowCompare.sortedCandidates(a);
+                b = ShadowCompare.sortedCandidates(b);
                 if (!a.getCandidatesList().equals(b.getCandidatesList()) && !firstTry.containsKey(real.getDecisionId())) {
                     sample(result.samples, "decision " + real.getDecisionId() + " choose cards (" + real.getContext().getEnginePrompt()
-                        + "): real " + candidateIds(a) + " shadow " + candidateIds(b) + "; shadow library top " + shadowLibrary.libraryTop(viewer));
+                        + "): real " + ShadowCompare.candidateIds(a) + " shadow " + ShadowCompare.candidateIds(b) + "; shadow library top " + shadowLibrary.libraryTop(viewer));
                 }
             }
             boolean match = Fingerprint.hash(a).equals(Fingerprint.hash(b));
@@ -1212,8 +1069,8 @@ public final class ShadowGame {
                 firstTry.put(id, match);
             }
             lastTry.put(id, match);
-            if (DERIVED_PARITY && match && recorded != null && shadowRecovery.stage != 3) {
-                derivedParity(real, recorded);
+            if (ShadowCompare.DERIVED_PARITY && match && recorded != null && shadowRecovery.stage != 3) {
+                shadowCompare.derivedParity(real, recorded);
             }
             if (shadowRecovery.stage == 3) {
                 shadowRecovery.skipped(); // decided by the network alone: search skipped, cause recorded at the turn
@@ -1425,32 +1282,6 @@ public final class ShadowGame {
     /** The sequence number the shadow's stream has reached. */
     private long lastSeq() {
         return lastShadowSeq;
-    }
-
-    private static boolean sameBody(Event a, Event b) {
-        return a.toBuilder().clearSeq().clearTurn().clearStep().build().equals(b.toBuilder().clearSeq().clearTurn().clearStep().build());
-    }
-
-    /** Diagnostic: the first turn whose events differ in number by kind between the real and the shadow stream. */
-    void eventCounts(long fromSeq) {
-        Map<Integer, Map<String, Integer>> real = new TreeMap<>(), shadow = new TreeMap<>();
-        for (Event e : rec.events.tailMap(fromSeq, false).values()) {
-            real.computeIfAbsent(e.getTurn(), k -> new TreeMap<>()).merge(e.getBodyCase().name(), 1, Integer::sum);
-        }
-        for (Event e : shadowEvents) {
-            shadow.computeIfAbsent(e.getTurn(), k -> new TreeMap<>()).merge(e.getBodyCase().name(), 1, Integer::sum);
-        }
-        for (int turn : real.keySet()) {
-            Map<String, Integer> a = real.get(turn), b = shadow.getOrDefault(turn, Map.of());
-            if (!a.equals(b)) {
-                Map<String, Integer> d = new TreeMap<>();
-                a.forEach((k, n) -> d.merge(k, n, Integer::sum));
-                b.forEach((k, n) -> d.merge(k, -n, Integer::sum));
-                d.values().removeIf(n -> n == 0);
-                sample(result.eventSamples, "turn " + turn + " event counts real-shadow: " + d);
-                return;
-            }
-        }
     }
 
     // ---- the other seat's record ----
