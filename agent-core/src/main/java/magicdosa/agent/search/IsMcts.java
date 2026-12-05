@@ -46,6 +46,7 @@ public final class IsMcts {
         long visits;
         long available;
         double reward;                // summed, from the point of view of the node's deciding seat
+        double rewardSq;              // measurement only (ARM_STATS): summed squares of the same rewards
         final Map<String, Node> next = new HashMap<>();
 
         Edge(String action, long rank) {
@@ -217,7 +218,11 @@ public final class IsMcts {
                 at.visits++;
                 e.visits++;
                 e.reward += at.seat == root.seat ? v : 1 - v;
+                e.rewardSq += (at.seat == root.seat ? v : 1 - v) * (at.seat == root.seat ? v : 1 - v);
             }
+        }
+        if (ARM_STATS) {
+            armStats(game, root, rootActions, representatives, arms, seed);
         }
         long[] visits = new long[n];
         double reward = 0;
@@ -245,6 +250,58 @@ public final class IsMcts {
             withArms(steps(root, new SplittableRandom(seed ^ 0x5DEECE66DL),
                 SAMPLE_TURNS > 0 && game.rootTurn() > 0 && game.rootTurn() <= SAMPLE_TURNS
                     ? new SplittableRandom(seed ^ 0x9E3779B97F4A7C15L) : null), arms));
+    }
+
+    /**
+     * Measurement only (search-noise study 2026-12-05): {@code -Dmagicdosa.search.armStats=true} prints each root arm's
+     * simulations, mean and standard deviation of their rewards, so a gap between arms can be read against its standard
+     * error. {@code -Dmagicdosa.search.pairedProbe=K} (with armStats) also plays K extra simulations per root arm, the
+     * k-th of every arm from the same random stream (the same belief sample and draws until the arms' paths part), on a
+     * throwaway root: a paired estimate of the arms' difference. Neither changes the search's result.
+     */
+    static final boolean ARM_STATS = Boolean.getBoolean("magicdosa.search.armStats");
+    static final int PAIRED_PROBE = Integer.getInteger("magicdosa.search.pairedProbe", 0);
+
+    private void armStats(SearchGame game, Node root, List<String> rootActions, List<String> representatives,
+                          Map<String, String> arms, long seed) {
+        StringBuilder b = new StringBuilder("search arms:");
+        for (String a : representatives) {
+            Edge e = root.edges.get(a);
+            double mean = e.visits == 0 ? Double.NaN : e.reward / e.visits;
+            double var = e.visits < 2 ? Double.NaN : (e.rewardSq - e.visits * mean * mean) / (e.visits - 1);
+            b.append(String.format(java.util.Locale.ROOT, " [%s|n=%d|mean=%.5f|sd=%.5f]", a, e.visits, mean,
+                Double.isNaN(var) ? Double.NaN : Math.sqrt(Math.max(0, var))));
+        }
+        System.out.println(b);
+        if (PAIRED_PROBE <= 0 || representatives.size() < 2) {
+            return;
+        }
+        SplittableRandom probe = new SplittableRandom(seed ^ 0x1234_5678_9ABCL);
+        for (int k = 0; k < PAIRED_PROBE; k++) {
+            long s = probe.nextLong();
+            StringBuilder line = new StringBuilder("search probe " + k + ":");
+            for (String a : representatives) {
+                SplittableRandom r = new SplittableRandom(s);
+                Node fresh = new Node(game.rootSeat());
+                for (String x : rootActions) {
+                    fresh.edges.put(x, new Edge(x, 0));
+                }
+                double v;
+                try {
+                    SearchGame.Simulation sim = game.determinize(r.split());
+                    Walk walk = new Walk(fresh, rootActions, r.split(), new long[] {1}, a);
+                    walk.rootArms = arms;
+                    v = sim == null ? Double.NaN : sim.play(walk);
+                    if (walk.mismatch != null || walk.path.isEmpty()) {
+                        v = Double.NaN;
+                    }
+                } catch (RuntimeException ex) {
+                    v = Double.NaN;
+                }
+                line.append(String.format(java.util.Locale.ROOT, " [%s|%.5f]", a, v));
+            }
+            System.out.println(line);
+        }
     }
 
     /** log p, with p = 0 (a float softmax underflow) kept finite. */

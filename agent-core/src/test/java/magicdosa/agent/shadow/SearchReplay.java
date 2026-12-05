@@ -114,6 +114,21 @@ public final class SearchReplay {
         // -Dmagicdosa.replayRoots=139,140 (with -Dfollow=true): search only these decisions (their seat's), follow the
         // log elsewhere; the seat is the one that asked the first of them
         String rootsProp = System.getProperty("magicdosa.replayRoots", "");
+        // -Dmagicdosa.replayRootsFile=<file> (measurement, 2026-12-05): lines "<log file name> <id>,<id>..."; as
+        // replayRoots, per log, and a log the file does not name is skipped
+        String rootsFile = System.getProperty("magicdosa.replayRootsFile", "");
+        if (!rootsFile.isEmpty()) {
+            rootsProp = "";
+            for (String line : java.nio.file.Files.readAllLines(Path.of(rootsFile))) {
+                String[] f = line.trim().split("\\s+");
+                if (f.length == 2 && f[0].equals(file.getFileName().toString())) {
+                    rootsProp = f[1];
+                }
+            }
+            if (rootsProp.isEmpty()) {
+                return;
+            }
+        }
         if (!rootsProp.isEmpty()) {
             java.util.Set<Long> roots = new java.util.TreeSet<>();
             for (String x : rootsProp.split(",")) {
