@@ -302,7 +302,13 @@ change gen0's own `passed`.
   enough rows).
 - `loop` refuses a self-play or holdout plan whose properties turn the policy prior on (plain, a side's
   `-Dmagicdosa.side<X>.magicdosa.search.prior=policy`, or inside `agentJvmArgs`) for a champion without a passing
-  verdict (`league.check_prior_props`). Turn it on through `league.json` `selfplay.props`.
+  verdict (`league.check_prior_props`). Turn it on through `league.json` `selfplay.props`, or for every search-mode
+  side through `search.props` (below).
+- **`search.props`** (2026-12-05, user decision: gen0 ships the policy prior with the 20% uniform mix): league.json
+  `"search": {"props": ["-Dmagicdosa.search.prior=policy"]}` puts each property on every search-mode side as that
+  side's own `-Dmagicdosa.side<X>.magicdosa.<key>` (gen0 acceptance, promotion, benchmark, cycle, gates, holdout,
+  self-play); value-greedy, network, random and Forge AI sides never get them. Default none. Acceptance, promotion
+  and benchmarks are not refused for it; self-play and the holdout still need the champion's prior-health verdict.
 - The verdict belongs to one generation. A later champion has none until the same runs and the summary are made for
   it (`gen0-acceptance <root> <name>` lists them for any generation).
 

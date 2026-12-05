@@ -613,6 +613,33 @@ def test_gen0_acceptance_runs_and_decision(lg, tmp_path):
     assert a["passed"] is False and a["failed"] == ["holdout AUC 0.700 < 0.74"]
 
 
+def test_search_props_go_on_every_search_mode_side(lg, tmp_path):
+    # league.json search.props (2026-12-05: gen0 ships the policy prior with the uniform mix, so acceptance, promotion,
+    # benchmarks and gates measure it): each search-mode side gets them as its own property, no other mode does
+    assert league.search_props(lg) == []
+    plain = league.gen0_runs(lg, "gen3", tmp_path / "runs")
+    assert not any("prior" in " ".join(p["props"]) for p in plain)
+    lg.config["search"] = {"props": ["-Dmagicdosa.search.prior=policy", "-Dmagicdosa.search.priorMix=0.2"]}
+    acc = {p["accept"]: p["props"] for p in league.gen0_runs(lg, "gen3", tmp_path / "runs")}
+    for key in ("search-vs-random", "search-vs-forge-ai"):
+        assert "-Dmagicdosa.sideB.magicdosa.search.prior=policy" in acc[key]
+        assert "-Dmagicdosa.sideB.magicdosa.search.priorMix=0.2" in acc[key]
+        assert not any(p.startswith("-Dmagicdosa.search.prior") for p in acc[key])  # never global: A is not searching
+    for key in ("sample-vs-random", "argmax-vs-random", "argmax-vs-forge-ai"):
+        assert not any("prior" in p for p in acc[key])
+    p = league.plan(lg, "gen4", tmp_path / "runs")
+    promo = p[0]["props"]
+    assert "-Dmagicdosa.sideA.magicdosa.search.prior=policy" in promo  # the champion searches the same way
+    assert "-Dmagicdosa.sideB.magicdosa.search.prior=policy" in promo
+    greedy = [x for x in p if x.get("cell") == "champion/value-greedy"][0]["props"]
+    assert not any("prior" in s for s in greedy)
+    gates = {x["run"]: x["props"] for x in league.gate_plan(lg, "gen4", tmp_path / "runs", check=False)}
+    assert any("-Dmagicdosa.sideB.magicdosa.search.prior=policy" in v for k, v in gates.items() if "search" in k)
+    lg.config["search"] = {"props": ["magicdosa.search.prior=policy"]}
+    with pytest.raises(SystemExit, match="search.props"):
+        league.gen0_runs(lg, "gen3", tmp_path / "runs")
+
+
 def test_gen0_acceptance_health_held_until_a_person_accepts_it(lg, tmp_path):
     runs = tmp_path / "runs"
     plan = league.gen0_runs(lg, "gen3", runs)

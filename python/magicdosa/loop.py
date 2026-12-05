@@ -269,8 +269,9 @@ class Loop:
         except SystemExit as e:
             raise StepFailed(str(e))
         model = str(self.lg.model(self.champion))
-        props = league.COMMON + league.side_props("A", "search", model) + league.side_props("B", "search", model) \
-            + list(sp.get("props", []))
+        search = league.search_props(self.lg)
+        props = league.COMMON + league.side_props("A", "search", model, search) \
+            + league.side_props("B", "search", model, search) + list(sp.get("props", []))
         if reserved is not None:
             # the holdout is an evaluation set (gen0 acceptance, value and policy metrics): full budget, as the gates
             props = [p for p in props if not league.budget_random_props([p])]

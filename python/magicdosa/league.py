@@ -105,6 +105,12 @@ DEFAULT_CONFIG: Dict = {
                    "value_target": "boundary-lambda", "value_lambda": 0.6},
     # Self-play exploration (user directive 2026-11-29 item 6): Gumbel noise only, no opening randomisation, pure
     # self-play (the champion against itself). Recorded for the loop runner; `props` go on every self-play run.
+    # Search settings of every search-mode side (gen0 acceptance, promotion, benchmark, gates, holdout and self-play;
+    # 2026-12-05 coordinator / user decision: gen0 ships the policy prior with the 20% uniform mix, so its acceptance
+    # and promotions measure that configuration). Each "-Dmagicdosa.<key>=v" becomes the side's own
+    # "-Dmagicdosa.side<X>.magicdosa.<key>=v". The policy prior on self-play still needs a prior-health pass
+    # (check_prior_props). Default none: the search as it was.
+    "search": {"props": []},
     "selfplay": {"exploration": "gumbel-noise", "opening_randomisation": False, "opponents": "self",
                  "props": ["-Dmagicdosa.search.gumbelNoise=true"]},
     # Cycle check (item 6): every `every` generations (registration order), a short match of the new net against the
@@ -481,8 +487,18 @@ COMMON = ["-Dmagicdosa.agentBudgetPerCandidate=12", "-Dmagicdosa.agentBudgetMult
           "-Dmagicdosa.agentBudgetMultiplierB=1"]
 
 
-def side_props(side: str, mode: str, model: Optional[str]) -> List[str]:
-    """HeadToHead properties that make side A or B play in a mode (docs/league.md, table of modes)."""
+def search_props(lg: "League") -> List[str]:
+    """league.json search.props: added to every search-mode side (side_props)."""
+    props = list(lg.config.get("search", {}).get("props", []))
+    bad = [p for p in props if not p.startswith("-Dmagicdosa.") or "=" not in p]
+    if bad:
+        raise SystemExit(f"league.json search.props must be -Dmagicdosa.<key>=<value>: {bad}")
+    return props
+
+
+def side_props(side: str, mode: str, model: Optional[str], search: Sequence[str] = ()) -> List[str]:
+    """HeadToHead properties that make side A or B play in a mode (docs/league.md, table of modes). `search`
+    (search_props) goes on a search-mode side as that side's own properties."""
     s = f"-Dmagicdosa.side{side}.magicdosa."
     if mode == "random":
         return [f"-Dmagicdosa.agentPolicy{side}=random"]
@@ -494,7 +510,8 @@ def side_props(side: str, mode: str, model: Optional[str]) -> List[str]:
         return [f"-Dmagicdosa.agentPolicy{side}=shadow-forge-ai"]
     leaf = [f"{s}search.leafModel={model}"]
     if mode == "search":
-        return [f"-Dmagicdosa.agentPolicy{side}=search", f"{s}search.algorithm=gumbel"] + leaf
+        return [f"-Dmagicdosa.agentPolicy{side}=search", f"{s}search.algorithm=gumbel"] + leaf + [
+            s + p[len("-Dmagicdosa."):] for p in search]
     if mode == "value-greedy":
         return [f"-Dmagicdosa.agentPolicy{side}=search", f"{s}search.algorithm=ucb1", f"{s}agentBudgetPerCandidate=1",
                 f"{s}search.wideningMin=0", f"{s}search.treeReuse=false"] + leaf
@@ -559,6 +576,7 @@ def plan(lg: League, name: str, runs: str | Path) -> List[Dict]:
     out = []
     new = str(lg.model(name))
     cfg_p, cfg_b = lg.config["promotion"], lg.config["benchmark"]
+    sp = search_props(lg)
     if champ is not None and champ != name:
         r = run_name(name, "promote")
         mode = cfg_p["mode"]
@@ -566,7 +584,7 @@ def plan(lg: League, name: str, runs: str | Path) -> List[Dict]:
                     "kind": str(lg.promotion_settings()[1]),
                     "prefix": f"lp{name}-", "label": name,
                     "notes": f"league promotion: A champion {champ} ({mode}), B {name} ({mode})",
-                    "props": COMMON + side_props("A", mode, str(lg.model(champ))) + side_props("B", mode, new)})
+                    "props": COMMON + side_props("A", mode, str(lg.model(champ)), sp) + side_props("B", mode, new, sp)})
     length = bench_length(lg, name)
     kind, size = bench_kind(lg, length)
     full_kind, full_size = bench_kind(lg, "full")
@@ -577,20 +595,20 @@ def plan(lg: League, name: str, runs: str | Path) -> List[Dict]:
             continue
         for mode in cfg_b["modes"]:
             r = run_name(name, f"bench-{opp}-{mode}")
-            a = side_props("A", mode, str(lg.model(champ))) if opp == "champion" else side_props("A", opp, None)
+            a = side_props("A", mode, str(lg.model(champ)), sp) if opp == "champion" else side_props("A", opp, None)
             cell = f"{opp}/{mode}"
             who = f"A {opp}{' ' + champ + ' (' + mode + ')' if opp == 'champion' else ''}, B {name} ({mode})"
             out.append({"run": r, "dir": str(Path(runs) / r), "seed": lg.seeds_for(r), "kind": kind,
                         "prefix": f"lb{name}-", "label": name, "cell": cell, "length": length, **size,
                         "notes": f"league benchmark ({length}, {_size_text(size)}): {who}",
-                        "props": COMMON + a + side_props("B", mode, new)})
+                        "props": COMMON + a + side_props("B", mode, new, sp)})
             rr = r + "-recheck"
             if length == "light" and (cell in pending or rr in lg.state.get("seed_blocks", {})):
                 rechecks.append({"run": rr, "dir": str(Path(runs) / rr), "seed": lg.seeds_for(rr), "kind": full_kind,
                                  "prefix": f"lr{name}-", "label": name, "recheck_of": cell, **full_size,
                                  "notes": f"league benchmark recheck ({_size_text(full_size)}) of the light cell "
                                           f"{cell}: {who}",
-                                 "props": COMMON + a + side_props("B", mode, new)})
+                                 "props": COMMON + a + side_props("B", mode, new, sp)})
     out += rechecks
     cyc = lg.config["cycle"]
     for old, back in cycle_opponents(lg, name):
@@ -598,8 +616,8 @@ def plan(lg: League, name: str, runs: str | Path) -> List[Dict]:
         out.append({"run": r, "dir": str(Path(runs) / r), "seed": lg.seeds_for(r), "kind": cyc["kind"],
                     "prefix": f"lc{name}-", "label": name, "cycle": {"opponent": old, "back": back},
                     "notes": f"league cycle check: A {old} ({back} generations back), B {name} ({cyc['mode']})",
-                    "props": COMMON + side_props("A", cyc["mode"], str(lg.model(old)))
-                    + side_props("B", cyc["mode"], new)})
+                    "props": COMMON + side_props("A", cyc["mode"], str(lg.model(old)), sp)
+                    + side_props("B", cyc["mode"], new, sp)})
     lg.save()
     check_full_budget(out, "promotion and benchmark")
     return out
@@ -626,6 +644,7 @@ def gate_plan(lg: League, name: str, runs: str | Path, check: bool = True) -> Li
         raise SystemExit(f"phase-4 gates of {name} not attempted: policy health check not passed ({why})")
     g = lg.config["phase4_gates"]
     new = str(lg.model(name))
+    sp = search_props(lg)
     out = []
     for key in ("net", "search"):
         cfg = g[key]
@@ -640,7 +659,7 @@ def gate_plan(lg: League, name: str, runs: str | Path, check: bool = True) -> Li
                         "requires": [k for k in (cfg["opponent"], "paired_seeds" if g["paired_seeds"] else None)
                                      if k in g["runner_support"]],
                         "props": COMMON + (["-Dmagicdosa.pairedSeeds=true"] if g["paired_seeds"] else [])
-                        + side_props("A", cfg["opponent"], None) + side_props("B", mode, new)})
+                        + side_props("A", cfg["opponent"], None) + side_props("B", mode, new, sp)})
     lg.save()
     check_full_budget(out, "gate")
     return out
@@ -676,6 +695,7 @@ def gen0_runs(lg: League, name: str, runs: str | Path) -> List[Dict]:
     lg.gen(name)
     cfg = lg.config["gen0_acceptance"]
     new = str(lg.model(name))
+    sp = search_props(lg)
     out = []
     for r in cfg["runs"]:
         run = run_name(name, f"accept-{r['key']}")
@@ -685,7 +705,7 @@ def gen0_runs(lg: League, name: str, runs: str | Path) -> List[Dict]:
                     "notes": f"gen0 acceptance {r['key']}: A {r['opponent']}, B {name} ({r['mode']}); Bo3, seats "
                              f"alternating" + ("; paired seeds" if cfg["paired_seeds"] else ""),
                     "props": COMMON + (["-Dmagicdosa.pairedSeeds=true"] if cfg["paired_seeds"] else [])
-                    + side_props("A", r["opponent"], None) + side_props("B", r["mode"], new)})
+                    + side_props("A", r["opponent"], None) + side_props("B", r["mode"], new, sp)})
     lg.save()
     check_full_budget(out, "gen0 acceptance")
     return out

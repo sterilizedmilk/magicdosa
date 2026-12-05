@@ -177,6 +177,20 @@ def test_selfplay_refuses_the_policy_prior_without_prior_health(root):
     assert "-Dmagicdosa.search.prior=policy" in loop.Loop(root, executor=Fake()).selfplay_plan()["props"]
 
 
+def test_search_props_reach_both_selfplay_sides_and_keep_the_prior_health_refusal(root):
+    # league.json search.props (2026-12-05): every search-mode side, self-play too, as that side's own property
+    cfg = json.loads((root / "league.json").read_text())
+    cfg["search"] = {"props": ["-Dmagicdosa.search.prior=policy"]}
+    (root / "league.json").write_text(json.dumps(cfg))
+    with pytest.raises(loop.StepFailed, match="prior=policy refused: gen0 has no prior-health verdict"):
+        loop.Loop(root, executor=Fake()).selfplay_plan()
+    lg = league.League(root)
+    (lg.gen_dir("gen0") / "prior-health.json").write_text(json.dumps({"passed": True, "time": "t"}))
+    props = loop.Loop(root, executor=Fake()).selfplay_plan()["props"]
+    assert "-Dmagicdosa.sideA.magicdosa.search.prior=policy" in props
+    assert "-Dmagicdosa.sideB.magicdosa.search.prior=policy" in props
+
+
 @needs_torch
 def test_failure_then_resume_skips_finished_steps(root):
     f = Fake(fail={"magicdosa.finetune"})
