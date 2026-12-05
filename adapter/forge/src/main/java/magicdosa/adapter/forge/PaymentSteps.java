@@ -573,4 +573,121 @@ final class PaymentSteps {
             }
         }
     }
+
+    /**
+     * Pays {@code toPay} one step at a time (Q6; mana payment A′, 2026-12-01 directive, docs/mana-payment.md). Each step
+     * offers the pool mana, the kinds of mana source and Phyrexian life that leave a cost the rest can still pay
+     * ({@link ManaSources}); a source is activated while paying (601.2g) and its mana pays at once. A step with one
+     * candidate is made without asking. A cost paid while something resolves (605.3a: "unless its controller pays",
+     * ward) is first asked "pay or not" (CHOOSE_OPTION, planning decision 8), then paid with the same steps.
+     */
+    boolean applyManaToCost(ManaCostBeingPaid toPay, SpellAbility ability, String prompt,
+                                   ManaConversionMatrix matrix, boolean effect) {
+        owner.costOrder.realCostAdjust = false; // the cost is adjusted; what follows is the payment itself
+        owner.getPlayer().pushPaidForSA(ability);
+        ability.setManaCostBeingPaid(toPay);
+        int lifeToPay = 0;
+        ForgeGameSession.Bundle bundle = new ForgeGameSession.Bundle();
+        boolean completed = false;
+        List<Card> forgeAiPlan = null;
+        List<Long> paidSources = new ArrayList<>();
+        int lifePaidBySources = 0;
+        int refusals = 0;
+        try {
+            boolean decided = unlessCostDecided;
+            unlessCostDecided = false;
+            if (effect && !toPay.isPaid() && !decided) {
+                // 605.3a (planning decision 8, 12-01): "pay or not" is its own decision, asked only when the cost can be
+                // paid; the sources are then chosen with the same steps as while casting
+                int budget = ManaSources.lifeBudget(owner.getPlayer(), ability, true);
+                if (payOptions(toPay, ability, budget).isEmpty()) {
+                    completed = true;
+                    return false; // nothing can pay it: not paid, nothing asked
+                }
+                List<Integer> pay = owner.decide(DecisionType.DECISION_TYPE_CHOOSE_OPTION, "payOrNot",
+                    List.of(owner.option(0, "do not pay"), owner.option(1, "pay")), owner.ONE,
+                    owner.context(ability).setManaCost(toPay.toString()).setEnginePrompt(prompt == null ? "pay" : prompt).build(),
+                    () -> List.of(1) /* Forge AI pays a cost it can pay (ComputerUtilMana.payManaCost while resolving) */);
+                if (pay == null) {
+                    return ComputerUtilMana.payManaCost(toPay, ability, owner.getPlayer(), effect);
+                }
+                if (pay.get(0) == 0) {
+                    completed = true;
+                    return false;
+                }
+            }
+            while (!toPay.isPaid()) {
+                int budget = ManaSources.lifeBudget(owner.getPlayer(), ability, effect) - lifeToPay;
+                List<PaymentSteps.PayOption> options = payOptions(toPay, ability, budget);
+                if (options.isEmpty()) {
+                    if (!effect) {
+                        StringBuilder why = new StringBuilder();
+                        for (Mana m : owner.getPlayer().getManaPool()) {
+                            why.append(" ").append(ObservationBuilder.colorLetter(m.getColor()));
+                        }
+                        owner.session.stats().note("cannot pay " + toPay + " for " + ability.getHostCard().getName() + " ("
+                            + ability.getClass().getSimpleName() + "), pool" + why);
+                    }
+                    // during resolution nothing left can pay: the cost is not paid (the bundle ends by its rule); while
+                    // casting the castability check rules this out, so a bundle ending here was cut short
+                    completed = effect;
+                    return false;
+                }
+                PaymentSteps.PayOption pick;
+                if (options.size() == 1) {
+                    pick = options.get(0); // one possible step: not asked
+                } else {
+                    List<Candidate> candidates = new ArrayList<>();
+                    for (PaymentSteps.PayOption o : options) {
+                        candidates.add(payCandidate(o));
+                    }
+                    if (forgeAiPlan == null) {
+                        forgeAiPlan = forgeAiPaymentPlan(toPay, ability, effect);
+                    }
+                    List<Card> plan = forgeAiPlan;
+                    List<Integer> chosen = owner.decide(DecisionType.DECISION_TYPE_MANA_PAYMENT, "applyManaToCost", candidates, owner.ONE,
+                        owner.context(ability).setManaCost(toPay.toString()).addAllPaidSourceIds(paidSources)
+                            .setPaidManaUnits(ability.getPayingMana().size()).setPaidLife(lifeToPay + lifePaidBySources)
+                            .setEnginePrompt(prompt == null ? "" : prompt).build(),
+                        bundle, () -> List.of(forgeAiPaymentStep(toPay, options, plan)));
+                    if (chosen == null) {
+                        return ComputerUtilMana.payManaCost(toPay, ability, owner.getPlayer(), effect);
+                    }
+                    pick = options.get(chosen.get(0));
+                }
+                // the source of a chosen kind, decided once for the step (sourceInKind may answer only its first call:
+                // a search copy's recorded card; audit-adapter G1)
+                ManaSources.Source source = pick.life() || pick.pool() != null ? null : activated(pick);
+                if (pick.life()) {
+                    toPay.payPhyrexian();
+                    ability.setSpendPhyrexianMana(true);
+                    lifeToPay += 2;
+                } else if (pick.pool() != null) {
+                    Mana m = pick.pool().get(0);
+                    payWith(toPay, ability, m);
+                    noteSource(paidSources, m.getSourceCard());
+                } else if (activateWhilePaying(toPay, ability, source, pick.units())) {
+                    noteSource(paidSources, source.card);
+                    lifePaidBySources += source.useFor(pick.color()).life;
+                } else {
+                    // Forge refused the activation the check allowed: counted as a refusal (target 0), asked again
+                    owner.session.stats().rejected("applyManaToCost", DecisionType.DECISION_TYPE_MANA_PAYMENT,
+                        DecisionStats.RejectionKind.MISSING_CONSTRAINT);
+                    owner.session.stats().note("mana payment: source activation refused: " + source.card.getName());
+                    if (++refusals >= owner.MAX_REJECTIONS) {
+                        return ComputerUtilMana.payManaCost(toPay, ability, owner.getPlayer(), effect);
+                    }
+                }
+            }
+            if (lifeToPay > 0) {
+                owner.getPlayer().payLife(lifeToPay, ability, effect);
+            }
+            completed = true;
+            return true;
+        } finally {
+            owner.session.endBundle(bundle, completed);
+            ability.setManaCostBeingPaid(null);
+            owner.getPlayer().popPaidForSA();
+        }
+    }
 }
