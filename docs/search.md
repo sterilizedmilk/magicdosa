@@ -982,3 +982,8 @@ search's copies dealt anew each simulation. Its cards are the deck list minus th
 (the fetch shuffles it anyway), so seeing the library at the choice adds nothing the earlier search lacked, unless a
 card had put library cards face down somewhere (none in the four decks). What the choice adds is only the root's own
 candidates, which the earlier node already had.
+
+Proof (2026-12-06, metrics/search-noise-1205.md "Inheritance (eb1fe03) proof"): deterministic (two runs 0 different;
+`off` searches exactly as the floor build), search health unchanged, no slowdown. SPRT `policy` against `off`, floor 0.05
+on both, Izzet mirror, seeds 3,570,000+: FAIL at 163 matches, match score 50.3% (Wilson 42.7-57.9%); behaviour metrics
+by side equal (library search found nothing 6.2% both). With the floor in place it shows no measured gain.
