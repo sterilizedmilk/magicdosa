@@ -111,15 +111,16 @@ public class AgentPlayerController extends ObservedAiController {
     final CardChoices cardChoices = new CardChoices(this);
     final TargetRequests targetRequests = new TargetRequests(this);
     final TriggerOrder triggerOrder = new TriggerOrder(this);
+    final CombatDeclarations combatDeclarations = new CombatDeclarations(this);
 
     @Override
     protected List<Object> checkpointParts() {
-        return List.of(castPlan, paymentSteps, costOrder, priorityWindow, castChoices, cardChoices, targetRequests, triggerOrder);
+        return List.of(castPlan, paymentSteps, costOrder, priorityWindow, castChoices, cardChoices, targetRequests, triggerOrder, combatDeclarations);
     }
 
     static final SelectionConstraints ONE = SelectionConstraints.newBuilder().setMin(1).setMax(1).build();
     /** Engine refusals of one decision before it counts as an unintended fallback (Q15). */
-    private static final int MAX_REJECTIONS = 3;
+    static final int MAX_REJECTIONS = 3;
 
     /** While set, cost-change callbacks (delve) answer without asking: castability checks assume the largest reduction. */
     boolean checkingCosts;
@@ -1800,321 +1801,36 @@ public class AgentPlayerController extends ObservedAiController {
 
     @Override
     public void declareAttackers(Player attacker, Combat combat) {
-        session.syncZones();
-        List<Card> creatures = new ArrayList<>();
-        List<GameEntity> defenders = new ArrayList<>();
-        List<Candidate> candidates = new ArrayList<>();
-        for (Card c : attacker.getCreaturesInPlay()) {
-            if (!CombatUtil.canAttack(c)) {
-                continue;
-            }
-            for (GameEntity d : combat.getDefenders()) {
-                if (CombatUtil.canAttack(c, d)) {
-                    creatures.add(c);
-                    defenders.add(d);
-                    candidates.add(Candidate.newBuilder().setAttack(Attack.newBuilder()
-                        .setAttackerId(session.ids().idOf(c)).setDefender(session.ref(d))).build());
-                }
-            }
-        }
-        if (candidates.isEmpty()) {
-            return;
-        }
-        // Q15: the combination rules single pairs cannot show
-        SelectionConstraints.Builder c = SelectionConstraints.newBuilder().setMin(0).setMax(candidates.size());
-        Map<Card, AttackRequirement> requirements = combat.getAttackConstraints().getRequirements();
-        for (Card a : new LinkedHashSet<>(creatures)) {
-            long id = session.ids().idOf(a);
-            AttackRequirement req = requirements.get(a);
-            if (req != null && req.hasRequirement()) {
-                c.addRequiredIds(id);
-            }
-            c.addPairLimits(PairLimit.newBuilder().setId(id).setMax(1));
-        }
-        List<Rejection> rejections = new ArrayList<>();
-        while (true) {
-            ForgeGameSession.Asked asked = session.resolveDelegation(
-                session.ask(decider, player, DecisionType.DECISION_TYPE_DECLARE_ATTACKERS, candidates, c.build(), null, rejections),
-                () -> {
-                    forgeAi(() -> {
-                        super.declareAttackers(attacker, combat);
-                        return null;
-                    });
-                    List<Integer> pairs = new ArrayList<>();
-                    for (Card a : new ArrayList<>(combat.getAttackers())) {
-                        GameEntity d = combat.getDefenderByAttacker(a);
-                        int k = -1;
-                        for (int i = 0; i < creatures.size() && k < 0; i++) {
-                            if (creatures.get(i) == a && defenders.get(i) == d) {
-                                k = i;
-                            }
-                        }
-                        combat.removeFromCombat(a);
-                        if (k < 0) {
-                            return null;
-                        }
-                        pairs.add(k);
-                    }
-                    return pairs;
-                }, "declareAttackers");
-            if (!asked.ok()) {
-                session.record(asked, List.of(), "declareAttackers", true, asked.failure());
-                break;
-            }
-            List<Integer> chosen = asked.response().getChosenList();
-            String refused = null;
-            Set<Card> used = new HashSet<>();
-            for (int i : chosen) {
-                if (!used.add(creatures.get(i))) {
-                    refused = creatures.get(i) + " attacks twice";
-                    break;
-                }
-                combat.addAttacker(creatures.get(i), defenders.get(i));
-            }
-            if (refused == null && !CombatUtil.validateAttackers(combat)) {
-                refused = "attack requirements not met";
-            }
-            if (refused == null) {
-                session.record(asked, chosen, "declareAttackers", false, null);
-                return;
-            }
-            for (Card a : new ArrayList<>(combat.getAttackers())) {
-                combat.removeFromCombat(a);
-            }
-            if (!rejected(asked, "declareAttackers", refused, rejections, kind(c.build(), candidates, chosen))) {
-                break;
-            }
-        }
+        combatDeclarations.declareAttackers(attacker, combat);
+    }
+
+    /** Forge AI's own declareAttackers (the super call of the body that moved to CombatDeclarations). */
+    final void forgeAiDeclareAttackers(Player attacker, Combat combat) {
         super.declareAttackers(attacker, combat);
-    }
-
-    /**
-     * Records a refused answer (Q15) and adds it to {@code rejections}; false when the refusals are used up, after
-     * recording the unintended fallback.
-     */
-    private boolean rejected(ForgeGameSession.Asked asked, String method, String reason, List<Rejection> rejections,
-                             DecisionStats.RejectionKind kind) {
-        session.stats().note(method + " refused by Forge: "
-            + reason.replaceAll(" \\(\\d+\\)", "").replaceAll("\\d+ creatures", "N creatures"));
-        if (rejections.size() + 1 >= MAX_REJECTIONS) {
-            session.record(asked, List.of(), method, true, FallbackReason.FALLBACK_REASON_ILLEGAL_ACTION);
-            return false;
-        }
-        session.recordRejected(asked, method, reason, kind);
-        rejections.add(Rejection.newBuilder().setDecisionId(asked.request().getDecisionId())
-            .addAllChosen(asked.response().getChosenList()).setReason(reason).build());
-        return true;
-    }
-
-    /**
-     * Why a pair selection was refused (deck item 1): breaking a stated rule is agent-core's fault (an ignored
-     * constraint); otherwise the request lacked the rule (a missing constraint).
-     */
-    private static DecisionStats.RejectionKind kind(SelectionConstraints c, List<Candidate> candidates, List<Integer> chosen) {
-        Map<Long, Integer> uses = new java.util.HashMap<>();
-        for (int i : chosen) {
-            Candidate cand = candidates.get(i);
-            List<Long> ids = cand.hasAttack() ? List.of(cand.getAttack().getAttackerId())
-                : List.of(cand.getBlock().getBlockerId(), cand.getBlock().getAttackerId());
-            ids.forEach(id -> uses.merge(id, 1, Integer::sum));
-        }
-        for (long id : c.getRequiredIdsList()) {
-            if (!uses.containsKey(id)) {
-                return DecisionStats.RejectionKind.IGNORED_CONSTRAINT;
-            }
-        }
-        for (PairLimit l : c.getPairLimitsList()) {
-            int n = uses.getOrDefault(l.getId(), 0);
-            if ((l.getMax() > 0 && n > l.getMax()) || (n > 0 && n < l.getMinIfAny())) {
-                return DecisionStats.RejectionKind.IGNORED_CONSTRAINT;
-            }
-        }
-        return DecisionStats.RejectionKind.MISSING_CONSTRAINT;
     }
 
     @Override
     public void declareBlockers(Player defender, Combat combat) {
-        session.syncZones();
-        List<Card> blockers = new ArrayList<>();
-        List<Card> attackers = new ArrayList<>();
-        List<Candidate> candidates = new ArrayList<>();
-        for (Card b : defender.getCreaturesInPlay()) {
-            if (!CombatUtil.canBlock(b, combat)) {
-                continue;
-            }
-            for (Card a : combat.getAttackers()) {
-                if (CombatUtil.canBlock(a, b, combat)) {
-                    blockers.add(b);
-                    attackers.add(a);
-                    candidates.add(Candidate.newBuilder().setBlock(Block.newBuilder()
-                        .setBlockerId(session.ids().idOf(b)).setAttackerId(session.ids().idOf(a))).build());
-                }
-            }
-        }
-        if (candidates.isEmpty()) {
-            return;
-        }
-        // Q15: blocks per blocker and blockers per attacker (menace and the like)
-        SelectionConstraints.Builder c = SelectionConstraints.newBuilder().setMin(0).setMax(candidates.size());
-        for (Card b : new LinkedHashSet<>(blockers)) {
-            c.addPairLimits(PairLimit.newBuilder().setId(session.ids().idOf(b))
-                .setMax(b.canBlockAny() ? 0 : 1 + b.canBlockAdditional()));
-        }
-        for (Card a : new LinkedHashSet<>(attackers)) {
-            Pair<Integer, Integer> minMax = StaticAbilityCantAttackBlock.getMinMaxBlocker(a, defender);
-            int min = minMax.getLeft() > 1 ? minMax.getLeft() : 0;
-            int max = minMax.getRight() == Integer.MAX_VALUE ? 0 : minMax.getRight();
-            if (min > 0 || max > 0) {
-                c.addPairLimits(PairLimit.newBuilder().setId(session.ids().idOf(a)).setMinIfAny(min).setMax(max));
-            }
-        }
-        List<Rejection> rejections = new ArrayList<>();
-        while (true) {
-            ForgeGameSession.Asked asked = session.resolveDelegation(
-                session.ask(decider, player, DecisionType.DECISION_TYPE_DECLARE_BLOCKERS, candidates, c.build(), null, rejections),
-                () -> {
-                    forgeAi(() -> {
-                        super.declareBlockers(defender, combat);
-                        return null;
-                    });
-                    List<Integer> pairs = new ArrayList<>();
-                    boolean ok = true;
-                    for (Card a : new ArrayList<>(combat.getAttackers())) {
-                        for (Card b : new ArrayList<>(combat.getBlockers(a))) {
-                            int k = -1;
-                            for (int i = 0; i < attackers.size() && k < 0; i++) {
-                                if (attackers.get(i) == a && blockers.get(i) == b) {
-                                    k = i;
-                                }
-                            }
-                            combat.removeBlockAssignment(a, b);
-                            if (k < 0) {
-                                ok = false;
-                            } else {
-                                pairs.add(k);
-                            }
-                        }
-                    }
-                    return ok ? pairs : null;
-                }, "declareBlockers");
-            if (!asked.ok()) {
-                session.record(asked, List.of(), "declareBlockers", true, asked.failure());
-                break;
-            }
-            List<Integer> chosen = asked.response().getChosenList();
-            for (int i : chosen) {
-                combat.addBlocker(attackers.get(i), blockers.get(i));
-            }
-            String invalid = CombatUtil.validateBlocks(combat, defender);
-            if (invalid == null) {
-                session.record(asked, chosen, "declareBlockers", false, null);
-                return;
-            }
-            for (int i : chosen) {
-                combat.removeBlockAssignment(attackers.get(i), blockers.get(i));
-            }
-            if (!rejected(asked, "declareBlockers", invalid, rejections, kind(c.build(), candidates, chosen))) {
-                break;
-            }
-        }
+        combatDeclarations.declareBlockers(defender, combat);
+    }
+
+    /** Forge AI's own declareBlockers (the super call of the body that moved to CombatDeclarations). */
+    final void forgeAiDeclareBlockers(Player defender, Combat combat) {
         super.declareBlockers(defender, combat);
     }
 
     // ---- combat damage division (deck item 3) ----
 
-    /**
-     * Divides a source's combat damage among several recipients (DAMAGE_ASSIGNMENT): one request per recipient in
-     * entity ID order, 0 .. min(lethal, left); what is left goes to the defending player or planeswalker for a
-     * trampler once every recipient has lethal damage, otherwise to the last recipient. A single recipient without
-     * trample takes everything without asking.
-     */
     @Override
     protected Map<Card, Integer> answerAssignCombatDamage(Card attacker, CardCollectionView blockers, CardCollectionView remaining,
                                                  int damageDealt, GameEntity defender, boolean overrideOrder) {
-        boolean trample = attacker.hasKeyword(Keyword.TRAMPLE) && defender != null;
-        List<Card> recipients = toList(blockers);
-        recipients.sort(java.util.Comparator.comparingLong(c -> session.ids().idOf(c)));
-        Map<Card, Integer> out = new java.util.LinkedHashMap<>();
-        if (recipients.isEmpty()) {
-            return out;
-        }
-        if (recipients.size() == 1 && !trample) {
-            out.put(recipients.get(0), damageDealt);
-            return out;
-        }
-        Map<Card, Integer> lethal = new java.util.LinkedHashMap<>();
-        for (Card c : recipients) {
-            int l = Math.max(0, c.getLethalDamage());
-            lethal.put(c, attacker.hasKeyword(Keyword.DEATHTOUCH) ? Math.min(1, l) : l);
-        }
-        Map<Card, Integer> engine = forgeAi(() -> super.answerAssignCombatDamage(attacker, blockers, remaining, damageDealt, defender, overrideOrder));
-        DamageAssignment.Builder base = DamageAssignment.newBuilder().setTotal(damageDealt).setTrample(trample);
-        lethal.forEach((c, l) -> base.addLethal(DamageShare.newBuilder().setTo(session.ref(c)).setAmount(l)));
-        if (engine != null) {
-            // Forge AI's split is a hash map keyed by Forge's own card numbers: put in entity-ID order (the
-            // recipients' order), the defender last
-            for (Card c : recipients) {
-                if (engine.containsKey(c)) {
-                    base.addEngineDefault(DamageShare.newBuilder().setTo(session.ref(c)).setAmount(engine.get(c)));
-                }
-            }
-            engine.forEach((c, n) -> {
-                if (c == null || !recipients.contains(c)) {
-                    base.addEngineDefault(DamageShare.newBuilder()
-                        .setTo(c == null ? session.ref(defender) : session.ref(c)).setAmount(n));
-                }
-            });
-        }
-        int left = damageDealt;
-        for (Card c : recipients) {
-            int cap = Math.min(lethal.get(c), left);
-            int amount = 0;
-            if (cap > 0) {
-                List<Candidate> candidates = new ArrayList<>();
-                for (int v = 0; v <= cap; v++) {
-                    candidates.add(Candidate.newBuilder().setOption(OptionCandidate.newBuilder().setIndex(v).setX(v)
-                        .setLabel("damage")).build());
-                }
-                DecisionContext ctx = context(null).setSourceId(session.ids().idOf(attacker))
-                    .setDamage(base.clone().setRecipient(session.ref(c)).setRemaining(left)).build();
-                List<Integer> chosen = decide(DecisionType.DECISION_TYPE_DAMAGE_ASSIGNMENT, "assignCombatDamage", candidates, ONE, ctx,
-            () -> {
-                if (engine == null) {
-                    return null;
-                }
-                int v = engine.getOrDefault(c, 0);
-                if (v >= candidates.size()) {
-                    // Forge AI gives this blocker more than lethal damage; the protocol offers up to lethal (the rest
-                    // goes on by 510.1c): the most offered (noted)
-                    session.stats().note("assignCombatDamage(shadow Forge AI): more than lethal capped to lethal");
-                    v = candidates.size() - 1;
-                }
-                return List.of(v);
-            });
-                if (chosen == null) {
-                    return engine;
-                }
-                amount = chosen.get(0);
-            }
-            out.merge(c, amount, Integer::sum);
-            left -= amount;
-        }
-        if (left > 0) {
-            boolean allLethal = recipients.stream().allMatch(c -> out.getOrDefault(c, 0) >= lethal.get(c));
-            if (trample && allLethal) {
-                out.put(null, left);
-            } else {
-                Card to = recipients.get(recipients.size() - 1);
-                for (Card c : recipients) {
-                    if (out.getOrDefault(c, 0) < lethal.get(c)) {
-                        to = c; // 510.1c: lethal damage to each before more to a later one or the player
-                        break;
-                    }
-                }
-                out.merge(to, left, Integer::sum);
-            }
-        }
-        return out;
+        return combatDeclarations.answerAssignCombatDamage(attacker, blockers, remaining, damageDealt, defender, overrideOrder);
+    }
+
+    /** Forge AI's own answerAssignCombatDamage (the super call of the body that moved to CombatDeclarations). */
+    final Map<Card, Integer> forgeAiAnswerAssignCombatDamage(Card attacker, CardCollectionView blockers, CardCollectionView remaining,
+                                                 int damageDealt, GameEntity defender, boolean overrideOrder) {
+        return super.answerAssignCombatDamage(attacker, blockers, remaining, damageDealt, defender, overrideOrder);
     }
 
     // ---- naming (deck item 6) ----
@@ -2297,7 +2013,7 @@ public class AgentPlayerController extends ObservedAiController {
         return out;
     }
 
-    private static List<Card> toList(CardCollectionView view) {
+    static List<Card> toList(CardCollectionView view) {
         List<Card> out = new ArrayList<>();
         view.forEach(out::add);
         return out;
