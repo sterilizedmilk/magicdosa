@@ -67,7 +67,7 @@ final class ShadowLibrary {
         placeOnTop(seat, leaving);
         shownOnTop(seat, fromSeq, leaving);
         if (seat != shadowGame.viewer) {
-            shadowGame.noQualifyingDigs(seat, fromSeq);
+            shadowGame.shadowIdentity.noQualifyingDigs(seat, fromSeq);
         }
     }
 
@@ -89,7 +89,7 @@ final class ShadowLibrary {
             }
             if (e.getBodyCase() == Event.BodyCase.CARD_REVEALED && wanted.remove(e.getCardRevealed().getId())
                     && !e.getCardRevealed().getOracleId().isEmpty() && inLibraryOf(seat, e.getCardRevealed().getId())) {
-                shadowGame.identity(e.getCardRevealed().getId(), e.getCardRevealed().getOracleId(), false);
+                shadowGame.shadowIdentity.identity(e.getCardRevealed().getId(), e.getCardRevealed().getOracleId(), false);
             }
             if (wanted.isEmpty()) {
                 break;

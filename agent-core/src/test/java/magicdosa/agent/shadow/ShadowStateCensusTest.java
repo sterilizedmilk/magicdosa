@@ -36,7 +36,7 @@ class ShadowStateCensusTest {
     }
 
     /** The classes that hold the shadow game's state. */
-    static final Class<?>[] CLASSES = {ShadowGame.class, ShadowSearchBridge.class, ShadowLibrary.class};
+    static final Class<?>[] CLASSES = {ShadowGame.class, ShadowSearchBridge.class, ShadowLibrary.class, ShadowIdentity.class};
 
     /** The {@code TurnPoint} components that are not record cursors: the turn and the game, session and controller state. */
     static final Set<String> GAME_STATE = Set.of("turn", "memento", "gaps", "session", "controllers");
@@ -51,8 +51,8 @@ class ShadowStateCensusTest {
 
     static {
         rows(On.SAVED, "ShadowGame.decisionIdx", "ShadowGame.opponentIdx", "ShadowGame.opponentUsed", "ShadowLibrary.shuffles",
-            "ShadowGame.lastShadowSeq", "ShadowGame.shadowEvents", "ShadowGame.shownIds");
-        rows(On.RESET, "ShadowGame.revealedThrough", "ShadowLibrary.plannedShuffle", "ShadowGame.reapplyKind",
+            "ShadowGame.lastShadowSeq", "ShadowGame.shadowEvents", "ShadowIdentity.shownIds");
+        rows(On.RESET, "ShadowIdentity.revealedThrough", "ShadowLibrary.plannedShuffle", "ShadowGame.reapplyKind",
             "ShadowGame.reapplyStart");
         // configuration and results
         rows(On.KEPT, "ShadowGame.live", "ShadowGame.rec", "ShadowGame.keys", "ShadowGame.forcedRegeneration",
@@ -74,8 +74,9 @@ class ShadowStateCensusTest {
             "ShadowSearchBridge.justSearchedGame", "ShadowLibrary.searchLooks", "ShadowLibrary.searchSeqs");
         rows(On.KEPT, "ShadowGame.searchBridge", "ShadowSearchBridge.shadowGame"); // the collaborator and its back-reference
         rows(On.KEPT, "ShadowGame.shadowLibrary", "ShadowLibrary.shadowGame"); // the collaborator and its back-reference
+        rows(On.KEPT, "ShadowGame.shadowIdentity", "ShadowIdentity.shadowGame"); // the collaborator and its back-reference
         // identities and libraries
-        rows(On.KEPT, "ShadowGame.pendingReveals", "ShadowGame.heldByEffect", "ShadowGame.revealsAheadAfterRebuild",
+        rows(On.KEPT, "ShadowIdentity.pendingReveals", "ShadowIdentity.heldByEffect", "ShadowIdentity.revealsAheadAfterRebuild",
             "ShadowLibrary.libraryCorrections");
     }
 

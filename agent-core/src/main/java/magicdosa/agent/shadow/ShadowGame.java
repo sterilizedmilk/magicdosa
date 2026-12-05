@@ -55,6 +55,7 @@ public final class ShadowGame {
     // collaborators: each holds the state and logic of one family (their fields: ShadowStateCensusTest)
     final ShadowSearchBridge searchBridge = new ShadowSearchBridge(this);
     final ShadowLibrary shadowLibrary = new ShadowLibrary(this);
+    final ShadowIdentity shadowIdentity = new ShadowIdentity(this);
 
     /** Unwinds the shadow thread (an Error, so that Forge's catch (Exception) blocks do not swallow it). */
     static final class Unwind extends Error {
@@ -363,14 +364,12 @@ public final class ShadowGame {
     final CardKeys keys;
     private final boolean forcedRegeneration;
     final boolean beliefSamples;
-    /** IDs whose identity the real game has shown the viewer (identity swaps never take these cards). */
-    private final Set<Long> shownIds = new java.util.HashSet<>();
     final Result result;
     final int viewer;
     private final int opponent;
 
     // cursors into the record
-    private int decisionIdx;
+    int decisionIdx;
     private final List<Event> opponentRecord = new ArrayList<>();
     private int opponentIdx;
     private final Set<Integer> opponentUsed = new java.util.HashSet<>();
@@ -738,93 +737,6 @@ public final class ShadowGame {
     }
 
     private int startDecisionIdx;
-
-    /**
-     * Verification ②: a dig of the other seat that offered it no choice (Monumental Henge looking at five with no
-     * historic card among them: no choice follows the looks in the record) had no qualifying card among the cards it
-     * looked at. Sampled identities that would qualify are traded for hidden cards of the same owner that do not, so
-     * that the shadow's dig offers no choice either. Done before the dig resolves (at a decision or turn start), never
-     * inside it.
-     */
-    void noQualifyingDigs(int seat, long fromSeq) {
-        List<Event> after = new ArrayList<>(rec.events.tailMap(fromSeq, false).values());
-        for (int i = 0; i < after.size(); i++) {
-            Event e = after.get(i);
-            if (e.getBodyCase() != Event.BodyCase.ACTIVATE_ABILITY || e.getActivateAbility().getSeat() != seat) {
-                continue;
-            }
-            var act = e.getActivateAbility();
-            Card host = session.cardOf(act.getSourceId());
-            if (host == null) {
-                continue;
-            }
-            forge.game.spellability.SpellAbility dig = null;
-            for (forge.game.spellability.SpellAbility sa : host.getSpellAbilities()) {
-                if (sa.getApi() == forge.game.ability.ApiType.Dig && sa.hasParam("ChangeValid")
-                        && act.getAbility().equals(keys.abilityKey(sa))) {
-                    dig = sa;
-                }
-            }
-            if (dig == null) {
-                continue;
-            }
-            // its looks (the run of looked-at reveals of that library after it), and whether a choice of it follows
-            List<Long> looked = new ArrayList<>();
-            boolean chose = false;
-            boolean looking = false;
-            boolean over = false; // the record goes on past the looks (live, it may not have yet)
-            for (int k = i + 1; k < after.size(); k++) {
-                Event f = after.get(k);
-                if (f.getBodyCase() == Event.BodyCase.CARD_REVEALED
-                        && f.getCardRevealed().getReason() == magicdosa.protocol.v1.RevealReason.REVEAL_REASON_LOOKED_AT
-                        && shadowLibrary.inLibraryOf(seat, f.getCardRevealed().getId())) {
-                    looking = true;
-                    looked.add(f.getCardRevealed().getId());
-                    continue;
-                }
-                if (f.getBodyCase() == Event.BodyCase.RESOLUTION_CHOICE
-                        && f.getResolutionChoice().getResolvingId() == act.getAbilityId()) {
-                    chose = true;
-                    break;
-                }
-                if (looking) {
-                    // the looks are over: a choice of this dig would come next
-                    if (f.getBodyCase() != Event.BodyCase.RESOLUTION_CHOICE) {
-                        over = true;
-                        break;
-                    }
-                }
-            }
-            if (looked.isEmpty() || chose || !over) {
-                continue;
-            }
-            Player owner = game.getRegisteredPlayers().get(seat);
-            String[] valid = dig.getParam("ChangeValid").split(",");
-            Set<Long> locked = new java.util.HashSet<>(shownIds);
-            locked.addAll(looked);
-            for (long id : looked) {
-                Card c = session.cardOf(id);
-                if (c == null || shownIds.contains(id) || !c.isValid(valid, owner, host, dig)) {
-                    continue;
-                }
-                // a hidden card of the owner that does not qualify, by its oracle identity
-                List<Card> hidden = new ArrayList<>();
-                owner.getCardsIn(ZoneType.Library).forEach(hidden::add);
-                owner.getCardsIn(ZoneType.Hand).forEach(hidden::add);
-                Set<String> tried = new java.util.HashSet<>();
-                for (Card other : hidden) {
-                    String oracle = keys.oracleId(other);
-                    if (locked.contains(session.idOf(other)) || other.isValid(valid, owner, host, dig) || !tried.add(oracle)) {
-                        continue;
-                    }
-                    if (session.swapIdentity(id, oracle, locked) > 0) {
-                        result.identitySwaps++;
-                        break;
-                    }
-                }
-            }
-        }
-    }
     /** Off: a search is known only by the shuffle that follows it (before 12-03; tests). */
     public static volatile boolean SEARCH_LOOKS_OUT = true;
 
@@ -879,259 +791,6 @@ public final class ShadowGame {
         List<magicdosa.protocol.v1.Candidate> c = new ArrayList<>(r.getCandidatesList());
         c.sort(java.util.Comparator.comparing(com.google.protobuf.TextFormat::shortDebugString));
         return r.toBuilder().clearCandidates().addAllCandidates(c).build();
-    }
-
-    /**
-     * Verification ②: the cards a recorded cost uses (a card exiled from hand for evoke, a discarded card) are the
-     * cards their move shows right after.
-     */
-    private void costIdentities(long seq, List<Long> costIds) {
-        for (long id : costIds) {
-            for (Event m : rec.events.tailMap(seq, false).headMap(seq + 40).values()) {
-                if (m.getBodyCase() == Event.BodyCase.ZONE_MOVE && m.getZoneMove().getPrevId() == id) {
-                    identity(id, m.getZoneMove().getOracleId());
-                    break;
-                }
-            }
-        }
-    }
-
-    /** Verification ②: the object {@code id} is {@code oracle} (shown by the real game); swap if the sample says otherwise. */
-    boolean identity(long id, String oracle) {
-        return identity(id, oracle, true);
-    }
-
-    boolean identity(long id, String oracle, boolean sync) {
-        return identity(id, oracle, sync, false);
-    }
-
-    boolean identity(long id, String oracle, boolean sync, boolean sameZoneOnly) {
-        if (oracle.isEmpty()) {
-            return false;
-        }
-        // the opponent's 60 is itself a sample in games 2 and 3: a card it left out comes in from the sideboard
-        Card owner = session.cardOf(id);
-        boolean sampledSixty = startSnapshot.snapshot().getObservation().getMatch().getGameNumber() > 1
-            && owner != null && game.getRegisteredPlayers().indexOf(owner.getOwner()) != viewer;
-        // a card the resolving effect holds (a discard's chosen card) is no swap partner either: it would leave its
-        // ID to the card it trades with, and the effect would then move the card it holds under the other's ID (seen
-        // live: Geier Reach Sanitarium discarding the card a later cast needs)
-        Set<Long> locked = shownIds;
-        if (!heldByEffect.isEmpty() && game.getStack().isResolving()) {
-            locked = new java.util.HashSet<>(shownIds);
-            locked.addAll(heldByEffect);
-        }
-        int r = session.swapIdentity(id, oracle, locked, sync, sampledSixty, sameZoneOnly);
-        if (r == 2) {
-            result.sixtyChanges++;
-        }
-        shownIds.add(id);
-        if (r > 0) {
-            result.identitySwaps++;
-        } else if (r < 0) {
-            result.identitySwapFailures++;
-            Card a = session.cardOf(id);
-            StringBuilder where = new StringBuilder();
-            if (a != null) {
-                for (Card c : a.getOwner().getAllCards()) {
-                    if (oracle.equals(keys.oracleId(c))) {
-                        long cid = session.idOf(c);
-                        where.append(" ").append(cid).append("@").append(c.getZone() == null ? "-" : c.getZone().getZoneType())
-                            .append(shownIds.contains(cid) ? "(shown)" : "");
-                    }
-                }
-            }
-            sample(result.samples, "identity swap failed: " + id + " is " + oracle + " (the shadow's card there: "
-                + (a == null ? "none" : a + " in " + a.getZone()) + "), cards of it:" + where);
-        }
-        return r > 0;
-    }
-
-    /**
-     * Verification ②: the viewer looks through its library when it searches it, and the real request names the library
-     * objects that qualify. Where the sample gave the qualifying identities to other library objects, those identities
-     * move to the objects the real request names (which real object is which of them is not known: in candidate
-     * order; the move that follows shows it). True when an identity was swapped.
-     */
-    private boolean searchIdentities(DecisionRequest real, DecisionRequest shadow) {
-        List<Long> r = libraryCandidates(real), s = libraryCandidates(shadow);
-        List<Long> missing = new ArrayList<>(r), extra = new ArrayList<>(s);
-        missing.removeAll(s);
-        extra.removeAll(r);
-        if (missing.isEmpty() && !extra.isEmpty()) {
-            return lookedAtIdentities(s, extra);
-        }
-        if (missing.isEmpty() || missing.size() != extra.size()) {
-            return false;
-        }
-        boolean changed = false;
-        for (int i = 0; i < missing.size(); i++) {
-            Card c = session.cardOf(extra.get(i));
-            String oracle = c == null ? null : keys.oracleId(c);
-            if (oracle != null) {
-                changed |= guessedIdentity(missing.get(i), oracle);
-            }
-        }
-        return changed;
-    }
-
-    /**
-     * Verification ②: the viewer looks at its top cards and the real request offers fewer of them than the shadow
-     * (Narset, Consult the Star Charts: the ones that qualify). A shadow candidate the real game does not offer does
-     * not qualify: it takes the identity of a looked-at card that does not qualify in the shadow either, swapped from
-     * deeper in the library (the looked-at cards are kept out of the swap). True when an identity was swapped.
-     */
-    private boolean lookedAtIdentities(List<Long> shadowCandidates, List<Long> extra) {
-        List<Card> lib = new ArrayList<>();
-        game.getRegisteredPlayers().get(viewer).getCardsIn(ZoneType.Library).forEach(lib::add);
-        int deepest = -1;
-        for (int i = 0; i < lib.size(); i++) {
-            if (shadowCandidates.contains(session.idOf(lib.get(i)))) {
-                deepest = i;
-            }
-        }
-        if (deepest < 0) {
-            return false;
-        }
-        List<Long> window = new ArrayList<>();
-        List<String> ineligible = new ArrayList<>();
-        for (int i = 0; i <= deepest; i++) {
-            long id = session.idOf(lib.get(i));
-            window.add(id);
-            String o = keys.oracleId(lib.get(i));
-            if (!shadowCandidates.contains(id) && o != null && !ineligible.contains(o)) {
-                ineligible.add(o);
-            }
-        }
-        if (ineligible.isEmpty()) {
-            return false;
-        }
-        List<Long> added = new ArrayList<>();
-        for (long id : window) {
-            if (shownIds.add(id)) {
-                added.add(id);
-            }
-        }
-        boolean changed = false;
-        try {
-            for (long e : extra) {
-                shownIds.remove(e);
-                for (String o : ineligible) {
-                    if (guessedIdentity(e, o)) {
-                        changed = true;
-                        break;
-                    }
-                }
-            }
-        } finally {
-            shownIds.removeAll(added);
-        }
-        return changed;
-    }
-
-    /**
-     * Verification ②: a shadow candidate among the viewer's library cards that the real request does not offer still
-     * qualifies after {@link #lookedAtIdentities} (no looked-at card was there to lend an identity): identities from
-     * deeper in the library are tried one by one, the shadow's own request telling whether the card still qualifies.
-     */
-    private DecisionRequest notQualifying(DecisionRequest real, DecisionRequest request) {
-        List<Long> r = libraryCandidates(real);
-        List<Long> extra = new ArrayList<>(libraryCandidates(request));
-        extra.removeAll(r);
-        if (extra.isEmpty() || !r.containsAll(libraryCandidates(request).stream().filter(r::contains).toList())
-                || !libraryCandidates(request).containsAll(r)) {
-            return request;
-        }
-        List<Card> lib = new ArrayList<>();
-        game.getRegisteredPlayers().get(viewer).getCardsIn(ZoneType.Library).forEach(lib::add);
-        for (long e : extra) {
-            Set<String> tried = new java.util.HashSet<>();
-            Card ce = session.cardOf(e);
-            if (ce != null) {
-                tried.add(keys.oracleId(ce));
-            }
-            for (int li = 0; li < lib.size(); li++) {
-                Card c = lib.get(li);
-                long id = session.idOf(c);
-                String o = keys.oracleId(c);
-                if (li < 8 || id == e || r.contains(id) || o == null || !tried.add(o) || tried.size() > 12) {
-                    continue;
-                }
-                // the cards looked at stay where they are: the top of the library (8 cards at least) is kept out of
-                // the swap, so the identity comes from below it
-                List<Long> keep = new ArrayList<>(r);
-                for (int t = 0; t < Math.min(8, lib.size()); t++) {
-                    keep.add(session.idOf(lib.get(t)));
-                }
-                List<Long> added = new ArrayList<>();
-                for (long k : keep) {
-                    if (k != e && shownIds.add(k)) {
-                        added.add(k);
-                    }
-                }
-                shownIds.remove(e);
-                boolean swapped;
-                try {
-                    swapped = guessedIdentity(e, o);
-                } finally {
-                    shownIds.removeAll(added);
-                }
-                if (swapped) {
-                    request = session.reask(request);
-                    if (!libraryCandidates(request).contains(e)) {
-                        break;
-                    }
-                }
-            }
-        }
-        return request;
-    }
-
-    /** The candidates of a choice that are objects in the viewer's library (by the request's observation). */
-    private List<Long> libraryCandidates(DecisionRequest q) {
-        Set<Long> inLibrary = new java.util.HashSet<>();
-        for (var g : q.getObservation().getObjectsList()) {
-            if (g.getZone() == magicdosa.protocol.v1.Zone.ZONE_LIBRARY && g.getOwnerSeat() == viewer) {
-                inLibrary.add(g.getId());
-            }
-        }
-        List<Long> out = new ArrayList<>();
-        for (var c : q.getCandidatesList()) {
-            long id = c.hasTarget() ? c.getTarget().getEntityId() : c.getCardId();
-            if (inLibrary.contains(id)) {
-                out.add(id);
-            }
-        }
-        return out;
-    }
-
-    /**
-     * A guessed identity (a search or a look that names which objects qualify, not which identity each has): taken
-     * like a shown one, but not locked, so a later real reveal can still move it.
-     */
-    private boolean guessedIdentity(long id, String oracle) {
-        boolean wasShown = shownIds.contains(id);
-        boolean r = identity(id, oracle, false);
-        if (!wasShown) {
-            shownIds.remove(id);
-        }
-        return r;
-    }
-
-    /** Verification ②: every identity the viewer's observation shows is taken; true when a card was swapped. */
-    private boolean reconcile(magicdosa.protocol.v1.Observation o) {
-        for (var g : o.getObjectsList()) {
-            if (!g.getOracleId().isEmpty() && !g.getToken()) {
-                shownIds.add(g.getId());
-            }
-        }
-        boolean changed = false;
-        for (var g : o.getObjectsList()) {
-            if (!g.getOracleId().isEmpty() && !g.getToken()) {
-                changed |= identity(g.getId(), g.getOracleId());
-            }
-        }
-        return changed;
     }
 
     /** Event-log replay (Q19): did the shadow reproduce the logged game, the other seat's decisions included? */
@@ -1214,7 +873,7 @@ public final class ShadowGame {
     private boolean pregame;
     /** The turn the shadow was last rebuilt for: its own start of that turn is compared, not rebuilt again. */
     private int rebuiltTurn = -1;
-    private GameRecord.Snapshot startSnapshot;
+    GameRecord.Snapshot startSnapshot;
 
     /**
      * The rest of Forge's game start after the game-start snapshot (GameAction.startGame from the
@@ -1299,7 +958,7 @@ public final class ShadowGame {
         TurnPoint tp = new TurnPoint(game.getPhaseHandler().getTurn(), m, MementoGaps.capture(game), session.checkpoint(), ctl,
             decisionIdx, opponentIdx,
             new java.util.HashSet<>(opponentUsed), new java.util.HashMap<>(shadowLibrary.shuffles), lastShadowSeq, shadowEvents.size(),
-            new java.util.HashSet<>(shownIds));
+            new java.util.HashSet<>(shadowIdentity.shownIds));
         result.mementos++;
         result.mementoNanos += System.nanoTime() - t0;
         magicdosa.agent.Timing.add("shadow.mementoCapture", t0);
@@ -1351,7 +1010,7 @@ public final class ShadowGame {
         tp.session().run();
         tp.controllers().forEach(StateCopy::restore);
         decisionIdx = tp.decisionIdx();
-        revealedThrough = -1;
+        shadowIdentity.revealedThrough = -1;
         opponentIdx = tp.opponentIdx();
         opponentUsed.clear();
         opponentUsed.addAll(tp.opponentUsed());
@@ -1361,8 +1020,8 @@ public final class ShadowGame {
         lastShadowSeq = tp.lastShadowSeq();
         // ②: the identities shown up to the turn start; ones shown later in the turn are shown again as it replays (a
         // lock kept from the undone part would keep the card that has that identity now from trading it)
-        shownIds.clear();
-        shownIds.addAll(tp.shownIds());
+        shadowIdentity.shownIds.clear();
+        shadowIdentity.shownIds.addAll(tp.shownIds());
         while (shadowEvents.size() > tp.shadowEvents()) {
             shadowEvents.remove(shadowEvents.size() - 1);
         }
@@ -1470,9 +1129,9 @@ public final class ShadowGame {
                     Unwind.Kind.NEXT_TURN, s.getObservation().getGame().getTurn());
             }
             hidden = PrivilegedRecord.newBuilder().setSeq(s.getSeq()).setSeat(viewer).setPrivileged(sampled).build();
-            shownIds.clear();
-            pendingReveals.clear();
-            heldByEffect.clear();
+            shadowIdentity.shownIds.clear();
+            shadowIdentity.pendingReveals.clear();
+            shadowIdentity.heldByEffect.clear();
         }
         if (hidden == null) {
             throw new Unwind("no hidden state recorded at the snapshot (seq " + s.getSeq() + ")", Unwind.Kind.END);
@@ -1542,8 +1201,8 @@ public final class ShadowGame {
             for (Player p : game.getRegisteredPlayers()) {
                 shadowLibrary.departuresOnTop(game.getRegisteredPlayers().indexOf(p), s.getSeq());
             }
-            revealsAheadAfterRebuild = s.getSeq();
-            revealedThrough = s.getSeq();
+            shadowIdentity.revealsAheadAfterRebuild = s.getSeq();
+            shadowIdentity.revealedThrough = s.getSeq();
         }
         // the record from here on
         long before = 0; // the last decision asked before the snapshot
@@ -1575,9 +1234,9 @@ public final class ShadowGame {
         }
         ingestedSeq = rec.events.isEmpty() ? s.getSeq() : Math.max(s.getSeq(), rec.events.lastKey());
         lastComparedTurn = s.getObservation().getGame().getTurn() - 1;
-        if (revealsAheadAfterRebuild >= 0) {
-            revealsAhead(revealsAheadAfterRebuild);
-            revealsAheadAfterRebuild = -1;
+        if (shadowIdentity.revealsAheadAfterRebuild >= 0) {
+            shadowIdentity.revealsAhead(shadowIdentity.revealsAheadAfterRebuild);
+            shadowIdentity.revealsAheadAfterRebuild = -1;
         }
     }
 
@@ -1741,7 +1400,7 @@ public final class ShadowGame {
             live.answer(delegatedAnswer, "shadow Forge AI: " + engineDecision);
             decisionIdx++;
             afterAnswer(real);
-            revealsAhead(real.getAppliedSeq());
+            shadowIdentity.revealsAhead(real.getAppliedSeq());
         }
 
         @Override
@@ -1803,15 +1462,15 @@ public final class ShadowGame {
             }
             shadowEvents.add(e);
             Event real = rec.events.get(e.getSeq());
-            if (beliefSamples && !pendingReveals.isEmpty() && e.getBodyCase() == Event.BodyCase.ZONE_MOVE) {
-                applyPendingReveals(false);
+            if (beliefSamples && !shadowIdentity.pendingReveals.isEmpty() && e.getBodyCase() == Event.BodyCase.ZONE_MOVE) {
+                shadowIdentity.applyPendingReveals(false);
             }
             if (beliefSamples && real != null) {
                 // a card the real game shows as it moves or is revealed takes that identity at once (design: 턴 중에
                 //카드가 공개되면 손패·라이브러리 사이에서 카드 정체를 교환), before the next request is built
                 if (real.getBodyCase() == Event.BodyCase.ZONE_MOVE && e.getBodyCase() == Event.BodyCase.ZONE_MOVE
                         && real.getZoneMove().getId() == e.getZoneMove().getId()) {
-                    identity(real.getZoneMove().getId(), real.getZoneMove().getOracleId(), false);
+                    shadowIdentity.identity(real.getZoneMove().getId(), real.getZoneMove().getOracleId(), false);
                 } else if (real.getBodyCase() == Event.BodyCase.CARD_REVEALED) {
                     // also when the shadow revealed another card at this point (a search shows the searcher the
                     // library: the real cards get their identities before the choice is asked); the whole run of
@@ -1820,7 +1479,7 @@ public final class ShadowGame {
                         if (r.getBodyCase() != Event.BodyCase.CARD_REVEALED) {
                             break;
                         }
-                        identity(r.getCardRevealed().getId(), r.getCardRevealed().getOracleId(), false);
+                        shadowIdentity.identity(r.getCardRevealed().getId(), r.getCardRevealed().getOracleId(), false);
                         if (r.getCardRevealed().getRevealedToSeatsList().contains(viewer)) {
                             session.markSeen(r.getCardRevealed().getId());
                         }
@@ -1867,7 +1526,7 @@ public final class ShadowGame {
                     // from before them. Taking an identity again changes nothing. The shadow's snapshot shows them then.
                     int swaps = result.identitySwaps;
                     GameRecord.Snapshot before = snapshotOfTurn(turn - 1);
-                    revealsBetween(before == null ? -1 : before.snapshot().getSeq(), real.snapshot().getSeq());
+                    shadowIdentity.revealsBetween(before == null ? -1 : before.snapshot().getSeq(), real.snapshot().getSeq());
                     if (result.identitySwaps != swaps) {
                         s = s.toBuilder().setObservation(session.reask(magicdosa.protocol.v1.DecisionRequest.newBuilder()
                             .setSeat(viewer).build()).getObservation()).build();
@@ -1994,7 +1653,7 @@ public final class ShadowGame {
                     shadowLibrary.departuresOnTop(game.getRegisteredPlayers().indexOf(p), real.getAppliedSeq());
                     moved |= shadowLibrary.knownPositions(game.getRegisteredPlayers().indexOf(p), real.getObservation());
                 }
-                if (reconcile(real.getObservation()) || moved) {
+                if (shadowIdentity.reconcile(real.getObservation()) || moved) {
                     request = session.reask(request);
                 }
             }
@@ -2015,11 +1674,11 @@ public final class ShadowGame {
                 request = session.reask(request);
             }
             if (beliefSamples && real.getType() == magicdosa.protocol.v1.DecisionType.DECISION_TYPE_CHOOSE_CARDS
-                    && searchIdentities(real, request)) {
+                    && shadowIdentity.searchIdentities(real, request)) {
                 request = session.reask(request);
             }
             if (beliefSamples && real.getType() == magicdosa.protocol.v1.DecisionType.DECISION_TYPE_CHOOSE_CARDS) {
-                request = notQualifying(real, request);
+                request = shadowIdentity.notQualifying(real, request);
             }
             compared();
             long tf = magicdosa.agent.Timing.start();
@@ -2217,101 +1876,9 @@ public final class ShadowGame {
                 throw new Unwind(why, Unwind.Kind.NEXT_TURN, real.getObservation().getGame().getTurn());
             }
             if (beliefSamples) {
-                revealsAhead(real.getAppliedSeq());
+                shadowIdentity.revealsAhead(real.getAppliedSeq());
             }
             return out.build();
-        }
-    }
-
-    /**
-     * Verification ②: the identities the real game shows before our next decision are taken now, before the action
-     * just answered starts to use the cards (Ancient Stirrings takes the top five before it shows them: a swap after
-     * that would move the cards it holds to other IDs). The cards are where the real game says at this point.
-     */
-    /** Set by a rebuild in verification ②: the reveals up to the first decision are taken once the record cursor is set. */
-    private long revealsAheadAfterRebuild = -1;
-
-    private void revealsAhead(long fromSeq) {
-        long to = Long.MAX_VALUE;
-        if (decisionIdx < rec.decisions.size()) {
-            to = rec.decisions.get(decisionIdx).record().getRequest().getAppliedSeq();
-        }
-        // live, the record had only reached the decision itself the last time: the reveals after it come in now
-        revealsBetween(revealedThrough >= 0 ? Math.min(fromSeq, revealedThrough) : fromSeq, to);
-    }
-
-    /** The real events up to which the reveals were taken (live: the record may not have reached the next decision). */
-    private long revealedThrough = -1;
-
-    /** The reveals of the real events after {@code fromSeq} up to {@code to}, taken now. */
-    private void revealsBetween(long fromSeq, long to) {
-        if (!rec.events.isEmpty()) {
-            revealedThrough = Math.max(revealedThrough, Math.min(to, rec.events.lastKey()));
-        }
-        for (Event r : rec.events.subMap(fromSeq, false, to, true).values()) {
-            if (r.getBodyCase() == Event.BodyCase.CARD_REVEALED) {
-                pendingReveals.add(r.getCardRevealed());
-            } else if (r.getBodyCase() == Event.BodyCase.ZONE_MOVE && !r.getZoneMove().getOracleId().isEmpty()
-                    && (r.getZoneMove().getFrom() == magicdosa.protocol.v1.Zone.ZONE_LIBRARY
-                        || r.getZoneMove().getFrom() == magicdosa.protocol.v1.Zone.ZONE_HAND)) {
-                // a card leaving a hidden zone face up (milled, surveilled, discarded, searched for): its identity is
-                // taken before the effect that moves it starts holding the cards it looks at
-                pendingReveals.add(magicdosa.protocol.v1.CardRevealed.newBuilder().setId(r.getZoneMove().getPrevId())
-                    .setOracleId(r.getZoneMove().getOracleId()).build());
-            }
-        }
-        applyPendingReveals(true);
-    }
-
-    /** Reveals of the real game taken ahead whose card the shadow has not made yet (a card a mulligan draws later). */
-    private final List<magicdosa.protocol.v1.CardRevealed> pendingReveals = new ArrayList<>();
-    /**
-     * Hidden cards the resolving effect holds: the other seat chose them in a recorded choice (a discard) before the
-     * live record showed what they are. Their reveal waits until the effect has moved them (a swap now would give the
-     * chosen ID to another object while the effect moves the one it holds); the moved card then takes the identity.
-     */
-    private final Set<Long> heldByEffect = new java.util.HashSet<>();
-
-    private void applyPendingReveals(boolean sync) {
-        if (!sync && game.getStack().isResolving()) {
-            // not on the shadow's own events inside an effect: a card the effect has just moved (Consult the Star
-            // Charts' card put into hand) may be swapped with one the effect still holds (its other dug cards), which
-            // the effect then moves on. The reveals wait for the next event after the resolution, or for a decision
-            // the effect asks (a search's choice needs them then).
-            return;
-        }
-        if (!game.getStack().isResolving()) {
-            heldByEffect.clear();
-        }
-        for (var it = pendingReveals.iterator(); it.hasNext(); ) {
-            var r = it.next();
-            if (session.cardOf(r.getId()) == null) {
-                continue;
-            }
-            if (game.getStack().isResolving()) {
-                if (heldByEffect.contains(r.getId())) {
-                    continue;
-                }
-                // inside an effect only within the card's own zone: the effect may hold the card (a discard's chosen
-                // card, seen live: Geier Reach Sanitarium discarding a card swapped away into the library); a trade
-                // with another zone waits until the effect is over (the moved card's own reveal then trades it)
-                identity(r.getId(), r.getOracleId(), sync, true);
-                Card now = session.cardOf(r.getId());
-                if (now != null && !r.getOracleId().isEmpty() && !r.getOracleId().equals(keys.oracleId(now))) {
-                    continue;
-                }
-                it.remove();
-            } else {
-                it.remove();
-                identity(r.getId(), r.getOracleId(), sync);
-            }
-            Card c = session.cardOf(r.getId());
-            // the other seat's card the real game showed the viewer (an opening-hand reveal the shadow did not make);
-            // the viewer's own cards it sees anyway (marking them ahead would only drop the shadow's own reveal)
-            if (r.getRevealedToSeatsList().contains(viewer) && c != null
-                    && game.getRegisteredPlayers().indexOf(c.getOwner()) != viewer) {
-                session.markSeen(r.getId());
-            }
         }
     }
 
@@ -2455,11 +2022,11 @@ public final class ShadowGame {
                 // the card a recorded cast or land play uses is the card the record names
                 switch (next.getBodyCase()) {
                     case CAST_SPELL -> {
-                        identity(next.getCastSpell().getCardId(), next.getCastSpell().getSpell().getCard().getOracleId());
-                        costIdentities(next.getSeq(), next.getCastSpell().getCostIdsList());
+                        shadowIdentity.identity(next.getCastSpell().getCardId(), next.getCastSpell().getSpell().getCard().getOracleId());
+                        shadowIdentity.costIdentities(next.getSeq(), next.getCastSpell().getCostIdsList());
                     }
-                    case ACTIVATE_ABILITY -> costIdentities(next.getSeq(), next.getActivateAbility().getCostIdsList());
-                    case PLAY_LAND -> identity(next.getPlayLand().getCardId(), next.getPlayLand().getLand().getOracleId());
+                    case ACTIVATE_ABILITY -> shadowIdentity.costIdentities(next.getSeq(), next.getActivateAbility().getCostIdsList());
+                    case PLAY_LAND -> shadowIdentity.identity(next.getPlayLand().getCardId(), next.getPlayLand().getLand().getOracleId());
                     default -> { }
                 }
             }
@@ -2505,7 +2072,7 @@ public final class ShadowGame {
                     opponentUsed.add(i);
                     if (beliefSamples && game.getStack().isResolving()) {
                         for (var c : e.getResolutionChoice().getChosenList()) {
-                            heldByEffect.add(c.getEntityId());
+                            shadowIdentity.heldByEffect.add(c.getEntityId());
                         }
                     }
                     if (beliefSamples) {
@@ -2519,7 +2086,7 @@ public final class ShadowGame {
                             }
                             for (Event m : rec.events.tailMap(e.getSeq(), false).values()) {
                                 if (m.getBodyCase() == Event.BodyCase.ZONE_MOVE && m.getZoneMove().getPrevId() == c.getEntityId()) {
-                                    identity(c.getEntityId(), m.getZoneMove().getOracleId());
+                                    shadowIdentity.identity(c.getEntityId(), m.getZoneMove().getOracleId());
                                     break;
                                 }
                             }
