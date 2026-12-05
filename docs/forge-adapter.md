@@ -22,6 +22,7 @@ same seeds give byte-identical game logs.
 | `ObservationBuilder` | adapter | `Observation` for one seat, `Privileged` for the log |
 | `ObservedAiController` | adapter | Forge AI that reports what it does: the opponent's actions for the agent seats' streams, and for agent seats the few methods left as intended delegations. Overrides every `PlayerController` decision method; unclassified ones are counted |
 | `AgentPlayerController` | adapter | The agent seats' decision layer (the design's `RlPlayerController`): played the way a human plays (Forge's `PlaySpellAbility`), every Forge question turned into a request through the session's `DecisionClient`, or answered without asking when it has one outcome: see "Decisions" below and `docs/player-controller-methods.md` |
+| `CastPlan`, `PaymentSteps`, `CostOrder`, `PriorityWindow`, `CastChoices`, `CardChoices`, `TargetRequests`, `TriggerOrder`, `CombatDeclarations`, `Asking` | adapter | The decision layer's collaborators (12-04 / 12-05 split, behaviour unchanged): each holds the state and logic of one family of decisions and reaches the controller through `owner`. The controller keeps the Forge overrides (a moved body's own `super` call goes through a `forgeAi<Method>` bridge on the controller) and lists the collaborators in `checkpointParts()`, so the shadow's turn-start checkpoint copies their state (`CheckpointGuardTest` fails for one that is not listed) |
 | `AgentCostDecision` | adapter | The cards non-mana costs use (sacrifice, discard, exile, tap, return), asked of agent-core |
 | `ManaPayments` | adapter | Pool-only castability and payment checks (no auto-tap); they never change the pool |
 | `AgentLobbyPlayer` | adapter | Lobby player of every seat: when one player controls another (Emrakul), gives the controller that decides through agent-core |
@@ -275,7 +276,7 @@ Forge's decision methods and their handling is `docs/player-controller-methods.m
   comes in phase 2 as event-log replay, reusing the shadow game's re-apply of the turn's event stream.
 
 - **Rebuilt exile permissions (2026-12-03, audit-adapter P3/A1):** a rebuild (recovery 2) re-marks plotted cards from the
-  record (`ShadowGame.plotted`) and an effect resolved again remembers the objects the snapshot shows it affecting. An
+  record (`ShadowRecovery.plotted`) and an effect resolved again remembers the objects the snapshot shows it affecting. An
   adventure's exile is still a gap: its effect comes from a replacement effect that `SnapshotBuilder.resolveEffect` does
   not find by the effect's ability key (Brazen Borrower, Izzet sideboard). After a rebuild in such a turn the recorded
   cast of the creature from exile is "not found", which ends in recovery 3.
@@ -283,6 +284,14 @@ Forge's decision methods and their handling is `docs/player-controller-methods.m
   (exiledWith and the exiler's list, exiledBy, exiledSA), foretold, plotted and the turn it entered its zone.
 
 ## Protocol 9 and the shadow game (phase 2, 2026-11-10)
+
+`ShadowGame` (agent-core) is split by concern since 12-05, behaviour unchanged. The driver, the record cursors and the two
+inner classes that answer the seats (`Client`, `Replay`) stay in `ShadowGame`. `ShadowSearchBridge` (anchor copy, tree
+reuse, the search of a request), `ShadowLibrary` (library tops, shuffles, library searches), `ShadowIdentity` (shown
+identities, reveals, identity trades), `ShadowRecovery` (turn-start checkpoint, recovery ① restore, rebuild, recovery
+stage) and `ShadowCompare` (comparisons, no state) hold the rest and reach it through `shadowGame`. This state is not
+copied by `StateCopy`: `ShadowRecovery.restore` puts chosen fields back by hand, and `ShadowStateCensusTest` pins what
+it does to every field (a new field fails until it has a row).
 
 - `ResolutionChoice.values` (`ChoiceValue`: flag / number / text) carries the public part of a choice made while
   something resolves: chosen objects, modes (oracle order), numbers, colors, counter kinds, yes/no; scry = how many
@@ -363,7 +372,7 @@ From the adapter audit (`E:/magicdosa-runs/metrics/audit-pre-gen0/adapter.md`):
   `LogCheck` fails an observation whose libraries are not in ID order; `ObservationLibraryOrderTest` (agent-core tests).
 - S1: a card cast from exile under a may-play permission (Quantum Riddler after warp, Brazen Borrower on an adventure,
   a card Expressive Iteration exiled) was offered twice with the same candidate and cost; the repeat is left out
-  (`AgentPlayerController.withoutRepeats`; two actions with one candidate but different costs are kept and noted).
+  (`PriorityWindow.withoutRepeats`; two actions with one candidate but different costs are kept and noted).
   Pool mana groups are merged by what the seat sees (two gone sources both showed as source 0). `LogCheck` fails a
   request with two identical candidates.
 - S3: simultaneous entries that are copies nothing tells apart (replicate: Consign to Memory's copies get new targets
@@ -394,7 +403,7 @@ From the adapter audit (`E:/magicdosa-runs/metrics/audit-pre-gen0/adapter.md`):
   - The shadow's re-issue pairs its library cards (by Forge card ID) with the real new IDs in the real creation order
     where the privileged record gives it (verification 1), so the same card gets the same ID.
   - Verification 2 (live): cards the shadow puts on top for a later look (a surveil, a dig) take the identities the
-    real stream names for them right away (`ShadowGame.shownOnTop`): after a re-issue the shadow no longer knows which
+    real stream names for them right away (`ShadowLibrary.shownOnTop`): after a re-issue the shadow no longer knows which
     new ID is a card it saw go in, and the reveal's identity swap would come after the effect already holds its cards.
   - `EntityIdOrderTest`.
 

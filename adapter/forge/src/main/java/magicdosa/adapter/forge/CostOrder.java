@@ -113,9 +113,9 @@ final class CostOrder {
         for (Card c : cards) {
             candidates.add(Candidate.newBuilder().setCardId(owner.session.ids().idOf(c)).build());
         }
-        List<Integer> chosen = owner.decide(DecisionType.DECISION_TYPE_CHOOSE_CARDS, "cost:" + costPart, candidates,
-            owner.between(amount, amount), owner.context(sa).setEnginePrompt(costPart).build(),
-            () -> forgeAiCards == null ? null : owner.indicesOf(cards, forgeAiCards.get()));
+        List<Integer> chosen = owner.asking.decide(DecisionType.DECISION_TYPE_CHOOSE_CARDS, "cost:" + costPart, candidates,
+            Asking.between(amount, amount), owner.asking.context(sa).setEnginePrompt(costPart).build(),
+            () -> forgeAiCards == null ? null : Asking.indicesOf(cards, forgeAiCards.get()));
         if (chosen == null) {
             return null;
         }
@@ -172,10 +172,10 @@ final class CostOrder {
         owner.session.stats().note("cost change order changes the cost: " + ability.getHostCard().getName() + " " + costs);
         List<Candidate> candidates = new ArrayList<>();
         for (int i = 0; i < costs.size(); i++) {
-            candidates.add(owner.option(i, costs.get(i)));
+            candidates.add(Asking.option(i, costs.get(i)));
         }
-        List<Integer> chosen = owner.decide(DecisionType.DECISION_TYPE_CHOOSE_OPTION, "chooseSingleStaticAbility", candidates, owner.ONE,
-            owner.context(ability).setEnginePrompt("cost change order: final cost").build(),
+        List<Integer> chosen = owner.asking.decide(DecisionType.DECISION_TYPE_CHOOSE_OPTION, "chooseSingleStaticAbility", candidates, Asking.ONE,
+            owner.asking.context(ability).setEnginePrompt("cost change order: final cost").build(),
             () -> List.of(0) /* Forge applies the reductions in its own order: the first one listed */);
         costOrderPlan = chosen == null ? null : byCost.get(costs.get(chosen.get(0)));
     }

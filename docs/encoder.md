@@ -65,7 +65,7 @@ and model 3 are unchanged (no new relation kind, no new string).
   inference (`OnnxEvaluator`) build their rows through it, so both sides change together. No protocol field.
 - **E1, plotted**: `GameObject.plotted` on a face-up exiled card (plot is a public action); token `e11_plotted` and
   `e11_plot_ready` (it entered exile on an earlier turn, so it may be cast now: `entered_turn` < turn). The shadow
-  restores the flag after a rebuild from the record (`ShadowGame.plotted`); search copies keep it (`GameCopier`).
+  restores the flag after a rebuild from the record (`ShadowRecovery.plotted`); search copies keep it (`GameCopier`).
 - **E2, the opponent's graveyard and exile**: `DerivedInputs.opponent_castable` also lists the opponent's face-up
   graveyard and exile cards with a way to cast or activate them there (`ForgeGameSession.zoneCasts`): flashback,
   escape, a "may cast from the graveyard" bestow, a plotted card (from a later turn; added without Forge's own sorcery
@@ -241,7 +241,7 @@ decisions did not see what they were for.
   damage assignment `dmg_total`, `dmg_remaining` (/10), `dmg_trample`. Relations: source (to the source's token,
   when it is one: a permanent activating, the resolving stack item) and targets chosen so far. On the recipients'
   tokens: `dmg_recipient` (this request's), `dmg_lethal` and `dmg_default` (the engine's division), /10.
-- **Context modes** are filled by the adapter since protocol 25 (`AgentPlayerController.context`), empty at the mode
+- **Context modes** are filled by the adapter since protocol 25 (`Asking.context`), empty at the mode
   choice itself.
 - **Stack items:** `mode_0`..`mode_7` instead of the mode count; `face` of a spell.
 - **Potential casts:** `potential_cast` on the source token, and a token of their own (kind 6: card, key, `face`,

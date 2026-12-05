@@ -54,7 +54,7 @@ source (a dual land has one ability per colour); each exception ability is a sou
 `source_ids` lists every source of the kind in entity ID order; the first is activated.
 
 **Colour (planning decision 2, settled 12-01; see the decisions below).** Every colour rule is in one function,
-`AgentPlayerController.paymentColors`: given a source kind and the step, it returns the colour of each unit, one list
+`PaymentSteps.paymentColors`: given a source kind and the step, it returns the colour of each unit, one list
 per candidate. A source that can make several colours is one candidate unless decision 2 splits it. The colour is chosen so that the rest stays
 payable: one that pays a coloured symbol first, then the one the fewest other sources make (the rest stays most open);
 other payments stay reachable in another order (pay with the Island first, then the dual for the other colour). For a
@@ -81,7 +81,7 @@ Staging: stage 1 (this work, before gen0) is the A′ scope the Izzet mirror nee
 training: N1–N3, convoke, card choices for costs, E1–E10) only has seams here.
 
 1. **A′ only** (user, 12-01).
-2. **Spent colour** (settled 12-01, after the colour-check report): all of it in `AgentPlayerController.paymentColors`.
+2. **Spent colour** (settled 12-01, after the colour-check report): all of it in `PaymentSteps.paymentColors`.
    (1) "The rest can still be paid in full" is judged on the cost Forge leaves after placing the units: a copy of the
    `ManaCostBeingPaid` is paid with Forge's own placement (`ai_payMana`, the same shard priority as `payMana`), then the
    solver checks the rest. (2) A source's colour is assigned automatically among the colours that pass (one that pays a
@@ -152,7 +152,7 @@ costs are not implemented.
 
 ## Extension points (not implemented; four-deck survey `mana-payment-survey-1201.md` §5 E1–E10)
 
-Seams: `ManaSources.uses` / `ManaSources.sources` (what a source is and what it costs), `AgentPlayerController.kindKey`
+Seams: `ManaSources.uses` / `ManaSources.sources` (what a source is and what it costs), `PaymentSteps.kindKey`
 (which sources merge), `paymentColors` (colours), `ManaSolver.Option` (what one use of a source gives the checker).
 Planning decides the §6 points (Halfling's any colour, convoke grouping, a mana-0 payment against Vexing Bauble);
 nothing here decides them.

@@ -65,6 +65,12 @@ first rows).
   decided), or when the root set changes. Say why in `--note`.
 - The comparison prints each headline number with its change, whether the searches are the same (digest), and whether
   the Forge jar differs. It ends with `REGRESSION: ...` when any headline number is 10% or more slower.
+- **Current baseline for `roots-v3` (12-05):** main 2ce3ebc (protocol 40, encoder 11, leaf `g1k-off-e11-v7`), the row
+  of 12-05 15:11: 1418.6 ms per decision, 34.66 ms per simulation, 33.65 ms thread CPU per simulation, search digest
+  5e447dab2d0a (90 searches, 3684 simulations). It replaces the 0a59126 baseline (digest eb66b2aef409): the searches
+  differ since then (encoder 11, canonical node key), and the turn playout (protocol 39, on by default) about doubles
+  the time per simulation on this root set (ca6a878 on 12-04: 16.6 ms). A second run of 2ce3ebc right after gave the
+  same digest and 34.05 ms per simulation, so read differences under about 2% as noise.
 
 ## When it runs
 

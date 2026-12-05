@@ -129,13 +129,13 @@ final class TargetRequests {
                 () -> {
                     List<GameObject> plan = owner.castPlan.plannedTargetsOf(s, options, Math.min(min, max), max);
                     if (plan != null) {
-                        return owner.indicesOf(options, plan);
+                        return Asking.indicesOf(options, plan);
                     }
                     s.resetTargets();
                     CastPlan.keepingX(s.getRootAbility(), () -> owner.forgeAi(() -> owner.getAi().doTrigger(s, true)));
                     List<Object> picked = new ArrayList<>(s.getTargets());
                     s.resetTargets();
-                    return owner.indicesOf(options, picked);
+                    return Asking.indicesOf(options, picked);
                 }, "chooseTargetsFor");
         } finally {
             owner.session.targeting(wasTargeting);
