@@ -172,6 +172,9 @@ public final class IsMcts {
             }
             SplittableRandom simRng = rng.split();
             out.iterations++;
+            if (magicdosa.agent.SimTrace.ON) {
+                magicdosa.agent.SimTrace.begin(it + " arm " + forced);
+            }
             SearchGame.Simulation sim;
             try {
                 sim = game.determinize(simRng.split());
@@ -209,6 +212,10 @@ public final class IsMcts {
             }
             out.determinizations++;
             out.depth(walk.path.size());
+            if (magicdosa.agent.SimTrace.ON) {
+                magicdosa.agent.SimTrace.end(String.format(java.util.Locale.ROOT, "backed up %.5f, tree steps %d%s", v,
+                    walk.path.size(), walk.created != null ? ", new node" : ""));
+            }
             if (walk.created != null && game.leafIsNetwork()) {
                 walk.created.netValue = walk.created.seat == root.seat ? v : 1 - v; // the network's value of that node
             }
@@ -260,6 +267,12 @@ public final class IsMcts {
      * throwaway root: a paired estimate of the arms' difference. Neither changes the search's result.
      */
     static final boolean ARM_STATS = Boolean.getBoolean("magicdosa.search.armStats");
+    static {
+        if (magicdosa.agent.SimTrace.ON) {
+            ForgeSearchGame.LEAF_TRACE = (kind, seat) -> magicdosa.agent.SimTrace.add("leaf " + kind + ", valued in seat "
+                + seat + "'s view");
+        }
+    }
     static final int PAIRED_PROBE = Integer.getInteger("magicdosa.search.pairedProbe", 0);
 
     private void armStats(SearchGame game, Node root, List<String> rootActions, List<String> representatives,

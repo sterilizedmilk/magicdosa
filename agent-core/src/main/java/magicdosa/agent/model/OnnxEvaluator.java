@@ -163,6 +163,18 @@ public final class OnnxEvaluator implements Evaluator {
         if (logits.length != candidates.size()) {
             throw new IllegalStateException("policy over " + logits.length + " candidates, the step has " + candidates.size());
         }
+        if (magicdosa.agent.SimTrace.ON) {
+            magicdosa.agent.SimTrace.add(String.format(java.util.Locale.ROOT,
+                "eval seat %d %s, %d candidates, value %.5f, state digest %s, input digest %s", request.getSeat(),
+                request.getType().name().replace("DECISION_TYPE_", ""), candidates.size(), value,
+                magicdosa.agent.SimTrace.digest(e.global(), e.tokenKind(), e.tokenCard(), e.tokenKey(), e.attrToken(),
+                    e.attrString(), e.attrValue(), e.relSrc(), e.relDst(), e.relKind(), e.deckCard(), e.deckCount(),
+                    e.deckGroup(), e.tokenFeat()),
+                magicdosa.agent.SimTrace.digest(e.global(), e.tokenKind(), e.tokenCard(), e.tokenKey(), e.attrToken(),
+                    e.attrString(), e.attrValue(), e.relSrc(), e.relDst(), e.relKind(), e.deckCard(), e.deckCount(),
+                    e.deckGroup(), st.tokenFeat(), st.candKind(), st.candRef0(), st.candRef1(), st.candCard(),
+                    st.candKey(), st.candString(), st.candFeat(), new long[] {request.getTypeValue()})));
+        }
         return new Evaluation(softmax(logits), Math.min(1, Math.max(0, value)));
     }
 

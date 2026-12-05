@@ -896,6 +896,9 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names {
             PhaseState.rewindToCleanup(copy);
         }
         deal(source, copier, rng);
+        if (magicdosa.agent.SimTrace.ON) {
+            magicdosa.agent.SimTrace.add(dealtTrace(copy));
+        }
         magicdosa.agent.Timing.add("search.copy", t0);
         return chooser -> {
             long t1 = magicdosa.agent.Timing.start();
@@ -916,6 +919,25 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names {
      * the root seat's library. The copy holds the shadow's sample; a permutation of the unseen cards is a fresh uniform
      * sample of the same 60 (game 1; the 60 of games 2 and 3 stays the shadow's sample).
      */
+    /** {@link magicdosa.agent.SimTrace}: each seat's hand and library top as the copy dealt them. */
+    private String dealtTrace(Game copy) {
+        StringBuilder b = new StringBuilder("deal (root seat " + rootSeat + ", turn " + copy.getPhaseHandler().getTurn()
+            + " " + copy.getPhaseHandler().getPhase() + "):");
+        for (Player p : copy.getRegisteredPlayers()) {
+            int seat = copy.getRegisteredPlayers().indexOf(p);
+            List<String> hand = new ArrayList<>();
+            p.getCardsIn(ZoneType.Hand).forEach(c -> hand.add(c.getName()));
+            List<String> lib = new ArrayList<>();
+            List<Card> l = new ArrayList<>(p.getCardsIn(ZoneType.Library));
+            for (int i = 0; i < Math.min(4, l.size()); i++) {
+                lib.add(l.get(i).getName());
+            }
+            b.append(" | seat ").append(seat).append(" hand ").append(hand.size()).append(' ').append(hand)
+                .append(" library top ").append(lib);
+        }
+        return b.toString();
+    }
+
     private void deal(Game source, GameCopier copier, SplittableRandom rng) {
         Player viewer = source.getRegisteredPlayers().get(rootSeat);
         for (Player po : source.getRegisteredPlayers()) {
@@ -1755,6 +1777,9 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names {
 
         @Override
         public void delegated(DecisionRequest request, List<Integer> chosen, String engineDecision, boolean substituted) {
+            if (magicdosa.agent.SimTrace.ON) {
+                magicdosa.agent.SimTrace.add("    forge-ai answered seat " + request.getSeat() + ": " + engineDecision);
+            }
             count("rollout " + request.getType().name().replace("DECISION_TYPE_", ""));
             magicdosa.agent.Timing.addHistogram("search.forgeAi." + request.getType().name().replace("DECISION_TYPE_", ""),
                 delegatedAt);
@@ -1772,6 +1797,31 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names {
 
         @Override
         public DecisionResponse decide(DecisionRequest r) {
+            if (!magicdosa.agent.SimTrace.ON) {
+                return decide0(r);
+            }
+            PhaseHandler ph = copyGame.getPhaseHandler();
+            String head = "req seat " + r.getSeat() + " " + r.getType().name().replace("DECISION_TYPE_", "") + " turn "
+                + ph.getTurn() + " " + ph.getPhase() + (askedRoot ? "" : " [root]") + (turnPlayout ? " [turn playout]" : "")
+                + (combatPlayout ? " [combat playout]" : "") + (chooser.outOfTree() ? " [out of tree]" : " [tree]");
+            try {
+                DecisionResponse x = decide0(r);
+                StringBuilder a = new StringBuilder();
+                for (int i : x.getChosenList()) {
+                    String c = i >= 0 && i < r.getCandidatesCount()
+                        ? com.google.protobuf.TextFormat.shortDebugString(r.getCandidates(i)) : String.valueOf(i);
+                    a.append(c, 0, Math.min(90, c.length())).append("; ");
+                }
+                magicdosa.agent.SimTrace.add(head + " -> " + (delegate ? "delegated (forge ai)" : x.getChosenCount() == 0
+                    ? "done/none" : a.toString()));
+                return x;
+            } catch (RuntimeException e) {
+                magicdosa.agent.SimTrace.add(head + " -> " + e.getClass().getSimpleName());
+                throw e;
+            }
+        }
+
+        private DecisionResponse decide0(DecisionRequest r) {
             delegate = false;
             if (leafValue != null) {
                 throw new LeafReached(); // asked again after Forge caught it: keep stopping
