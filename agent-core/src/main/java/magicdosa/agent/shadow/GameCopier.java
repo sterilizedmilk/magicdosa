@@ -381,8 +381,27 @@ public class GameCopier {
                 }
                 setPayingMana(newSa, mapped);
                 stackMap.put(origSa, newSa);
+                castAs(origHostCard, origSa, newCard, newSa);
             }
         } 
+    }
+
+    /**
+     * A spell's card keeps how it was cast: the zone it was cast from and the casting ability, which rules read as it
+     * resolves. Flashback's "exile it instead" replacement matches the spell only while the card's cast ability is the
+     * flashback one (Spell.Flashback+castKeyword); the copy's card had none, so a flashback Lava Dart resolved into the
+     * copy's graveyard and could be cast again (mxs-32-g2 turn 8: the copy offered flashback where the real game passed,
+     * 36 roots that did not match and 24 failed simulations at the scry that followed).
+     */
+    private void castAs(Card origCard, SpellAbility origSa, Card newCard, SpellAbility newSa) {
+        if (newCard == null || !origSa.isSpell() || origCard.getCastSA() == null) {
+            return;
+        }
+        newCard.setCastSA(newSa);
+        forge.game.zone.Zone from = origCard.getCastFrom();
+        if (from != null && from.getPlayer() != null && playerMap.get(from.getPlayer()) != null) {
+            newCard.setCastFrom(playerMap.get(from.getPlayer()).getZone(from.getZoneType()));
+        }
     }
 
     /**

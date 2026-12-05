@@ -229,5 +229,24 @@ class GameCopierStackTest {
         assertTrue(copied.isFlashback(), "still the flashback cast");
         assertSame(copy, copied.getActivatingPlayer().getGame(), "cast by the copy's player");
         assertSame(copy.getPlayers().get(1), copied.getTargets().getFirstTargetedPlayer(), "aimed at the copy's player");
+
+        // resolved in the copy, the flashback spell is exiled as in the original game (mxs-32-g2 turn 8: it went to
+        // the copy's graveyard, so the copy offered flashback again where the real game passed: 36 roots that did not
+        // match and 24 failed simulations at the scry that followed)
+        copy.getStack().resolveStack();
+        Player copyHuman = copy.getPlayers().get(0);
+        assertEquals("[Lava Dart] []", names(copyHuman.getCardsIn(ZoneType.Exile)) + " "
+            + names(copyHuman.getCardsIn(ZoneType.Graveyard)), "the copy's exile and graveyard after it resolved");
+        game.getStack().resolveStack();
+        assertEquals("[Lava Dart] []", names(human.getCardsIn(ZoneType.Exile)) + " "
+            + names(human.getCardsIn(ZoneType.Graveyard)), "the original's exile and graveyard after it resolved");
+    }
+
+    private static List<String> names(Iterable<Card> cards) {
+        List<String> out = new ArrayList<>();
+        for (Card c : cards) {
+            out.add(c.getName());
+        }
+        return out;
     }
 }
