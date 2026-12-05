@@ -21,6 +21,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * root, its source gone by then. sgen1-172-g2 (decision 18), sgen1-77-g3 (39, 40) and sgen1-6-g1 (52): a look at the
  * other seat's top card (Mishra's Bauble) counted in the root seat's anchor block (M2); sgen1-6-g1 also has the other
  * seat's replayed spell set off requests of its own before the root.
+ * mod-0-g3 (decision 119, 2026-12-05): the other seat's flashback Lava Dart sacrificed a Mountain before the root (a
+ * surveil); the copy's Forge AI sacrificed its other land, the recorded cast names the one that was paid.
  */
 class AnchoredRootObservationTest {
 
@@ -35,7 +37,7 @@ class AnchoredRootObservationTest {
         ForgeSearchGame.ROOT_OBSERVATION_DIFFERENT.reset();
         try {
             for (String log : new String[] {"sgen1-62-g2.pb.gz", "sgen1-12-g1.pb.gz", "sgen1-158-g2.pb.gz",
-                    "sgen1-172-g2.pb.gz", "sgen1-77-g3.pb.gz", "sgen1-6-g1.pb.gz"}) {
+                    "sgen1-172-g2.pb.gz", "sgen1-77-g3.pb.gz", "sgen1-6-g1.pb.gz", "mod-0-g3.pb.gz"}) {
                 SearchReplay.replay(Path.of(getClass().getResource(log).toURI()), keys,
                     SearchConfig.fromSystemProperties(1).perCandidate(2, 1), 0);
             }

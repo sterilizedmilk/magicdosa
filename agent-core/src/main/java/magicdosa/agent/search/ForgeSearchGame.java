@@ -1421,7 +1421,8 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names {
         /**
          * Before the root, the other seat as the record shows it since the anchor (audit G8 (a)): at a priority decision
          * its next recorded action (a pass; a cast, activation or land play, matched by the card's Forge card number and
-         * the spell or ability key), then that action's recorded targets and mana payment. Null: not answerable here.
+         * the spell or ability key), then that action's recorded targets, mana payment and the cards it paid as a cost
+         * ({@code cost_ids}). Null: not answerable here.
          */
         private DecisionResponse replayOther(DecisionRequest r, DecisionResponse.Builder out) {
             List<magicdosa.protocol.v1.Event> others = anchor.others();
@@ -1484,6 +1485,29 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names {
                         }
                     }
                     return null;
+                }
+                case DECISION_TYPE_CHOOSE_CARDS -> {
+                    // the cards its recorded action paid as a cost (sacrificed, discarded, exiled; mod-0-g3 decision
+                    // 119: a flashback Lava Dart's Mountain, where Forge AI sacrificed the other land in every copy)
+                    List<Long> costs = otherAction == null ? List.of()
+                        : otherAction.hasCastSpell() ? otherAction.getCastSpell().getCostIdsList()
+                        : otherAction.getActivateAbility().getCostIdsList();
+                    List<Integer> chosen = new ArrayList<>();
+                    for (long cost : costs) {
+                        for (int i = 0; i < r.getCandidatesCount(); i++) {
+                            if (!chosen.contains(i) && r.getCandidates(i).getActionCase() == Candidate.ActionCase.CARD_ID
+                                    && sameCard(cost, r.getCandidates(i).getCardId())) {
+                                chosen.add(i);
+                                break;
+                            }
+                        }
+                    }
+                    if (chosen.isEmpty() || chosen.size() < r.getConstraints().getMin()
+                            || chosen.size() > r.getConstraints().getMax()) {
+                        return null; // not a choice of those cards (or cards the root seat cannot name): Forge AI
+                    }
+                    count("replay: the other seat's recorded cost cards");
+                    return out.addAllChosen(chosen).build();
                 }
                 default -> {
                     return null;
