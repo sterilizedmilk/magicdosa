@@ -56,6 +56,7 @@ public final class ShadowGame {
     final ShadowSearchBridge searchBridge = new ShadowSearchBridge(this);
     final ShadowLibrary shadowLibrary = new ShadowLibrary(this);
     final ShadowIdentity shadowIdentity = new ShadowIdentity(this);
+    final ShadowRecovery shadowRecovery = new ShadowRecovery(this);
 
     /** Unwinds the shadow thread (an Error, so that Forge's catch (Exception) blocks do not swallow it). */
     static final class Unwind extends Error {
@@ -366,36 +367,20 @@ public final class ShadowGame {
     final boolean beliefSamples;
     final Result result;
     final int viewer;
-    private final int opponent;
+    final int opponent;
 
     // cursors into the record
     int decisionIdx;
-    private final List<Event> opponentRecord = new ArrayList<>();
-    private int opponentIdx;
-    private final Set<Integer> opponentUsed = new java.util.HashSet<>();
+    final List<Event> opponentRecord = new ArrayList<>();
+    int opponentIdx;
+    final Set<Integer> opponentUsed = new java.util.HashSet<>();
 
     Game game;
     ForgeGameSession session;
     /** Games each seat has won in the match, as the rebuilt session has them (for search copies). */
     int[] gamesWon = new int[2];
-    private final List<StateCopy> controllers = new ArrayList<>();
-
-    /** Everything a recovery ① needs to go back to the start of the turn. */
-    private record TurnPoint(int turn, GameMemento memento, Runnable gaps, Runnable session, List<StateCopy> controllers, int decisionIdx,
-                             int opponentIdx, Set<Integer> opponentUsed, Map<Integer, Integer> shuffles, long lastShadowSeq,
-                             int shadowEvents, Set<Long> shownIds) {}
-
-    private GameMemento.Recorder recorder = new GameMemento.Recorder();
-    private TurnPoint candidate;
-    private TurnPoint turnStart;
-    /** Recovery stage of the current turn: 0 tracking, 1 after ①, 2 after ②, 3 search skipped for the rest of it. */
-    private int stage;
     /** Real decision ID -> matched, at the first attempt and as last seen (after recoveries). */
-    private final Map<Long, Boolean> firstTry = new TreeMap<>(), lastTry = new TreeMap<>();
-    private String stageCause = "";
-    /** The turn the recovery stage belongs to: replaying that turn after a restore keeps the stage. */
-    private int stageTurn = -1;
-    private int lastComparedTurn = -1;
+    final Map<Long, Boolean> firstTry = new TreeMap<>(), lastTry = new TreeMap<>();
 
     public ShadowGame(GameRecord rec, CardKeys keys, boolean forcedRegeneration) {
         this(rec, keys, forcedRegeneration, false);
@@ -433,7 +418,7 @@ public final class ShadowGame {
     /** Recovery test (-Dmagicdosa.shadowFaultAt=N): corrupt the shadow at its N-th decision of each game. */
     private static final int FAULT_AT = Integer.getInteger("magicdosa.shadowFaultAt", 0);
     long lastShadowSeq;
-    private final List<Event> shadowEvents = new ArrayList<>();
+    final List<Event> shadowEvents = new ArrayList<>();
 
     /** Runs the shadow to the end of the record on its own game thread. */
     public Result run() {
@@ -530,8 +515,8 @@ public final class ShadowGame {
                 result.end = "no turn-start snapshot";
                 return;
             }
-            startSnapshot = rec.snapshots.get(si);
-            rebuild(startSnapshot);
+            shadowRecovery.startSnapshot = rec.snapshots.get(si);
+            shadowRecovery.rebuild(shadowRecovery.startSnapshot);
             // decisions before the game start (sideboarding, play or draw) are not replayed, also when the last
             // turn-0 snapshot of this seat came before them (the other seat chose play or draw)
             while (decisionIdx < rec.decisions.size()) {
@@ -555,7 +540,7 @@ public final class ShadowGame {
                     if (carried != null) {
                         Unwind u = carried;
                         carried = null;
-                        if (recover(u, firstSeq)) {
+                        if (shadowRecovery.recover(u, firstSeq)) {
                             return;
                         }
                         continue;
@@ -578,7 +563,7 @@ public final class ShadowGame {
                     replayVerdict();
                     return;
                 } catch (Throwable t) {
-                    Unwind u = unwind(t);
+                    Unwind u = ShadowRecovery.unwind(t);
                     if (u == null) {
                         throw t;
                     }
@@ -586,7 +571,7 @@ public final class ShadowGame {
                 }
             }
         } catch (Throwable e) {
-            Unwind u = unwind(e);
+            Unwind u = ShadowRecovery.unwind(e);
             if (u != null) {
                 result.end = u.why;
                 return;
@@ -637,66 +622,6 @@ public final class ShadowGame {
             }
         }
         return b.length() > DESCRIBE_MAX_CHARS ? b.substring(0, DESCRIBE_MAX_CHARS) + "\n    ... truncated" : b.toString();
-    }
-
-    /** Handles an unwind of the shadow; true when the shadow ends. May throw another unwind (handled in turn). */
-    private boolean recover(Unwind u, long firstSeq) {
-        if (u.kind == Unwind.Kind.END) {
-            result.end = u.why;
-            eventCounts(firstSeq);
-            return true;
-        }
-        if (u.kind == Unwind.Kind.RESTORE && turnStart != null) {
-            restore(turnStart);
-            return false;
-        }
-        if (u.kind == Unwind.Kind.NEXT_TURN) {
-            String why = u.why.replaceAll("\\{.*", "").replaceAll("\\d+", "N");
-            skipCause = "to the next turn start: " + (why.length() > 90 ? why.substring(0, 90) : why);
-            GameRecord.Snapshot next = snapshotAfter(u.turn);
-            while (next == null && live != null && live.pending() != null) {
-                // live: the real game has not reached a later turn start yet; its requests until then are
-                // decided without the shadow (search skipped)
-                DecisionRequest p = live.pending();
-                live.answer(live.withoutShadow(p, "search skipped: " + u.why), "without shadow");
-                next = snapshotAfter(u.turn);
-            }
-            if (next == null) {
-                // no later turn start: the rest of the game is decided without search
-                skipDecisions(rec.decisions.size());
-                result.end = u.why + " (no later turn start)";
-                eventCounts(firstSeq);
-                return true;
-            }
-            int from = decisionIdx;
-            rebuild(next);
-            int to = decisionIdx;
-            decisionIdx = from;
-            skipDecisions(to);
-            return false;
-        }
-        // recovery 2, a turn start that does not match, or forced per-turn regeneration (measurement):
-        // rebuild from the real snapshot of the turn
-        int turn = u.kind == Unwind.Kind.RESTORE ? game.getPhaseHandler().getTurn() : lastComparedTurn;
-        GameRecord.Snapshot snap = snapshotOfTurn(turn);
-        if (snap == null) {
-            result.end = "no snapshot for turn " + turn;
-            return true;
-        }
-        int keep = stage;
-        rebuild(snap);
-        stage = keep;
-        return false;
-    }
-
-    /** The unwind behind {@code t}, also when Forge wrapped it on the way out (AbilityFactory wraps Errors). */
-    private static Unwind unwind(Throwable t) {
-        for (Throwable c = t; c != null; c = c.getCause()) {
-            if (c instanceof Unwind u) {
-                return u;
-            }
-        }
-        return null;
     }
 
     /** Debugging (-Dmagicdosa.shadowDump=<dir>): both streams of each game as text, side by side by sequence number. */
@@ -815,31 +740,6 @@ public final class ShadowGame {
             && used == opponentRecord.size() && result.replayMismatches.isEmpty() && result.sameEnd;
     }
 
-    /** Recovery ③ past the shadow: the real decisions up to {@code to} (exclusive) are decided without search. */
-    private void skipDecisions(int to) {
-        while (decisionIdx < to) {
-            long id = rec.decisions.get(decisionIdx++).record().getRequest().getDecisionId();
-            firstTry.putIfAbsent(id, false);
-            lastTry.put(id, false);
-            skipped();
-        }
-    }
-
-    /** The builder's gaps at the last rebuild, as kinds (measurement only). */
-    private java.util.Set<String> lastRebuildGaps = java.util.Set.of();
-
-    private String rebuildGaps() {
-        return lastRebuildGaps.isEmpty() ? " (builder gaps: none)" : " (builder gaps: " + String.join("; ", lastRebuildGaps) + ")";
-    }
-
-    /** The cause the next search-skipped decisions are counted under (measurement only). */
-    private String skipCause = "unknown";
-
-    private void skipped() {
-        result.searchSkipped++;
-        result.skippedBy.merge(skipCause, 1, Integer::sum);
-    }
-
     /** A difference as a kind: its level and path, without the decision, IDs, indices and values. */
     static String kind(String diff) {
         return diff.replaceAll("^decision \\d+ (\\S+) turn \\d+ (\\S+): ", "$1 $2 ")
@@ -847,41 +747,16 @@ public final class ShadowGame {
             .replaceAll(": real=.*", "").replaceAll(" \\(seq \\d+\\)", "");
     }
 
-    /** The first real turn-start snapshot after {@code turn}, or null. */
-    private GameRecord.Snapshot snapshotAfter(int turn) {
-        for (GameRecord.Snapshot x : rec.snapshots) {
-            if (x.snapshot().getObservation().getGame().getTurn() > turn) {
-                return x;
-            }
-        }
-        return null;
-    }
-
-    private GameRecord.Snapshot snapshotOfTurn(int turn) {
-        if (turn == 0) {
-            return startSnapshot;
-        }
-        for (GameRecord.Snapshot s : rec.snapshots) {
-            if (s.snapshot().getObservation().getGame().getTurn() == turn) {
-                return s;
-            }
-        }
-        return null;
-    }
-
     /** Set by a rebuild at the game start: the shadow plays the rest of the game's start (draws, mulligans). */
-    private boolean pregame;
-    /** The turn the shadow was last rebuilt for: its own start of that turn is compared, not rebuilt again. */
-    private int rebuiltTurn = -1;
-    GameRecord.Snapshot startSnapshot;
+    boolean pregame;
 
     /**
      * The rest of Forge's game start after the game-start snapshot (GameAction.startGame from the
      * GameEventGameStarted on): actions before the opening hands, the opening hands, mulligans, opening-hand actions,
      * the first turn. Two steps are private in Forge and are called by reflection (read-only use, nothing replaced).
      */
-    private void pregame() throws Exception {
-        TurnStartSnapshot first = startSnapshot.snapshot();
+    void pregame() throws Exception {
+        TurnStartSnapshot first = shadowRecovery.startSnapshot.snapshot();
         Player goesFirst = game.getPlayers().get(first.getObservation().getMatch().getStartingSeat());
         java.lang.reflect.Method pre = forge.game.GameAction.class.getDeclaredMethod("runPreOpeningHandActions", Player.class);
         pre.setAccessible(true);
@@ -913,15 +788,15 @@ public final class ShadowGame {
         while (!game.isGameOver()) {
             // the turn-start checkpoint: a loop boundary in the cleanup step of the turn before (2026-11-10 decision)
             if (ph.getPhase() == PhaseType.CLEANUP && game.getStack().isEmpty()) {
-                candidate = checkpoint();
+                shadowRecovery.candidate = shadowRecovery.checkpoint();
             }
             int turn = ph.getTurn();
             ph.mainLoopStep();
             if (ph.getTurn() != turn) {
                 boundary();
-                if (candidate != null) {
-                    turnStart = candidate;
-                    candidate = null;
+                if (shadowRecovery.candidate != null) {
+                    shadowRecovery.turnStart = shadowRecovery.candidate;
+                    shadowRecovery.candidate = null;
                 }
             }
         }
@@ -948,337 +823,8 @@ public final class ShadowGame {
         }
     }
 
-    private TurnPoint checkpoint() {
-        long t0 = System.nanoTime(); // measurement only
-        GameMemento m = recorder.capture(game);
-        List<StateCopy> ctl = new ArrayList<>();
-        for (Player p : game.getRegisteredPlayers()) {
-            ctl.addAll(((magicdosa.adapter.forge.ObservedAiController) p.getController()).stateCopies());
-        }
-        TurnPoint tp = new TurnPoint(game.getPhaseHandler().getTurn(), m, MementoGaps.capture(game), session.checkpoint(), ctl,
-            decisionIdx, opponentIdx,
-            new java.util.HashSet<>(opponentUsed), new java.util.HashMap<>(shadowLibrary.shuffles), lastShadowSeq, shadowEvents.size(),
-            new java.util.HashSet<>(shadowIdentity.shownIds));
-        result.mementos++;
-        result.mementoNanos += System.nanoTime() - t0;
-        magicdosa.agent.Timing.add("shadow.mementoCapture", t0);
-        return tp;
-    }
-
-    /**
-     * After a GameMemento restore, a card's (lazily rebuilt) keyword abilities can point to a copy of the card made
-     * during the turn that was undone (seen: Solitude's evoke spell hosted by its battlefield copy, so Forge refuses to
-     * cast it from hand). Every ability, trigger and static ability of every card is given back its own card as host.
-     * A GameMemento issue (upstream candidate, see the report); our code only works around it.
-     */
-    private int repairHosts() {
-        int repaired = 0;
-        List<Card> all = new ArrayList<>();
-        game.getCardsInGame().forEach(all::add);
-        for (Player p : game.getRegisteredPlayers()) {
-            p.getCardsIn(ZoneType.Sideboard).forEach(all::add);
-        }
-        for (Card c : all) {
-            for (var sa : c.getSpellAbilities()) {
-                if (sa.getHostCard() != c && sa.getHostCard() != null && sa.getHostCard().getId() == c.getId()) {
-                    sa.setHostCard(c);
-                    repaired++;
-                }
-            }
-            for (var t : c.getTriggers()) {
-                if (t.getHostCard() != c && t.getHostCard() != null && t.getHostCard().getId() == c.getId()) {
-                    t.setHostCard(c);
-                    repaired++;
-                }
-            }
-            for (var st : c.getStaticAbilities()) {
-                if (st.getHostCard() != c && st.getHostCard() != null && st.getHostCard().getId() == c.getId()) {
-                    st.setHostCard(c);
-                    repaired++;
-                }
-            }
-        }
-        return repaired;
-    }
-
-    /** Recovery ①: back to the turn-start checkpoint, the record cursors with it. */
-    private void restore(TurnPoint tp) {
-        long t0 = System.nanoTime(); // measurement only
-        tp.memento().restore();
-        tp.gaps().run(); // what the memento leaves out (until maps, cards added this / last turn)
-        result.hostRepairs += repairHosts();
-        tp.session().run();
-        tp.controllers().forEach(StateCopy::restore);
-        decisionIdx = tp.decisionIdx();
-        shadowIdentity.revealedThrough = -1;
-        opponentIdx = tp.opponentIdx();
-        opponentUsed.clear();
-        opponentUsed.addAll(tp.opponentUsed());
-        shadowLibrary.shuffles.clear();
-        shadowLibrary.plannedShuffle.clear();
-        shadowLibrary.shuffles.putAll(tp.shuffles());
-        lastShadowSeq = tp.lastShadowSeq();
-        // ②: the identities shown up to the turn start; ones shown later in the turn are shown again as it replays (a
-        // lock kept from the undone part would keep the card that has that identity now from trading it)
-        shadowIdentity.shownIds.clear();
-        shadowIdentity.shownIds.addAll(tp.shownIds());
-        while (shadowEvents.size() > tp.shadowEvents()) {
-            shadowEvents.remove(shadowEvents.size() - 1);
-        }
-        result.restoreNanos += System.nanoTime() - t0;
-        magicdosa.agent.Timing.add("shadow.recovery1.restore", t0);
-        reapplyKind = "shadow.recovery1.reapply";
-        reapplyStart = magicdosa.agent.Timing.start();
-    }
-
-    /** A new shadow game from a real turn-start snapshot and the hidden state recorded with it. */
-    /**
-     * A rebuilt game: the cards plotted before the snapshot are plotted again (the snapshot's game state has no such
-     * flag; Forge lets a plotted card be cast from exile only on a later turn than the one it was exiled on). The
-     * record shows the plot: the activation of a card's plot keyword, then its move into exile.
-     */
-    private void plotted(long snapshotSeq) {
-        java.util.Set<Long> plotting = new java.util.HashSet<>();
-        for (Event e : rec.events.headMap(snapshotSeq, true).values()) {
-            if (e.getBodyCase() == Event.BodyCase.ACTIVATE_ABILITY && e.getActivateAbility().getAbility().hasKeyword()
-                    && e.getActivateAbility().getAbility().getKeyword().getName().equals("plot")) {
-                plotting.add(e.getActivateAbility().getSourceId());
-            } else if (e.getBodyCase() == Event.BodyCase.ZONE_MOVE && plotting.remove(e.getZoneMove().getPrevId())
-                    && e.getZoneMove().getTo() == magicdosa.protocol.v1.Zone.ZONE_EXILE) {
-                Card c = session.cardOf(e.getZoneMove().getId());
-                if (c != null && c.isInZone(forge.game.zone.ZoneType.Exile)) {
-                    c.setPlotted(true);
-                    c.setTurnInZone(e.getTurn());
-                }
-            }
-        }
-    }
-
-    private void rebuild(GameRecord.Snapshot snap) {
-        long t0 = magicdosa.agent.Timing.start();
-        try {
-            rebuildTimed(snap);
-        } finally {
-            magicdosa.agent.Timing.add("shadow.recovery2.rebuild", t0);
-            reapplyKind = "shadow.recovery2.reapply";
-            reapplyStart = magicdosa.agent.Timing.start();
-        }
-    }
-
-    /** Measurement only: the recovery under way, timed until the shadow next compares with the real game. */
-    private String reapplyKind;
-    private long reapplyStart;
-
-    private void compared() {
-        if (reapplyKind != null) {
-            magicdosa.agent.Timing.add(reapplyKind, reapplyStart);
-            reapplyKind = null;
-        }
-    }
-
-    private void rebuildTimed(GameRecord.Snapshot snap) {
-        TurnStartSnapshot s = snap.snapshot();
-        PrivilegedRecord hidden = rec.privilegedAt(s.getSeq());
-        if (beliefSamples) {
-            // cards from outside the game (a companion: in the command zone, or put into hand from there) are not
-            // part of the 60
-            Map<Integer, Set<String>> outside = new java.util.HashMap<>();
-            Map<Long, String> known = new java.util.HashMap<>();
-            for (var g : s.getObservation().getObjectsList()) {
-                if (g.getZone() == magicdosa.protocol.v1.Zone.ZONE_COMMAND && !g.getOracleId().isEmpty()) {
-                    outside.computeIfAbsent(g.getOwnerSeat(), k -> new java.util.HashSet<>()).add(g.getOracleId());
-                }
-            }
-            // identities the viewer saw, followed through moves into hidden zones from public ones (the stream does
-            // not repeat the identity there)
-            Map<Long, String> oracleOf = new java.util.HashMap<>();
-            for (var g : startSnapshot.snapshot().getObservation().getObjectsList()) {
-                if (!g.getOracleId().isEmpty()) {
-                    oracleOf.put(g.getId(), g.getOracleId());
-                }
-            }
-            for (Event e : rec.events.headMap(s.getSeq(), true).values()) {
-                if (e.getBodyCase() == Event.BodyCase.CARD_REVEALED && !e.getCardRevealed().getOracleId().isEmpty()) {
-                    oracleOf.put(e.getCardRevealed().getId(), e.getCardRevealed().getOracleId());
-                }
-                if (e.getBodyCase() != Event.BodyCase.ZONE_MOVE) {
-                    continue;
-                }
-                var m = e.getZoneMove();
-                String o = !m.getOracleId().isEmpty() ? m.getOracleId() : ShadowLibrary.publicZone(m.getFrom()) ? oracleOf.get(m.getPrevId()) : null;
-                if (o == null) {
-                    continue;
-                }
-                oracleOf.put(m.getId(), o);
-                if (m.getOracleId().isEmpty()) {
-                    known.put(m.getId(), o);
-                }
-                if (m.getFrom() == magicdosa.protocol.v1.Zone.ZONE_COMMAND) {
-                    outside.computeIfAbsent(m.getOwnerSeat(), k -> new java.util.HashSet<>()).add(o);
-                }
-            }
-            Privileged sampled = BeliefSampler.sample(s.getObservation(), outside, known,
-                new java.util.Random(rec.header.getGameSeed() * 31 + s.getSeq()), 50);
-            result.samples2++;
-            if (sampled == null) {
-                result.sampleFailures++;
-                sample(result.samples, "no belief sample at turn " + s.getObservation().getGame().getTurn() + ": "
-                    + BeliefSampler.lastFailure.get());
-                result.recoveries3++;
-                throw new Unwind("no belief sample fits the snapshot at turn " + s.getObservation().getGame().getTurn(),
-                    Unwind.Kind.NEXT_TURN, s.getObservation().getGame().getTurn());
-            }
-            hidden = PrivilegedRecord.newBuilder().setSeq(s.getSeq()).setSeat(viewer).setPrivileged(sampled).build();
-            shadowIdentity.shownIds.clear();
-            shadowIdentity.pendingReveals.clear();
-            shadowIdentity.heldByEffect.clear();
-        }
-        if (hidden == null) {
-            throw new Unwind("no hidden state recorded at the snapshot (seq " + s.getSeq() + ")", Unwind.Kind.END);
-        }
-        long nextId = maxId(s, hidden) + 1;
-        Map<Long, Long> prev = new java.util.HashMap<>();
-        for (Event e : rec.events.headMap(s.getSeq(), true).values()) {
-            if (e.getBodyCase() == Event.BodyCase.ZONE_MOVE && e.getZoneMove().getPrevId() != 0) {
-                prev.put(e.getZoneMove().getId(), e.getZoneMove().getPrevId());
-            }
-        }
-        SnapshotBuilder builder = new SnapshotBuilder(keys);
-        SnapshotBuilder.Result built = builder.build(s, hidden.getPrivileged(), nextId, id -> {
-            long first = id;
-            while (prev.containsKey(first)) {
-                first = prev.get(first);
-            }
-            return first;
-        });
-        result.rebuilds++;
-        built.gaps().forEach(g -> result.gaps.add("turn " + s.getObservation().getGame().getTurn() + ": " + g));
-        lastRebuildGaps = new java.util.TreeSet<>();
-        built.gaps().forEach(g -> lastRebuildGaps.add(g.replaceAll("\\d+", "#")));
-        game = built.game();
-        // Forge AI decides under a wall-clock limit; under load that changes its choices. Like the runner's
-        // reproducible runs, the shadow gives it a long limit (a safeguard, never a decision budget)
-        game.AI_TIMEOUT = 600;
-        List<Deck> decks = new ArrayList<>();
-        for (RegisteredPlayer rp : built.match().getPlayers()) {
-            decks.add(rp.getDeck());
-        }
-        int[] won = new int[s.getObservation().getMatch().getPlayersCount()];
-        for (MatchPlayer mp : s.getObservation().getMatch().getPlayersList()) {
-            won[mp.getSeat()] = mp.getGamesWon();
-        }
-        gamesWon = won.clone();
-        session = new ForgeGameSession(game, rec.header.getMatchId(), rec.header.getGameNumber(), decks, won, Set.of(viewer),
-            new Client(), keys, LogSink.DISCARD, rec.header.getMode(), rec.header.getGameSeed());
-        // an older record's seat answered unless costs as its protocol did (payUnlessCost from protocol 34)
-        session.recordProtocol(Fingerprint.recordProtocol(rec.header));
-        session.recordedTriggerTargets(this::recordedTriggerTargets);
-        session.recordedShuffle(shadowLibrary::recordedShuffle);
-        for (Player p : game.getRegisteredPlayers()) {
-            if (p.getLobbyPlayer() instanceof magicdosa.adapter.forge.AgentLobbyPlayer lobby) {
-                lobby.session(session); // the viewer controlling the other seat decides its choices, as in the real game
-            }
-        }
-        for (Player p : game.getRegisteredPlayers()) {
-            int seat = game.getRegisteredPlayers().indexOf(p);
-            if (seat == viewer) {
-                p.dangerouslySetController(new AgentPlayerController(game, p, p.getLobbyPlayer(), session));
-            } else {
-                p.dangerouslySetController(new ReplayAiController(game, p, p.getLobbyPlayer(), session, new Replay()));
-            }
-        }
-        session.resume(s, built.ids(), built.effectIds(), built.nextId(), seenIds(s));
-        plotted(s.getSeq());
-        pregame = s.getObservation().getGame().getTurn() == 0;
-        rebuiltTurn = s.getObservation().getGame().getTurn();
-        recorder = new GameMemento.Recorder();
-        candidate = null;
-        turnStart = null;
-        stage = 0;
-        if (!beliefSamples) {
-            shadowLibrary.checkLibraries(hidden, "rebuild at turn " + s.getObservation().getGame().getTurn());
-        } else {
-            for (Player p : game.getRegisteredPlayers()) {
-                shadowLibrary.departuresOnTop(game.getRegisteredPlayers().indexOf(p), s.getSeq());
-            }
-            shadowIdentity.revealsAheadAfterRebuild = s.getSeq();
-            shadowIdentity.revealedThrough = s.getSeq();
-        }
-        // the record from here on
-        long before = 0; // the last decision asked before the snapshot
-        for (GameRecord.Decision d : rec.decisions) {
-            if (d.at() < snap.at()) {
-                before = Math.max(before, d.record().getRequest().getDecisionId());
-            }
-        }
-        decisionIdx = 0;
-        while (decisionIdx < rec.decisions.size()
-                && rec.decisions.get(decisionIdx).record().getRequest().getDecisionId() <= before) {
-            decisionIdx++;
-        }
-        shadowLibrary.shuffles.clear();
-        shadowLibrary.plannedShuffle.clear();
-        shadowLibrary.realShuffles.clear();
-        for (Event e : rec.events.tailMap(s.getSeq(), false).values()) {
-            if (e.getBodyCase() == Event.BodyCase.LIBRARY_SHUFFLED) {
-                shadowLibrary.realShuffles.computeIfAbsent(e.getLibraryShuffled().getSeat(), k -> new ArrayList<>()).add(e.getSeq());
-            }
-        }
-        opponentRecord.clear();
-        opponentUsed.clear();
-        opponentIdx = 0;
-        for (Event e : rec.events.tailMap(s.getSeq(), false).values()) {
-            if (answerBearing(e, opponent)) {
-                opponentRecord.add(e);
-            }
-        }
-        ingestedSeq = rec.events.isEmpty() ? s.getSeq() : Math.max(s.getSeq(), rec.events.lastKey());
-        lastComparedTurn = s.getObservation().getGame().getTurn() - 1;
-        if (shadowIdentity.revealsAheadAfterRebuild >= 0) {
-            shadowIdentity.revealsAhead(shadowIdentity.revealsAheadAfterRebuild);
-            shadowIdentity.revealsAheadAfterRebuild = -1;
-        }
-    }
-
-    /**
-     * The objects whose identity the seat has seen, as its stream shows it up to the snapshot: every ID the stream
-     * named with an oracle_id, and the objects the snapshot shows outside libraries (a library card the seat knows is
-     * one it saw before it went there, under an earlier ID, unless the stream named it).
-     */
-    private Set<Long> seenIds(TurnStartSnapshot s) {
-        Set<Long> out = new java.util.HashSet<>();
-        for (Event e : rec.events.headMap(s.getSeq(), true).values()) {
-            switch (e.getBodyCase()) {
-                case ZONE_MOVE -> {
-                    // a card put into a library is named to a seat that saw it before, under its old ID
-                    if (!e.getZoneMove().getOracleId().isEmpty()
-                            && e.getZoneMove().getTo() != magicdosa.protocol.v1.Zone.ZONE_LIBRARY) {
-                        out.add(e.getZoneMove().getId());
-                    }
-                }
-                case CARD_REVEALED -> {
-                    if (!e.getCardRevealed().getOracleId().isEmpty()) {
-                        out.add(e.getCardRevealed().getId());
-                    }
-                }
-                case OBJECT_CREATED -> {
-                    if (!e.getObjectCreated().getOracleId().isEmpty()) {
-                        out.add(e.getObjectCreated().getId());
-                    }
-                }
-                default -> { }
-            }
-        }
-        for (var g : s.getObservation().getObjectsList()) {
-            if (!g.getOracleId().isEmpty() && g.getZone() != magicdosa.protocol.v1.Zone.ZONE_LIBRARY) {
-                out.add(g.getId());
-            }
-        }
-        return out;
-    }
-
     /** The targets the real stream shows for the other seat's triggered ability {@code trigger}, or null. */
-    private List<magicdosa.protocol.v1.ObjectRef> recordedTriggerTargets(int seat, long trigger) {
+    List<magicdosa.protocol.v1.ObjectRef> recordedTriggerTargets(int seat, long trigger) {
         if (seat == viewer) {
             return null;
         }
@@ -1291,7 +837,7 @@ public final class ShadowGame {
         return null;
     }
 
-    private static boolean answerBearing(Event e, int seat) {
+    static boolean answerBearing(Event e, int seat) {
         return switch (e.getBodyCase()) {
             case PASS_PRIORITY -> e.getPassPriority().getSeat() == seat;
             case CAST_SPELL -> e.getCastSpell().getSeat() == seat;
@@ -1308,42 +854,6 @@ public final class ShadowGame {
         };
     }
 
-    /** The largest entity ID the stream has named up to the snapshot, the snapshot and its hidden state included. */
-    private long maxId(TurnStartSnapshot s, PrivilegedRecord hidden) {
-        long[] max = {0};
-        for (Event e : rec.events.headMap(s.getSeq(), true).values()) {
-            maxId(e, max);
-        }
-        maxId(s, max);
-        maxId(hidden, max);
-        return max[0];
-    }
-
-    private static void maxId(Message m, long[] max) {
-        for (Map.Entry<FieldDescriptor, Object> e : m.getAllFields().entrySet()) {
-            FieldDescriptor f = e.getKey();
-            String n = f.getName();
-            if (f.getJavaType() == FieldDescriptor.JavaType.MESSAGE) {
-                if (f.isRepeated()) {
-                    for (Object o : (List<?>) e.getValue()) {
-                        maxId((Message) o, max);
-                    }
-                } else {
-                    maxId((Message) e.getValue(), max);
-                }
-            } else if (f.getJavaType() == FieldDescriptor.JavaType.LONG
-                    && (n.equals("id") || n.endsWith("_id") || n.endsWith("_ids")) && !n.equals("decision_id")) {
-                if (f.isRepeated()) {
-                    for (Object o : (List<?>) e.getValue()) {
-                        max[0] = Math.max(max[0], (Long) o);
-                    }
-                } else {
-                    max[0] = Math.max(max[0], (Long) e.getValue());
-                }
-            }
-        }
-    }
-
     // ---- the seat's stream: compare and answer ----
 
     /** Differences kept per game for the report (-Dmagicdosa.shadowSamples, default 6). */
@@ -1355,7 +865,7 @@ public final class ShadowGame {
         }
     }
 
-    private final class Client implements magicdosa.adapter.forge.DelegatingClient {
+    final class Client implements magicdosa.adapter.forge.DelegatingClient {
         /** Live: the next answer is the shadow game's Forge AI's, for this real request. */
         private boolean delegateNext;
         private DecisionRequest pendingReal;
@@ -1511,13 +1021,13 @@ public final class ShadowGame {
 
         private void snapshot(TurnStartSnapshot s) {
             int turn = s.getObservation().getGame().getTurn();
-            GameRecord.Snapshot real = snapshotOfTurn(turn);
+            GameRecord.Snapshot real = shadowRecovery.snapshotOfTurn(turn);
             result.snapshots++;
-            lastComparedTurn = turn;
+            shadowRecovery.lastComparedTurn = turn;
             if (real == null) {
                 sample(result.samples, "turn " + turn + ": the real game has no snapshot for it");
             } else {
-                compared();
+                shadowRecovery.compared();
                 long tf = magicdosa.agent.Timing.start();
                 if (beliefSamples) {
                     // the turn's reveals, before comparing: live, the record had not reached some at our last decision,
@@ -1525,7 +1035,7 @@ public final class ShadowGame {
                     // turn, with no decision of ours until this turn start); after a memento restore the state is the one
                     // from before them. Taking an identity again changes nothing. The shadow's snapshot shows them then.
                     int swaps = result.identitySwaps;
-                    GameRecord.Snapshot before = snapshotOfTurn(turn - 1);
+                    GameRecord.Snapshot before = shadowRecovery.snapshotOfTurn(turn - 1);
                     shadowIdentity.revealsBetween(before == null ? -1 : before.snapshot().getSeq(), real.snapshot().getSeq());
                     if (result.identitySwaps != swaps) {
                         s = s.toBuilder().setObservation(session.reask(magicdosa.protocol.v1.DecisionRequest.newBuilder()
@@ -1550,8 +1060,8 @@ public final class ShadowGame {
                     if (!beliefSamples) {
                         shadowLibrary.libraryCorrections += shadowLibrary.syncLibraries(rec.privilegedAt(real.snapshot().getSeq()), "turn " + turn + " start");
                     }
-                    if (turn > stageTurn) {
-                        stage = 0; // a new turn starts matching: tracking again (design: 다음 턴 시작에 ... 이어서 추적)
+                    if (turn > shadowRecovery.stageTurn) {
+                        shadowRecovery.stage = 0; // a new turn starts matching: tracking again (design: 다음 턴 시작에 ... 이어서 추적)
                     }
                 } else {
                     List<Fingerprint.Diff> diffs = Fingerprint.diff(a, b);
@@ -1567,26 +1077,26 @@ public final class ShadowGame {
                         if (!beliefSamples) {
                             shadowLibrary.libraryCorrections += shadowLibrary.syncLibraries(rec.privilegedAt(real.snapshot().getSeq()), "turn " + turn + " start");
                         }
-                        if (turn > stageTurn) {
-                            stage = 0;
+                        if (turn > shadowRecovery.stageTurn) {
+                            shadowRecovery.stage = 0;
                         }
-                    } else if (!forcedRegeneration && turn != rebuiltTurn) {
-                        stage = 2;
+                    } else if (!forcedRegeneration && turn != shadowRecovery.rebuiltTurn) {
+                        shadowRecovery.stage = 2;
                         result.recoveries2++;
                         throw new Unwind("turn " + turn + " start does not match: rebuild", Unwind.Kind.REBUILD);
                     } else if (!forcedRegeneration) {
                         // rebuilt for this turn and still different: what the builder cannot express (a gap)
-                        stage = 3;
+                        shadowRecovery.stage = 3;
                         result.recoveries3++;
                         String k = "rebuilt turn start differs: " + kind("turn " + turn + " start: " + diffs.stream()
                             .filter(Fingerprint.Diff::critical).findFirst().orElse(diffs.get(0)));
                         result.recovery2Failed.merge(k, 1, Integer::sum);
-                        skipCause = "recovery 2 did not hold: " + k + rebuildGaps();
+                        shadowRecovery.skipCause = "recovery 2 did not hold: " + k + shadowRecovery.rebuildGaps();
                         sample(result.samples, "search skipped for turn " + turn + ": the rebuilt turn start differs");
                     }
                 }
             }
-            if (forcedRegeneration && real != null && turn > rebuiltTurn) {
+            if (forcedRegeneration && real != null && turn > shadowRecovery.rebuiltTurn) {
                 throw new Unwind("regenerate at turn " + turn, Unwind.Kind.REBUILD);
             }
         }
@@ -1680,7 +1190,7 @@ public final class ShadowGame {
             if (beliefSamples && real.getType() == magicdosa.protocol.v1.DecisionType.DECISION_TYPE_CHOOSE_CARDS) {
                 request = shadowIdentity.notQualifying(real, request);
             }
-            compared();
+            shadowRecovery.compared();
             long tf = magicdosa.agent.Timing.start();
             int protocol = Fingerprint.recordProtocol(rec.header); // protocol 36: an older record lacks its fields
             DecisionRequest a = Fingerprint.forRecord(Fingerprint.normalise(real), protocol);
@@ -1702,11 +1212,11 @@ public final class ShadowGame {
                 firstTry.put(id, match);
             }
             lastTry.put(id, match);
-            if (DERIVED_PARITY && match && recorded != null && stage != 3) {
+            if (DERIVED_PARITY && match && recorded != null && shadowRecovery.stage != 3) {
                 derivedParity(real, recorded);
             }
-            if (stage == 3) {
-                skipped(); // decided by the network alone: search skipped, cause recorded at the turn
+            if (shadowRecovery.stage == 3) {
+                shadowRecovery.skipped(); // decided by the network alone: search skipped, cause recorded at the turn
             } else if (match) {
                 // tracking
             } else {
@@ -1731,25 +1241,25 @@ public final class ShadowGame {
                     }
                 }
                 if (critical && !forcedRegeneration) {
-                    escalate(real, where + ": " + diffs.get(0));
-                    skipped();
+                    shadowRecovery.escalate(real, where + ": " + diffs.get(0));
+                    shadowRecovery.skipped();
                 }
             }
             DecisionResponse resp = recorded;
-            if (resp == null && stage != 3) {
+            if (resp == null && shadowRecovery.stage != 3) {
                 // protocol 21: the combat summary from the shadow, which stands where the real game does
                 long tc = magicdosa.agent.Timing.start(); // measurement only
                 real = magicdosa.agent.search.CombatFeatures.attach(real, game, session);
                 magicdosa.agent.Timing.add("shadow.combatSummary", tc);
             }
-            magicdosa.protocol.v1.SearchSkipReason unsearchable = resp == null && stage != 3 ? searchBridge.unsearchable(real) : null;
+            magicdosa.protocol.v1.SearchSkipReason unsearchable = resp == null && shadowRecovery.stage != 3 ? searchBridge.unsearchable(real) : null;
             if (unsearchable != null) {
                 live.searched(null, java.util.Map.of("policy head: " + (unsearchable
                     == magicdosa.protocol.v1.SearchSkipReason.SEARCH_SKIP_REASON_STACK_NOT_COPYABLE
                         ? "stack holds what a copy cannot" : "no anchor in this step") + ": "
                     + real.getType().name().replace("DECISION_TYPE_", ""), 1));
             }
-            if (resp == null && stage != 3 && live.search() != null) {
+            if (resp == null && shadowRecovery.stage != 3 && live.search() != null) {
                 String why = searchBridge.stackBlocks(real) ? GameCopier.stackNotCopyable(game) : null;
                 if (why != null) {
                     live.searched(null, java.util.Map.of("stack not copyable: " + why, 1)); // its cause (full P4)
@@ -1759,12 +1269,12 @@ public final class ShadowGame {
                 }
             }
             if (resp == null) {
-                if (unsearchable == null && stage != 3 && live.search() != null && searchBridge.stackBlocks(real)) {
+                if (unsearchable == null && shadowRecovery.stage != 3 && live.search() != null && searchBridge.stackBlocks(real)) {
                     // a triggered ability (or a copy) on the stack: a search copy could not hold it; the shadow's Forge
                     // AI answers (an intended delegation), counted
                     live.searched(null, java.util.Map.of("delegated: stack holds what a copy cannot", 1));
                 }
-                if (unsearchable == null && stage != 3 && live.search() != null && !searchBridge.stackBlocks(real)
+                if (unsearchable == null && shadowRecovery.stage != 3 && live.search() != null && !searchBridge.stackBlocks(real)
                         && magicdosa.agent.search.ForgeSearchGame.INNER_ROOTS.contains(real.getType()) && !searchBridge.anchorValid()
                         && !magicdosa.agent.search.ForgeSearchGame.rootWithoutAnchor(real)) {
                     // inside an action whose priority decision the viewer was not asked in this step: no anchor to search
@@ -1773,26 +1283,26 @@ public final class ShadowGame {
                         .replace("DECISION_TYPE_", ""), 1));
                 }
                 DecisionResponse followDelegated = FOLLOW;
-                if (stage != 3 && followDelegated != null && followDelegated.getDecisionId() == real.getDecisionId()
+                if (shadowRecovery.stage != 3 && followDelegated != null && followDelegated.getDecisionId() == real.getDecisionId()
                         && (real.getType() == magicdosa.protocol.v1.DecisionType.DECISION_TYPE_MULLIGAN
                             || real.getType() == magicdosa.protocol.v1.DecisionType.DECISION_TYPE_BOTTOM_CARDS)) {
                     // measurement only (SearchReplay -Dfollow): the recorded mulligan and bottom cards, as the real
                     // game applied them (a log of the value-network pregame), in place of the shadow's Forge AI
                     resp = followDelegated;
                     live.answer(resp, "follow");
-                } else if (stage != 3 && PregameValue.applies(real)) {
+                } else if (shadowRecovery.stage != 3 && PregameValue.applies(real)) {
                     // 2026-11-29 directive item 4: the value network decides the mulligan and the bottom cards (never
                     // a search root: the answer goes to the real game and, below, to the shadow)
                     PregameValue pv = new PregameValue(magicdosa.agent.model.LeafNetwork.get());
                     resp = pv.decide(real);
                     live.searched(null, pv.counts);
                     live.answer(resp, "pregame value");
-                } else if (stage != 3 && unsearchable != null) {
+                } else if (shadowRecovery.stage != 3 && unsearchable != null) {
                     // P4′ (switch, default off): a search root the search cannot copy, the policy head's
                     resp = searchBridge.policyWhereUnsearchable(real, unsearchable);
                     resp = searchBridge.judgeCombat(real, resp);
                     live.answer(resp, "policy head (unsearchable)");
-                } else if (stage != 3) {
+                } else if (shadowRecovery.stage != 3) {
                     if (live.search() == null || searchBridge.stackBlocks(real)
                             || !(magicdosa.agent.search.ForgeSearchGame.rootWithoutAnchor(real)
                                 || magicdosa.agent.search.ForgeSearchGame.INNER_ROOTS.contains(real.getType()) && searchBridge.anchorValid())) {
@@ -1812,7 +1322,7 @@ public final class ShadowGame {
                     }
                     live.answer(resp, "search");
                 } else {
-                    resp = live.withoutShadow(real, "search skipped: " + stageCause);
+                    resp = live.withoutShadow(real, "search skipped: " + shadowRecovery.stageCause);
                     resp = searchBridge.judgeCombat(real, resp);
                     live.answer(resp, "without shadow");
                 }
@@ -1851,8 +1361,8 @@ public final class ShadowGame {
                         }
                         System.out.println("shadow debug: " + why + "; the shadow's candidates" + own); // diagnosis only
                     }
-                    if (stage != 3 && !forcedRegeneration) {
-                        escalate(real, why);
+                    if (shadowRecovery.stage != 3 && !forcedRegeneration) {
+                        shadowRecovery.escalate(real, why);
                     }
                     // the shadow cannot go on in this turn: this and the rest of the turn's decisions without search
                     lastTry.put(id, false);
@@ -1869,8 +1379,8 @@ public final class ShadowGame {
                 String why = "decision " + real.getDecisionId() + ": the real answer " + resp.getChosenList() + " to a "
                     + real.getType() + " does not answer the shadow's " + request.getType() + " "
                     + text(request.getConstraints());
-                if (stage != 3 && !forcedRegeneration) {
-                    escalate(real, why);
+                if (shadowRecovery.stage != 3 && !forcedRegeneration) {
+                    shadowRecovery.escalate(real, why);
                 }
                 lastTry.put(id, false);
                 throw new Unwind(why, Unwind.Kind.NEXT_TURN, real.getObservation().getGame().getTurn());
@@ -1882,67 +1392,8 @@ public final class ShadowGame {
         }
     }
 
-    /**
-     * Recovery after a critical mismatch at {@code real}: ① the turn again from its memento, ② a rebuild from the
-     * real turn-start snapshot, ③ (returns) the rest of the turn without search.
-     */
-    private void escalate(DecisionRequest real, String cause) {
-        int turnNow = game.getPhaseHandler().getTurn();
-        if (turnNow != stageTurn) {
-            stage = 0;
-            stageTurn = turnNow;
-        }
-        String where = "decision " + real.getDecisionId();
-        if (stage == 0) {
-            stage = 1;
-            result.recoveries1++;
-            stageCause = cause;
-            throw new Unwind("recovery 1 at " + where, Unwind.Kind.RESTORE);
-        } else if (stage == 1) {
-            stage = 2;
-            result.recoveries2++;
-            result.recovery1Failed.merge(kind(cause), 1, Integer::sum);
-            throw new Unwind("recovery 2 at " + where, Unwind.Kind.RESTORE);
-        }
-        stage = 3;
-        result.recoveries3++;
-        result.recovery2Failed.merge(kind(cause), 1, Integer::sum);
-        skipCause = "recovery 2 did not hold: " + kind(cause) + rebuildGaps();
-        sample(result.samples, "search skipped for the rest of turn " + real.getObservation().getGame().getTurn() + ": " + cause);
-    }
-
-    /**
-     * Recovery after the engine refused the other seat's recorded answer (the shadow cannot go on as recorded): ① and ②
-     * as for a critical mismatch at a decision; ③ gives up the rest of the turn (the shadow cannot play past it) and
-     * tracking resumes from the real snapshot of the next turn.
-     */
-    private void escalateReplay(String cause) {
-        int turnNow = game.getPhaseHandler().getTurn();
-        if (turnNow != stageTurn) {
-            stage = 0;
-            stageTurn = turnNow;
-        }
-        String where = "turn " + turnNow + " " + game.getPhaseHandler().getPhase();
-        sample(result.samples, where + ": " + cause);
-        if (stage == 0) {
-            stage = 1;
-            result.recoveries1++;
-            stageCause = cause;
-            throw new Unwind("recovery 1 at " + where, Unwind.Kind.RESTORE);
-        } else if (stage == 1) {
-            stage = 2;
-            result.recoveries2++;
-            result.recovery1Failed.merge(kind(cause), 1, Integer::sum);
-            throw new Unwind("recovery 2 at " + where, Unwind.Kind.RESTORE);
-        }
-        stage = 3;
-        result.recoveries3++;
-        result.recovery2Failed.merge(kind(cause), 1, Integer::sum);
-        throw new Unwind(cause, Unwind.Kind.NEXT_TURN, turnNow);
-    }
-
     /** Live mode: the last real event taken into the other seat's record and the shuffle list. */
-    private long ingestedSeq;
+    long ingestedSeq;
 
     /** Live mode: the real events that came in since the last look join the other seat's record and the shuffles. */
     void extendRecord() {
@@ -1981,7 +1432,7 @@ public final class ShadowGame {
     }
 
     /** Diagnostic: the first turn whose events differ in number by kind between the real and the shadow stream. */
-    private void eventCounts(long fromSeq) {
+    void eventCounts(long fromSeq) {
         Map<Integer, Map<String, Integer>> real = new TreeMap<>(), shadow = new TreeMap<>();
         for (Event e : rec.events.tailMap(fromSeq, false).values()) {
             real.computeIfAbsent(e.getTurn(), k -> new TreeMap<>()).merge(e.getBodyCase().name(), 1, Integer::sum);
@@ -2004,7 +1455,7 @@ public final class ShadowGame {
 
     // ---- the other seat's record ----
 
-    private final class Replay implements ReplaySource {
+    final class Replay implements ReplaySource {
         @Override
         public Event peek(int seat) {
             if (stop) {
@@ -2153,7 +1604,7 @@ public final class ShadowGame {
         @Override
         public void refused(int seat, String what) {
             mismatch(seat, what);
-            escalateReplay("other seat's replay refused: " + what);
+            shadowRecovery.escalateReplay("other seat's replay refused: " + what);
         }
 
         @Override
@@ -2181,7 +1632,7 @@ public final class ShadowGame {
         @Override
         public void cannotApply(int seat, String what) {
             mismatch(seat, what);
-            escalateReplay("other seat's replay cannot apply: " + what);
+            shadowRecovery.escalateReplay("other seat's replay cannot apply: " + what);
         }
     }
 

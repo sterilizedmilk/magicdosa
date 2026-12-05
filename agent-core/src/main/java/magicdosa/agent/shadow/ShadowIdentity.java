@@ -172,7 +172,7 @@ final class ShadowIdentity {
         }
         // the opponent's 60 is itself a sample in games 2 and 3: a card it left out comes in from the sideboard
         Card owner = shadowGame.session.cardOf(id);
-        boolean sampledSixty = shadowGame.startSnapshot.snapshot().getObservation().getMatch().getGameNumber() > 1
+        boolean sampledSixty = shadowGame.shadowRecovery.startSnapshot.snapshot().getObservation().getMatch().getGameNumber() > 1
             && owner != null && shadowGame.game.getRegisteredPlayers().indexOf(owner.getOwner()) != shadowGame.viewer;
         // a card the resolving effect holds (a discard's chosen card) is no swap partner either: it would leave its
         // ID to the card it trades with, and the effect would then move the card it holds under the other's ID (seen

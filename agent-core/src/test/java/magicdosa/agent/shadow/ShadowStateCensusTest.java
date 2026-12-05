@@ -36,7 +36,7 @@ class ShadowStateCensusTest {
     }
 
     /** The classes that hold the shadow game's state. */
-    static final Class<?>[] CLASSES = {ShadowGame.class, ShadowSearchBridge.class, ShadowLibrary.class, ShadowIdentity.class};
+    static final Class<?>[] CLASSES = {ShadowGame.class, ShadowSearchBridge.class, ShadowLibrary.class, ShadowIdentity.class, ShadowRecovery.class};
 
     /** The {@code TurnPoint} components that are not record cursors: the turn and the game, session and controller state. */
     static final Set<String> GAME_STATE = Set.of("turn", "memento", "gaps", "session", "controllers");
@@ -52,22 +52,22 @@ class ShadowStateCensusTest {
     static {
         rows(On.SAVED, "ShadowGame.decisionIdx", "ShadowGame.opponentIdx", "ShadowGame.opponentUsed", "ShadowLibrary.shuffles",
             "ShadowGame.lastShadowSeq", "ShadowGame.shadowEvents", "ShadowIdentity.shownIds");
-        rows(On.RESET, "ShadowIdentity.revealedThrough", "ShadowLibrary.plannedShuffle", "ShadowGame.reapplyKind",
-            "ShadowGame.reapplyStart");
+        rows(On.RESET, "ShadowIdentity.revealedThrough", "ShadowLibrary.plannedShuffle", "ShadowRecovery.reapplyKind",
+            "ShadowRecovery.reapplyStart");
         // configuration and results
         rows(On.KEPT, "ShadowGame.live", "ShadowGame.rec", "ShadowGame.keys", "ShadowGame.forcedRegeneration",
             "ShadowGame.beliefSamples", "ShadowGame.result", "ShadowGame.viewer", "ShadowGame.opponent",
             "ShadowGame.firstTry", "ShadowGame.lastTry", "ShadowGame.stop", "ShadowGame.resumeAfterTurn",
             "ShadowGame.gamesWon");
         // the game itself (restored in place by the memento, the session's checkpoint and the controllers' copies)
-        rows(On.KEPT, "ShadowGame.game", "ShadowGame.session", "ShadowGame.controllers");
+        rows(On.KEPT, "ShadowGame.game", "ShadowGame.session", "ShadowRecovery.controllers");
         // the record: what has been read of it does not go back
         rows(On.KEPT, "ShadowGame.opponentRecord", "ShadowGame.ingestedSeq", "ShadowGame.startDecisionIdx",
             "ShadowLibrary.realShuffles");
         // recovery bookkeeping (the caller of restore sets the stage)
-        rows(On.KEPT, "ShadowGame.recorder", "ShadowGame.candidate", "ShadowGame.turnStart", "ShadowGame.stage",
-            "ShadowGame.stageCause", "ShadowGame.stageTurn", "ShadowGame.lastComparedTurn", "ShadowGame.rebuiltTurn",
-            "ShadowGame.startSnapshot", "ShadowGame.lastRebuildGaps", "ShadowGame.skipCause", "ShadowGame.pregame");
+        rows(On.KEPT, "ShadowRecovery.recorder", "ShadowRecovery.candidate", "ShadowRecovery.turnStart", "ShadowRecovery.stage",
+            "ShadowRecovery.stageCause", "ShadowRecovery.stageTurn", "ShadowRecovery.lastComparedTurn", "ShadowRecovery.rebuiltTurn",
+            "ShadowRecovery.startSnapshot", "ShadowRecovery.lastRebuildGaps", "ShadowRecovery.skipCause", "ShadowGame.pregame");
         // search: invalidated by the recovery counters they are compared with
         rows(On.KEPT, "ShadowSearchBridge.anchorGame", "ShadowSearchBridge.anchorAt", "ShadowSearchBridge.anchorRecoveries", "ShadowSearchBridge.anchorSeq",
             "ShadowSearchBridge.reusePrev", "ShadowSearchBridge.reusePrevTurn", "ShadowSearchBridge.reusePrevRecoveries", "ShadowSearchBridge.justSearched",
@@ -75,6 +75,7 @@ class ShadowStateCensusTest {
         rows(On.KEPT, "ShadowGame.searchBridge", "ShadowSearchBridge.shadowGame"); // the collaborator and its back-reference
         rows(On.KEPT, "ShadowGame.shadowLibrary", "ShadowLibrary.shadowGame"); // the collaborator and its back-reference
         rows(On.KEPT, "ShadowGame.shadowIdentity", "ShadowIdentity.shadowGame"); // the collaborator and its back-reference
+        rows(On.KEPT, "ShadowGame.shadowRecovery", "ShadowRecovery.shadowGame"); // the collaborator and its back-reference
         // identities and libraries
         rows(On.KEPT, "ShadowIdentity.pendingReveals", "ShadowIdentity.heldByEffect", "ShadowIdentity.revealsAheadAfterRebuild",
             "ShadowLibrary.libraryCorrections");
