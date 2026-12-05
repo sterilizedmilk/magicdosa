@@ -275,7 +275,7 @@ Forge's decision methods and their handling is `docs/player-controller-methods.m
   comes in phase 2 as event-log replay, reusing the shadow game's re-apply of the turn's event stream.
 
 - **Rebuilt exile permissions (2026-12-03, audit-adapter P3/A1):** a rebuild (recovery 2) re-marks plotted cards from the
-  record (`ShadowGame.plotted`) and an effect resolved again remembers the objects the snapshot shows it affecting. An
+  record (`ShadowRecovery.plotted`) and an effect resolved again remembers the objects the snapshot shows it affecting. An
   adventure's exile is still a gap: its effect comes from a replacement effect that `SnapshotBuilder.resolveEffect` does
   not find by the effect's ability key (Brazen Borrower, Izzet sideboard). After a rebuild in such a turn the recorded
   cast of the creature from exile is "not found", which ends in recovery 3.
@@ -363,7 +363,7 @@ From the adapter audit (`E:/magicdosa-runs/metrics/audit-pre-gen0/adapter.md`):
   `LogCheck` fails an observation whose libraries are not in ID order; `ObservationLibraryOrderTest` (agent-core tests).
 - S1: a card cast from exile under a may-play permission (Quantum Riddler after warp, Brazen Borrower on an adventure,
   a card Expressive Iteration exiled) was offered twice with the same candidate and cost; the repeat is left out
-  (`AgentPlayerController.withoutRepeats`; two actions with one candidate but different costs are kept and noted).
+  (`PriorityWindow.withoutRepeats`; two actions with one candidate but different costs are kept and noted).
   Pool mana groups are merged by what the seat sees (two gone sources both showed as source 0). `LogCheck` fails a
   request with two identical candidates.
 - S3: simultaneous entries that are copies nothing tells apart (replicate: Consign to Memory's copies get new targets
@@ -394,7 +394,7 @@ From the adapter audit (`E:/magicdosa-runs/metrics/audit-pre-gen0/adapter.md`):
   - The shadow's re-issue pairs its library cards (by Forge card ID) with the real new IDs in the real creation order
     where the privileged record gives it (verification 1), so the same card gets the same ID.
   - Verification 2 (live): cards the shadow puts on top for a later look (a surveil, a dig) take the identities the
-    real stream names for them right away (`ShadowGame.shownOnTop`): after a re-issue the shadow no longer knows which
+    real stream names for them right away (`ShadowLibrary.shownOnTop`): after a re-issue the shadow no longer knows which
     new ID is a card it saw go in, and the reveal's identity swap would come after the effect already holds its cards.
   - `EntityIdOrderTest`.
 

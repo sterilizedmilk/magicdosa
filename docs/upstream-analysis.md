@@ -384,7 +384,7 @@ Any mid-game Modern board.
 3. Repeat with the `forge.trackable.` entry removed from `WALK` (a local experiment, not a fix) to show how much of the
    cost the views take.
 
-Our numbers come from the shadow game's per-turn checkpoints (`agent-core` `ShadowGame.checkpoint`, `result.mementoNanos`).
+Our numbers come from the shadow game's per-turn checkpoints (`agent-core` `ShadowRecovery.checkpoint`, `result.mementoNanos`).
 
 ### Scope
 
@@ -553,7 +553,7 @@ The `Phase` and `Zone` rows probably matter to our shadow game too. They are pla
    - Fixes it without touching the memento.
    - It is a per-field change, and the next `MultimapBuilder` field breaks it again.
    - The `KeywordCollection` comment warns about enum keys being slow, so the replacement must keep hash keys.
-3. **Explicitly restore trait hosts after a restore.** This is what our `ShadowGame.repairHosts()` does. It is a
+3. **Explicitly restore trait hosts after a restore.** This is what our `ShadowRecovery.repairHosts()` does. It is a
    symptom fix: the other fields in the scope table stay unrestored.
 
 **Most acceptable upstream:** option 1, with the minimal repro above as a test. Frame it around the player-facing undo
@@ -787,7 +787,7 @@ and then reads `cost.getSunburst()`. So "work on a copy inside" must keep that p
 5. Compare: `c` is now paid (CMC 0).
 
 Upstream already observed this (below). Our evidence: Forge AI through our decision layer won 32.6% against 51.7% for
-plain Forge AI (16x10); 46.0% once the planner got a copy (`AgentPlayerController.priorityFor`).
+plain Forge AI (16x10); 46.0% once the planner got a copy (`PriorityWindow.priorityFor`).
 
 ### Scope
 

@@ -80,7 +80,7 @@ evidence, our workaround, the fix we would propose upstream. Newest first.
 - **What:** after `GameMemento.restore()`, Solitude's lazily rebuilt evoke `SpellAbility` was hosted by a battlefield
   copy of the card. `Spell.canPlayFromHost` then refused to cast it from hand.
 - **Not caused by item 1:** it is also seen in a single-thread run.
-- **Our workaround:** `ShadowGame.repairHosts()` gives every ability, trigger and static ability of every card its
+- **Our workaround:** `ShadowRecovery.repairHosts()` gives every ability, trigger and static ability of every card its
   own card back as host. It made 4 repairs in 336 games.
 
 ## 5. GameCopier / Combat copy gaps (2026-11-10)
@@ -109,7 +109,7 @@ evidence, our workaround, the fix we would propose upstream. Newest first.
 - **How we hit it:** our decision layer kept using the same cost object to choose which colour of mana to make next.
   It then saw nothing left to pay and tapped arbitrary lands. Forge AI through our layer won 32.6% of games against
   51.7% for plain Forge AI (16x10); with a copy, 46.0%.
-- **Our workaround:** the planner gets a copy (`AgentPlayerController.priorityFor`).
+- **Our workaround:** the planner gets a copy (`PriorityWindow.priorityFor`).
 - **Fix upstream:** plan on a copy, or document the side effect.
 
 ## 8. A Forge AI cast that fails partway keeps the costs it paid (2026-11-13)
@@ -180,7 +180,7 @@ Root-cause analysis of every entry (Forge file:line, minimal repro, scope, fix o
   cost check said it could not be paid while the same check on a fresh ability said it could. During a cast that
   announced X=0, Forge AI's target logic set X=5 and the payment failed ("could not be played", 104 refusals in one
   pairing of the layer gate, and casts the live shadow refused).
-- **Our workaround:** the potential-cast check runs with no X (`AgentPlayerController.payableWithMoreMana`); target
+- **Our workaround:** the potential-cast check runs with no X (`PriorityWindow.payableWithMoreMana`); target
   and mode delegations during a cast put the announced X back (`keepingX`).
 - **Fix upstream:** weigh X on a copy of the ability, or clear it when the AI decides not to play the spell; never
   overwrite the X of a cast in progress.

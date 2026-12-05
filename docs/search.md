@@ -614,7 +614,7 @@ the game a reasonable move. `BudgetRandomization` (agent-core `magicdosa.agent.s
   any k); it binds for some arm counts once f is below about 0.18 (k = 9: floor 19 of a full 108).
 - **Floor rule (kill):** at the viewer's attack declaration, when the confirmed-kill checker finds that attacking with
   everything the candidates allow kills the weakest opponent (the verdict recorded as `kill_check` KILL), the decision
-  always gets the full budget (`ShadowGame.attackKillPossible`, computed before the search; a checker failure counts
+  always gets the full budget (`ShadowSearchBridge.attackKillPossible`, computed before the search; a checker failure counts
   as a kill). No floor rule by decision type. The DEATH verdict (blocks that cannot prevent lethal) does not force it.
 - **Records:** `SearchRun.reduced_budget` (budget < full_budget), `full_budget`, `full_budget_p`,
   `reduced_budget_fraction` (0 when off); `budget` is the budget used. Shard: `search_status` 4 (reduced budget) and
