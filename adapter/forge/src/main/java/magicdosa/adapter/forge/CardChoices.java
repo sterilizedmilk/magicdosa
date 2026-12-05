@@ -109,10 +109,10 @@ final class CardChoices {
         for (Card c : options) {
             candidates.add(Candidate.newBuilder().setCardId(owner.session.ids().idOf(c)).build());
         }
-        List<Integer> chosen = owner.session.whileShown(owner.decider, options, () -> owner.decide(DecisionType.DECISION_TYPE_CHOOSE_CARDS, method,
+        List<Integer> chosen = owner.session.whileShown(owner.decider, options, () -> owner.asking.decide(DecisionType.DECISION_TYPE_CHOOSE_CARDS, method,
             candidates, SelectionConstraints.newBuilder().setMin(min).setMax(max).setOrdered(ordered).build(),
-            owner.context(sa).setEnginePrompt(prompt == null ? method : prompt).build(),
-            () -> forgeAi == null ? null : owner.indicesOf(options, forgeAi.get())));
+            owner.asking.context(sa).setEnginePrompt(prompt == null ? method : prompt).build(),
+            () -> forgeAi == null ? null : Asking.indicesOf(options, forgeAi.get())));
         if (chosen == null) {
             return null;
         }
@@ -136,9 +136,9 @@ final class CardChoices {
         for (T o : options) {
             candidates.add(Candidate.newBuilder().setTarget(owner.session.ref(o)).build());
         }
-        List<Integer> chosen = owner.session.whileShown(owner.decider, cards, () -> owner.decide(DecisionType.DECISION_TYPE_CHOOSE_CARDS, method,
-            candidates, owner.between(min, max), owner.context(sa).setEnginePrompt(prompt == null ? method : prompt).build(),
-            () -> forgeAi == null ? null : owner.indicesOf(options, forgeAi.get())));
+        List<Integer> chosen = owner.session.whileShown(owner.decider, cards, () -> owner.asking.decide(DecisionType.DECISION_TYPE_CHOOSE_CARDS, method,
+            candidates, Asking.between(min, max), owner.asking.context(sa).setEnginePrompt(prompt == null ? method : prompt).build(),
+            () -> forgeAi == null ? null : Asking.indicesOf(options, forgeAi.get())));
         if (chosen == null) {
             return null;
         }
@@ -148,8 +148,8 @@ final class CardChoices {
     }
 
     boolean yesNo(String method, SpellAbility sa, String prompt, java.util.function.BooleanSupplier forgeAi) {
-        List<Integer> chosen = owner.decide(DecisionType.DECISION_TYPE_CHOOSE_OPTION, method,
-            List.of(owner.option(0, "no"), owner.option(1, "yes")), owner.ONE, owner.context(sa).setEnginePrompt(prompt == null ? method : prompt).build(),
+        List<Integer> chosen = owner.asking.decide(DecisionType.DECISION_TYPE_CHOOSE_OPTION, method,
+            List.of(Asking.option(0, "no"), Asking.option(1, "yes")), Asking.ONE, owner.asking.context(sa).setEnginePrompt(prompt == null ? method : prompt).build(),
             () -> List.of(forgeAi.getAsBoolean() ? 1 : 0));
         if (chosen == null) {
             throw new NoAnswer();
@@ -195,8 +195,8 @@ final class CardChoices {
             candidates.add(Candidate.newBuilder().setOption(OptionCandidate.newBuilder().setIndex(v - min).setX(v)
                 .setLabel("number")).build());
         }
-        List<Integer> chosen = owner.decide(DecisionType.DECISION_TYPE_CHOOSE_OPTION, method, candidates, owner.ONE,
-            owner.context(sa).setEnginePrompt(prompt == null ? method : prompt).build(),
+        List<Integer> chosen = owner.asking.decide(DecisionType.DECISION_TYPE_CHOOSE_OPTION, method, candidates, Asking.ONE,
+            owner.asking.context(sa).setEnginePrompt(prompt == null ? method : prompt).build(),
             () -> { Integer v = owner.forgeAi(forgeAi); return v == null || v < min || v - min >= candidates.size() ? null : List.of(v - min); });
         return chosen == null ? owner.forgeAi(forgeAi) : min + chosen.get(0);
     }
@@ -236,8 +236,8 @@ final class CardChoices {
         List<String> oracles = new ArrayList<>(names.keySet());
         List<Candidate> candidates = new ArrayList<>();
         oracles.forEach(o -> candidates.add(Candidate.newBuilder().setNamedOracleId(o).build()));
-        List<Integer> chosen = owner.decide(DecisionType.DECISION_TYPE_NAME, method, candidates, owner.ONE,
-            owner.context(sa).setEnginePrompt(message == null ? "name a card" : message).build(),
+        List<Integer> chosen = owner.asking.decide(DecisionType.DECISION_TYPE_NAME, method, candidates, Asking.ONE,
+            owner.asking.context(sa).setEnginePrompt(message == null ? "name a card" : message).build(),
             () -> { String n = owner.forgeAi(forgeAi);
                 for (int k = 0; k < oracles.size(); k++) {
                     if (names.get(oracles.get(k)).equals(n)) {

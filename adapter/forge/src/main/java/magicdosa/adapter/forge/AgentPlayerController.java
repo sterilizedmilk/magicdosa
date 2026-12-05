@@ -112,13 +112,12 @@ public class AgentPlayerController extends ObservedAiController {
     final TargetRequests targetRequests = new TargetRequests(this);
     final TriggerOrder triggerOrder = new TriggerOrder(this);
     final CombatDeclarations combatDeclarations = new CombatDeclarations(this);
+    final Asking asking = new Asking(this);
 
     @Override
     protected List<Object> checkpointParts() {
-        return List.of(castPlan, paymentSteps, costOrder, priorityWindow, castChoices, cardChoices, targetRequests, triggerOrder, combatDeclarations);
+        return List.of(castPlan, paymentSteps, costOrder, priorityWindow, castChoices, cardChoices, targetRequests, triggerOrder, combatDeclarations, asking);
     }
-
-    static final SelectionConstraints ONE = SelectionConstraints.newBuilder().setMin(1).setMax(1).build();
     /** Engine refusals of one decision before it counts as an unintended fallback (Q15). */
     static final int MAX_REJECTIONS = 3;
 
@@ -301,7 +300,7 @@ public class AgentPlayerController extends ObservedAiController {
             candidates.add(priorityWindow.candidate(sa));
         }
         ForgeGameSession.Asked asked = session.resolveDelegation(
-            session.ask(decider, player, DecisionType.DECISION_TYPE_PRIORITY, candidates, ONE, null, List.copyOf(priorityWindow.priorityRejections)),
+            session.ask(decider, player, DecisionType.DECISION_TYPE_PRIORITY, candidates, Asking.ONE, null, List.copyOf(priorityWindow.priorityRejections)),
             () -> priorityWindow.forgeAiPriority(actions, candidates), "chooseSpellAbilityToPlay");
         if (!asked.ok()) {
             session.record(asked, List.of(), "chooseSpellAbilityToPlay", true, asked.failure());
@@ -373,118 +372,6 @@ public class AgentPlayerController extends ObservedAiController {
         }
     }
 
-    // ---- asking agent-core ----
-
-    /** Asks agent-core; when it gives no usable answer, records the unintended fallback and returns null. */
-    List<Integer> decide(DecisionType type, String method, List<Candidate> candidates, SelectionConstraints c,
-                         DecisionContext ctx) {
-        return decide(type, method, candidates, c, ctx, null, null);
-    }
-
-    /**
-     * {@code forgeAi}: Forge AI's answer to this decision as candidate indices, used when the client delegates the
-     * decision to Forge AI (the shadow game's Forge AI: {@link DelegatingClient}); null: not mappable here.
-     */
-    List<Integer> decide(DecisionType type, String method, List<Candidate> candidates, SelectionConstraints c,
-                         DecisionContext ctx, java.util.function.Supplier<List<Integer>> forgeAi) {
-        return decide(type, method, candidates, c, ctx, null, forgeAi);
-    }
-
-    /** {@code bundle}: the request is a step of a step bundle (Q18). */
-    List<Integer> decide(DecisionType type, String method, List<Candidate> candidates, SelectionConstraints c,
-                         DecisionContext ctx, ForgeGameSession.Bundle bundle) {
-        return decide(type, method, candidates, c, ctx, bundle, null);
-    }
-
-    List<Integer> decide(DecisionType type, String method, List<Candidate> candidates, SelectionConstraints c,
-                         DecisionContext ctx, ForgeGameSession.Bundle bundle, java.util.function.Supplier<List<Integer>> forgeAi) {
-        ForgeGameSession.Asked asked = session.resolveDelegation(
-            session.ask(decider, player, type, candidates, c, ctx, List.of(), bundle), forgeAi, method);
-        if (!asked.ok()) {
-            session.record(asked, List.of(), method, true, asked.failure());
-            return null;
-        }
-        session.record(asked, asked.response().getChosenList(), method, false, null);
-        return asked.response().getChosenList();
-    }
-
-    // ---- delegation to Forge AI: its answer as candidate indices (phase 2 shadow Forge AI policy, reused by phase 3) ----
-
-    /** Indices of the answer's elements in {@code options} (the same object, else an equal one); null when one is missing. */
-    static List<Integer> indicesOf(List<?> options, java.util.Collection<?> answer) {
-        if (answer == null) {
-            return List.of();
-        }
-        List<Integer> out = new ArrayList<>();
-        for (Object a : answer) {
-            int found = -1;
-            for (int k = 0; k < options.size() && found < 0; k++) {
-                if (options.get(k) == a && !out.contains(k)) {
-                    found = k;
-                }
-            }
-            for (int k = 0; k < options.size() && found < 0; k++) {
-                if (java.util.Objects.equals(options.get(k), a) && !out.contains(k)) {
-                    found = k;
-                }
-            }
-            if (found < 0) {
-                return null;
-            }
-            out.add(found);
-        }
-        return out;
-    }
-
-    /** A single answer as a list (none: empty). */
-    static <T> List<T> one(T answer) {
-        return answer == null ? List.of() : List.of(answer);
-    }
-
-    /** The index of a single answer in {@code options}; null when it is not there (or no answer). */
-    static List<Integer> indexOf(List<?> options, Object answer) {
-        return answer == null ? null : indicesOf(options, List.of(answer));
-    }
-
-    /** The index of the option holding the same elements as {@code answer} (optional cost combinations). */
-    static List<Integer> sameElements(List<? extends java.util.Collection<?>> options, java.util.Collection<?> answer) {
-        java.util.Collection<?> a = answer == null ? List.of() : answer;
-        for (int k = 0; k < options.size(); k++) {
-            if (options.get(k).size() == a.size() && options.get(k).containsAll(a)) {
-                return List.of(k);
-            }
-        }
-        return null;
-    }
-
-    static SelectionConstraints between(int min, int max) {
-        return SelectionConstraints.newBuilder().setMin(min).setMax(max).build();
-    }
-
-    /** An option naming a spell or ability: its source and key (protocol 25, audit B4). */
-    Candidate option(int index, String label, SpellAbility sa) {
-        OptionCandidate.Builder o = option(index, label).getOption().toBuilder();
-        if (sa != null && sa.getHostCard() != null) {
-            o.setSourceId(session.ids().idOf(sa.getHostCard()));
-            if (sa.isSpell()) {
-                o.setSpell(session.keys().spellKey(sa));
-            } else {
-                AbilityKey k = session.keys().abilityKey(sa);
-                if (k != null) {
-                    o.setAbility(k);
-                }
-            }
-        }
-        return Candidate.newBuilder().setOption(o).build();
-    }
-
-    /** An option with typed content (protocol 25, audit B4). */
-    static Candidate option(int index, String label, java.util.function.Consumer<OptionCandidate.Builder> typed) {
-        OptionCandidate.Builder o = option(index, label).getOption().toBuilder();
-        typed.accept(o);
-        return Candidate.newBuilder().setOption(o).build();
-    }
-
     /** Engine-neutral name of an optional cost: "kicker", "buyback", "reduce_w", ... */
     public static String optionalCostName(forge.game.spellability.OptionalCost c) {
         String n = c.name();
@@ -495,46 +382,6 @@ public class AgentPlayerController extends ObservedAiController {
             return "reduce_" + n.substring(6).toLowerCase(java.util.Locale.ROOT);
         }
         return n.replaceAll("([a-z])([A-Z])", "$1_$2").toLowerCase(java.util.Locale.ROOT);
-    }
-
-    static Candidate option(int index, String label) {
-        // engine text names cards with Forge's own card number, "Name (45)": not part of the label (the number
-        // differs between two games of the same state, e.g. a shadow game)
-        return Candidate.newBuilder().setOption(OptionCandidate.newBuilder().setIndex(index)
-            .setLabel(label.replaceAll(" \\(\\d+\\)", ""))).build();
-    }
-
-    /** What a decision made while casting or paying is about (601.2 order: modes, X and costs, targets, payment). */
-    DecisionContext.Builder context(SpellAbility sa) {
-        DecisionContext.Builder b = DecisionContext.newBuilder();
-        if (sa == null) {
-            return b;
-        }
-        b.setSourceId(session.ids().idOf(sa.getHostCard()));
-        if (sa.getHostCard().getName().isEmpty()) {
-            return b; // Forge's placeholder ability for a choice no card makes (e.g. combat): no key
-        }
-        SpellAbility root = sa.getRootAbility(); // a resolving sub-ability is named by the spell or ability it belongs to
-        if (root.isSpell()) {
-            b.setSpell(session.keys().spellKey(root));
-        } else {
-            // a replacement effect's own ability (a shock land's "enters tapped" unless its life is paid) has only its
-            // stack wording: it is named by the replacement effect's paragraph
-            AbilityKey k = root.isReplacementAbility() && root.getReplacementEffect() != null
-                ? session.keys().abilityKey(root.getReplacementEffect()) : session.keys().abilityKey(root);
-            if (k != null) {
-                b.setAbility(k);
-            }
-        }
-        b.addAllTargets(session.targets(sa));
-        b.addAllModes(session.modes(sa)); // protocol 25
-        if (sa.getXManaCostPaid() != null) {
-            b.setX(sa.getXManaCostPaid());
-        }
-        for (Mana m : sa.getPayingMana()) {
-            b.addPaid(ManaUnit.newBuilder().setColor(ObservationBuilder.colorLetter(m.getColor())).setAmount(1));
-        }
-        return b;
     }
 
     @Override
@@ -650,7 +497,7 @@ public class AgentPlayerController extends ObservedAiController {
         }
         // the prompt from the parts, not Cost.toSimpleString: a part with a variable amount (Wrath of the Skies'
         // PayEnergy<Y>) fails in its toString (Integer.parseInt("Y"), 12-03 audit B1); getAbilityAmount computes it
-        DecisionContext.Builder ctx = context(sa);
+        DecisionContext.Builder ctx = asking.context(sa);
         StringBuilder prompt = new StringBuilder("unless");
         for (CostPart part : cost.getCostParts()) {
             if (part instanceof CostPartMana) {
@@ -668,8 +515,8 @@ public class AgentPlayerController extends ObservedAiController {
         java.util.function.Supplier<Boolean> forgeAiPays = () -> forgeAi(() ->
             forge.ai.SpellApiToAi.Converter.get(sa).willPayUnlessCost(player, sa, cost, alreadyPaid, allPayers)
                 && ComputerUtilCost.canPayCost(cost, sa, player, true));
-        List<Integer> pay = decide(DecisionType.DECISION_TYPE_CHOOSE_OPTION, "payUnlessCost",
-            List.of(option(0, "do not pay"), option(1, "pay")), ONE, ctx.build(),
+        List<Integer> pay = asking.decide(DecisionType.DECISION_TYPE_CHOOSE_OPTION, "payUnlessCost",
+            List.of(Asking.option(0, "do not pay"), Asking.option(1, "pay")), Asking.ONE, ctx.build(),
             () -> List.of(forgeAiPays.get() ? 1 : 0));
         if (pay == null ? !forgeAiPays.get() : pay.get(0) == 0) {
             return false;
@@ -716,8 +563,8 @@ public class AgentPlayerController extends ObservedAiController {
             // treat as mandatory (an UnlessCost never is: energy, discarding a hand or at random), as payOrNot is skipped
             return true;
         }
-        List<Integer> chosen = decide(DecisionType.DECISION_TYPE_CHOOSE_OPTION, "confirmPayment",
-            List.of(option(0, "do not pay"), option(1, "pay")), ONE, context(sa).setEnginePrompt(question).build(),
+        List<Integer> chosen = asking.decide(DecisionType.DECISION_TYPE_CHOOSE_OPTION, "confirmPayment",
+            List.of(Asking.option(0, "do not pay"), Asking.option(1, "pay")), Asking.ONE, asking.context(sa).setEnginePrompt(question).build(),
             () -> List.of(forgeAi(() -> super.answerConfirmPayment(costPart, question, sa)) ? 1 : 0));
         return chosen == null ? forgeAi(() -> super.answerConfirmPayment(costPart, question, sa)) : chosen.get(0) == 1;
     }
@@ -743,9 +590,9 @@ public class AgentPlayerController extends ObservedAiController {
         List<Card> cards = byEntityId(grave);
         List<Candidate> candidates = new ArrayList<>();
         cards.forEach(c -> candidates.add(Candidate.newBuilder().setCardId(session.ids().idOf(c)).build()));
-        List<Integer> chosen = decide(DecisionType.DECISION_TYPE_CHOOSE_CARDS, "chooseCardsToDelve", candidates,
-            between(min, max), context(player.getPaidForSA()).setEnginePrompt("delve").build(),
-            () -> indicesOf(cards, forgeAi(() -> super.answerChooseCardsToDelve(genericAmount, grave))));
+        List<Integer> chosen = asking.decide(DecisionType.DECISION_TYPE_CHOOSE_CARDS, "chooseCardsToDelve", candidates,
+            Asking.between(min, max), asking.context(player.getPaidForSA()).setEnginePrompt("delve").build(),
+            () -> Asking.indicesOf(cards, forgeAi(() -> super.answerChooseCardsToDelve(genericAmount, grave))));
         if (chosen == null) {
             return forgeAi(() -> super.answerChooseCardsToDelve(genericAmount, grave));
         }
@@ -833,13 +680,13 @@ public class AgentPlayerController extends ObservedAiController {
                 .setLabel(announce)).build());
         }
         final List<Integer> offeredValues = values;
-        List<Integer> chosen = decide(DecisionType.DECISION_TYPE_CHOOSE_OPTION, "announceRequirements", candidates, ONE,
+        List<Integer> chosen = asking.decide(DecisionType.DECISION_TYPE_CHOOSE_OPTION, "announceRequirements", candidates, Asking.ONE,
             // the value being announced is not paid yet: the ability's X (and targets, 601.2c comes later) are ones left
             // from Forge AI weighing it earlier; so are a charm's modes (Forge announces a charm's X before its modes,
             // PlaySpellAbility: announceValuesLikeX, then CharmEffect.makeChoices)
-            CastChoices.withoutCharmModes(context(ability).clearX().clearTargets(), ability).setEnginePrompt(announce)
+            CastChoices.withoutCharmModes(asking.context(ability).clearX().clearTargets(), ability).setEnginePrompt(announce)
                 .setChoiceKind(announce.equals("X") ? "x" : announce.toLowerCase(java.util.Locale.ROOT)).build(),
-            () -> indexOf(offeredValues, forgeAiAnnounce(ability, min, max, announce, offeredValues)));
+            () -> Asking.indexOf(offeredValues, forgeAiAnnounce(ability, min, max, announce, offeredValues)));
         final List<Integer> offered = values;
         return chosen == null ? forgeAi(() -> super.answerAnnounceRequirements(ability, min, max, announce))
             : offered.get(chosen.get(0));
@@ -875,11 +722,11 @@ public class AgentPlayerController extends ObservedAiController {
             // the mode's oracle index (0-based), as stack items and DecisionContext.modes number it (audit B3); the
             // answer is a position in this list, so it maps back to possible.get(position)
             List<Integer> oracle = session.modeIndices(sa, List.of(possible.get(i)));
-            candidates.add(option(oracle.isEmpty() ? i : oracle.get(0), possible.get(i).getDescription()));
+            candidates.add(Asking.option(oracle.isEmpty() ? i : oracle.get(0), possible.get(i).getDescription()));
         }
-        List<Integer> chosen = decide(DecisionType.DECISION_TYPE_CHOOSE_OPTION, "chooseModeForAbility", candidates,
-            between(min, Math.min(num, possible.size())), context(sa).clearTargets().clearModes().setEnginePrompt("modes").build(), // modes come before targets (601.2b, c); a list left from Forge AI weighing the card is not a choice
-            () -> indicesOf(possible, CastChoices.asOffered(possible, forgeAiModes(sa, possible, min, num, allowRepeat))));
+        List<Integer> chosen = asking.decide(DecisionType.DECISION_TYPE_CHOOSE_OPTION, "chooseModeForAbility", candidates,
+            Asking.between(min, Math.min(num, possible.size())), asking.context(sa).clearTargets().clearModes().setEnginePrompt("modes").build(), // modes come before targets (601.2b, c); a list left from Forge AI weighing the card is not a choice
+            () -> Asking.indicesOf(possible, CastChoices.asOffered(possible, forgeAiModes(sa, possible, min, num, allowRepeat))));
         if (chosen == null) {
             return forgeAi(() -> super.answerChooseModeForAbility(sa, possible, min, num, allowRepeat));
         }
@@ -991,13 +838,13 @@ public class AgentPlayerController extends ObservedAiController {
         List<Candidate> candidates = new ArrayList<>();
         for (int i = 0; i < combos.size(); i++) {
             List<OptionalCostValue> combo = combos.get(i);
-            candidates.add(option(i, combo.isEmpty() ? "none" : combo.toString(),
+            candidates.add(Asking.option(i, combo.isEmpty() ? "none" : combo.toString(),
                 o -> combo.forEach(v -> o.addOptionalCosts(optionalCostName(v.getType())))));
         }
         // optional costs come before targets (601.2b, c): targets on the ability are ones Forge AI set weighing it
-        List<Integer> chosen = decide(DecisionType.DECISION_TYPE_CHOOSE_OPTION, "chooseOptionalCosts", candidates, ONE,
-            context(choosen).clearTargets().setEnginePrompt("optional costs").build(),
-            () -> sameElements(combos, forgeAi(() -> super.answerChooseOptionalCosts(choosen, optionalCostValues))));
+        List<Integer> chosen = asking.decide(DecisionType.DECISION_TYPE_CHOOSE_OPTION, "chooseOptionalCosts", candidates, Asking.ONE,
+            asking.context(choosen).clearTargets().setEnginePrompt("optional costs").build(),
+            () -> Asking.sameElements(combos, forgeAi(() -> super.answerChooseOptionalCosts(choosen, optionalCostValues))));
         return chosen == null ? forgeAi(() -> super.answerChooseOptionalCosts(choosen, optionalCostValues)) : combos.get(chosen.get(0));
     }
 
@@ -1023,11 +870,11 @@ public class AgentPlayerController extends ObservedAiController {
         }
         List<Candidate> candidates = new ArrayList<>();
         for (int i = 0; i < payable.size(); i++) {
-            candidates.add(option(i, payable.get(i).getDescription(), payable.get(i)));
+            candidates.add(asking.option(i, payable.get(i).getDescription(), payable.get(i)));
         }
-        List<Integer> chosen = decide(DecisionType.DECISION_TYPE_CHOOSE_OPTION, "getAbilityToPlay", candidates, ONE,
-            context(payable.get(0)).setEnginePrompt("additional cost").build(),
-            () -> indexOf(payable, forgeAi(() -> super.getAbilityToPlay(hostCard, abilities, triggerEvent))));
+        List<Integer> chosen = asking.decide(DecisionType.DECISION_TYPE_CHOOSE_OPTION, "getAbilityToPlay", candidates, Asking.ONE,
+            asking.context(payable.get(0)).setEnginePrompt("additional cost").build(),
+            () -> Asking.indexOf(payable, forgeAi(() -> super.getAbilityToPlay(hostCard, abilities, triggerEvent))));
         return chosen == null ? forgeAi(() -> super.getAbilityToPlay(hostCard, abilities, triggerEvent)) : payable.get(chosen.get(0));
     }
 
@@ -1048,10 +895,10 @@ public class AgentPlayerController extends ObservedAiController {
         List<Candidate> candidates = new ArrayList<>();
         for (int i = 0; i < options.size(); i++) {
             String letter = ObservationBuilder.colorLetter(options.get(i));
-            candidates.add(option(i, letter, o -> o.addMana(ManaUnit.newBuilder().setColor(letter).setAmount(1))));
+            candidates.add(Asking.option(i, letter, o -> o.addMana(ManaUnit.newBuilder().setColor(letter).setAmount(1))));
         }
-        List<Integer> chosen = decide(DecisionType.DECISION_TYPE_CHOOSE_OPTION, "chooseColor", candidates, ONE,
-            context(sa).setEnginePrompt(message == null ? "color" : message).build(),
+        List<Integer> chosen = asking.decide(DecisionType.DECISION_TYPE_CHOOSE_OPTION, "chooseColor", candidates, Asking.ONE,
+            asking.context(sa).setEnginePrompt(message == null ? "color" : message).build(),
             () -> {
                 // the color a mana ability makes while this seat makes mana for Forge AI's action (Talisman of
                 // Resilience: {B} or {G}): the one that pays what that action still needs, as Forge AI's payment does
@@ -1063,7 +910,7 @@ public class AgentPlayerController extends ObservedAiController {
                         return List.of(forAction);
                     }
                 }
-                return indexOf(options, forgeAi(() -> super.answerChooseColor(message, sa, colors)));
+                return Asking.indexOf(options, forgeAi(() -> super.answerChooseColor(message, sa, colors)));
             });
         return chosen == null ? forgeAi(() -> super.answerChooseColor(message, sa, colors)) : options.get(chosen.get(0));
     }
@@ -1094,17 +941,17 @@ public class AgentPlayerController extends ObservedAiController {
             StringBuilder label = new StringBuilder();
             combos.get(i).forEach((c, k) -> label.append(ObservationBuilder.colorLetter(c).repeat(k)));
             Map<Byte, Integer> combo = combos.get(i);
-            candidates.add(option(i, label.toString(), o -> combo.forEach((c, k) -> o.addMana(ManaUnit.newBuilder()
+            candidates.add(Asking.option(i, label.toString(), o -> combo.forEach((c, k) -> o.addMana(ManaUnit.newBuilder()
                 .setColor(ObservationBuilder.colorLetter(c)).setAmount(k)))));
         }
-        List<Integer> chosen = decide(DecisionType.DECISION_TYPE_CHOOSE_OPTION, "specifyManaCombo", candidates, ONE,
-            context(sa).setEnginePrompt("mana combination").build(),
+        List<Integer> chosen = asking.decide(DecisionType.DECISION_TYPE_CHOOSE_OPTION, "specifyManaCombo", candidates, Asking.ONE,
+            asking.context(sa).setEnginePrompt("mana combination").build(),
             () -> {
                 // making mana for Forge AI's action (a filter land: Mystic Gate's {W}{W}, {W}{U} or {U}{U}): the
                 // combination that pays most of what that action still needs, as Forge AI's own payment chooses it
                 int forAction = castPlan.comboForIntent(combos);
                 return forAction >= 0 ? List.of(forAction)
-                    : indexOf(combos, forgeAi(() -> super.specifyManaCombo(sa, colorSet, manaAmount, different)));
+                    : Asking.indexOf(combos, forgeAi(() -> super.specifyManaCombo(sa, colorSet, manaAmount, different)));
             });
         return chosen == null ? forgeAi(() -> super.specifyManaCombo(sa, colorSet, manaAmount, different)) : combos.get(chosen.get(0));
     }
@@ -1151,8 +998,8 @@ public class AgentPlayerController extends ObservedAiController {
         if (sa.hasParam("Cost") && !sa.getParam("Cost").equals("0")) {
             return true;
         }
-        List<Integer> chosen = decide(DecisionType.DECISION_TYPE_CHOOSE_OPTION, "confirmTrigger",
-            List.of(option(0, "no"), option(1, "yes")), ONE, context(wrapper).setEnginePrompt("optional trigger").build(),
+        List<Integer> chosen = asking.decide(DecisionType.DECISION_TYPE_CHOOSE_OPTION, "confirmTrigger",
+            List.of(Asking.option(0, "no"), Asking.option(1, "yes")), Asking.ONE, asking.context(wrapper).setEnginePrompt("optional trigger").build(),
             () -> List.of(forgeAi(() -> super.answerConfirmTrigger(wrapper)) ? 1 : 0));
         if (chosen == null) {
             return forgeAi(() -> super.answerConfirmTrigger(wrapper));
@@ -1202,7 +1049,7 @@ public class AgentPlayerController extends ObservedAiController {
             return options.get(0);
         }
         List<T> chosen = cardChoices.chooseEntities("chooseSingleEntityForEffect", options, isOptional ? 0 : 1, 1, sa, title,
-            () -> one(forgeAi(() -> super.answerChooseSingleEntityForEffect(optionList, delayedReveal, sa, title, isOptional,
+            () -> Asking.one(forgeAi(() -> super.answerChooseSingleEntityForEffect(optionList, delayedReveal, sa, title, isOptional,
                 relatedPlayer, params))));
         if (chosen == null) {
             return forgeAi(() -> super.answerChooseSingleEntityForEffect(optionList, delayedReveal, sa, title, isOptional, relatedPlayer, params));
@@ -1241,7 +1088,7 @@ public class AgentPlayerController extends ObservedAiController {
             return options.get(0);
         }
         List<Card> chosen = cardChoices.chooseCards("chooseSingleCardForZoneChange", options, isOptional ? 0 : 1, 1, false, sa, selectPrompt,
-            () -> one(forgeAi(() -> super.answerChooseSingleCardForZoneChange(destination, origin, sa, fetchList, delayedReveal,
+            () -> Asking.one(forgeAi(() -> super.answerChooseSingleCardForZoneChange(destination, origin, sa, fetchList, delayedReveal,
                 selectPrompt, isOptional, decider))));
         if (chosen == null) {
             return forgeAi(() -> super.answerChooseSingleCardForZoneChange(destination, origin, sa, fetchList, delayedReveal,
@@ -1338,9 +1185,9 @@ public class AgentPlayerController extends ObservedAiController {
 
     @Override
     protected boolean answerChooseBinary(SpellAbility sa, String question, BinaryChoiceType kindOfChoice, Boolean defaultChoice) {
-        List<Integer> chosen = decide(DecisionType.DECISION_TYPE_CHOOSE_OPTION, "chooseBinary",
-            List.of(option(0, kindOfChoice + ":first"), option(1, kindOfChoice + ":second")), ONE,
-            context(sa).setEnginePrompt(question == null ? "binary" : question).build(),
+        List<Integer> chosen = asking.decide(DecisionType.DECISION_TYPE_CHOOSE_OPTION, "chooseBinary",
+            List.of(Asking.option(0, kindOfChoice + ":first"), Asking.option(1, kindOfChoice + ":second")), Asking.ONE,
+            asking.context(sa).setEnginePrompt(question == null ? "binary" : question).build(),
             () -> List.of(forgeAi(() -> super.answerChooseBinary(sa, question, kindOfChoice, defaultChoice)) ? 0 : 1));
         return chosen == null ? forgeAi(() -> super.answerChooseBinary(sa, question, kindOfChoice, defaultChoice)) : chosen.get(0) == 0;
     }
@@ -1356,8 +1203,8 @@ public class AgentPlayerController extends ObservedAiController {
             candidates.add(Candidate.newBuilder().setOption(OptionCandidate.newBuilder().setIndex(v - min).setX(v)
                 .setLabel("number")).build());
         }
-        List<Integer> chosen = decide(DecisionType.DECISION_TYPE_CHOOSE_OPTION, "chooseNumber", candidates, ONE,
-            context(sa).setEnginePrompt(title == null ? "number" : title).build(),
+        List<Integer> chosen = asking.decide(DecisionType.DECISION_TYPE_CHOOSE_OPTION, "chooseNumber", candidates, Asking.ONE,
+            asking.context(sa).setEnginePrompt(title == null ? "number" : title).build(),
             () -> { Integer v = forgeAi(() -> super.answerChooseNumber(sa, title, min, max)); return v == null || v < min || v - min >= candidates.size() ? null : List.of(v - min); });
         return chosen == null ? forgeAi(() -> super.answerChooseNumber(sa, title, min, max)) : min + chosen.get(0);
     }
@@ -1370,11 +1217,11 @@ public class AgentPlayerController extends ObservedAiController {
         List<Candidate> candidates = new ArrayList<>();
         for (int i = 0; i < options.size(); i++) {
             String kind = ObservationBuilder.counterName(options.get(i));
-            candidates.add(option(i, kind, o -> o.setCounterKind(kind)));
+            candidates.add(Asking.option(i, kind, o -> o.setCounterKind(kind)));
         }
-        List<Integer> chosen = decide(DecisionType.DECISION_TYPE_CHOOSE_OPTION, "chooseCounterType", candidates, ONE,
-            context(sa).setEnginePrompt(prompt == null ? "counter" : prompt).build(),
-            () -> indexOf(options, forgeAi(() -> super.answerChooseCounterType(options, sa, prompt, params))));
+        List<Integer> chosen = asking.decide(DecisionType.DECISION_TYPE_CHOOSE_OPTION, "chooseCounterType", candidates, Asking.ONE,
+            asking.context(sa).setEnginePrompt(prompt == null ? "counter" : prompt).build(),
+            () -> Asking.indexOf(options, forgeAi(() -> super.answerChooseCounterType(options, sa, prompt, params))));
         return chosen == null ? forgeAi(() -> super.answerChooseCounterType(options, sa, prompt, params)) : options.get(chosen.get(0));
     }
 
@@ -1386,11 +1233,11 @@ public class AgentPlayerController extends ObservedAiController {
         }
         List<Candidate> candidates = new ArrayList<>();
         for (int i = 0; i < spells.size(); i++) {
-            candidates.add(option(i, spells.get(i).getDescription(), spells.get(i)));
+            candidates.add(asking.option(i, spells.get(i).getDescription(), spells.get(i)));
         }
-        List<Integer> chosen = decide(DecisionType.DECISION_TYPE_CHOOSE_OPTION, "chooseSingleSpellForEffect", candidates, ONE,
-            context(sa).setEnginePrompt(title == null ? "spell" : title).build(),
-            () -> indexOf(spells, forgeAi(() -> super.answerChooseSingleSpellForEffect(spells, sa, title, params))));
+        List<Integer> chosen = asking.decide(DecisionType.DECISION_TYPE_CHOOSE_OPTION, "chooseSingleSpellForEffect", candidates, Asking.ONE,
+            asking.context(sa).setEnginePrompt(title == null ? "spell" : title).build(),
+            () -> Asking.indexOf(spells, forgeAi(() -> super.answerChooseSingleSpellForEffect(spells, sa, title, params))));
         return chosen == null ? forgeAi(() -> super.answerChooseSingleSpellForEffect(spells, sa, title, params)) : spells.get(chosen.get(0));
     }
 
@@ -1402,11 +1249,11 @@ public class AgentPlayerController extends ObservedAiController {
         }
         List<Candidate> candidates = new ArrayList<>();
         for (int i = 0; i < spells.size(); i++) {
-            candidates.add(option(i, spells.get(i).getDescription(), spells.get(i)));
+            candidates.add(asking.option(i, spells.get(i).getDescription(), spells.get(i)));
         }
-        List<Integer> chosen = decide(DecisionType.DECISION_TYPE_CHOOSE_OPTION, "chooseSpellAbilitiesForEffect", candidates,
-            between(num, num), context(sa).setEnginePrompt(title == null ? "spells" : title).build(),
-            () -> indicesOf(spells, forgeAi(() -> super.answerChooseSpellAbilitiesForEffect(spells, sa, title, num, params))));
+        List<Integer> chosen = asking.decide(DecisionType.DECISION_TYPE_CHOOSE_OPTION, "chooseSpellAbilitiesForEffect", candidates,
+            Asking.between(num, num), asking.context(sa).setEnginePrompt(title == null ? "spells" : title).build(),
+            () -> Asking.indicesOf(spells, forgeAi(() -> super.answerChooseSpellAbilitiesForEffect(spells, sa, title, num, params))));
         if (chosen == null) {
             return forgeAi(() -> super.answerChooseSpellAbilitiesForEffect(spells, sa, title, num, params));
         }
@@ -1424,7 +1271,7 @@ public class AgentPlayerController extends ObservedAiController {
         List<Candidate> candidates = new ArrayList<>();
         for (int i = 0; i < possibleReplacers.size(); i++) {
             ReplacementEffect re = possibleReplacers.get(i);
-            candidates.add(option(i, re.getHostCard().getName() + ": " + re, o -> {
+            candidates.add(Asking.option(i, re.getHostCard().getName() + ": " + re, o -> {
                 o.setSourceId(session.ids().idOf(re.getHostCard()));
                 AbilityKey k = session.keys().abilityKey(re);
                 if (k != null) {
@@ -1432,9 +1279,9 @@ public class AgentPlayerController extends ObservedAiController {
                 }
             }));
         }
-        List<Integer> chosen = decide(DecisionType.DECISION_TYPE_CHOOSE_OPTION, "chooseSingleReplacementEffect", candidates,
-            ONE, context(null).setEnginePrompt("replacement effect").build(),
-            () -> indexOf(possibleReplacers, forgeAi(() -> super.answerChooseSingleReplacementEffect(possibleReplacers))));
+        List<Integer> chosen = asking.decide(DecisionType.DECISION_TYPE_CHOOSE_OPTION, "chooseSingleReplacementEffect", candidates,
+            Asking.ONE, asking.context(null).setEnginePrompt("replacement effect").build(),
+            () -> Asking.indexOf(possibleReplacers, forgeAi(() -> super.answerChooseSingleReplacementEffect(possibleReplacers))));
         return chosen == null ? forgeAi(() -> super.answerChooseSingleReplacementEffect(possibleReplacers))
             : possibleReplacers.get(chosen.get(0));
     }
@@ -1463,9 +1310,9 @@ public class AgentPlayerController extends ObservedAiController {
         }
         List<Candidate> candidates = new ArrayList<>();
         manaChoices.forEach(m -> candidates.add(Candidate.newBuilder().setPoolMana(observations().poolMana(m)).build()));
-        List<Integer> chosen = decide(DecisionType.DECISION_TYPE_MANA_PAYMENT, "chooseManaFromPool", candidates, ONE,
-            context(player.getPaidForSA()).setEnginePrompt("mana from pool").build(),
-            () -> indexOf(manaChoices, forgeAiManaFromPool(manaChoices)));
+        List<Integer> chosen = asking.decide(DecisionType.DECISION_TYPE_MANA_PAYMENT, "chooseManaFromPool", candidates, Asking.ONE,
+            asking.context(player.getPaidForSA()).setEnginePrompt("mana from pool").build(),
+            () -> Asking.indexOf(manaChoices, forgeAiManaFromPool(manaChoices)));
         return chosen == null ? forgeAi(() -> super.chooseManaFromPool(manaChoices)) : manaChoices.get(chosen.get(0));
     }
 
@@ -1515,11 +1362,11 @@ public class AgentPlayerController extends ObservedAiController {
         }
         List<Candidate> candidates = new ArrayList<>();
         for (int i = 0; i < usableFromOpeningHand.size(); i++) {
-            candidates.add(option(i, usableFromOpeningHand.get(i).getHostCard().getName(), usableFromOpeningHand.get(i)));
+            candidates.add(asking.option(i, usableFromOpeningHand.get(i).getHostCard().getName(), usableFromOpeningHand.get(i)));
         }
-        List<Integer> chosen = decide(DecisionType.DECISION_TYPE_CHOOSE_OPTION, "chooseSaToActivateFromOpeningHand",
-            candidates, between(0, candidates.size()), context(null).setEnginePrompt("opening hand").build(),
-            () -> indicesOf(usableFromOpeningHand, forgeAi(() -> super.answerChooseSaToActivateFromOpeningHand(usableFromOpeningHand))));
+        List<Integer> chosen = asking.decide(DecisionType.DECISION_TYPE_CHOOSE_OPTION, "chooseSaToActivateFromOpeningHand",
+            candidates, Asking.between(0, candidates.size()), asking.context(null).setEnginePrompt("opening hand").build(),
+            () -> Asking.indicesOf(usableFromOpeningHand, forgeAi(() -> super.answerChooseSaToActivateFromOpeningHand(usableFromOpeningHand))));
         if (chosen == null) {
             return forgeAi(() -> super.answerChooseSaToActivateFromOpeningHand(usableFromOpeningHand));
         }
@@ -1661,13 +1508,13 @@ public class AgentPlayerController extends ObservedAiController {
                 session.ask(decider, player, DecisionType.DECISION_TYPE_TARGET, candidates, c, ctx.build(), List.of()),
                 () -> {
                     if (options.containsAll(current)) {
-                        return indicesOf(options, current); // Forge AI keeps the targets of a copy it may retarget
+                        return Asking.indicesOf(options, current); // Forge AI keeps the targets of a copy it may retarget
                     }
                     // Forge AI picks new targets for a copy whose targets are no longer all legal (chooseNewTargetsForCopy)
                     CastPlan.keepingX(s.getRootAbility(), () -> forgeAi(() -> getAi().doTrigger(s, true)));
                     List<Object> picked = new ArrayList<>(s.getTargets());
                     s.resetTargets();
-                    return indicesOf(options, picked);
+                    return Asking.indicesOf(options, picked);
                 }, "chooseNewTargetsFor");
         } finally {
             session.targeting(wasTargeting);
@@ -1782,9 +1629,9 @@ public class AgentPlayerController extends ObservedAiController {
         }
         List<Candidate> candidates = new ArrayList<>();
         options.forEach(t -> candidates.add(Candidate.newBuilder().setNamedType(t).build()));
-        List<Integer> chosen = decide(DecisionType.DECISION_TYPE_NAME, "chooseSomeType", candidates, ONE,
-            context(sa).setEnginePrompt(kindOfType + " type").build(),
-            () -> indexOf(options, forgeAi(() -> super.answerChooseSomeType(kindOfType, sa, validTypes, isOptional))));
+        List<Integer> chosen = asking.decide(DecisionType.DECISION_TYPE_NAME, "chooseSomeType", candidates, Asking.ONE,
+            asking.context(sa).setEnginePrompt(kindOfType + " type").build(),
+            () -> Asking.indexOf(options, forgeAi(() -> super.answerChooseSomeType(kindOfType, sa, validTypes, isOptional))));
         return chosen == null ? forgeAi(() -> super.answerChooseSomeType(kindOfType, sa, validTypes, isOptional)) : options.get(chosen.get(0));
     }
 
@@ -1826,7 +1673,7 @@ public class AgentPlayerController extends ObservedAiController {
                 break;
             }
             // Forge AI keeps its main deck between games (as the Forge AI seats do, 2026-11-06): done
-            List<Integer> chosen = decide(DecisionType.DECISION_TYPE_SIDEBOARD, "sideboard", candidates, ONE, null, bundle,
+            List<Integer> chosen = asking.decide(DecisionType.DECISION_TYPE_SIDEBOARD, "sideboard", candidates, Asking.ONE, null, bundle,
                 () -> List.of(0));
             if (chosen == null || chosen.get(0) == 0) {
                 completed = chosen != null;
@@ -1850,7 +1697,7 @@ public class AgentPlayerController extends ObservedAiController {
         List<Candidate> candidates = List.of(
             Candidate.newBuilder().setKeep(true).build(), Candidate.newBuilder().setKeep(false).build());
         ForgeGameSession.Asked asked = session.resolveDelegation(
-            session.ask(decider, player, DecisionType.DECISION_TYPE_MULLIGAN, candidates, ONE, null, List.of()),
+            session.ask(decider, player, DecisionType.DECISION_TYPE_MULLIGAN, candidates, Asking.ONE, null, List.of()),
             () -> List.of(forgeAiMulliganKeepHand(firstPlayer, cardsToReturn) ? 0 : 1), "mulliganKeepHand");
         boolean keep;
         if (asked.ok()) {
@@ -1874,7 +1721,7 @@ public class AgentPlayerController extends ObservedAiController {
         SelectionConstraints c = SelectionConstraints.newBuilder().setMin(cardsToReturn).setMax(cardsToReturn).setOrdered(true).build();
         ForgeGameSession.Asked asked = session.resolveDelegation(
             session.ask(decider, player, DecisionType.DECISION_TYPE_BOTTOM_CARDS, candidates, c, null, List.of()),
-            () -> indicesOf(cards, toList(forgeAiTuckCards(hand, cardsToReturn))), "tuckCardsViaMulligan");
+            () -> Asking.indicesOf(cards, toList(forgeAiTuckCards(hand, cardsToReturn))), "tuckCardsViaMulligan");
         CardCollection chosen = new CardCollection();
         if (asked.ok()) {
             for (int i : asked.response().getChosenList()) {
@@ -1912,7 +1759,7 @@ public class AgentPlayerController extends ObservedAiController {
         List<Candidate> candidates = List.of(
             Candidate.newBuilder().setPlay(true).build(), Candidate.newBuilder().setPlay(false).build());
         ForgeGameSession.Asked asked = session.resolveDelegation(
-            session.ask(decider, player, DecisionType.DECISION_TYPE_PLAY_OR_DRAW, candidates, ONE, null, List.of()),
+            session.ask(decider, player, DecisionType.DECISION_TYPE_PLAY_OR_DRAW, candidates, Asking.ONE, null, List.of()),
             () -> List.of(forgeAiStartingPlayer(isFirstGame) == player ? 0 : 1), "chooseStartingPlayer");
         boolean play;
         if (asked.ok()) {

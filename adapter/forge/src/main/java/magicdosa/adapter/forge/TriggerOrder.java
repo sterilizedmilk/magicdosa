@@ -160,9 +160,9 @@ final class TriggerOrder {
             candidates.add(Candidate.newBuilder().setTriggeredAbilityId(id).setTriggerSource(src).build());
         }
         int n = activePlayerSAs.size();
-        List<Integer> chosen = owner.decide(DecisionType.DECISION_TYPE_TRIGGER_ORDER, "orderSimultaneousSa", candidates,
+        List<Integer> chosen = owner.asking.decide(DecisionType.DECISION_TYPE_TRIGGER_ORDER, "orderSimultaneousSa", candidates,
             SelectionConstraints.newBuilder().setMin(n).setMax(n).setOrdered(true).build(), null,
-            () -> owner.indicesOf(activePlayerSAs, owner.forgeAi(() -> owner.forgeAiOrderSimultaneousSa(new ArrayList<>(activePlayerSAs)))));
+            () -> Asking.indicesOf(activePlayerSAs, owner.forgeAi(() -> owner.forgeAiOrderSimultaneousSa(new ArrayList<>(activePlayerSAs)))));
         if (chosen == null) {
             // AiController.orderPlaySa removes entries from the list it is given (upstream candidate): a copy
             List<SpellAbility> r = owner.forgeAi(() -> owner.forgeAiOrderSimultaneousSa(new ArrayList<>(activePlayerSAs)));

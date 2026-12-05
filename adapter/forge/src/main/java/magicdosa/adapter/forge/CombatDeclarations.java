@@ -106,7 +106,7 @@ final class CombatDeclarations {
                              DecisionStats.RejectionKind kind) {
         owner.session.stats().note(method + " refused by Forge: "
             + reason.replaceAll(" \\(\\d+\\)", "").replaceAll("\\d+ creatures", "N creatures"));
-        if (rejections.size() + 1 >= owner.MAX_REJECTIONS) {
+        if (rejections.size() + 1 >= AgentPlayerController.MAX_REJECTIONS) {
             owner.session.record(asked, List.of(), method, true, FallbackReason.FALLBACK_REASON_ILLEGAL_ACTION);
             return false;
         }
@@ -327,7 +327,7 @@ final class CombatDeclarations {
     Map<Card, Integer> answerAssignCombatDamage(Card attacker, CardCollectionView blockers, CardCollectionView remaining,
                                                  int damageDealt, GameEntity defender, boolean overrideOrder) {
         boolean trample = attacker.hasKeyword(Keyword.TRAMPLE) && defender != null;
-        List<Card> recipients = owner.toList(blockers);
+        List<Card> recipients = AgentPlayerController.toList(blockers);
         recipients.sort(java.util.Comparator.comparingLong(c -> owner.session.ids().idOf(c)));
         Map<Card, Integer> out = new java.util.LinkedHashMap<>();
         if (recipients.isEmpty()) {
@@ -370,9 +370,9 @@ final class CombatDeclarations {
                     candidates.add(Candidate.newBuilder().setOption(OptionCandidate.newBuilder().setIndex(v).setX(v)
                         .setLabel("damage")).build());
                 }
-                DecisionContext ctx = owner.context(null).setSourceId(owner.session.ids().idOf(attacker))
+                DecisionContext ctx = owner.asking.context(null).setSourceId(owner.session.ids().idOf(attacker))
                     .setDamage(base.clone().setRecipient(owner.session.ref(c)).setRemaining(left)).build();
-                List<Integer> chosen = owner.decide(DecisionType.DECISION_TYPE_DAMAGE_ASSIGNMENT, "assignCombatDamage", candidates, owner.ONE, ctx,
+                List<Integer> chosen = owner.asking.decide(DecisionType.DECISION_TYPE_DAMAGE_ASSIGNMENT, "assignCombatDamage", candidates, Asking.ONE, ctx,
             () -> {
                 if (engine == null) {
                     return null;

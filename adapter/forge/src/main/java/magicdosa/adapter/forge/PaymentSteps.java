@@ -604,9 +604,9 @@ final class PaymentSteps {
                     completed = true;
                     return false; // nothing can pay it: not paid, nothing asked
                 }
-                List<Integer> pay = owner.decide(DecisionType.DECISION_TYPE_CHOOSE_OPTION, "payOrNot",
-                    List.of(owner.option(0, "do not pay"), owner.option(1, "pay")), owner.ONE,
-                    owner.context(ability).setManaCost(toPay.toString()).setEnginePrompt(prompt == null ? "pay" : prompt).build(),
+                List<Integer> pay = owner.asking.decide(DecisionType.DECISION_TYPE_CHOOSE_OPTION, "payOrNot",
+                    List.of(Asking.option(0, "do not pay"), Asking.option(1, "pay")), Asking.ONE,
+                    owner.asking.context(ability).setManaCost(toPay.toString()).setEnginePrompt(prompt == null ? "pay" : prompt).build(),
                     () -> List.of(1) /* Forge AI pays a cost it can pay (ComputerUtilMana.payManaCost while resolving) */);
                 if (pay == null) {
                     return ComputerUtilMana.payManaCost(toPay, ability, owner.getPlayer(), effect);
@@ -645,8 +645,8 @@ final class PaymentSteps {
                         forgeAiPlan = forgeAiPaymentPlan(toPay, ability, effect);
                     }
                     List<Card> plan = forgeAiPlan;
-                    List<Integer> chosen = owner.decide(DecisionType.DECISION_TYPE_MANA_PAYMENT, "applyManaToCost", candidates, owner.ONE,
-                        owner.context(ability).setManaCost(toPay.toString()).addAllPaidSourceIds(paidSources)
+                    List<Integer> chosen = owner.asking.decide(DecisionType.DECISION_TYPE_MANA_PAYMENT, "applyManaToCost", candidates, Asking.ONE,
+                        owner.asking.context(ability).setManaCost(toPay.toString()).addAllPaidSourceIds(paidSources)
                             .setPaidManaUnits(ability.getPayingMana().size()).setPaidLife(lifeToPay + lifePaidBySources)
                             .setEnginePrompt(prompt == null ? "" : prompt).build(),
                         bundle, () -> List.of(forgeAiPaymentStep(toPay, options, plan)));
@@ -674,7 +674,7 @@ final class PaymentSteps {
                     owner.session.stats().rejected("applyManaToCost", DecisionType.DECISION_TYPE_MANA_PAYMENT,
                         DecisionStats.RejectionKind.MISSING_CONSTRAINT);
                     owner.session.stats().note("mana payment: source activation refused: " + source.card.getName());
-                    if (++refusals >= owner.MAX_REJECTIONS) {
+                    if (++refusals >= AgentPlayerController.MAX_REJECTIONS) {
                         return ComputerUtilMana.payManaCost(toPay, ability, owner.getPlayer(), effect);
                     }
                 }
