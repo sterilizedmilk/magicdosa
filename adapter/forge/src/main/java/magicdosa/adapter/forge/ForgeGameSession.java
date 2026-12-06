@@ -872,6 +872,11 @@ public final class ForgeGameSession {
         return ids.cardOfFormer(id);
     }
 
+    /** As {@link #cardOfFormer}, the Forge card number; also of a token that has ceased to exist since. -1 if unknown. */
+    public int cardNumberOfFormer(long id) {
+        return ids.cardNumberOfFormer(id);
+    }
+
     /** The spell or ability whose targets the TARGET request being asked chooses; null outside such a request. */
     private volatile SpellAbility targeting;
 
@@ -2875,6 +2880,17 @@ public final class ForgeGameSession {
     }
 
     // ---- decisions ----
+
+    /**
+     * The engine decision (Forge controller method, with its step) whose request is being asked now, "" outside one
+     * and for the requests that name none (priority, targets, combat). An in-process client reads it while it decides
+     * (a search copy answers the other seat's choices before the root from the record, which names the method).
+     */
+    String askingMethod = "";
+
+    public String askingMethod() {
+        return askingMethod;
+    }
 
     /** Asks agent-core. The returned response, when present, satisfies the constraints. */
     Asked ask(Player p, DecisionType type, List<Candidate> candidates, SelectionConstraints constraints,

@@ -80,6 +80,18 @@ public class GameCopier {
         return this;
     }
 
+    /** Copy the sideboards whatever {@link #SKIP_SIDEBOARD} says (see {@link #withSideboards}). */
+    private boolean keepSideboards;
+
+    /**
+     * Makes {@link #makeCopy} copy the sideboards too: an anchor of a search, and a search copy from it that needs a
+     * sideboard card (games 2 and 3: a card the record shows later may be one the shadow's sampled 60 did not have).
+     */
+    public GameCopier withSideboards(final boolean keep) {
+        this.keepSideboards = keep;
+        return this;
+    }
+
     public Game getOriginalGame() {
         return origGame;
     }
@@ -681,7 +693,7 @@ public class GameCopier {
         if (side.isEmpty()) {
             return;
         }
-        int[] skip = SKIP_SIDEBOARD ? sideboardTake(side) : null;
+        int[] skip = SKIP_SIDEBOARD && !keepSideboards ? sideboardTake(side) : null;
         if (skip != null && !SideboardReach.anyIn(origGame) && !leftToSideboard()) {
             AbilityIdCounters.advance(newGame, skip);
             SIDEBOARD_SKIPPED.increment();

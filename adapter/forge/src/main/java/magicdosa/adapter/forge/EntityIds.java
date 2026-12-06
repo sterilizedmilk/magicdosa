@@ -40,6 +40,8 @@ final class EntityIds {
     /** Triggered abilities by Forge SpellAbility id: the ID issued when they triggered (design: 유발된 순간). */
     private final Map<Integer, Long> triggers = new HashMap<>();
     private final Map<Long, Long> prevOf = new HashMap<>();
+    /** A token that ceased to exist: its last entity ID and its Forge card number. */
+    private final Map<Long, Integer> ceased = new HashMap<>();
 
     /**
      * Protocol 26 (pre-gen0 audit B2): the secret that orders IDs issued where no order may carry information (the
@@ -176,6 +178,36 @@ final class EntityIds {
         return null;
     }
 
+    /**
+     * The Forge card number of the object that had entity ID {@code id} at any time, a token that has ceased to exist
+     * since included (a search copy made before it ceased still holds it under that number); -1 if unknown.
+     */
+    int cardNumberOfFormer(long id) {
+        long at = id;
+        for (int guard = 0; guard < 10_000; guard++) {
+            Card c = cardOf(at);
+            if (c != null) {
+                return c.getId();
+            }
+            Integer gone = ceased.get(at);
+            if (gone != null) {
+                return gone;
+            }
+            long later = 0;
+            for (Map.Entry<Long, Long> e : prevOf.entrySet()) {
+                if (e.getValue() == at) {
+                    later = e.getKey();
+                    break;
+                }
+            }
+            if (later == 0) {
+                return -1;
+            }
+            at = later;
+        }
+        return -1;
+    }
+
     /** Every tracked card (its current state) with its entity ID now. */
     void forEachCurrent(java.util.function.BiConsumer<Card, Long> each) {
         for (Tracked t : cards.values()) {
@@ -245,6 +277,7 @@ final class EntityIds {
         for (Pending p : pending) {
             if (p.to() == null) {
                 cards.remove(p.forgeId());
+                ceased.put(p.prevId(), p.forgeId());
                 moves.add(new Move(p.card(), p.prevId(), 0, p.from(), null));
                 continue;
             }

@@ -543,9 +543,16 @@ final class ShadowSearchBridge {
             // the other seat's actions since the anchor (its passes, casts, activations and land plays, in order): the copy
             // replays them too, or a spell it cast in response is missing at the root (audit G8 (a))
             List<Event> others = new ArrayList<>();
+            List<Event> own = new ArrayList<>(); // the root seat's casts and activations (their payments' sources)
+            List<Event> choices = new ArrayList<>();
+            java.util.Set<Long> triggerIds = new java.util.HashSet<>();
+            java.util.Set<Long> moved = new java.util.HashSet<>();
+            List<Long> fromHand = new ArrayList<>();
             for (Event e : shadowGame.rec.events.subMap(anchorSeq, false, real.getAppliedSeq(), true).values()) {
                 int seat = switch (e.getBodyCase()) {
-                    case PASS_PRIORITY -> e.getEngineHandled() ? -1 : (int) e.getPassPriority().getSeat();
+                    // every priority it had, also those it was not asked at (nothing to do): the copy's hand is
+                    // another, so which of them are asked differs
+                    case PASS_PRIORITY -> (int) e.getPassPriority().getSeat();
                     case CAST_SPELL -> (int) e.getCastSpell().getSeat();
                     case ACTIVATE_ABILITY -> (int) e.getActivateAbility().getSeat();
                     case PLAY_LAND -> (int) e.getPlayLand().getSeat();
@@ -553,9 +560,42 @@ final class ShadowSearchBridge {
                 };
                 if (seat >= 0 && seat != shadowGame.viewer) {
                     others.add(e);
+                } else if (seat == shadowGame.viewer && (e.hasCastSpell() || e.hasActivateAbility())) {
+                    own.add(e);
+                }
+                // the other seat's public choices (known gap C1): the copy answers its requests before the root from them
+                int chooser = switch (e.getBodyCase()) {
+                    case RESOLUTION_CHOICE -> (int) e.getResolutionChoice().getSeat();
+                    case TRIGGER_ORDER -> (int) e.getTriggerOrder().getSeat();
+                    case TRIGGER_STACKED -> (int) e.getTriggerStacked().getSeat();
+                    default -> shadowGame.viewer;
+                };
+                if (chooser != shadowGame.viewer) {
+                    choices.add(e);
+                    if (e.hasTriggerOrder()) {
+                        triggerIds.addAll(e.getTriggerOrder().getAbilityIdsList());
+                    } else if (e.hasTriggerStacked()) {
+                        triggerIds.add(e.getTriggerStacked().getAbilityId());
+                    }
+                }
+                if (e.hasZoneMove() && e.getZoneMove().getOwnerSeat() != shadowGame.viewer && moved.add(e.getZoneMove().getPrevId())) {
+                    moved.add(e.getZoneMove().getId()); // its later moves are not its first
+                    if (e.getZoneMove().getFrom() == magicdosa.protocol.v1.Zone.ZONE_HAND) {
+                        fromHand.add(e.getZoneMove().getPrevId());
+                    }
                 }
             }
-            anchor = new magicdosa.agent.search.ForgeSearchGame.Anchor(anchorGame, replay, anchorTops(), others);
+            Map<Long, magicdosa.protocol.v1.AbilityTriggered> triggered = new java.util.HashMap<>();
+            for (Event e : shadowGame.rec.events.headMap(real.getAppliedSeq(), true).descendingMap().values()) {
+                if (triggered.size() == triggerIds.size()) {
+                    break;
+                }
+                if (e.hasAbilityTriggered() && triggerIds.contains(e.getAbilityTriggered().getAbilityId())) {
+                    triggered.put(e.getAbilityTriggered().getAbilityId(), e.getAbilityTriggered());
+                }
+            }
+            anchor = new magicdosa.agent.search.ForgeSearchGame.Anchor(anchorGame, replay, anchorTops(), others, own,
+                new magicdosa.agent.search.ForgeSearchGame.OtherRecord(choices, triggered, fromHand));
         }
         magicdosa.agent.search.ForgeSearchGame g = new magicdosa.agent.search.ForgeSearchGame(shadowGame.game, shadowGame.session, real, shadowGame.keys,
             decks, shadowGame.gamesWon, shadowGame.rec.header.getMatchId(), shadowGame.rec.header.getGameNumber(), anchor).withSettings(shadowGame.live.search())
