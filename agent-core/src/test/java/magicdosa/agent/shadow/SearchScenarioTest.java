@@ -1288,7 +1288,17 @@ class SearchScenarioTest {
     void aComboTurnCarriesItsSearches() throws Exception {
         boolean was = magicdosa.agent.search.SubtreeCarry.ON;
         magicdosa.agent.search.SubtreeCarry.DEBUG = Boolean.parseBoolean(System.getenv().getOrDefault("CARRY_DEBUG", "false"));
-        magicdosa.agent.model.LeafNetwork.use(lifeValue(), "carry-combo");
+        // measurement (CARRY_MODEL=<onnx>): the real leaf network and the evaluation search (policy prior, 0.2 mix)
+        String model = System.getenv("CARRY_MODEL");
+        SearchConfig config = SearchConfig.of(12).perCandidate(12, 1);
+        if (model != null) {
+            magicdosa.agent.model.LeafNetwork.use(new magicdosa.agent.model.OnnxEvaluator(java.nio.file.Path.of(model),
+                new magicdosa.agent.encoder.Encoder(magicdosa.agent.encoder.Vocab.load())), "carry-combo-model");
+            config = config.withGumbel(new SearchConfig.Gumbel(false, SearchConfig.Gumbel.MAX_K, SearchConfig.Gumbel.C_VISIT,
+                SearchConfig.Gumbel.C_SCALE, true, true, SearchConfig.Gumbel.Q_FLOOR, 0, SearchConfig.Gumbel.PRIOR_MIX));
+        } else {
+            magicdosa.agent.model.LeafNetwork.use(lifeValue(), "carry-combo");
+        }
         try {
             long[] sims = new long[2];
             int[] carried = new int[2];
@@ -1296,6 +1306,9 @@ class SearchScenarioTest {
             int[] lifeLeft = new int[2];
             for (int i = 0; i < 2; i++) {
                 magicdosa.agent.search.SubtreeCarry.ON = i == 0;
+                if (System.getenv("CARRY_WARM") != null && i == 0) {
+                    warmUp(config); // measurement: the first game of a JVM pays its warm-up, not the "on" run
+                }
                 Scenario s = new Scenario("search-carry-combo-" + i, 5, 0);
                 s.seat(0).deck("Forest", 20).deck("Samwise Gamgee", 4).deck("Cauldron Familiar", 4)
                     .deck("Goblin Bombardment", 4).deck("Gilded Goose", 4).deck("Swamp", 24)
@@ -1304,7 +1317,7 @@ class SearchScenarioTest {
                         "Forest", "Forest", "Swamp");
                 s.seat(1).deck("Forest", 60).library("Forest", "Forest", "Forest", "Forest").battlefield("Forest");
                 s.seat(1).life = 6;
-                s.search = SearchConfig.of(12).perCandidate(12, 1);
+                s.search = config;
                 long t0 = System.nanoTime();
                 ShadowGame.Result r = s.play(1);
                 long ms = (System.nanoTime() - t0) / 1_000_000;
@@ -1346,6 +1359,26 @@ class SearchScenarioTest {
         } finally {
             magicdosa.agent.search.SubtreeCarry.ON = was;
             magicdosa.agent.model.LeafNetwork.use(null, "");
+        }
+    }
+
+    /** Measurement only: one throwaway game of the combo scenario, carry-over off, to warm the JVM and the network. */
+    private static void warmUp(SearchConfig config) throws Exception {
+        boolean on = magicdosa.agent.search.SubtreeCarry.ON;
+        magicdosa.agent.search.SubtreeCarry.ON = false;
+        try {
+            Scenario w = new Scenario("search-carry-combo-warm", 5, 0);
+            w.seat(0).deck("Forest", 20).deck("Samwise Gamgee", 4).deck("Cauldron Familiar", 4)
+                .deck("Goblin Bombardment", 4).deck("Gilded Goose", 4).deck("Swamp", 24)
+                .library("Swamp", "Swamp", "Swamp", "Swamp")
+                .battlefield("Samwise Gamgee", "Goblin Bombardment", "Cauldron Familiar", "Gilded Goose",
+                    "Forest", "Forest", "Swamp");
+            w.seat(1).deck("Forest", 60).library("Forest", "Forest", "Forest", "Forest").battlefield("Forest");
+            w.seat(1).life = 6;
+            w.search = config;
+            w.play(1);
+        } finally {
+            magicdosa.agent.search.SubtreeCarry.ON = on;
         }
     }
 
