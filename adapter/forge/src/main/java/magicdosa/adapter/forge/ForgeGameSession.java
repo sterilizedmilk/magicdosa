@@ -128,6 +128,9 @@ import java.util.function.Consumer;
  * {@link GameOver} at the end (Q11).
  */
 public final class ForgeGameSession {
+    // collaborators: each holds the state and logic of one family (registered in checkpoint())
+    final SeatKnowledge knowledge = new SeatKnowledge(this);
+
     /** Result of asking agent-core: the response, or why there is none. */
     /**
      * The steps of one choice asked one request at a time because each pick changes the next candidates (Q18: mana
@@ -161,14 +164,14 @@ public final class ForgeGameSession {
         }
     }
 
-    private final Game game;
+    final Game game;
     private final String matchId;
     private final int gameNumber;
     private final List<Deck> registeredDecks;
     private final int[] gamesWon;
-    private final Set<Integer> agentSeats;
+    final Set<Integer> agentSeats;
     private final DecisionClient client;
-    private final CardKeys keys;
+    final CardKeys keys;
     private final LogSink log;
     private PriorityCheck priorityCheck = PriorityCheck.NONE;
     private final Mode mode;
@@ -211,18 +214,14 @@ public final class ForgeGameSession {
     /** The session seed, kept for {@link #requestSeed}: never sent. */
     private final long sessionSeed;
 
-    private final EntityIds ids = new EntityIds();
+    final EntityIds ids = new EntityIds();
     private final ObservationBuilder observations = new ObservationBuilder(this);
-    private final GameFacts facts = new GameFacts(this);
-    /** Who has seen each object, by entity ID (Q10: an object seen by a new seat is reported to every stream). */
-    private final Map<Long, Set<Integer>> seers = new HashMap<>();
+    final GameFacts facts = new GameFacts(this);
     /** Set by Forge's "mana pool cleared" event: the next pool change is the pool emptying. */
     private boolean poolsCleared;
     /** Per seat, the cards it just arranged (scry, surveil), for the LibraryArranged event of its own stream. */
     private final Map<Integer, List<Card>> arrangedBy = new HashMap<>();
     private final Map<Integer, Long> seq = new HashMap<>();
-    private final Map<Integer, Set<Long>> visibleIds = new HashMap<>();
-    private final Map<Integer, Integer> mulligans = new HashMap<>();
     private final List<PrivilegedRecord> privileged = new ArrayList<>();
     private final Set<Integer> movedInLastSync = new HashSet<>();
     /**
@@ -235,9 +234,6 @@ public final class ForgeGameSession {
     private long decisions;
     private int snapshotTurn = -1;
     private final DecisionStats stats = new DecisionStats();
-    /** Per agent seat: the opponents' cards (Forge card id -> oracle_id) it saw in this game. */
-    private final Map<Integer, Map<Integer, String>> seenOpponentCards = new HashMap<>();
-    private Map<Integer, Map<String, Integer>> seenInEarlierGames = Map.of();
 
     /**
      * Forge fires no event when an ability triggers: triggered abilities wait in the stack's simultaneous-entry list
@@ -323,7 +319,7 @@ public final class ForgeGameSession {
         ids.salt(entityOrderSalt(seed));
         for (int s : agentSeats) {
             seq.put(s, 0L);
-            visibleIds.put(s, new HashSet<>());
+            knowledge.visibleIds.put(s, new HashSet<>());
         }
     }
 
@@ -393,22 +389,22 @@ public final class ForgeGameSession {
                 return;
             }
             ZoneType zone = c.getZone().getZoneType();
-            int[] in = from.entered.get(id);
-            long[] ctl = from.controlSince.get(id);
-            pendingTurns.put(mine, new Object[] {zone, in, ctl}); // unknown there: unknown here too
+            int[] in = from.knowledge.entered.get(id);
+            long[] ctl = from.knowledge.controlSince.get(id);
+            knowledge.pendingTurns.put(mine, new Object[] {zone, in, ctl}); // unknown there: unknown here too
             for (int s : agentSeats) {
-                Set<Long> v = from.visibleIds.get(s);
+                Set<Long> v = from.knowledge.visibleIds.get(s);
                 if (v != null && v.contains(id)) {
                     seen.computeIfAbsent(s, k -> new java.util.IdentityHashMap<>()).put(mine, c.getZone().getZoneType());
                 }
             }
         });
-        pendingSeen = seen;
+        knowledge.pendingSeen = seen;
         // protocol 26: library cards a seat looked at before a shuffle are not seen as the new objects (Forge card numbers
         // are the copy's too)
-        from.staleLook.forEach((s, cards) -> staleLook.put(s, new HashSet<>(cards)));
+        from.knowledge.staleLook.forEach((s, cards) -> knowledge.staleLook.put(s, new HashSet<>(cards)));
         facts.inherit(from.facts, c -> byNumber.get(c.getId()));
-        lookedTop.putAll(from.lookedTop); // protocol 36 (E8)
+        knowledge.lookedTop.putAll(from.knowledge.lookedTop); // protocol 36 (E8)
         // copy fidelity (2026-12-02): an ability on the stack and an effect whose source has left its zone since name
         // it by an ID no object has (a fetch land's ability, the land sacrificed; an instant's effect); the copy names
         // it the same way, not by the card's object of now (one new ID per such ID of from's)
@@ -437,9 +433,9 @@ public final class ForgeGameSession {
             }
         }
         facts.inheritSources(from.facts, game, goneId);
-        mulligans.putAll(from.mulligans);
-        from.seenOpponentCards.forEach((s, m) -> seenOpponentCards.put(s, new HashMap<>(m)));
-        seenInEarlierGames = from.seenInEarlierGames;
+        knowledge.mulligans.putAll(from.knowledge.mulligans);
+        from.knowledge.seenOpponentCards.forEach((s, m) -> knowledge.seenOpponentCards.put(s, new HashMap<>(m)));
+        knowledge.seenInEarlierGames = from.knowledge.seenInEarlierGames;
         for (int s : from.agentSeats) {
             if (agentSeats.contains(s)) {
                 // a shadow's match context is the real game's (its own registered decks hold sampled 60s)
@@ -451,33 +447,9 @@ public final class ForgeGameSession {
         }
     }
 
-    /** {@link #inheritKnowledge}: the objects each seat has seen, by the copy's card, until the first ID sync. */
-    private Map<Integer, Map<Card, ZoneType>> pendingSeen;
-    /**
-     * {@link #inheritKnowledge}: each object's entry turn and step and its control turn as {@code from} saw them (protocol
-     * 25: the copy's first sync would date every object to the root's turn), by the copy's card: {zone, int[] entered,
-     * long[] controlSince}, until the first ID sync.
-     */
-    private final Map<Card, Object[]> pendingTurns = new java.util.IdentityHashMap<>();
-
-    /**
-     * Search (2026-11-29 audit B1): whether {@code seat} knows the identity of {@code c} at this moment, as this session's
-     * observations judge it: seen now ({@link #visible}, which also drops a look made stale by a shuffle) or known
-     * without seeing it ({@link #identityKnown}).
-     */
+    /** {@link SeatKnowledge#knowsNow}. */
     public boolean knowsNow(int seat, Card c) {
-        return visible(c, player(seat)) || identityKnown(seat, c);
-    }
-
-    /**
-     * Search (2026-11-29 audit B1): whether {@code seat} knows the identity of {@code c} without seeing it now: a card in
-     * a hand it has seen as this object, a library card whose place it knows or that it is shown for the choice under
-     * way. Forge's own view does not tell these (the observation does).
-     */
-    public boolean identityKnown(int seat, Card c) {
-        ZoneType z = c.getZone() == null ? null : c.getZone().getZoneType();
-        return z == ZoneType.Library && (facts.knows(seat, c) || shownForChoice(seat, c))
-            || z == ZoneType.Hand && seen(seat, ids.idOf(c));
+        return knowledge.knowsNow(seat, c);
     }
 
     /**
@@ -504,23 +476,23 @@ public final class ForgeGameSession {
                 continue;
             }
             if (!g.getOracleId().isEmpty()) {
-                saw(viewer, c);
+                knowledge.saw(viewer, c);
             }
             if (g.hasLibraryPosition()) {
                 known.put(c, g.getLibraryPosition());
             }
             if (g.hasEnteredTurn()) { // protocol 25: the real game's entry and control turns
-                entered.put(g.getId(), new int[] {g.getEnteredTurn(), g.hasEnteredStep() ? g.getEnteredStepValue() : 0});
+                knowledge.entered.put(g.getId(), new int[] {g.getEnteredTurn(), g.hasEnteredStep() ? g.getEnteredStepValue() : 0});
             }
             if (g.hasControlledSinceTurn()) {
-                controlSince.put(g.getId(), new long[] {g.getControllerSeat(), g.getControlledSinceTurn()});
+                knowledge.controlSince.put(g.getId(), new long[] {g.getControllerSeat(), g.getControlledSinceTurn()});
             }
         }
-        visibleIds.get(viewer).addAll(seenIds);
+        knowledge.visibleIds.get(viewer).addAll(seenIds);
         for (magicdosa.protocol.v1.PlayerState ps : o.getPlayersList()) {
-            mulligans.put(ps.getSeat(), ps.getMulligans());
+            knowledge.mulligans.put(ps.getSeat(), ps.getMulligans());
             if (ps.getLibraryTopKnownToOwner() > 0) { // protocol 36 (E8): the real game's count
-                lookedTop.put(ps.getSeat(), ps.getLibraryTopKnownToOwner());
+                knowledge.lookedTop.put(ps.getSeat(), ps.getLibraryTopKnownToOwner());
             }
         }
         magicdosa.protocol.v1.PlayerState me = o.getPlayers(viewer);
@@ -542,7 +514,8 @@ public final class ForgeGameSession {
      */
     public Runnable checkpoint() {
         List<StateCopy> parts = List.of(StateCopy.of(this, Object.class), StateCopy.of(ids, Object.class),
-            StateCopy.of(facts, Object.class), StateCopy.of(observations, Object.class));
+            StateCopy.of(facts, Object.class), StateCopy.of(observations, Object.class),
+            StateCopy.of(knowledge, Object.class));
         return () -> parts.forEach(StateCopy::restore);
     }
 
@@ -652,7 +625,7 @@ public final class ForgeGameSession {
         }
         for (ZoneType z : zones) {
             for (Card c : owner.getCardsIn(z)) {
-                if (c != a && oracle.equals(keys.oracleId(c)) && !locked.contains(ids.idOf(c)) && !knownToAgents(c)) {
+                if (c != a && oracle.equals(keys.oracleId(c)) && !locked.contains(ids.idOf(c)) && !knowledge.knownToAgents(c)) {
                     b = c;
                     break;
                 }
@@ -1035,8 +1008,9 @@ public final class ForgeGameSession {
         return agentSeats.contains(seat(p));
     }
 
+    /** {@link SeatKnowledge#mulligans}. */
     int mulligans(int seat) {
-        return mulligans.getOrDefault(seat, 0);
+        return knowledge.mulligans(seat);
     }
 
     /**
@@ -1211,82 +1185,44 @@ public final class ForgeGameSession {
         return out;
     }
 
-    /** Per agent seat, the opponents' cards it saw in earlier games of the match (observation, match context). */
+    /** {@link SeatKnowledge#seenInEarlierGames}. */
     public void seenInEarlierGames(Map<Integer, Map<String, Integer>> seen) {
-        seenInEarlierGames = seen;
+        knowledge.seenInEarlierGames(seen);
     }
 
+    /** {@link SeatKnowledge#seenInEarlierGames}. */
     public Map<String, Integer> seenInEarlierGames(int viewer) {
-        return seenInEarlierGames.getOrDefault(viewer, Map.of());
+        return knowledge.seenInEarlierGames(viewer);
     }
 
-    /** The opponents' cards the seat saw in this game, by oracle_id. */
+    /** {@link SeatKnowledge#seenOpponentCards}. */
     public Map<String, Integer> seenOpponentCards(int viewer) {
-        Map<String, Integer> out = new java.util.TreeMap<>();
-        seenOpponentCards.getOrDefault(viewer, Map.of()).values().forEach(o -> out.merge(o, 1, Integer::sum));
-        return out;
+        return knowledge.seenOpponentCards(viewer);
     }
 
-    private void saw(int viewer, Card c) {
-        if (c.getOwner() != player(viewer) && !c.isToken()) {
-            seenOpponentCards.computeIfAbsent(viewer, k -> new HashMap<>()).put(c.getId(), keys.oracleId(c));
-        }
-    }
-
+    /** {@link SeatKnowledge#tookMulligan}. */
     void tookMulligan(Player p) {
-        mulligans.merge(seat(p), 1, Integer::sum);
+        knowledge.tookMulligan(p);
     }
 
-    /** Shadow games: the agent seats have seen the object {@code id} (the real game showed it to them). */
+    /** {@link SeatKnowledge#markSeen}. */
     public void markSeen(long id) {
-        for (int s : agentSeats) {
-            visibleIds.get(s).add(id);
-        }
+        knowledge.markSeen(id);
     }
 
-    /** Whether an agent seat sees the card or has seen it as this object (its identity is not a sample). */
-    private boolean knownToAgents(Card c) {
-        for (int s : agentSeats) {
-            // the agent's own hand; a shadow's own "seen" is no guide here (it saw sampled identities: what the real
-            // game showed is in {@code locked})
-            if (c.isInZone(ZoneType.Hand) && visible(c, player(s))) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    /**
-     * Cards a seat is shown for the choice it is being asked now (a library search, a look at the top cards, a scry or
-     * surveil, an order of cards moving out of a library): known to that seat, with their identity, while the choice is
-     * open (2026-11-28), whatever Forge's view says. Only that seat's observation names them; the stream already told
-     * it what they are ({@link #showTo}).
-     */
-    private final Map<Integer, Set<Card>> shownForChoice = new HashMap<>();
-
-    /** Runs {@code choice} with {@code cards} shown to {@code p} (see {@link #shownForChoice}); nested choices add up. */
+    /** {@link SeatKnowledge#whileShown}. */
     <R> R whileShown(Player p, Collection<? extends Card> cards, java.util.function.Supplier<R> choice) {
-        Set<Card> shown = shownForChoice.computeIfAbsent(seat(p), k -> java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>()));
-        Set<Card> before = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
-        before.addAll(shown);
-        shown.addAll(cards);
-        try {
-            return choice.get();
-        } finally {
-            shown.retainAll(before);
-        }
+        return knowledge.whileShown(p, cards, choice);
     }
 
-    /** Whether {@code viewer} is being shown {@code c} for the choice it is asked now. */
+    /** {@link SeatKnowledge#shownForChoice}. */
     boolean shownForChoice(int viewer, Card c) {
-        Set<Card> s = shownForChoice.get(viewer);
-        return s != null && s.contains(c);
+        return knowledge.shownForChoice(viewer, c);
     }
 
-    /** Whether the viewer has seen the object that has entity ID {@code id} now (same object: rule 400.7). */
+    /** {@link SeatKnowledge#seen}. */
     boolean seen(int viewer, long id) {
-        Set<Long> s = visibleIds.get(viewer);
-        return s != null && id != 0 && s.contains(id);
+        return knowledge.seen(viewer, id);
     }
 
     /**
@@ -1312,7 +1248,7 @@ public final class ForgeGameSession {
                 if (c.getZone() == null || !c.getZone().is(ZoneType.Library)) {
                     continue; // left the library since
                 }
-                if (visibleIds.get(viewer).contains(ids.idOf(c)) || visible(c, v)) {
+                if (knowledge.visibleIds.get(viewer).contains(ids.idOf(c)) || visible(c, v)) {
                     seenCards.add(c);
                 }
                 // every card moved to an end counts for that end's group, seen or not
@@ -1322,18 +1258,9 @@ public final class ForgeGameSession {
         }
     }
 
+    /** {@link SeatKnowledge#visible}. */
     boolean visible(Card c, Player viewer) {
-        // Forge's views lag while its tracker is frozen (state-based actions freeze it): a card that has moved into a
-        // hidden zone since (a shadow's identity swap inside them takes a graveyard card's object into a library) would
-        // still be judged by the public zone it left, and its identity taken as seen
-        ZoneType now = c.getZone() == null ? null : c.getZone().getZoneType();
-        if (staleLook(c, viewer, now)) {
-            return false;
-        }
-        if (now != c.getView().getZone() && (now == ZoneType.Library || now == ZoneType.Hand)) {
-            return now == ZoneType.Hand && c.getController() == viewer || c.getView().mayPlayerLook(viewer.getView());
-        }
-        return c.getView().canBeShownTo(viewer.getView());
+        return knowledge.visible(c, viewer);
     }
 
     ObjectRef ref(GameEntity e) {
@@ -1478,19 +1405,19 @@ public final class ForgeGameSession {
             if (id == 0 || c.getZone() == null) {
                 continue;
             }
-            Set<Integer> who = seers.computeIfAbsent(id, k -> new java.util.TreeSet<>(seatsSeeing(c)));
+            Set<Integer> who = knowledge.seers.computeIfAbsent(id, k -> new java.util.TreeSet<>(seatsSeeing(c)));
             boolean newSeer = who.add(viewer);
             for (int stream : agentSeats) {
                 boolean itSees = who.contains(stream);
                 if (stream == viewer) {
-                    boolean first = visibleIds.get(viewer).add(id);
+                    boolean first = knowledge.visibleIds.get(viewer).add(id);
                     if (!first && !c.getZone().is(ZoneType.Library)) {
                         continue; // already seen
                     }
                     // a library card is looked at again where it is now (Narset's top four holding a card seen
                     // before): which objects were looked at tells where they are, so every look is told
                     if (first) {
-                        saw(viewer, c);
+                        knowledge.saw(viewer, c);
                     }
                 } else if (!newSeer && !c.getZone().is(ZoneType.Library)) {
                     continue; // a library card looked at again is told again: which objects a dig took is public
@@ -1728,7 +1655,7 @@ public final class ForgeGameSession {
         java.util.Collections.sort(newIds);
         for (int viewer : agentSeats) {
             Player v = player(viewer);
-            Set<Integer> stale = staleLook.computeIfAbsent(viewer, k -> new HashSet<>());
+            Set<Integer> stale = knowledge.staleLook.computeIfAbsent(viewer, k -> new HashSet<>());
             for (Card c : library) {
                 if (c.getView().mayPlayerLook(v.getView())) {
                     stale.add(c.getId());
@@ -1736,27 +1663,6 @@ public final class ForgeGameSession {
             }
         }
         emitAll(false, b -> b.setLibraryShuffled(LibraryShuffled.newBuilder().setSeat(seat(p)).addAllIds(newIds)));
-    }
-
-    /**
-     * Per agent seat, the Forge card IDs of library cards Forge let that seat look at before a shuffle and still does
-     * (it keeps a card it showed visible until the card changes zone): the seat does not know any more which of the
-     * library's new IDs that card is, so it is hidden from it until Forge's permission lapses or the card leaves the
-     * library (protocol 26).
-     */
-    private final Map<Integer, Set<Integer>> staleLook = new HashMap<>();
-
-    /** Whether {@code c} is a library card whose look permission from before a shuffle is stale for {@code viewer}. */
-    private boolean staleLook(Card c, Player viewer, ZoneType now) {
-        Set<Integer> stale = staleLook.get(seat(viewer));
-        if (stale == null || !stale.contains(c.getId())) {
-            return false;
-        }
-        if (now != ZoneType.Library || !c.getView().mayPlayerLook(viewer.getView())) {
-            stale.remove(c.getId()); // the card moved, or Forge's permission lapsed: a later look counts again
-            return false;
-        }
-        return !shownForChoice(seat(viewer), c); // a choice asked now shows it again
     }
 
     /**
@@ -1783,87 +1689,60 @@ public final class ForgeGameSession {
         return out;
     }
 
-    /** Issues IDs for zone changes since the last call and streams them, with reveals (design: 사건 ② ③). */
-    /**
-     * protocol 25: the turn and step each object entered its zone in, by entity ID, as this session saw the move (the
-     * shadow sees the same moves; a shadow rebuilt at a turn start takes them from the snapshot's observation).
-     */
-    private final Map<Long, int[]> entered = new HashMap<>(); // id -> {turn, step}
-    /** protocol 25: each battlefield object's controller as last seen, and the turn that control began. */
-    private final Map<Long, long[]> controlSince = new HashMap<>(); // id -> {controller seat, turn}
-
+    /** {@link SeatKnowledge#enteredTurn}. */
     Integer enteredTurn(long id) {
-        int[] e = entered.get(id);
-        return e == null ? null : e[0];
+        return knowledge.enteredTurn(id);
     }
 
+    /** {@link SeatKnowledge#enteredStep}. */
     magicdosa.protocol.v1.Step enteredStep(long id) {
-        int[] e = entered.get(id);
-        return e == null || e[1] == 0 ? null : magicdosa.protocol.v1.Step.forNumber(e[1]);
+        return knowledge.enteredStep(id);
     }
 
-    /** The turn the object's current controller took control, or null when this session does not know. */
+    /** {@link SeatKnowledge#controlledSince}. */
     Integer controlledSince(long id) {
-        long[] c = controlSince.get(id);
-        return c == null ? null : (int) c[1];
-    }
-
-    private void trackControl() {
-        int turn = game.getPhaseHandler().getTurn();
-        for (Player p : game.getPlayers()) {
-            for (Card c : p.getCardsIn(ZoneType.Battlefield)) {
-                long id = ids.idOf(c);
-                long seat = seat(c.getController());
-                long[] was = controlSince.get(id);
-                if (was == null) {
-                    Integer in = enteredTurn(id);
-                    controlSince.put(id, new long[] {seat, in == null ? turn : in});
-                } else if (was[0] != seat) {
-                    controlSince.put(id, new long[] {seat, turn});
-                }
-            }
-        }
+        return knowledge.controlledSince(id);
     }
 
     void syncZones() {
         List<EntityIds.Move> moves = ids.sync(game);
         for (EntityIds.Move m : moves) {
             if (m.newId() != 0) {
-                entered.put(m.newId(), new int[] {game.getPhaseHandler().getTurn(), ObservationBuilder.step(game).getNumber()});
+                knowledge.entered.put(m.newId(), new int[] {game.getPhaseHandler().getTurn(), ObservationBuilder.step(game).getNumber()});
             }
         }
-        if (pendingSeen != null) {
+        if (knowledge.pendingSeen != null) {
             // a search copy's first sync (inheritKnowledge): seen objects that are still where they were
-            Map<Integer, Map<Card, ZoneType>> p = pendingSeen;
-            pendingSeen = null;
+            Map<Integer, Map<Card, ZoneType>> p = knowledge.pendingSeen;
+            knowledge.pendingSeen = null;
             p.forEach((s, cards) -> cards.forEach((c, zone) -> {
                 Card now = game.getCardState(c);
                 long id = ids.idOf(now);
                 if (id != 0 && now.getZone() != null && now.getZone().getZoneType() == zone) {
-                    visibleIds.get(s).add(id);
+                    knowledge.visibleIds.get(s).add(id);
                 }
             }));
         }
-        if (!pendingTurns.isEmpty()) {
-            pendingTurns.forEach((c, t) -> {
+        if (!knowledge.pendingTurns.isEmpty()) {
+            knowledge.pendingTurns.forEach((c, t) -> {
                 Card now = game.getCardState(c);
                 long id = ids.idOf(now);
                 if (id != 0 && now.getZone() != null && now.getZone().getZoneType() == t[0]) {
                     if (t[1] != null) {
-                        entered.put(id, ((int[]) t[1]).clone());
+                        knowledge.entered.put(id, ((int[]) t[1]).clone());
                     } else {
-                        entered.remove(id);
+                        knowledge.entered.remove(id);
                     }
                     if (t[2] != null) {
-                        controlSince.put(id, ((long[]) t[2]).clone());
+                        knowledge.controlSince.put(id, ((long[]) t[2]).clone());
                     } else {
-                        controlSince.remove(id);
+                        knowledge.controlSince.remove(id);
                     }
                 }
             });
-            pendingTurns.clear();
+            knowledge.pendingTurns.clear();
         }
-        trackControl();
+        knowledge.trackControl();
         movedInLastSync.clear();
         for (EntityIds.Move m : moves) {
             movedInLastSync.add(m.card().getId());
@@ -1910,12 +1789,12 @@ public final class ForgeGameSession {
                     .setFrom(m.prevId() == 0 ? magicdosa.protocol.v1.Zone.ZONE_NONE : ObservationBuilder.zone(m.from()))
                     .setTo(ObservationBuilder.zone(m.to())).setOwnerSeat(seat(c.getOwner()))
                     .setControllerSeat(seat(c.getController())).setFaceDown(c.isFaceDown());
-                boolean sawIt = m.to() == ZoneType.Library && m.prevId() != 0 && visibleIds.get(viewer).contains(m.prevId());
+                boolean sawIt = m.to() == ZoneType.Library && m.prevId() != 0 && knowledge.visibleIds.get(viewer).contains(m.prevId());
                 // a card the viewer saw that goes into a hand (a companion put into hand, a creature returned to its
                 // owner's hand) stays known there: confirmed information (rule 400.7: the same object until it moves)
-                boolean intoHand = m.to() == ZoneType.Hand && m.prevId() != 0 && visibleIds.get(viewer).contains(m.prevId());
+                boolean intoHand = m.to() == ZoneType.Hand && m.prevId() != 0 && knowledge.visibleIds.get(viewer).contains(m.prevId());
                 if (intoHand) {
-                    visibleIds.get(viewer).add(m.newId());
+                    knowledge.visibleIds.get(viewer).add(m.newId());
                 }
                 if (vis || sawIt || intoHand) {
                     z.setOracleId(keys.oracleId(c)).setFace(keys.face(c));
@@ -1938,7 +1817,7 @@ public final class ForgeGameSession {
             for (EntityIds.Move m : moves) {
                 if (m.to() == ZoneType.Library) {
                     intoAll.add(m.card());
-                    if (m.prevId() != 0 && visibleIds.get(viewer).contains(m.prevId())) {
+                    if (m.prevId() != 0 && knowledge.visibleIds.get(viewer).contains(m.prevId())) {
                         into.add(m.card());
                     }
                 }
@@ -1955,7 +1834,7 @@ public final class ForgeGameSession {
         int[] seeing = seeing(all);
         for (int viewer : agentSeats) {
             Player v = player(viewer);
-            Set<Long> seen = visibleIds.get(viewer);
+            Set<Long> seen = knowledge.visibleIds.get(viewer);
             for (int i = 0; i < all.size(); i++) {
                 Card c = all.get(i);
                 long id = ids.idOf(c);
@@ -1963,7 +1842,7 @@ public final class ForgeGameSession {
                     continue;
                 }
                 seen.add(id);
-                saw(viewer, c);
+                knowledge.saw(viewer, c);
                 long prev = ids.prevIdOf(id);
                 boolean wasHidden = prev == 0 ? c.getZone().is(ZoneType.Library) || c.getZone().is(ZoneType.Hand)
                     : !seen.contains(prev);
@@ -1997,7 +1876,7 @@ public final class ForgeGameSession {
             if (id == 0 || c.getZone() == null) {
                 continue;
             }
-            Set<Integer> before = seers.get(id);
+            Set<Integer> before = knowledge.seers.get(id);
             if (before != null && !seenByAnotherSeat(seeing[i], before)) {
                 continue; // nothing new: the union below would be {@code before} and nothing is told (no set built)
             }
@@ -2005,7 +1884,7 @@ public final class ForgeGameSession {
             if (before != null) {
                 now.addAll(before); // who has seen an object only grows (showTo adds seats Forge does not track)
             }
-            seers.put(id, now);
+            knowledge.seers.put(id, now);
             if (before == null || before.containsAll(now)
                     || !(c.getZone().is(ZoneType.Hand) || c.getZone().is(ZoneType.Library))) {
                 continue;
@@ -2090,86 +1969,9 @@ public final class ForgeGameSession {
         }
     }
 
-    /**
-     * Protocol 36 (encoder 11 item E8): per seat, how many cards on top of its library it has looked at (scry, surveil)
-     * since the library was last shuffled, still there. Kept from public events only (the arrangement's counts, cards
-     * leaving or entering the library), so a shadow game whose hidden cards are samples, which it reorders to follow the
-     * real game, keeps the same count.
-     */
-    private final Map<Integer, Integer> lookedTop = new HashMap<>();
-
-    /**
-     * A scry ({@code before}: Forge announces it before it moves the cards; the {@code toBottom} moves that follow each
-     * take one off, so they are added here) or a surveil (announced after its moves: the cards put into the graveyard
-     * have been taken off already) that kept {@code toTop} of the cards it looked at on top.
-     */
-    private void lookedAtTop(Player p, int toTop, int toBottom, int toGraveyard, boolean before) {
-        if (p == null) {
-            return;
-        }
-        int k = lookedTop.getOrDefault(seat(p), 0);
-        int below = before ? Math.max(0, k - toTop - toBottom - toGraveyard) + toBottom : Math.max(0, k - toTop);
-        lookedTop.put(seat(p), toTop + below);
-    }
-
-    /** E8: the events that change the count. */
-    private void lookedTopEvent(GameEvent event) {
-        if (event instanceof GameEventScry e) {
-            // Forge announces a scry before it moves the cards
-            lookedAtTop(game.getPlayer(e.player()), e.toTop(), e.toBottom(), 0, true);
-        } else if (event instanceof GameEventSurveil e) {
-            // and a surveil after
-            lookedAtTop(game.getPlayer(e.player()), e.toLibrary(), 0, e.toGraveyard(), false);
-        } else if (event instanceof GameEventShuffle e) {
-            Player p = game.getPlayer(e.player());
-            if (p != null) {
-                lookedTop.remove(seat(p));
-            }
-        } else if (event instanceof forge.game.event.GameEventCardChangeZone e) {
-            lookedTopMove(e);
-        }
-    }
-
-    /**
-     * E8: a card moved out of a library (drawn, milled, exiled from the top: a search shuffles after), to the bottom of
-     * its library (a scry's bottom, a look whose rest goes to the bottom), or into a library at a place inside the known
-     * top (it is not one the owner looked at: the count stops there). A move to the top inside the library is a scry's
-     * or surveil's kept card, already counted (Forge moves a library card to the top inside its library only for those
-     * in the four decks; a search that puts a card on top shuffles first, which ends the count).
-     */
-    private void lookedTopMove(forge.game.event.GameEventCardChangeZone e) {
-        boolean fromLib = e.from() != null && e.from().zoneType() == ZoneType.Library;
-        boolean toLib = e.to() != null && e.to().zoneType() == ZoneType.Library;
-        if (fromLib && !(toLib && e.from().equals(e.to()))) {
-            Player owner = game.getPlayer(e.from().player());
-            if (owner != null) {
-                lookedTop.computeIfPresent(seat(owner), (s, k) -> Math.max(0, k - 1));
-            }
-        }
-        if (!toLib) {
-            return;
-        }
-        Player owner = game.getPlayer(e.to().player());
-        Card c = game.findByView(e.card());
-        if (owner == null || c == null || c.getZone() == null || !c.getZone().is(ZoneType.Library)) {
-            return;
-        }
-        List<Card> lib = new ArrayList<>();
-        c.getZone().getCards().forEach(lib::add);
-        int idx = lib.indexOf(c);
-        int k = lookedTop.getOrDefault(seat(owner), 0);
-        if (fromLib && e.from().equals(e.to())) {
-            if (idx > 0 && idx == lib.size() - 1) {
-                lookedTop.put(seat(owner), Math.max(0, k - 1)); // to the bottom: out of the top part
-            }
-        } else if (idx >= 0 && idx < k) {
-            lookedTop.put(seat(owner), idx);
-        }
-    }
-
-    /** Protocol 36 (E8): the count for {@code p}, at most its library's size. */
+    /** {@link SeatKnowledge#libraryTopKnownToOwner}. */
     public int libraryTopKnownToOwner(Player p) {
-        return Math.min(lookedTop.getOrDefault(seat(p), 0), p.getCardsIn(ZoneType.Library).size());
+        return knowledge.libraryTopKnownToOwner(p);
     }
 
     /** A seat arranged the top of a library (scry, surveil): kept for the LibraryArranged event of its stream. */
@@ -2487,7 +2289,7 @@ public final class ForgeGameSession {
     }
 
     private void translate(GameEvent event) {
-        lookedTopEvent(event); // protocol 36 (E8): game state, kept also before the stream starts
+        knowledge.lookedTopEvent(event); // protocol 36 (E8): game state, kept also before the stream starts
         if (event instanceof GameEventGameStarted e) {
             firstPlayer = game.getPlayer(e.firstTurn()); // the play/draw choice is made: the match context shows it
             snapshot();
