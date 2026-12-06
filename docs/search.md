@@ -783,8 +783,12 @@ gen1 logs).
     next spell come a priority late or not at all (mxs-7-g2 decision 213).
 - **What the record does not show** follows the copy's deal and is counted ("replay: the other seat's recorded scry
   count, its cards by the copy's deal", "... hidden order, left as the copy has it"): which cards a scry put on the
-  bottom, an order inside a library. A request the record does not answer at all goes to the copy's Forge AI, counted
-  with its cause ("before the root, not answered from the record: <method> (<why>)").
+  bottom, an order inside a library. A request the record does not answer at all is answered by the policy head
+  (12-06 user decision; the leaf model's, as in the turn playout), never by the copy's Forge AI. It is counted with its
+  cause ("before the root, not answered from the record: <method> (<why>)", then "before the root, answered by the
+  policy head: <type>"). The same holds for the other seat's requests before an unanchored root. Without a model the
+  simulation fails ("before the root, no model to answer: <type>", a search failure). A request with no candidates is
+  the engine's own step, as in the real game. 0 cases in the gen0-c305 mixed-prior logs.
 - Floating mana the other seat made outside a payment (`ACTIVATE_MANA_ABILITY`) is not replayed (≤0.27% of roots).
 
 ### Real gen1 roots (audit-skew recheck, 2026-12-03)

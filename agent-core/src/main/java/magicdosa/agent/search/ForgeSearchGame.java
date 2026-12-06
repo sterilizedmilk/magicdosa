@@ -990,6 +990,12 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
         counts.merge(what, 1, Integer::sum);
     }
 
+    /**
+     * Test only: the other seat's recorded choices before the root are left out, so its requests there are ones the
+     * record does not answer (no real log has one: 0 in the gen0-c305 mixed-prior logs).
+     */
+    public static volatile boolean IGNORE_OTHER_CHOICES;
+
     private Boolean fromSideboard;
 
     /** Whether the anchor holds a card in a sideboard that the copy must deal (shown by the record since; see deal). */
@@ -1578,9 +1584,9 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
                 }
                 if (r.getType() != DecisionType.DECISION_TYPE_PRIORITY) {
                     // what its replayed action set off asks it (since 197acf0; sgen1-6-g1: ordering its own triggers,
-                    // then a Dragon's Rage Channeler surveil): Forge AI answers, as the other seat's requests before an
-                    // unanchored root are answered (counted "before the root"; the root observation check shows the
-                    // effect on the root)
+                    // then a Dragon's Rage Channeler surveil) and the record does not answer: the policy head answers,
+                    // as the other seat's requests before an unanchored root are answered (counted "before the root";
+                    // the root observation check shows the effect on the root)
                     return null;
                 }
                 throw new IllegalStateException("replay: the other seat asked " + r.getType());
@@ -1750,7 +1756,7 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
             return e == null ? null : e.getResolutionChoice();
         }
 
-        /** A request of the other seat before the root that the record does not answer: counted with its cause; Forge AI. */
+        /** A request of the other seat before the root that the record does not answer: counted with its cause; the policy head answers. */
         private DecisionResponse notRecorded(DecisionRequest r, String why) {
             String method = session.askingMethod();
             if (Boolean.getBoolean("magicdosa.search.debug") && notRecordedPrinted++ < 12) { // diagnosis only
@@ -1821,9 +1827,12 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
          * its public choices in the record (known gap C1, 2026-12-05). The request's engine method names the choice
          * ({@code ResolutionChoice.engine_prompt}); a trigger order and a triggered ability's targets have their own
          * events. What the record does not show (a scry's cards, an order inside a library) follows the copy's deal and is
-         * counted; a request the record does not answer goes to the copy's Forge AI, counted with its cause.
+         * counted; a request the record does not answer goes to the policy head, counted with its cause.
          */
         private DecisionResponse recordedChoice(DecisionRequest r, DecisionResponse.Builder out) {
+            if (IGNORE_OTHER_CHOICES) {
+                return notRecorded(r, "the record is left out (test)");
+            }
             OtherRecord rec = anchor.record();
             String method = session.askingMethod();
             int colon = method.indexOf(':');
@@ -2351,13 +2360,31 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
                 }
             }
             if (!askedRoot && r.getSeat() != rootSeat) {
-                // the other seat is asked before the root (its triggers the copy puts on the stack first): Forge AI
-                count("before the root: " + r.getType().name().replace("DECISION_TYPE_", ""));
-                count("before the root, asked: " + r.getType().name().replace("DECISION_TYPE_", "") + " "
+                // the other seat is asked before the root and the record has no answer (an anchored copy: counted with
+                // its cause by notRecorded; an unanchored one: its triggers the copy puts on the stack first). The
+                // policy head answers (2026-12-06 user decision), never the copy's Forge AI; without a model the
+                // simulation fails.
+                String type = r.getType().name().replace("DECISION_TYPE_", "");
+                count("before the root: " + type);
+                count("before the root, asked: " + type + " "
                     + r.getContext().getEnginePrompt() + (r.getContext().getChoiceKind().isEmpty() ? "" : " (" + r.getContext().getChoiceKind() + ")"));
-                delegate = true;
-                delegatedAt = magicdosa.agent.Timing.start();
-                return out.build();
+                if (r.getCandidatesCount() == 0 || r.getConstraints().getMax() == 0) {
+                    // nothing to choose from: the engine's own step, as in the real game (an intended delegation there)
+                    count("before the root, no candidates, left to the engine: " + type);
+                    delegate = true;
+                    delegatedAt = magicdosa.agent.Timing.start();
+                    return out.build();
+                }
+                if (playoutPolicy == null) {
+                    count("before the root, no model to answer: " + type);
+                    throw new IllegalStateException("before the root: the other seat's " + type
+                        + " is not in the record and no model is loaded to answer it");
+                }
+                long tp = magicdosa.agent.Timing.start();
+                List<Integer> chosen = playoutPolicy.decide(r).getChosenList();
+                magicdosa.agent.Timing.addHistogram("search.beforeRootPolicy", tp);
+                count("before the root, answered by the policy head: " + type);
+                return out.addAllChosen(chosen).build();
             }
             boolean isRoot = !askedRoot;
             askedRoot = true;
