@@ -4,6 +4,8 @@ import com.google.protobuf.Descriptors.FieldDescriptor;
 import com.google.protobuf.Message;
 import magicdosa.protocol.v1.Candidate;
 import magicdosa.protocol.v1.DecisionRequest;
+import magicdosa.protocol.v1.GameObject;
+import magicdosa.protocol.v1.Zone;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -282,6 +284,74 @@ public final class CanonicalKey {
             out.append(" | ").append(obj == null ? "#" + id : obj);
         }
         return out.toString();
+    }
+
+    /**
+     * The root arm a candidate belongs to: {@link #contentName} with two classes of objects compared more loosely
+     * (2026-12-06 user decision, search-redundant-1206 item C: "패에있는 동일한 카드는 구분할 이유가 없고 전장에 있는대지는
+     * 이번턴 입장 여부 외에는 부여마법 붙어있는거 아닌한 합쳐도 될듯"; coordinator: tapped state, counters and anything
+     * attached also keep lands apart, and animated lands stay as other permanents):
+     * <ul>
+     * <li>a card in hand: without the turn and step it entered the hand (two Lightning Bolts drawn on different turns);
+     * <li>a land on the battlefield that is not a creature: whether it entered (and came under its controller's control)
+     * this turn instead of the turn and step, plus the contents of every object attached to it.
+     * </ul>
+     * Every other field (tapped, counters, characteristics, ...) and every other object compare as in contentName. A
+     * land without characteristics is not known to be a land and stays as today.
+     */
+    public static String armName(DecisionRequest r, Candidate c) {
+        Map<Long, String> content = new HashMap<>();
+        collect(r.getObservation(), content);
+        int turn = r.getObservation().getGame().getTurn();
+        Map<Long, GameObject> objects = new HashMap<>();
+        Map<Long, List<String>> attached = new HashMap<>();
+        for (GameObject o : r.getObservation().getObjectsList()) {
+            objects.put(o.getId(), o);
+            if (o.getAttachedToId() != 0) {
+                attached.computeIfAbsent(o.getAttachedToId(), k -> new ArrayList<>())
+                    .add(com.google.protobuf.TextFormat.shortDebugString(renumber(o, Map.of())));
+            }
+        }
+        StringBuilder out = new StringBuilder(com.google.protobuf.TextFormat.shortDebugString(renumber(c, Map.of())));
+        List<Long> ids = new ArrayList<>();
+        ids(c, ids);
+        for (long id : ids) {
+            GameObject o = objects.get(id);
+            String obj = o == null ? null : looseContent(o, turn, attached.getOrDefault(id, List.of()));
+            if (obj == null) {
+                obj = content.get(id);
+            }
+            out.append(" | ").append(obj == null ? "#" + id : obj);
+        }
+        return out.toString();
+    }
+
+    /** {@link #armName}'s content of a hand card or a non-creature land; null for any other object. */
+    private static String looseContent(GameObject o, int turn, List<String> attachments) {
+        if (o.getZone() == Zone.ZONE_HAND) {
+            GameObject g = o.toBuilder().clearEnteredTurn().clearEnteredStep().clearControlledSinceTurn().build();
+            return "GameObject:" + com.google.protobuf.TextFormat.shortDebugString(renumber(g, Map.of()));
+        }
+        List<String> types = o.getCharacteristics().getTypesList();
+        if (o.getZone() != Zone.ZONE_BATTLEFIELD || !types.contains("Land") || types.contains("Creature")) {
+            return null;
+        }
+        GameObject.Builder g = o.toBuilder().clearEnteredStep();
+        if (o.hasEnteredTurn()) {
+            g.setEnteredTurn(o.getEnteredTurn() == turn ? 1 : 0);
+        }
+        if (o.hasControlledSinceTurn()) {
+            g.setControlledSinceTurn(o.getControlledSinceTurn() == turn ? 1 : 0);
+        }
+        List<String> sorted = new ArrayList<>(attachments);
+        java.util.Collections.sort(sorted);
+        return "GameObject:" + com.google.protobuf.TextFormat.shortDebugString(renumber(g.build(), Map.of()))
+            + (sorted.isEmpty() ? "" : " attached " + sorted);
+    }
+
+    /** The entity IDs a message refers to, in field order. */
+    static void idsOf(Message m, List<Long> out) {
+        ids(m, out);
     }
 
     /** The entity IDs a message refers to, in field order. */
