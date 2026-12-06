@@ -125,8 +125,14 @@ final class Asking {
 
     List<Integer> decide(DecisionType type, String method, List<Candidate> candidates, SelectionConstraints c,
                          DecisionContext ctx, ForgeGameSession.Bundle bundle, java.util.function.Supplier<List<Integer>> forgeAi) {
-        ForgeGameSession.Asked asked = owner.session.resolveDelegation(
-            owner.session.ask(owner.decider, owner.getPlayer(), type, candidates, c, ctx, List.of(), bundle), forgeAi, method);
+        owner.session.askingMethod = method;
+        ForgeGameSession.Asked asked;
+        try {
+            asked = owner.session.resolveDelegation(
+                owner.session.ask(owner.decider, owner.getPlayer(), type, candidates, c, ctx, List.of(), bundle), forgeAi, method);
+        } finally {
+            owner.session.askingMethod = "";
+        }
         if (!asked.ok()) {
             owner.session.record(asked, List.of(), method, true, asked.failure());
             return null;
