@@ -1177,6 +1177,31 @@ public class ReplayAiController extends ObservedAiController {
         return r == null ? super.answerChooseCardsToDelve(genericAmount, grave) : new CardCollection(cards(r));
     }
 
+    /** A real payment's convoke: the recorded cards with the recorded shards (a cost check: Forge AI's own answer). */
+    @Override
+    protected Map<Card, forge.card.mana.ManaCostShard> answerChooseCardsForConvokeOrImprovise(SpellAbility sa,
+            forge.card.mana.ManaCost manaCost, CardCollectionView untappedCards, boolean artifacts, boolean creatures,
+            Integer maxReduction, boolean real) {
+        if (!real) {
+            return super.answerChooseCardsForConvokeOrImprovise(sa, manaCost, untappedCards, artifacts, creatures, maxReduction, false);
+        }
+        ResolutionChoice r = choice("chooseCardsForConvokeOrImprovise");
+        if (r != null) {
+            List<Card> cards = cards(r);
+            List<forge.card.mana.ManaCostShard> shards = convokeShards(r.getValuesList());
+            if (shards != null && shards.size() == cards.size() && cards.size() == r.getChosenCount()
+                    && cards.stream().allMatch(untappedCards::contains)) {
+                Map<Card, forge.card.mana.ManaCostShard> out = new java.util.LinkedHashMap<>();
+                for (int i = 0; i < cards.size(); i++) {
+                    out.put(cards.get(i), shards.get(i));
+                }
+                return out;
+            }
+            source.mismatch(seat, "chooseCardsForConvokeOrImprovise: recorded cards or shards not usable here");
+        }
+        return super.answerChooseCardsForConvokeOrImprovise(sa, manaCost, untappedCards, artifacts, creatures, maxReduction, true);
+    }
+
     @Override
     protected List<AbilitySub> answerChooseModeForAbility(SpellAbility sa, List<AbilitySub> possible, int min, int num, boolean allowRepeat) {
         if (scripted && !recordedModes.isEmpty()) {
