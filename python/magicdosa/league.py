@@ -1623,8 +1623,9 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
         v = value_trend(lg, a.name)
         print("value-trend: no holdout" if v is None else json.dumps({k: v[k] for k in ("rows", "auc", "ece")}))
     elif a.cmd == "pregame-metrics":
-        from .pretrain import _setup_threads
-        _setup_threads(a.threads)
+        if a.start_values and holdout_shards(lg):  # torch only for the value head (--play and --calibration need none)
+            from .pretrain import _setup_threads
+            _setup_threads(a.threads)
         d = pregame_metrics(lg, a.name, start_values=a.start_values, calibration=a.calibration, play=a.play)
         print(json.dumps({k: (v.get("ece") if k == "start_values" else v.get("agree") if k == "calibration"
                               else v.get("games")) for k, v in d.items() if isinstance(v, dict)}))
