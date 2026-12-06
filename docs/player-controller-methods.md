@@ -28,6 +28,7 @@ Counts: protocol decision 51, intended delegation (recorded) 3, flow 15, unclass
 | `chooseCardsForEffect` | 7 | protocol decision | CHOOSE_CARDS |
 | `chooseCardsForZoneChange` | 9 | protocol decision | CHOOSE_CARDS |
 | `chooseCardsToDelve` | 2 | protocol decision | CHOOSE_CARDS |
+| `chooseCardsForConvokeOrImprovise` | 6 | protocol decision | CHOOSE_CARDS one card per step, in a bundle (ConvokeSteps, 12-07; Chord of Calling); a cost check assumes the largest reduction and asks nothing; the real choice is public (ResolutionChoice with each card's shard) and replayed by ReplayAiController |
 | `chooseCardsToDiscardFrom` | 6 | protocol decision | CHOOSE_CARDS |
 | `chooseCardsToDiscardToMaximumHandSize` | 1 | protocol decision | CHOOSE_CARDS |
 | `chooseColor` | 3 | protocol decision | CHOOSE_OPTION |
@@ -85,7 +86,6 @@ Counts: protocol decision 51, intended delegation (recorded) 3, flow 15, unclass
 | `revealAISkipCards` | 2 | flow | information only |
 | `revealAnte` | 2 | flow | information only |
 | `revealUnsupported` | 1 | flow | information only |
-| `chooseCardsForConvokeOrImprovise` | 6 | unclassified (counted) | Forge AI answers; not reached by the target decks so far |
 | `chooseCardsForEffectMultiple` | 4 | unclassified (counted) | Forge AI answers; not reached by the target decks so far |
 | `chooseCardsForSplice` | 2 | unclassified (counted) | Forge AI answers; not reached by the target decks so far |
 | `chooseCardsPile` | 4 | unclassified (counted) | Forge AI answers; not reached by the target decks so far |

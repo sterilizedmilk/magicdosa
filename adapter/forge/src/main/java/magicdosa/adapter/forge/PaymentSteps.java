@@ -648,6 +648,7 @@ final class PaymentSteps {
                     List<Integer> chosen = owner.asking.decide(DecisionType.DECISION_TYPE_MANA_PAYMENT, "applyManaToCost", candidates, Asking.ONE,
                         owner.asking.context(ability).setManaCost(toPay.toString()).addAllPaidSourceIds(paidSources)
                             .setPaidManaUnits(ability.getPayingMana().size()).setPaidLife(lifeToPay + lifePaidBySources)
+                            .setPaidConvoke(owner.convoke.paid)
                             .setEnginePrompt(prompt == null ? "" : prompt).build(),
                         bundle, () -> List.of(forgeAiPaymentStep(toPay, options, plan)));
                     if (chosen == null) {

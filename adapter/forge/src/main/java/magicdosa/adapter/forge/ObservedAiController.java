@@ -251,7 +251,13 @@ public class ObservedAiController extends PlayerControllerAi {
         if (effect) {
             forgetCastPayment(sa);
         }
-        return super.payManaCost(toPay, costPartMana, sa, prompt, matrix, effect);
+        int armed = convokeArmed;
+        convokeArmed = 1; // the payment adjusts its cost first (convoke: a real choice)
+        try {
+            return super.payManaCost(toPay, costPartMana, sa, prompt, matrix, effect);
+        } finally {
+            convokeArmed = armed;
+        }
     }
 
     @Override
@@ -1476,10 +1482,69 @@ public class ObservedAiController extends PlayerControllerAi {
         return super.chooseCardsToDiscardUnlessType(min, hand, unlessTypes, sa);
     }
 
+    /**
+     * Convoke, improvise, waterbend (Forge's cost adjustment): the untapped creatures or artifacts that pay part of a
+     * mana cost, each with the shard it pays. Forge asks this while checking a cost (test mode: nothing is tapped; not
+     * a decision) and once in a real payment ({@link #convokeIsReal}). The real answer is public (the cards are tapped)
+     * and is reported with the shard each card paid ({@code values}: the shards' short strings, in card order).
+     */
     @Override
-    public Map<Card, ManaCostShard> chooseCardsForConvokeOrImprovise(SpellAbility sa, ManaCost manaCost, CardCollectionView untappedCards, boolean artifacts, boolean creatures, Integer maxReduction) {
-        unclassified("chooseCardsForConvokeOrImprovise");
+    public final Map<Card, ManaCostShard> chooseCardsForConvokeOrImprovise(SpellAbility sa, ManaCost manaCost, CardCollectionView untappedCards, boolean artifacts, boolean creatures, Integer maxReduction) {
+        boolean real = convokeIsReal();
+        Map<Card, ManaCostShard> r;
+        answering++;
+        try {
+            r = answerChooseCardsForConvokeOrImprovise(sa, manaCost, untappedCards, artifacts, creatures, maxReduction, real);
+        } finally {
+            answering--;
+        }
+        if (real && !weighing && answering == 0) {
+            List<ChoiceValue> shards = new ArrayList<>();
+            r.values().forEach(s -> shards.add(ChoiceValue.newBuilder().setText(s.toShortString()).build()));
+            session.choice(player, DecisionType.DECISION_TYPE_CHOOSE_CARDS, "chooseCardsForConvokeOrImprovise",
+                new ArrayList<>(r.keySet()), null, shards);
+        }
+        return r;
+    }
+
+    /**
+     * Set by {@link #payManaCost} until the payment's first convoke question: Forge AI's real payment
+     * (ComputerUtilMana.payManaCost) adjusts the cost (test off) before anything else asks.
+     */
+    private int convokeArmed;
+
+    /** Whether this convoke question is the real payment's (consumed by the call); otherwise a cost check. */
+    protected boolean convokeIsReal() {
+        if (convokeArmed > 0) {
+            convokeArmed = 0;
+            return true;
+        }
+        return false;
+    }
+
+    /** The answer: Forge AI's, for a check and a real payment alike. */
+    protected Map<Card, ManaCostShard> answerChooseCardsForConvokeOrImprovise(SpellAbility sa, ManaCost manaCost,
+            CardCollectionView untappedCards, boolean artifacts, boolean creatures, Integer maxReduction, boolean real) {
         return super.chooseCardsForConvokeOrImprovise(sa, manaCost, untappedCards, artifacts, creatures, maxReduction);
+    }
+
+    /** {@code values} of a reported convoke choice back as shards; null when one is not a shard. */
+    static List<ManaCostShard> convokeShards(List<ChoiceValue> values) {
+        List<ManaCostShard> out = new ArrayList<>();
+        for (ChoiceValue v : values) {
+            ManaCostShard found = null;
+            for (ManaCostShard s : ManaCostShard.values()) {
+                if (s.toShortString().equals(v.getText())) {
+                    found = s;
+                    break;
+                }
+            }
+            if (found == null) {
+                return null;
+            }
+            out.add(found);
+        }
+        return out;
     }
 
     @Override
