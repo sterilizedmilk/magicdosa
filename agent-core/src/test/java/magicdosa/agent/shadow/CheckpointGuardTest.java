@@ -367,9 +367,8 @@ class CheckpointGuardTest {
         };
     }
 
-    /** A session and its controllers after a few turns of a real game: everything of ours they reach is checkpointed. */
-    @Test
-    void everyMutableFieldReachableFromTheCheckpointRootsIsRestored() throws Exception {
+    /** The guard's game: two turns of a real game with library looks, a choice and both seats' permanents. */
+    private static Scenario played() throws Exception {
         Scenario s = new Scenario("checkpoint-guard", 5, 0);
         s.seat(0).deck("Island", 26).deck("Plains", 30).deck("Geier Reach Sanitarium", 4)
             .library("Island", "Plains", "Island", "Plains", "Island", "Plains")
@@ -383,6 +382,13 @@ class CheckpointGuardTest {
             .hand("Solitude", "Prismatic Ending", "Wrath of the Skies")
             .battlefield("Geier Reach Sanitarium", "Island", "Plains");
         s.play(2);
+        return s;
+    }
+
+    /** A session and its controllers after a few turns of a real game: everything of ours they reach is checkpointed. */
+    @Test
+    void everyMutableFieldReachableFromTheCheckpointRootsIsRestored() throws Exception {
+        Scenario s = played();
         Game game = s.realGame();
         ForgeGameSession session = s.realSession();
         Map<Object, String> roots = new IdentityHashMap<>();
@@ -425,6 +431,63 @@ class CheckpointGuardTest {
         // an unmodifiable view is skipped by StateCopy: safe only while nothing changes the collection behind it
         assertEquals(Set.of("ForgeGameSession.agentSeats: UnmodifiableSet"), VIEWS,
             "unmodifiable or synchronized views among checkpointed fields changed: check what holds the collection behind each");
+    }
+
+    /** The "Class.field" names of every field of ours reachable from {@code root}. */
+    private static Set<String> fieldNames(Object root) throws IllegalAccessException {
+        Map<Object, String> roots = new IdentityHashMap<>();
+        roots.put(root, "session");
+        Set<String> names = new TreeSet<>();
+        for (Object o : reachable(roots).keySet()) {
+            for (Field f : fields(o)) {
+                names.add(f.getDeclaringClass().getSimpleName() + "." + f.getName());
+            }
+        }
+        return names;
+    }
+
+    /**
+     * A search copy's session ({@code attachToCopy}, {@code inheritKnowledge}, a first look at the game) never takes a checkpoint, but it is
+     * the same class: its checkpoint must restore every field too, and it must reach the same fields as the real
+     * session's, so that a collaborator's state cannot be registered for one kind of session only.
+     */
+    @Test
+    void aSearchCopysSessionReachesAndRestoresTheSameFields() throws Exception {
+        Scenario s = played();
+        Game game = s.realGame();
+        ForgeGameSession real = s.realSession();
+        ForgeGameSession copy = new ForgeGameSession(game, "checkpoint-guard-copy", 1,
+            List.of(new forge.deck.Deck("a"), new forge.deck.Deck("b")), new int[2], Set.of(0, 1),
+            new magicdosa.adapter.forge.DecisionClient() {
+                @Override
+                public magicdosa.protocol.v1.HelloReply hello(magicdosa.protocol.v1.Hello hello) {
+                    return magicdosa.protocol.v1.HelloReply.getDefaultInstance();
+                }
+
+                @Override
+                public void send(magicdosa.protocol.v1.AdapterMessage message) {
+                }
+
+                @Override
+                public magicdosa.protocol.v1.DecisionResponse decide(magicdosa.protocol.v1.DecisionRequest request) {
+                    throw new UnsupportedOperationException("no decisions in this test");
+                }
+            }, Scenario.keys(), magicdosa.adapter.forge.LogSink.DISCARD, magicdosa.protocol.v1.Mode.MODE_TRAINING, 7L);
+        copy.attachToCopy();
+        copy.inheritKnowledge(real);
+        try {
+            // as a copy's first request does: the session takes in the game's zones, so its ID table has entries
+            copy.observe(0);
+            assertEquals(fieldNames(real), fieldNames(copy), "fields of ours reachable from a search copy's session and from the real one");
+            Map<Object, String> roots = new IdentityHashMap<>();
+            roots.put(copy, "copy");
+            Outcome r = check(roots, copy::checkpoint);
+            System.out.println("checkpoint guard, search copy's session: objects " + r.objects() + ", fields changed " + r.changed());
+            assertTrue(r.changed() > 30, "the guard changed only " + r.changed() + " fields");
+            assertEquals(List.of(), r.notRestored(), "not restored by the checkpoint of a search copy's session");
+        } finally {
+            copy.stopListening();
+        }
     }
 
     /** A collaborator with mutable state, as a split would make one. */

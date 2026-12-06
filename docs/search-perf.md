@@ -65,7 +65,7 @@ another search game, so only runs made back to back compare; the final idle-CPU 
 
 | Commit | Change | Before | After |
 | --- | --- | --- | --- |
-| `f98cb36` | The copy's session goes quiet once the walk leaves the tree (`ForgeGameSession.quiet()`, `Chooser.outOfTree()`): no events, reveals, facts, snapshots, observations, privileged records, information or action keys; entity, ability and trigger IDs as before | 112.0 | 84.6 (paired run) |
+| `f98cb36` | The copy's session goes quiet once the walk leaves the tree (`EventStream.quiet()`, `Chooser.outOfTree()`): no events, reveals, facts, snapshots, observations, privileged records, information or action keys; entity, ability and trigger IDs as before | 112.0 | 84.6 (paired run) |
 | `51607eb` | A quiet session stops the potential-cast check at the first one found (only "is there one" is read: the mana-only filter) | 75.2 | 72.5 / 73.5 (two runs) |
 
 Tried and dropped: a `BitSet` instead of a `HashSet` of present card IDs in `EntityIds.sync`. Identical results, but

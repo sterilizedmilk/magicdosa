@@ -17,6 +17,7 @@ same seeds give byte-identical game logs.
 | Class | Module | Role |
 | --- | --- | --- |
 | `ForgeGameSession` | adapter | One game as protocol: subscribes to Forge's event bus, per-seat event streams, turn-start snapshots, decision requests, the game log (through a `LogSink`) |
+| `SeatKnowledge`, `LibraryIdentity`, `ZoneSync`, `EventTranslator`, `EventStream`, `DecisionExchange` | adapter | The session's collaborators (12-06 / 12-07 split, behaviour unchanged): what each seat has seen and each object's entry and control turns; shuffle re-issue of library IDs and identity trades; the ID sync with its reveals, library moves and the turn-start snapshot; Forge events to protocol events (casts, payments, triggers); the per-seat streams and the events held during an action; asking agent-core and recording the answer or the delegation. Each reaches the session through `session`; the session keeps the life cycle (`start`, `attachToCopy`, `inheritKnowledge`, `resume`, `checkpoint`, `finish`), the accessors, the `@Subscribe onEvent` and a one-line forwarder for every moved method other classes call. `ForgeGameSession.checkpoint()` lists the collaborators (`CheckpointGuardTest` fails for one that is not listed, also on a search copy's session) |
 | `EntityIds` | adapter | Per-game uint64 IDs. A new ID on every zone entry, found by comparing each card's zone with the last one seen (also catches moves Forge makes without an event); moves found together are issued by ascending previous ID (Q4) |
 | `CardKeys` | adapter | Card -> oracle_id (`oracle-ids.tsv`), face numbers, spell keys, ability keys. Printed abilities are matched to oracle-text paragraphs by word overlap; misses go to `ability-overrides.tsv` |
 | `ObservationBuilder` | adapter | `Observation` for one seat, `Privileged` for the log |
@@ -34,7 +35,7 @@ same seeds give byte-identical game logs.
 | `ForgeRandom` | adapter | Per-thread seeded `MyRandom` (inheritable: Forge AI spawns a thread per decision) |
 | `ForgeMatchRunner` | runner | Bo3 match: creates each game through `GameCreation`, installs the controllers, runs the game, logs then sends `GameOver`; a game that throws ends its log with `GameAborted` (protocol 20) and the match with `MatchFailed`, whose games the harnesses leave out of the totals and count as failed |
 | `GrpcDecisionClient` | runner | The `DecisionClient` to agent-core: Hello + one bidirectional stream per game; a failed stream fails every later call of that game, recorded as an unintended fallback |
-| `DelegatingClient` failures | adapter | An in-process client (the shadow, a search copy) that throws or answers outside the request's constraints makes `ForgeGameSession.ask` throw (counted `inProcessFailures`), never Forge AI's answer: the shadow ends with an error (agent-core `shadowErrors`, HeadToHead "shadow errors seen by agent-core", RESULT FAIL), a search copy fails its simulation (`SearchRun.failed`). Only a client over a stream falls back, recorded as an unintended fallback (2026-11-29) |
+| `DelegatingClient` failures | adapter | An in-process client (the shadow, a search copy) that throws or answers outside the request's constraints makes `DecisionExchange.ask` throw (counted `inProcessFailures`), never Forge AI's answer: the shadow ends with an error (agent-core `shadowErrors`, HeadToHead "shadow errors seen by agent-core", RESULT FAIL), a search copy fails its simulation (`SearchRun.failed`). Only a client over a stream falls back, recorded as an unintended fallback (2026-11-29) |
 | `GameLogWriter` | runner | The `LogSink` that writes a gzipped log file and its digest |
 | `CandidateCheck` | runner | `PriorityCheck`: sampled check of the priority candidates against Forge's own pool payment on a game copy (`-Dmagicdosa.candidateCheck=N`), and the copy check (`-Dmagicdosa.copyCheck=N`) |
 
@@ -389,10 +390,10 @@ From the adapter audit (`E:/magicdosa-runs/metrics/audit-pre-gen0/adapter.md`):
   - At a shuffle every card of the library gets a new ID in the same kind of order, and no stream is told a card's
     previous ID (`LibraryShuffled.ids`, no ZoneMove).
   - A library card Forge still lets a seat look at from before the shuffle is hidden from that seat again
-    (`ForgeGameSession.staleLook`).
+    (`SeatKnowledge.staleLook`).
   - Tokens and spell copies keep Forge's creation order; other moves found together keep ascending previous ID (their
     previous IDs are given, so the order says nothing more).
-  - The shadow takes the real re-issue from the stream (`ForgeGameSession.recordedShuffle`, identities from the
+  - The shadow takes the real re-issue from the stream (`LibraryIdentity.recordedShuffle`, identities from the
     privileged record in verification 1).
   - `SnapshotBuilder` creates cards in the engine's creation order recorded in `Privileged.creation_order`; a belief
     sample without it falls back to the first entity ID.
