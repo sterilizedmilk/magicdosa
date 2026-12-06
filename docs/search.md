@@ -993,3 +993,7 @@ the public state the real game reached (`SubtreeCarry`, `-Dmagicdosa.search.carr
 - Recorded: SearchRun.carry, carry_first_multiplier, tree_reuse (true when carried), inherited_visits (carried root
   visits), simulations (fresh). Shard column `search_carry` (0 not recorded, 1 carried, 2-8 the reason).
 - `-Dmagicdosa.search.carry=false` is the search before: every Gumbel root fresh, nothing else changes.
+- Proof (`metrics/carry-1206.md`): 0 different for carry off against main and for carry twice on the replayed roots,
+  -18% ms per decision on roots-p40, and an SPRT against main (carry off), stopped at 240 matches by user decision
+  (speed changes are gated on non-inferiority): 55.8% (Wilson 49.5-62.0%), LLR +0.78; refusals, unintended fallbacks
+  and shadow errors 0 on both sides; search ms per search 1351 vs 1715 in the same games.
