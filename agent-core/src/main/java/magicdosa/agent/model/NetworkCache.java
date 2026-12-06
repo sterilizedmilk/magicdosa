@@ -17,12 +17,14 @@ import java.util.concurrent.atomic.LongAdder;
  * <p>
  * Modes: {@code on} returns the stored answer on a hit; {@code verify} (measurement and proof) runs the network on every
  * call and counts a hit whose fresh answer differs from the stored one by a single bit as a mismatch (non-determinism);
- * {@code off} uses no cache. An evaluator that gives no input ({@link Evaluator#input} null) is passed through.
+ * {@code off} uses no cache. On by default since 2026-12-06: off, on and verify gave identical searches (visits, values,
+ * answers) on 212 replayed roots of run F with 0 verify mismatches (E:/magicdosa-runs/metrics/net-cache-1206/REPORT.md).
+ * An evaluator that gives no input ({@link Evaluator#input} null) is passed through.
  */
 public final class NetworkCache {
     public enum Mode { OFF, ON, VERIFY }
 
-    public static final Mode MODE = mode(System.getProperty("magicdosa.search.netCache", "off"));
+    public static final Mode MODE = mode(System.getProperty("magicdosa.search.netCache", "on"));
 
     static Mode mode(String v) {
         return switch (v) {
