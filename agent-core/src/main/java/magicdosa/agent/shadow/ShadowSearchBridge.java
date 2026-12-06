@@ -454,8 +454,20 @@ final class ShadowSearchBridge {
         return null;
     }
 
+    /** The empty selection where nothing fits ({@link magicdosa.agent.search.ForgeSearchGame#nothingFits}): no search. */
+    private DecisionResponse nothingFits(DecisionRequest real) {
+        shadowGame.live.searched(null, java.util.Map.of("single candidate: nothing fits", 1));
+        return DecisionResponse.newBuilder().setGameId(real.getGameId()).setDecisionId(real.getDecisionId())
+            .addSteps(magicdosa.protocol.v1.DecisionStep.newBuilder().setDecider(magicdosa.protocol.v1.Decider.DECIDER_MODEL)
+                .addCandidates(magicdosa.protocol.v1.StepCandidate.newBuilder().setDone(true))
+                .setChosen(0).setMethod(SINGLE_CANDIDATE)).build();
+    }
+
     /** P4′: the policy head's answer to an unsearchable root, its steps marked search skipped for {@code why}. */
     DecisionResponse policyWhereUnsearchable(DecisionRequest real, magicdosa.protocol.v1.SearchSkipReason why) {
+        if (magicdosa.agent.search.ForgeSearchGame.nothingFits(real)) {
+            return nothingFits(real);
+        }
         if (magicdosa.agent.search.ForgeSearchGame.forced(real)) {
             shadowGame.live.searched(null, java.util.Map.of("single candidate", 1));
             return DecisionResponse.newBuilder().setGameId(real.getGameId()).setDecisionId(real.getDecisionId()).addChosen(0)
@@ -508,6 +520,9 @@ final class ShadowSearchBridge {
         if (followOnly != null && only != null && followOnly.getDecisionId() == real.getDecisionId()
                 && !only.contains(real.getDecisionId())) {
             return followOnly; // measurement only (SearchReplay): not a selected root, the recorded answer without search
+        }
+        if (magicdosa.agent.search.ForgeSearchGame.nothingFits(real)) {
+            return nothingFits(real);
         }
         if (magicdosa.agent.search.ForgeSearchGame.forced(real)) {
             // one candidate that must be chosen (2026-11-28 user directive: any decision type, no budget spent)
