@@ -43,7 +43,7 @@ MTG(모던, 고정 덱 1~4개, 사이드보드 포함 Bo3) 강화학습 AI. Forg
 | `runner/forge/` | 학습·게이트용 실제 Forge 게임 실행(매치, gRPC 클라이언트, 게임 로그, 후보·복사 점검, 하네스) (`adapter/`·`runner/`에는 pom 없음) |
 | `python/magicdosa` | 학습, 평가, ONNX 내보내기 (`python/`을 별도 프로젝트로 연다) |
 | `forge/` | Forge git 서브모듈 (고정 커밋) |
-| `decks/` | 학습 덱 네 개(12-01): 이젯 프로우스, 아조리우스 컨트롤, 요그모스, 락도스 미드레인지. 학습에서 뺀 덱은 `decks/retired/` |
+| `decks/` | 학습 덱 네 개(12-01): 이젯 프로우스, 아조리우스 컨트롤, 야그모스, 락도스 미드레인지. 학습에서 뺀 덱은 `decks/retired/` |
 
 Java 패키지: `magicdosa.protocol`, `magicdosa.agent`, `magicdosa.adapter.forge`, `magicdosa.runner.forge`.
 groupId `magicdosa`, Java 17, Maven.
@@ -161,7 +161,7 @@ https://claude.ai/artifact/X9GiZ2yndHnp2bYKHTea1i
 - 게이트는 SPRT로 멈춘다(매치 단위, H0 .50 / H1 .60, α=β=.05, 상한 800판; `scripts/chain/sprt-gate.sh`). 새 게이트는
   안 쓴 시드 범위를 쓴다.
 
-- **덱 (2026-12-01 확정):** 학습 덱은 이젯 프로우스(어그로), 아조리우스 컨트롤(컨트롤), 요그모스(콤보, Samwise Gamgee 콤보), 락도스 미드레인지 네 개다. 에스퍼 블링크와 브루드스케일은 학습에서 빠져 `decks/retired/`로 옮겼다(사유는 그 폴더의 README). 회귀 기준선(재현 하네스 등)은 연속성을 위해 `retired/EsperBlink.dck`를 계속 쓴다. 학습 일정은 그대로다(0세대는 이젯 미러).
+- **덱 (2026-12-01 확정):** 학습 덱은 이젯 프로우스(어그로), 아조리우스 컨트롤(컨트롤), 야그모스(콤보, Samwise Gamgee 콤보), 락도스 미드레인지 네 개다. 에스퍼 블링크와 브루드스케일은 학습에서 빠져 `decks/retired/`로 옮겼다(사유는 그 폴더의 README). 회귀 기준선(재현 하네스 등)은 연속성을 위해 `retired/EsperBlink.dck`를 계속 쓴다. 학습 일정은 그대로다(0세대는 이젯 미러).
 
 **다음: 4단계.** 아직 시작하지 않았다. 방침은 기획 대화에서 정한다. 기획에 올릴 미결 사항: 확정 킬을 끝내지 않는 문제
 (전투를 끝까지 둔 뒤 리프 평가, 빨리 이기기 할인, 킬 판정기를 종결로 쓰기 중 무엇을 할지; 로그 검토
