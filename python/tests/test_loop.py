@@ -136,8 +136,9 @@ def test_full_generation_and_rerun_is_a_no_op(root):
     assert lp.run() == "finished"
     kinds = [k for k, _ in f.calls]
     assert kinds.count("selfplay") == 5
-    assert kinds[5:] == ["input-coverage", "magicdosa.finetune", "magicdosa.export", "magicdosa.league", "magicdosa.league",
-                         "magicdosa.league",  # register, alarms (policy), value-trend
+    assert kinds[5:] == ["magicdosa.league",  # pregame metrics of the champion's self-play (collect)
+                         "input-coverage", "magicdosa.finetune", "magicdosa.export", "magicdosa.league", "magicdosa.league",
+                         "magicdosa.league", "magicdosa.league",  # register, alarms (policy), value-trend, pregame metrics
                          "league-at-promote", "league-at-bench", "magicdosa.league", "magicdosa.league",
                          "magicdosa.league", "magicdosa.league_report"]
     st = json.loads((root / "loop" / "gen1" / "state.json").read_text())
@@ -147,6 +148,8 @@ def test_full_generation_and_rerun_is_a_no_op(root):
     lg = league.League(root)
     assert lg.state["champion"] == "gen1" and league.buffer_runs(lg) == [st["steps"]["selfplay"]["run"]]
     assert (root / "progress.md").exists()
+    assert json.loads((lg.gen_dir("gen0") / "pregame.json").read_text())["play"]["games"] == 0  # empty fake shards
+    assert "observation_failures" not in st
     # a new run starts the next generation; the finished one is not touched
     f2 = Fake()
     assert loop.Loop(root, executor=f2).gen == "gen2"

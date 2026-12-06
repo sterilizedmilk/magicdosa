@@ -775,6 +775,30 @@ def value_trend(lg: League, name: str, value_fn=holdout_value) -> Optional[Dict]
     return value
 
 
+def pregame_metrics(lg: League, name: str, start_values: bool = False, calibration: Optional[str] = None,
+                    play: Sequence[str] = (), value_fn=None) -> Dict:
+    """Mulligan metrics of generation `name` (magicdosa.pregame_metrics; user decision 2026-12-07, observation only)
+    merged into generations/<name>/pregame.json, and <root>/pregame-trend.md over every generation. start_values: the
+    generation's value head on the holdout's start positions; calibration: a PregameCalibration TSV of its model;
+    play: run folders of its own games."""
+    from . import pregame_metrics as pm, shards
+    parts: Dict = {}
+    if start_values:
+        holdout = holdout_shards(lg)
+        if holdout:
+            tables = [shards.read_shard(q, holdout_protocols(lg)) for q in holdout]
+            parts["start_values"] = (value_fn or pm.start_values)(lg.model(name, "pt"), tables)
+    if calibration:
+        parts["calibration"] = {**pm.calibration(calibration), "tsv": str(calibration)}
+    if play:
+        parts["play"] = {**pm.play(pm.run_shards(play)), "runs": [str(r) for r in play]}
+    out = pm.update(lg.gen_dir(name), name, time=_now(), **parts)
+    pm.write_trend(lg.root, list(lg.state["generations"]), lg.gen_dir)
+    lg.event("pregame-metrics", name, parts=sorted(parts))
+    lg.save()
+    return out
+
+
 def write_value_trend(lg: League) -> None:
     buckets = ("1-3", "4-6", "7+")
     lines = ["# Holdout value trend", "",
@@ -1537,6 +1561,13 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
     s.add_argument("--no-policy", action="store_true"); s.add_argument("--threads", type=int, default=4)
     s = sub.add_parser("value-trend", help="holdout value accuracy per own-turn bucket -> value.json, value-trend.md")
     s.add_argument("root"); s.add_argument("name"); s.add_argument("--threads", type=int, default=4)
+    s = sub.add_parser("pregame-metrics", help="mulligan metrics of a generation -> pregame.json, pregame-trend.md "
+                                               "(observation only, magicdosa.pregame_metrics)")
+    s.add_argument("root"); s.add_argument("name")
+    s.add_argument("--start-values", action="store_true", help="the value head on the holdout's start positions")
+    s.add_argument("--calibration", help="agent-core PregameCalibration TSV of this generation's model")
+    s.add_argument("--play", nargs="*", default=[], help="run folders of this generation's own games (shards)")
+    s.add_argument("--threads", type=int, default=4)
     s = sub.add_parser("rollback"); s.add_argument("root"); s.add_argument("--to"); s.add_argument("--reason", required=True)
     s = sub.add_parser("status"); s.add_argument("root")
     a = ap.parse_args(argv)
@@ -1591,6 +1622,12 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
         _setup_threads(a.threads)
         v = value_trend(lg, a.name)
         print("value-trend: no holdout" if v is None else json.dumps({k: v[k] for k in ("rows", "auc", "ece")}))
+    elif a.cmd == "pregame-metrics":
+        from .pretrain import _setup_threads
+        _setup_threads(a.threads)
+        d = pregame_metrics(lg, a.name, start_values=a.start_values, calibration=a.calibration, play=a.play)
+        print(json.dumps({k: (v.get("ece") if k == "start_values" else v.get("agree") if k == "calibration"
+                              else v.get("games")) for k, v in d.items() if isinstance(v, dict)}))
     elif a.cmd == "promote":
         p = [x for x in plan(lg, a.name, a.runs) if "cell" not in x and "cycle" not in x and "recheck_of" not in x]
         if not p:

@@ -240,10 +240,20 @@ def _table_html(rs: List[Dict]) -> str:
     return ("<table><tr>" + "".join(f"<th>{x}</th>" for x in head) + "</tr>" + "".join(body) + "</table>")
 
 
+def pregame_section(lg: league.League) -> str:
+    """The mulligan table (pregame_metrics, generations/<name>/pregame.json) for progress.md; empty without one."""
+    from . import pregame_metrics as pm
+    gens = [(g, json.loads((lg.gen_dir(g) / "pregame.json").read_text(encoding="utf-8")))
+            for g in lg.state["generations"] if (lg.gen_dir(g) / "pregame.json").exists()]
+    if not gens:
+        return ""
+    return "\n".join(["", "## Mulligan", "", pm.INTRO, ""] + pm.HEADER + pm.trend_rows(gens)) + "\n"
+
+
 def write(root: str | Path, runs: str | Path) -> List[Dict]:
     lg = league.League(root)
     rs = rows(lg, runs)
-    (lg.root / "progress.md").write_text(markdown(rs), encoding="utf-8")
+    (lg.root / "progress.md").write_text(markdown(rs) + pregame_section(lg), encoding="utf-8")
     (lg.root / "progress.html").write_text(page(rs), encoding="utf-8")
     return rs
 
