@@ -148,7 +148,7 @@ Root-cause analysis of every entry (Forge file:line, minimal repro, scope, fix o
 - **How we hit it:** a player declines (or cannot finish) paying No More Lies' {3}; the lands it tapped untap again
   with no event, and the shadow game kept them tapped.
 - **Our workaround:** the session keeps each permanent's last reported tapped state and, on a battlefield
-  ComplexUpdate, reports the changes that came without a tap event (`ForgeGameSession.tapsWithoutEvent`).
+  ComplexUpdate, reports the changes that came without a tap event (`ZoneSync.tapsWithoutEvent`).
 - **Fix upstream:** untap through the path that fires `GameEventCardTapped` (or fire it in `setTapped`).
 
 ## 10. Refunding an unpaid "unless" cost undoes the spell's casting mana (2026-11-14)

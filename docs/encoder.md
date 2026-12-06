@@ -95,7 +95,7 @@ and model 3 are unchanged (no new relation kind, no new string).
   this turn); token `e11_loyalty_used` and `e11_loyalty_known`.
 - **E8, library tops their owner looked at**: `PlayerState.library_top_known_to_owner`, both players, a public count:
   how many cards on top of the library its owner looked at by a scry or surveil since the last shuffle, still there.
-  Kept from public events only (`ForgeGameSession.lookedTop`): a scry or surveil sets it from its counts (the kept
+  Kept from public events only (`SeatKnowledge.lookedTop`): a scry or surveil sets it from its counts (the kept
   cards plus the known cards below the looked-at ones), a card leaving the library or moved to its bottom takes one
   off, a card put into the library inside the known top cuts it there, a shuffle ends it. Not by card identity: a
   shadow's hidden cards are samples it reorders to follow the real game, which an identity count would not survive
@@ -212,7 +212,7 @@ opponent's hand, was rejected: it belongs to belief, and a real hand can be shuf
   (`asEncoded`); an engine that sets them is refused; `CanonicalKey` leaves them out. Without a game: known 0.
   Imitation games (the runner's real-game Forge AI, agent spec `forge-ai`, no agent-core) get them the same way since
   2026-12-03: `ForgeAiClient.beforeDelegation` (hook `DelegatingClient.beforeDelegation`, called by
-  `ForgeGameSession.resolveDelegation` before Forge AI answers) runs `CombatFeatures.attach` on the real game and
+  `DecisionExchange.resolveDelegation` before Forge AI answers) runs `CombatFeatures.attach` on the real game and
   `record`s them on the logged answer. Imitation sets made before that have them all at 0 and the Python imitation
   loader refuses them (`MissingDerivedInputs`).
   The reads must leave the shadow game as it was: its Forge AI may answer next. A first version looked a candidate's
