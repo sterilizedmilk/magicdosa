@@ -92,6 +92,9 @@ public final class SearchReplay {
         return ms;
     }
 
+    /** What the searches of the last {@link #replay} counted (tests). */
+    static volatile java.util.Map<String, Integer> LAST_COUNTS = java.util.Map.of();
+
     static void replay(Path file, magicdosa.adapter.forge.CardKeys keys, SearchConfig config, int cap)
             throws Exception {
         List<LogRecord> records = GameRecord.read(file);
@@ -246,5 +249,6 @@ public final class SearchReplay {
         // what the searches counted (depth stats with -Dmagicdosa.search.depthStats, root kinds, leaf ends), for
         // summing over logs
         shadow.stats().search.forEach((k, v) -> System.out.println("  count " + k + " = " + v));
+        LAST_COUNTS = new java.util.TreeMap<>(shadow.stats().search);
     }
 }
