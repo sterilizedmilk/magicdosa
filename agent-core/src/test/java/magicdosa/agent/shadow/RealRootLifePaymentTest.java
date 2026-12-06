@@ -137,6 +137,7 @@ class RealRootLifePaymentTest {
                 }
             }
             shadow.stopAndResult();
+            assertEquals(0, shadow.stats().shadowErrors, "shadow errors; first: " + shadow.shadowErrorLine());
             return found;
         } finally {
             ShadowGame.FOLLOW = null;

@@ -454,6 +454,12 @@ final class Scenario {
     volatile magicdosa.adapter.forge.DecisionStats sessionStats;
     /** The live shadow's counts after {@link #play}. */
     LiveShadow.Stats stats;
+    /**
+     * The shadow errors {@link #play} accepts (12-07): a scenario whose shadow stopped on an error fails, unless the test
+     * provokes the error and counts it itself (-1: not checked here). A shadow error is counted, not silent, in a
+     * real run, but a scenario test that does not look at it passes (the Wrath of the Skies energy throw, 12-06).
+     */
+    int expectedShadowErrors = 0;
 
     ShadowGame.Result play(int turns) throws Exception {
         CardKeys k = keys();
@@ -524,6 +530,10 @@ final class Scenario {
         }
         if (t.isAlive()) {
             throw new IllegalStateException("scenario " + name + " did not finish");
+        }
+        if (expectedShadowErrors >= 0 && stats.shadowErrors != expectedShadowErrors) {
+            throw new AssertionError("scenario " + name + ": " + stats.shadowErrors + " shadow errors, expected "
+                + expectedShadowErrors + "; first: " + shadow.shadowErrorLine());
         }
         return r;
     }
