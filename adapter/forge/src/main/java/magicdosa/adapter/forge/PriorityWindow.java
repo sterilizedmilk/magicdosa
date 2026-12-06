@@ -134,9 +134,97 @@ final class PriorityWindow {
     List<SpellAbility> legalActions() {
         Game game = owner.getPlayer().getGame();
         CardCollection cards = ComputerUtilAbility.getAvailableCards(game, owner.getPlayer());
-        List<SpellAbility> all = ComputerUtilAbility.getSpellAbilities(cards, owner.getPlayer());
         List<SpellAbility> out = new ArrayList<>();
         List<SpellAbility> considered = new ArrayList<>();
+        if (CHECK_SKIP) {
+            // the full path first (its side effects are the unskipped game's), then the skipping path on the same state
+            playable(cards, out, considered);
+            List<SpellAbility> skipOut = new ArrayList<>();
+            List<SpellAbility> skipConsidered = new ArrayList<>();
+            playable(withoutForeignPermanents(cards), skipOut, skipConsidered);
+            // by candidate and cost: an alternative-cost ability is a new object at each call (GameActionUtil)
+            boolean same = checkKeys(out).equals(checkKeys(skipOut)) && checkKeys(considered).equals(checkKeys(skipConsidered));
+            SKIP_CHECKS.increment();
+            if (!same) {
+                SKIP_MISMATCHES.increment();
+                System.out.println("legalActions skip check: different: full " + out + " / skipped " + skipOut);
+            }
+        } else {
+            playable(SKIP_FOREIGN ? withoutForeignPermanents(cards) : cards, out, considered);
+        }
+        out = withoutRepeats(out);
+        // mana payment A′ (2026-12-01 directive; decision 11-30 "마나 능력을 우선권 후보에서 빼고 지불로 옮김"): mana that does
+        // nothing else is made while paying (601.2g), never as a priority action. Mana abilities that change something
+        // else (Fiery Islet's life) or cost mana (a filter: Mystic Gate) stay priority actions.
+        int before = out.size();
+        out.removeIf(sa -> owner.manaOnly(sa) || ManaSources.filterOnly(sa)); // filters too (planning decision 3, 12-01)
+        if (out.size() < before) {
+            owner.session.stats().manaOnlyFiltered(out.isEmpty());
+        }
+        if (!out.isEmpty() && out.stream().allMatch(SpellAbility::isManaAbility) && exceptionStopSkipped(out)) {
+            owner.session.stats().note("priority: stop with only exception mana abilities skipped (decision 6)");
+            out = new ArrayList<>();
+        }
+        priorityAsks++;
+        owner.session.priorityCheck().check(owner.getPlayer(), priorityAsks, out, considered, owner.session.stats());
+        return out;
+    }
+
+    /**
+     * Search cost 12-06, lever (g): the cards of {@code cards} whose abilities the seat may be able to play. Left out:
+     * permanents another player controls whose every ability (in its current state) is activated only by its
+     * controller (Forge's default activator "You"), when the card is face up and no room. Such a card gives the seat
+     * nothing: none of its abilities passes the activator check of {@code canPlay} (SpellAbilityRestriction), and a
+     * spell cannot be cast from the battlefield. Forge's {@code getSpellAbilities} checked every ability of every such
+     * permanent ({@code canPlay}, alternative costs) at each priority request of each search copy: about 12% of the
+     * search thread. Off: {@code -Dmagicdosa.legalActions.skipForeign=false}; {@code -Dmagicdosa.check.legalActionsSkip=true}
+     * computes both and counts differences ({@link #skipCheckLine}).
+     */
+    private CardCollection withoutForeignPermanents(CardCollection cards) {
+        Player me = owner.getPlayer();
+        CardCollection out = new CardCollection();
+        for (Card c : cards) {
+            if (!foreignOnly(c, me)) {
+                out.add(c);
+            }
+        }
+        return out;
+    }
+
+    private static boolean foreignOnly(Card c, Player me) {
+        if (!c.isInZone(forge.game.zone.ZoneType.Battlefield) || c.getController() == null || c.getController() == me
+                || c.isFaceDown() || c.isRoom()) {
+            return false;
+        }
+        for (SpellAbility sa : c.getSpellAbilities()) {
+            if (!"You".equals(sa.getRestrictions().getActivator())) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    static final boolean SKIP_FOREIGN = Boolean.parseBoolean(System.getProperty("magicdosa.legalActions.skipForeign", "true"));
+    static final boolean CHECK_SKIP = Boolean.getBoolean("magicdosa.check.legalActionsSkip");
+    private static final java.util.concurrent.atomic.LongAdder SKIP_CHECKS = new java.util.concurrent.atomic.LongAdder();
+    private static final java.util.concurrent.atomic.LongAdder SKIP_MISMATCHES = new java.util.concurrent.atomic.LongAdder();
+
+    private List<String> checkKeys(List<SpellAbility> actions) {
+        List<String> out = new ArrayList<>();
+        for (SpellAbility sa : actions) {
+            out.add(candidate(sa) + " | " + sa.getPayCosts() + " | " + sa.getHostCard().getId());
+        }
+        return out;
+    }
+
+    /** "legalActions skip check: N requests, M different" (empty unless the check is on). */
+    public static String skipCheckLine() {
+        return !CHECK_SKIP ? "" : "legalActions skip check: " + SKIP_CHECKS.sum() + " requests, " + SKIP_MISMATCHES.sum() + " different";
+    }
+
+    /** The playable actions of {@code cards} into {@code out}, and every action that could be played but for its cost. */
+    private void playable(CardCollection cards, List<SpellAbility> out, List<SpellAbility> considered) {
+        List<SpellAbility> all = ComputerUtilAbility.getSpellAbilities(cards, owner.getPlayer());
         owner.checkingCosts = true;
         try {
             for (SpellAbility sa : ComputerUtilAbility.getOriginalAndAltCostAbilities(all, owner.getPlayer())) {
@@ -161,22 +249,6 @@ final class PriorityWindow {
         } finally {
             owner.checkingCosts = false;
         }
-        out = withoutRepeats(out);
-        // mana payment A′ (2026-12-01 directive; decision 11-30 "마나 능력을 우선권 후보에서 빼고 지불로 옮김"): mana that does
-        // nothing else is made while paying (601.2g), never as a priority action. Mana abilities that change something
-        // else (Fiery Islet's life) or cost mana (a filter: Mystic Gate) stay priority actions.
-        int before = out.size();
-        out.removeIf(sa -> owner.manaOnly(sa) || ManaSources.filterOnly(sa)); // filters too (planning decision 3, 12-01)
-        if (out.size() < before) {
-            owner.session.stats().manaOnlyFiltered(out.isEmpty());
-        }
-        if (!out.isEmpty() && out.stream().allMatch(SpellAbility::isManaAbility) && exceptionStopSkipped(out)) {
-            owner.session.stats().note("priority: stop with only exception mana abilities skipped (decision 6)");
-            out = new ArrayList<>();
-        }
-        priorityAsks++;
-        owner.session.priorityCheck().check(owner.getPlayer(), priorityAsks, out, considered, owner.session.stats());
-        return out;
     }
 
     /**

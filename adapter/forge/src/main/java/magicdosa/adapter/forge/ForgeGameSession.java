@@ -266,6 +266,11 @@ public final class ForgeGameSession {
     private final List<Event.Builder> deferred = new ArrayList<>();
     /** The player who goes first, from the game start on (Forge sets its starting player only after mulligans). */
     private Player firstPlayer;
+    /** The legal-action skip check's counts ({@code -Dmagicdosa.check.legalActionsSkip=true}), else empty. */
+    public static String legalActionsSkipCheckLine() {
+        return PriorityWindow.skipCheckLine();
+    }
+
     /** See {@link #quiet()}. */
     private boolean quiet;
 
