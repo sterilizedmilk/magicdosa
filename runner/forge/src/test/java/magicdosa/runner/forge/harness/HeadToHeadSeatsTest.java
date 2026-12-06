@@ -33,4 +33,30 @@ class HeadToHeadSeatsTest {
         assertEquals(1003, RandomGames.seedOf(1000, 7, true));
         assertEquals(1007, RandomGames.seedOf(1000, 7, false)); // default unchanged
     }
+
+    /**
+     * Budget randomization per deck and seat (2026-12-07): a side's own property reaches only that side's agent-core, so
+     * the seat whose deck is off searches on the full budget (its agent-core has no randomization setting at all).
+     */
+    @Test
+    void budgetRandomizationReachesOnlyItsOwnSide(@org.junit.jupiter.api.io.TempDir java.nio.file.Path dir) throws Exception {
+        String key = "magicdosa.sideB.magicdosa.search.fullBudgetP";
+        String hadShards = System.getProperty("magicdosa.noShards");
+        System.setProperty(key, "0.25");
+        System.setProperty("magicdosa.noShards", "true");
+        try {
+            java.util.Map<String, String> a = HeadToHead.settings(dir, "A", "x1-A");
+            java.util.Map<String, String> b = HeadToHead.settings(dir, "B", "x1-B");
+            assertEquals("0.25", b.get("magicdosa.search.fullBudgetP"));
+            org.junit.jupiter.api.Assertions.assertFalse(a.keySet().stream().anyMatch(k -> k.contains("fullBudgetP")
+                || k.contains("reducedBudgetFraction")), a.toString());
+        } finally {
+            System.clearProperty(key);
+            if (hadShards == null) {
+                System.clearProperty("magicdosa.noShards");
+            } else {
+                System.setProperty("magicdosa.noShards", hadShards);
+            }
+        }
+    }
 }

@@ -350,18 +350,38 @@ def test_champion_change_mid_generation_is_refused(root, tmp_path):
         loop.Loop(root, executor=Fake()).run()
 
 
-def test_selfplay_may_randomize_the_budget_but_the_holdout_never(root):
-    # 2026-11-30 directive "처리량" item 3: league.json selfplay.props may turn the budget randomization on; the holdout
-    # (an evaluation set) drops it
+def test_selfplay_randomizes_only_the_seats_whose_deck_is_on(root):
+    # 2026-12-07 (replaces 11-30): per deck and seat. Every deck starts off; a deck that is on with its p / f gives its
+    # seat (its side's own agent-core) the properties; the holdout never; shared props for both seats are refused.
+    lp = loop.Loop(root, executor=Fake())
+    assert not league.budget_random_props(lp.selfplay_plan()["props"])  # all off: nothing changes
+    lg = league.League(root)
+    league.budget_state(lg)["RakdosMidrange.dck"] = {"generation": "gen0", "scores": []}
+    lg.save()
     cfg = json.loads((root / "league.json").read_text())
-    on = ["-Dmagicdosa.search.fullBudgetP=0.25", "-Dmagicdosa.search.reducedBudgetFraction=0.25"]
-    cfg["selfplay"] = {"props": ["-Dmagicdosa.search.gumbelNoise=true"] + on}
+    cfg["budget_random"] = {"settings": {"RakdosMidrange.dck": {"full_budget_p": 0.5, "reduced_budget_fraction": 0.25}}}
     (root / "league.json").write_text(json.dumps(cfg))
     lp = loop.Loop(root, executor=Fake())
-    assert set(on) <= set(lp.selfplay_plan()["props"])
+    assert not league.budget_random_props(lp.selfplay_plan()["props"])  # Rakdos on, self-play is the Izzet mirror
+    lg = league.League(root)
+    league.budget_state(lg)["IzzetProwess.dck"] = {"generation": "gen0", "scores": []}
+    lg.save()
+    lp = loop.Loop(root, executor=Fake())
+    assert not league.budget_random_props(lp.selfplay_plan()["props"])  # Izzet on, but no p / f yet
+    cfg["budget_random"]["settings"]["IzzetProwess.dck"] = {"full_budget_p": 0.25, "reduced_budget_fraction": 0.25}
+    (root / "league.json").write_text(json.dumps(cfg))
+    lp = loop.Loop(root, executor=Fake())
+    props = lp.selfplay_plan()["props"]
+    assert league.budget_random_props(props) == [
+        "-Dmagicdosa.sideA.magicdosa.search.fullBudgetP=0.25", "-Dmagicdosa.sideA.magicdosa.search.reducedBudgetFraction=0.25",
+        "-Dmagicdosa.sideB.magicdosa.search.fullBudgetP=0.25", "-Dmagicdosa.sideB.magicdosa.search.reducedBudgetFraction=0.25"]
     holdout = lp.play_plan(10, "holdout-gen0", lp.holdout_dir(), "hgen0-", reserved="holdout")
     assert not league.budget_random_props(holdout["props"])
     assert "-Dmagicdosa.search.gumbelNoise=true" in holdout["props"]
+    cfg["selfplay"] = {"props": ["-Dmagicdosa.search.gumbelNoise=true", "-Dmagicdosa.search.fullBudgetP=0.25"]}
+    (root / "league.json").write_text(json.dumps(cfg))
+    with pytest.raises(loop.StepFailed, match="turns on per deck"):
+        loop.Loop(root, executor=Fake()).selfplay_plan()
 
 
 def test_agent_gc_args_by_parallel_mode():

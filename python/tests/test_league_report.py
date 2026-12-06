@@ -68,3 +68,20 @@ def test_summary_seconds_counts_concurrent_games_and_prefers_process_cpu():
     assert league_report.summary_seconds(eight) == 800.0
     assert league_report.summary_seconds("process cpu: 654.5 s" + nl + eight) == 654.5
     assert league_report.summary_seconds("no throughput") == 0.0
+
+
+def test_progress_shows_budget_randomization_per_deck(tmp_path):
+    root = tmp_path / "league"
+    root.mkdir()
+    (root / "league.json").write_text(json.dumps({"holdout": {"kind": "runs", "runs": []}, "budget_random": {
+        "settings": {"IzzetProwess.dck": {"full_budget_p": 0.25, "reduced_budget_fraction": 0.25}}}}))
+    lg = league.init(root)
+    league.budget_state(lg)["IzzetProwess.dck"] = {"deck": "IzzetProwess.dck", "generation": "gen4", "scores": [
+        {"generation": "gen3", "score": 0.55, "matches": 30}, {"generation": "gen4", "score": 0.5, "matches": 30}]}
+    league.budget_state(lg)["Yawgmoth.dck"] = {"deck": "Yawgmoth.dck", "generation": "gen4", "scores": []}
+    lg.save()
+    league_report.write(root, tmp_path / "runs")
+    md = (root / "progress.md").read_text(encoding="utf-8")
+    assert "## Budget randomization per deck" in md
+    assert "| IzzetProwess.dck | on | gen4 | gen3 55.0% (30 matches), gen4 50.0% (30 matches) | 0.25 / 0.25 |" in md
+    assert "| Yawgmoth.dck | on (p / f not set" in md and "| RakdosMidrange.dck | off | - | - | - |" in md
