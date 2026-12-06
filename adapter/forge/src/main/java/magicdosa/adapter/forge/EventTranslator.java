@@ -492,7 +492,7 @@ final class EventTranslator {
             session.zoneSync.syncZones(); // the cards' IDs before the shuffle
             session.facts.shuffled(p);
             session.libraryIdentity.reidentifyLibrary(p);
-            session.recordPrivileged(0);
+            session.exchange.recordPrivileged(0);
         } else if (event instanceof GameEventDayTimeChanged e) {
             session.stream.emitAll(false, b -> b.setDayNight(DayNightChanged.newBuilder()
                 .setDayNight(e.daytime() ? DayNight.DAY_NIGHT_DAY : DayNight.DAY_NIGHT_NIGHT)));

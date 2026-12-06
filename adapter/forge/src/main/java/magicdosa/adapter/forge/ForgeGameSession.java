@@ -134,6 +134,7 @@ public final class ForgeGameSession {
     final ZoneSync zoneSync = new ZoneSync(this);
     final EventTranslator translator = new EventTranslator(this);
     final EventStream stream = new EventStream(this);
+    final DecisionExchange exchange = new DecisionExchange(this);
 
     /** Result of asking agent-core: the response, or why there is none. */
     /**
@@ -145,16 +146,9 @@ public final class ForgeGameSession {
         int steps;
     }
 
-    /** Closes a bundle that asked at least one step. {@code completed}: it ended by its own rule (paid, done, stop). */
+    /** {@link DecisionExchange#endBundle}. */
     void endBundle(Bundle bundle, boolean completed) {
-        if (bundle.steps == 0) {
-            return;
-        }
-        log.write(LogRecord.newBuilder().setBundleEnd(BundleEnd.newBuilder().setId(bundle.id).setSteps(bundle.steps)
-            .setCompleted(completed)).build());
-        if (!completed) {
-            stats.note("bundle cut short: " + bundle.id);
-        }
+        exchange.endBundle(bundle, completed);
     }
 
     /** {@code delegate}: the client handed the decision to Forge AI of this game (see {@link DelegatingClient}). */
@@ -178,7 +172,7 @@ public final class ForgeGameSession {
     final CardKeys keys;
     final LogSink log;
     private PriorityCheck priorityCheck = PriorityCheck.NONE;
-    private final Mode mode;
+    final Mode mode;
     final String gameId;
     /**
      * The protocol of the record a shadow session replays (0: the current one, a live game). A record from before
@@ -216,13 +210,11 @@ public final class ForgeGameSession {
     public static final int UNLESS_COST_PROTOCOL = 34;
 
     /** The session seed, kept for {@link #requestSeed}: never sent. */
-    private final long sessionSeed;
+    final long sessionSeed;
 
     final EntityIds ids = new EntityIds();
     final ObservationBuilder observations = new ObservationBuilder(this);
     final GameFacts facts = new GameFacts(this);
-    private final List<PrivilegedRecord> privileged = new ArrayList<>();
-    private long decisions;
     final DecisionStats stats = new DecisionStats();
     /** The player who goes first, from the game start on (Forge sets its starting player only after mulligans). */
     Player firstPlayer;
@@ -460,7 +452,7 @@ public final class ForgeGameSession {
             StateCopy.of(facts, Object.class), StateCopy.of(observations, Object.class),
             StateCopy.of(knowledge, Object.class), StateCopy.of(libraryIdentity, Object.class),
             StateCopy.of(zoneSync, Object.class), StateCopy.of(translator, Object.class),
-            StateCopy.of(stream, Object.class));
+            StateCopy.of(stream, Object.class), StateCopy.of(exchange, Object.class));
         return () -> parts.forEach(StateCopy::restore);
     }
 
@@ -1074,17 +1066,6 @@ public final class ForgeGameSession {
         return text == null || text.indexOf('(') < 0 ? text : CARD_NUMBER.matcher(text).replaceAll("");
     }
 
-    private static List<Candidate> withoutCardNumbers(List<Candidate> candidates) {
-        List<Candidate> out = new ArrayList<>(candidates.size());
-        for (Candidate c : candidates) {
-            if (c.hasOption() && c.getOption().getLabel().indexOf('(') >= 0) {
-                c = c.toBuilder().setOption(c.getOption().toBuilder().setLabel(withoutCardNumbers(c.getOption().getLabel()))).build();
-            }
-            out.add(c);
-        }
-        return out;
-    }
-
     private static long keyedHash(String label, long seed, long counter) {
         try {
             java.security.MessageDigest d = java.security.MessageDigest.getInstance("SHA-256");
@@ -1286,319 +1267,64 @@ public final class ForgeGameSession {
         return askingMethod;
     }
 
-    /** Asks agent-core. The returned response, when present, satisfies the constraints. */
-    Asked ask(Player p, DecisionType type, List<Candidate> candidates, SelectionConstraints constraints,
-              DecisionContext context) {
-        return ask(p, p, type, candidates, constraints, context, List.of());
+    /** {@link DecisionExchange#ask}. */
+    Asked ask(Player p, DecisionType type, List<Candidate> candidates, SelectionConstraints constraints, DecisionContext context) {
+        return exchange.ask(p, type, candidates, constraints, context);
     }
 
-    Asked ask(Player p, DecisionType type, List<Candidate> candidates, SelectionConstraints constraints,
-              DecisionContext context, List<Rejection> rejections) {
-        return ask(p, p, type, candidates, constraints, context, rejections);
+    /** {@link DecisionExchange#ask}. */
+    Asked ask(Player p, DecisionType type, List<Candidate> candidates, SelectionConstraints constraints, DecisionContext context, List<Rejection> rejections) {
+        return exchange.ask(p, type, candidates, constraints, context, rejections);
     }
 
-    /** Asks again after the engine refused earlier answers to the same decision (Q15). */
-    /** {@code decider} decides for {@code acting}: itself, or a player it controls (deck item 4). */
-    Asked ask(Player decider, Player acting, DecisionType type, List<Candidate> candidates, SelectionConstraints constraints,
-              DecisionContext context, List<Rejection> rejections) {
-        return ask(decider, acting, type, candidates, constraints, context, rejections, null);
+    /** {@link DecisionExchange#ask}. */
+    Asked ask(Player decider, Player acting, DecisionType type, List<Candidate> candidates, SelectionConstraints constraints, DecisionContext context, List<Rejection> rejections) {
+        return exchange.ask(decider, acting, type, candidates, constraints, context, rejections);
     }
 
-    /** {@code bundle}: this request is the next step of a step bundle (Q18), or null. */
-    Asked ask(Player decider, Player acting, DecisionType type, List<Candidate> candidates, SelectionConstraints constraints,
-              DecisionContext context, List<Rejection> rejections, Bundle bundle) {
-        if (forgeAiDepth > 0) {
-            // a decision Forge AI asks itself while it computes a delegated answer (PlayerControllerAi calls its own
-            // controller methods): part of that answer, Forge AI's too; no request, nothing recorded
-            return new Asked(DecisionRequest.newBuilder().setGameId(gameId).setType(type).addAllCandidates(candidates)
-                .setConstraints(constraints).build(), null, null, true);
-        }
-        Player p = decider;
-        syncZones();
-        if (zoneSync.snapshotTurn < 0) {
-            zoneSync.snapshot();
-        }
-        int seat = seat(p);
-        long decisionId = ++decisions;
-        DecisionRequest.Builder requestBuilder = DecisionRequest.newBuilder()
-            .setProtocolVersion(Versions.PROTOCOL).setGameId(gameId).setDecisionId(decisionId).setSeat(seat)
-            .setAppliedSeq(stream.seq.get(seat)).setSeed(requestSeed(sessionSeed, decisionId)).setType(type)
-            .addAllCandidates(withoutCardNumbers(candidates)).setConstraints(constraints)
-            .setContext(context == null ? DecisionContext.getDefaultInstance()
-                : context.toBuilder().setEnginePrompt(withoutCardNumbers(context.getEnginePrompt())).build())
-            .addAllRejections(rejections);
-        if (!stream.quiet) {
-            requestBuilder.setObservation(observation(seat));
-        } else {
-            zoneSync.withinLibrary.clear(); // kept for the observation only
-        }
-        if (acting != decider) {
-            requestBuilder.setActingSeat(seat(acting));
-        }
-        if (bundle != null) {
-            if (bundle.steps == 0) {
-                bundle.id = decisionId;
-            }
-            requestBuilder.setBundle(StepBundle.newBuilder().setId(bundle.id).setStep(++bundle.steps));
-        }
-        DecisionRequest request = requestBuilder.build();
-        if (!stream.quiet && !copyOnly) {
-            recordPrivileged(decisionId, seat);
-        }
-        if (type == DecisionType.DECISION_TYPE_PRIORITY) {
-            stats.priorityAsks++;
-            if (candidates.stream().anyMatch(c -> !c.hasPass() && !(c.hasActivateAbility() && c.getActivateAbility().getManaAbility()))) {
-                stats.priorityAsksWithAction++;
-            }
-        }
-        DecisionResponse response;
-        long waitStart = System.nanoTime(); // measurement only (throughput report), never part of a decision
-        try {
-            response = client.decide(request);
-            stats.decideNanos += System.nanoTime() - waitStart;
-        } catch (Exception e) {
-            if (client instanceof DelegatingClient) {
-                // an in-process client (the shadow, a search copy) has no stream to lose: its failure is a bug of
-                // agent-core and must not turn into Forge AI's answer in a session whose log nobody reads (2026-11-29:
-                // a pregame answer refused by the search let the shadow's Forge AI bottom other cards than the real
-                // game). It goes up: the shadow records an error, a search copy a failed simulation.
-                stats.inProcessFailures++;
-                if (e instanceof RuntimeException r) {
-                    throw r;
-                }
-                throw new IllegalStateException(type + ": the in-process client failed", e);
-            }
-            return new Asked(request, null, FallbackReason.FALLBACK_REASON_COMMUNICATION_ERROR);
-        }
-        if (client instanceof DelegatingClient d && d.delegateLast()) {
-            return new Asked(request, null, null, true);
-        }
-        if (!valid(request, response)) {
-            if (client instanceof DelegatingClient) {
-                stats.inProcessFailures++;
-                throw new IllegalStateException(type + ": the in-process client's answer " + response.getChosenList()
-                    + " breaks the request's constraints " + com.google.protobuf.TextFormat.shortDebugString(
-                        request.getConstraints()) + " (" + request.getCandidatesCount() + " candidates)");
-            }
-            return new Asked(request, response, FallbackReason.FALLBACK_REASON_ILLEGAL_ACTION);
-        }
-        return new Asked(request, response, null);
+    /** {@link DecisionExchange#ask}. */
+    Asked ask(Player decider, Player acting, DecisionType type, List<Candidate> candidates, SelectionConstraints constraints, DecisionContext context, List<Rejection> rejections, Bundle bundle) {
+        return exchange.ask(decider, acting, type, candidates, constraints, context, rejections, bundle);
     }
 
     /** Whether {@code resp} answers {@code req} within its constraints (what {@link #ask} checks; the shadow, tests). */
     public static boolean answerFits(DecisionRequest req, DecisionResponse resp) {
-        return valid(req, resp);
+        return DecisionExchange.valid(req, resp);
     }
 
-    private static boolean valid(DecisionRequest req, DecisionResponse resp) {
-        if (resp == null || resp.getDecisionId() != req.getDecisionId()) {
-            return false;
-        }
-        Set<Integer> seen = new HashSet<>();
-        for (int i : resp.getChosenList()) {
-            if (i < 0 || i >= req.getCandidatesCount() || !seen.add(i)) {
-                return false;
-            }
-        }
-        int n = resp.getChosenCount();
-        SelectionConstraints c = req.getConstraints();
-        // a payment step may stop (min 0: no answer is "done"); a single pick from the pool must name one
-        boolean mayStop = req.getType() == DecisionType.DECISION_TYPE_MANA_PAYMENT && c.getMin() == 0;
-        if (!mayStop && (n < c.getMin() || n > c.getMax())) {
-            return false;
-        }
-        for (DecisionStep s : resp.getStepsList()) {
-            if (s.getDecider() == Decider.DECIDER_UNINTENDED_FALLBACK) {
-                return false;
-            }
-        }
-        return true;
-    }
-
-    /** Logs what happened for a decision that was asked. */
-    /** Logs an answer the engine refused (Q15); the decision is asked again. Not a fallback. */
+    /** {@link DecisionExchange#recordRejected}. */
     void recordRejected(Asked asked, String engineDecision, String reason, DecisionStats.RejectionKind kind) {
-        stats.rejected(engineDecision, asked.request().getType(), kind);
-        log.write(LogRecord.newBuilder().setDecision(DecisionRecord.newBuilder().setRequest(asked.request())
-            .setResponse(asked.response()).setDecider(Decider.DECIDER_MODEL).setEngineDecision(engineDecision)
-            .setRejection(kind + ": " + reason)).build());
+        exchange.recordRejected(asked, engineDecision, reason, kind);
     }
 
-    /** The seat chose an action past the repeat cap: it passes instead, recorded as a safety cap (not a fallback). */
+    /** {@link DecisionExchange#recordSafetyCap}. */
     void recordSafetyCap(Asked asked, String engineDecision, Candidate chosen) {
-        safetyCap(engineDecision + ": " + chosen.getActionCase());
-        log.write(LogRecord.newBuilder().setDecision(DecisionRecord.newBuilder().setRequest(asked.request())
-            .setResponse(asked.response()).setDecider(Decider.DECIDER_MODEL).addApplied(0)
-            .setEngineDecision("safety_cap:" + engineDecision)).build());
+        exchange.recordSafetyCap(asked, engineDecision, chosen);
     }
 
+    /** {@link DecisionExchange#safetyCap}. */
     void safetyCap(String what) {
-        stats.safetyCaps++;
-        stats.note("safety cap: " + what);
+        exchange.safetyCap(what);
     }
 
-    /**
-     * A delegated decision (see {@link DelegatingClient}): {@code forgeAi} gives Forge AI's answer as candidate indices
-     * of the request. The result is an answer like agent-core's, its step marked as an intended delegation, so the
-     * caller goes on as usual (and logs it as a delegation); an answer that maps to no candidate (or breaks the
-     * constraints) becomes an unintended fallback, counted by decision type. Not delegated: {@code asked} unchanged.
-     */
-    private Map<Player, List<forge.game.mana.Mana>> pools() {
-        Map<Player, List<forge.game.mana.Mana>> out = new HashMap<>();
-        for (Player p : game.getRegisteredPlayers()) {
-            List<forge.game.mana.Mana> pool = new ArrayList<>();
-            p.getManaPool().forEach(pool::add);
-            out.put(p, pool);
-        }
-        return out;
-    }
-
-    /**
-     * Forge AI weighing its answer pays costs on trial: it spends pool mana and puts it back, at the end of the pool.
-     * A pool's order is public and Forge pays from it in order, so a pool Forge AI went through would later spend
-     * other mana than the same pool of a seat that did not ask Forge AI (the real game, whose answers come from the
-     * shadow). The pools go back to their order (only when they hold the same mana; no events).
-     */
-    private static void restorePoolOrders(Map<Player, List<forge.game.mana.Mana>> before) {
-        before.forEach((p, order) -> {
-            List<forge.game.mana.Mana> now = new ArrayList<>();
-            p.getManaPool().forEach(now::add);
-            if (now.size() != order.size()) {
-                return;
-            }
-            java.util.Set<forge.game.mana.Mana> a = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
-            a.addAll(now);
-            boolean same = true;
-            for (int i = 0; i < order.size(); i++) {
-                if (!a.contains(order.get(i))) {
-                    return;
-                }
-                same &= order.get(i) == now.get(i);
-            }
-            if (same) {
-                return;
-            }
-            for (forge.game.mana.Mana m : now) {
-                p.getManaPool().removeManaNoEvent(m);
-            }
-            for (forge.game.mana.Mana m : order) {
-                p.getManaPool().addManaNoEvent(m);
-            }
-        });
-    }
-
+    /** {@link DecisionExchange#resolveDelegation}. */
     Asked resolveDelegation(Asked asked, java.util.function.Supplier<List<Integer>> forgeAi, String engineDecision) {
-        if (!asked.delegate()) {
-            return asked;
-        }
-        DecisionRequest req = asked.request();
-        boolean nested = forgeAiDepth > 0;
-        if (!nested) {
-            delegationDetail = null;
-            substitution = null;
-        }
-        List<Integer> chosen = null;
-        java.util.function.UnaryOperator<DecisionResponse> annotate = forgeAi == null ? null
-            : ((DelegatingClient) client).beforeDelegation(this, game, req);
-        if (forgeAi != null) {
-            forgeAiDepth++;
-            Map<Player, List<forge.game.mana.Mana>> pools = nested ? null : pools();
-            try {
-                chosen = forgeAi.get();
-            } catch (RuntimeException e) {
-                stats.note("Forge AI's answer failed (" + engineDecision + "): " + e);
-            } finally {
-                forgeAiDepth--;
-                if (pools != null) {
-                    restorePoolOrders(pools);
-                }
-            }
-        }
-        boolean substituted = !nested && substitution != null;
-        DecisionResponse resp = chosen == null ? null : DecisionResponse.newBuilder().setGameId(req.getGameId())
-            .setDecisionId(req.getDecisionId()).addAllChosen(chosen)
-            .addSteps(DecisionStep.newBuilder().setDecider(Decider.DECIDER_INTENDED_DELEGATION).setSubstituted(substituted))
-            .build();
-        if (resp != null && annotate != null) {
-            resp = annotate.apply(resp);
-        }
-        if (nested) {
-            return resp == null || !valid(req, resp) ? new Asked(req, null, FallbackReason.FALLBACK_REASON_ILLEGAL_ACTION)
-                : new Asked(req, resp, null);
-        }
-        DelegatingClient d = (DelegatingClient) client;
-        if (resp == null || !valid(req, resp)) {
-            stats.note("Forge AI's answer matched no candidate: " + req.getType() + " " + engineDecision);
-            d.unmapped(req, delegationDetail == null ? engineDecision : engineDecision + ": " + delegationDetail);
-            return new Asked(req, null, FallbackReason.FALLBACK_REASON_ILLEGAL_ACTION);
-        }
-        d.delegated(req, chosen, engineDecision, substituted);
-        return new Asked(req, resp, null);
+        return exchange.resolveDelegation(asked, forgeAi, engineDecision);
     }
 
-    /** Why the delegated answer being computed is not Forge AI's own (null: it is); see {@link #substituted}. */
-    private String substitution;
-
-    /**
-     * The delegated answer being computed stands in for Forge AI's own, which matched no candidate (its action is not
-     * offered: it passes instead). Marked on the answer (DecisionStep.substituted) and counted (audit 2026-11-29, S4).
-     */
+    /** {@link DecisionExchange#substituted}. */
     void substituted(String why) {
-        if (forgeAiDepth <= 1) {
-            substitution = why;
-        }
+        exchange.substituted(why);
     }
 
-    /** What Forge AI answered, for the report of an answer that maps to no candidate. */
-    private String delegationDetail;
-
+    /** {@link DecisionExchange#delegationDetail}. */
     void delegationDetail(String detail) {
-        if (forgeAiDepth <= 1) {
-            delegationDetail = detail;
-        }
+        exchange.delegationDetail(detail);
     }
 
-    /** Depth of Forge AI computing a delegated answer (decisions asked inside it are part of it). */
-    private int forgeAiDepth;
-
+    /** {@link DecisionExchange#record}. */
     void record(Asked asked, List<Integer> applied, String engineDecision, boolean fellBack, FallbackReason reason) {
-        if (asked.request().getDecisionId() == 0) {
-            return; // asked by Forge AI inside a delegated answer: not a decision of its own
-        }
-        DecisionRecord.Builder r = DecisionRecord.newBuilder().setRequest(asked.request()).setEngineDecision(engineDecision)
-            .addAllApplied(applied);
-        if (asked.response() != null) {
-            r.setResponse(asked.response());
-        }
-        if (fellBack) {
-            r.setDecider(Decider.DECIDER_UNINTENDED_FALLBACK).setFallbackReason(reason);
-            stats.fallback(engineDecision + ": " + reason);
-        } else if (asked.response() != null && asked.response().getStepsCount() > 0
-                && asked.response().getSteps(0).getDecider() == Decider.DECIDER_INTENDED_DELEGATION) {
-            // agent-core answered with the shadow game's Forge AI (design: 의도된 위임)
-            r.setDecider(Decider.DECIDER_INTENDED_DELEGATION);
-            stats.delegated(engineDecision + (asked.response().getSteps(0).getSubstituted()
-                ? "(shadow Forge AI, substituted)" : "(shadow Forge AI)"), asked.request().getType());
-        } else {
-            r.setDecider(Decider.DECIDER_MODEL);
-            stats.decided(asked.request().getType());
-        }
-        log.write(LogRecord.newBuilder().setDecision(r).build());
-    }
-
-    void recordPrivileged(long decisionId) {
-        for (int seat : agentSeats) {
-            recordPrivileged(decisionId, seat);
-        }
-    }
-
-    void recordPrivileged(long decisionId, int seat) {
-        PrivilegedRecord r = PrivilegedRecord.newBuilder().setSeq(stream.seq.get(seat)).setSeat(seat).setDecisionId(decisionId)
-            .setPrivileged(observations.privileged(seat)).build();
-        log.write(LogRecord.newBuilder().setPrivileged(r).build());
-        if (mode == Mode.MODE_TRAINING) {
-            privileged.add(r);
-        }
+        exchange.record(asked, applied, engineDecision, fellBack, reason);
     }
 
     /** Why the game ended (Q13): the loser's loss reason, or a card that wins the game. */
@@ -1644,9 +1370,9 @@ public final class ForgeGameSession {
             // the hidden state at the end: verification 1 takes a library order a scry or surveil left from the next
             // hidden-state record, and after the last decision of ours there was none (the other seat's Preordain in
             // the turn it won: the shadow drew another card and played on past the end)
-            recordPrivileged(0);
+            exchange.recordPrivileged(0);
         }
-        GameOver over = outcome().toBuilder().addAllPrivileged(privileged).build();
+        GameOver over = outcome().toBuilder().addAllPrivileged(exchange.privileged).build();
         log.write(LogRecord.newBuilder().setGameOver(over).build());
         stream.ended = true;
         if (failed != null) {

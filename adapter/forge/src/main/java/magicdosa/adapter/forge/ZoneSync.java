@@ -527,7 +527,7 @@ final class ZoneSync {
             session.log.write(LogRecord.newBuilder().setSnapshot(s).build());
             session.stream.send(AdapterMessage.newBuilder().setSnapshot(s).build());
             // hidden state at the turn start too: the shadow game is rebuilt from the snapshot (phase 2)
-            session.recordPrivileged(0, viewer);
+            session.exchange.recordPrivileged(0, viewer);
         }
     }
 }
