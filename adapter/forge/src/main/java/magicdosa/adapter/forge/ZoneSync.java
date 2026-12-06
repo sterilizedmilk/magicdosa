@@ -244,7 +244,7 @@ final class ZoneSync {
         }
         if (session.quiet) {
             tapBaseline();
-            session.pollTriggers(); // trigger IDs
+            session.translator.pollTriggers(); // trigger IDs
             return;
         }
         // E3: a seat that saw a card before it went into a library knows where it is
@@ -299,7 +299,7 @@ final class ZoneSync {
         }
         revealFacts(all, seeing);
         syncFacts();
-        session.pollTriggers();
+        session.translator.pollTriggers();
     }
 
     /**
