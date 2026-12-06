@@ -133,6 +133,7 @@ public final class ForgeGameSession {
     final LibraryIdentity libraryIdentity = new LibraryIdentity(this);
     final ZoneSync zoneSync = new ZoneSync(this);
     final EventTranslator translator = new EventTranslator(this);
+    final EventStream stream = new EventStream(this);
 
     /** Result of asking agent-core: the response, or why there is none. */
     /**
@@ -173,7 +174,7 @@ public final class ForgeGameSession {
     private final List<Deck> registeredDecks;
     private final int[] gamesWon;
     final Set<Integer> agentSeats;
-    private final DecisionClient client;
+    final DecisionClient client;
     final CardKeys keys;
     final LogSink log;
     private PriorityCheck priorityCheck = PriorityCheck.NONE;
@@ -220,15 +221,9 @@ public final class ForgeGameSession {
     final EntityIds ids = new EntityIds();
     final ObservationBuilder observations = new ObservationBuilder(this);
     final GameFacts facts = new GameFacts(this);
-    final Map<Integer, Long> seq = new HashMap<>();
     private final List<PrivilegedRecord> privileged = new ArrayList<>();
     private long decisions;
     final DecisionStats stats = new DecisionStats();
-    /** While a controller plays something, state changes wait here until its action event is out (see events.proto). */
-    int actionDepth;
-    /** An action event was emitted since the outermost action began. */
-    boolean actionEventSeen;
-    private final List<Event.Builder> deferred = new ArrayList<>();
     /** The player who goes first, from the game start on (Forge sets its starting player only after mulligans). */
     Player firstPlayer;
     /** The legal-action skip check's counts ({@code -Dmagicdosa.check.legalActionsSkip=true}), else empty. */
@@ -236,35 +231,14 @@ public final class ForgeGameSession {
         return PriorityWindow.skipCheckLine();
     }
 
-    /** See {@link #quiet()}. */
-    boolean quiet;
-
-    /**
-     * From now on nothing is streamed or observed: no events, reveals, facts, observations or turn-start snapshots
-     * are built, and requests carry no observation. Entity, ability and trigger IDs are still issued as before, so
-     * candidates stay what they were. For a search copy whose remaining decisions all go to Forge AI (a rollout): its
-     * client discards the stream and never reads the observation. Cannot be undone.
-     */
+    /** {@link EventStream#quiet}. */
     public void quiet() {
-        quiet = true;
+        stream.quiet();
     }
 
-    /** Whether {@link #quiet()} was called. */
-    boolean isQuiet() {
-        return quiet;
-    }
-
-    /** See {@link #stopListening()}. */
-    private boolean deaf;
-
-    /**
-     * From now on the game's events are ignored (Forge has no way to unsubscribe). For a search copy whose players
-     * were handed to plain Forge AI controllers: nothing asks this session again, so its IDs need not follow the game.
-     * Cannot be undone.
-     */
+    /** {@link EventStream#stopListening}. */
     public void stopListening() {
-        quiet = true;
-        deaf = true;
+        stream.stopListening();
     }
 
     public ForgeGameSession(Game game, String matchId, int gameNumber, List<Deck> registeredDecks, int[] gamesWon,
@@ -287,7 +261,7 @@ public final class ForgeGameSession {
         this.sessionSeed = seed;
         ids.salt(entityOrderSalt(seed));
         for (int s : agentSeats) {
-            seq.put(s, 0L);
+            stream.seq.put(s, 0L);
             knowledge.visibleIds.put(s, new HashSet<>());
         }
     }
@@ -434,7 +408,7 @@ public final class ForgeGameSession {
         observations.fixMatchContext(o.getMatch());
         idsByCard.forEach(ids::adopt);
         ids.continueFrom(nextId);
-        seq.put(viewer, snapshot.getSeq());
+        stream.seq.put(viewer, snapshot.getSeq());
         zoneSync.snapshotTurn = o.getGame().getTurn();
         Map<Long, Card> byId = new HashMap<>();
         idsByCard.forEach((c, id) -> byId.put(id, c));
@@ -485,7 +459,8 @@ public final class ForgeGameSession {
         List<StateCopy> parts = List.of(StateCopy.of(this, Object.class), StateCopy.of(ids, Object.class),
             StateCopy.of(facts, Object.class), StateCopy.of(observations, Object.class),
             StateCopy.of(knowledge, Object.class), StateCopy.of(libraryIdentity, Object.class),
-            StateCopy.of(zoneSync, Object.class), StateCopy.of(translator, Object.class));
+            StateCopy.of(zoneSync, Object.class), StateCopy.of(translator, Object.class),
+            StateCopy.of(stream, Object.class));
         return () -> parts.forEach(StateCopy::restore);
     }
 
@@ -1028,51 +1003,14 @@ public final class ForgeGameSession {
         return translator.targets(sa);
     }
 
-    // ---- event streams ----
-
-    /** Builds an event body per agent seat ({@code body} may leave the builder untouched to skip that seat). */
-    void emit(boolean engineHandled, BiConsumer<Integer, Event.Builder> body) {
-        if (quiet) {
-            return;
-        }
-        for (int viewer : agentSeats) {
-            Event.Builder b = Event.newBuilder();
-            body.accept(viewer, b);
-            if (b.getBodyCase() == Event.BodyCase.BODY_NOT_SET) {
-                continue;
-            }
-            b.setGameId(gameId).setViewerSeat(viewer).setTurn(game.getPhaseHandler().getTurn())
-                .setStep(ObservationBuilder.step(game)).setEngineHandled(engineHandled);
-            if (actionDepth > 0) {
-                deferred.add(b); // built now, numbered when published
-            } else {
-                publish(b);
-            }
-        }
-    }
-
-    private void publish(Event.Builder b) {
-        Event e = b.setSeq(seq.merge(b.getViewerSeat(), 1L, Long::sum)).build();
-        log.write(LogRecord.newBuilder().setEvent(e).build()); // the log first: it keeps what the engine did if agent-core is gone
-        send(AdapterMessage.newBuilder().setEvent(e).build());
-    }
-
-    /** An action event: published before the state changes held back since the action began, which follow it. */
-    void emitAction(Consumer<Event.Builder> body) {
-        actionEventSeen = true;
-        emitNow(body);
-        flushDeferred();
-    }
-
     /** {@link ZoneSync#showTo}. */
     void showTo(Player p, Collection<? extends Card> cards) {
         zoneSync.showTo(p, cards);
     }
 
-    /** An action a controller reports in the middle of playing something (e.g. the order it puts triggers in). */
+    /** {@link EventStream#reportAction}. */
     void reportAction(Consumer<Event.Builder> body) {
-        syncZones();
-        emitAction(body);
+        stream.reportAction(body);
     }
 
     /** {@link EventTranslator#triggerId}. */
@@ -1080,30 +1018,9 @@ public final class ForgeGameSession {
         return translator.triggerId(sa);
     }
 
-    /** Published at once, ahead of anything held back. */
-    void emitNow(Consumer<Event.Builder> body) {
-        int depth = actionDepth;
-        actionDepth = 0;
-        emitAll(false, body);
-        actionDepth = depth;
-    }
-
-    private void flushDeferred() {
-        List<Event.Builder> held = new ArrayList<>(deferred);
-        deferred.clear();
-        held.forEach(this::publish);
-    }
-
-    /**
-     * A controller starts playing something (casting, activating, playing a land, putting triggers on the stack).
-     * Until the matching action event, the zone moves and other changes it causes are held back.
-     */
+    /** {@link EventStream#beginAction}. */
     void beginAction() {
-        if (actionDepth == 0) {
-            syncZones(); // what happened before belongs to no action
-            actionEventSeen = false;
-        }
-        actionDepth++;
+        stream.beginAction();
     }
 
     /** {@link EventTranslator#playedWithoutStack}. */
@@ -1111,39 +1028,19 @@ public final class ForgeGameSession {
         translator.playedWithoutStack(p, sa);
     }
 
-    /** Whether the action under way has had its action event (it went on the stack, or was reported). */
+    /** {@link EventStream#actionEventSeen}. */
     boolean actionEventSeen() {
-        return actionEventSeen;
+        return stream.actionEventSeen();
     }
 
-    /** True while a controller plays something (a cast, an activation, a land, triggers going on the stack). */
+    /** {@link EventStream#inAction}. */
     boolean inAction() {
-        return actionDepth > 0;
+        return stream.inAction();
     }
 
+    /** {@link EventStream#endAction}. */
     void endAction() {
-        syncZones();
-        if (--actionDepth == 0) {
-            flushDeferred();
-            zoneSync.idsAtActionStart.clear();
-        }
-    }
-
-    /** Same body for every seat. */
-    void emitAll(boolean engineHandled, Consumer<Event.Builder> body) {
-        emit(engineHandled, (viewer, b) -> body.accept(b));
-    }
-
-    /** The log's last record (game over or aborted) is written. */
-    private boolean ended;
-
-    void send(AdapterMessage m) {
-        try {
-            client.send(m);
-        } catch (Exception e) {
-            stats.sendFailures++;
-            throw new IllegalStateException("could not send to agent-core", e);
-        }
+        stream.endAction();
     }
 
     /**
@@ -1277,7 +1174,7 @@ public final class ForgeGameSession {
 
     @Subscribe
     public void onEvent(GameEvent event) {
-        if (deaf) {
+        if (stream.deaf) {
             return;
         }
         try {
@@ -1292,7 +1189,7 @@ public final class ForgeGameSession {
 
     void action(Player p, boolean engineHandled, Consumer<Event.Builder> body) {
         syncZones();
-        emitAll(engineHandled, body);
+        stream.emitAll(engineHandled, body);
     }
 
     /**
@@ -1321,7 +1218,7 @@ public final class ForgeGameSession {
         if (engineDecision.equals("chooseOptionalCosts")) {
             translator.optionalCostsAsked = true;
         }
-        emitAll(false, b -> b.setResolutionChoice(r));
+        stream.emitAll(false, b -> b.setResolutionChoice(r));
     }
 
     /** Entity ID of the stack item resolving now, 0 when nothing resolves (no ID is issued here). */
@@ -1338,21 +1235,9 @@ public final class ForgeGameSession {
         return ids.hasAbilityId(si) ? ids.abilityId(si) : 0;
     }
 
-    /**
-     * Depth of {@link #reading} scopes. A read of the game state (agent-core's derived inputs read on the real game by
-     * the runner's imitation hook, 2026-12-03) may make Forge ask a controller (a payment check asks for convoke cards);
-     * those calls are no decisions of the game and are neither logged nor counted.
-     */
-    private int reading;
-
-    /** Runs a read of the game with the controller calls it makes left out of the log and the counts. */
+    /** {@link EventStream#reading}. */
     public <T> T reading(java.util.function.Supplier<T> read) {
-        reading++;
-        try {
-            return read.get();
-        } finally {
-            reading--;
-        }
+        return stream.reading(read);
     }
 
     /** A record of an opponent's choice, or of an agent seat's intended delegation, for the log (no event). */
@@ -1362,7 +1247,7 @@ public final class ForgeGameSession {
 
     /** {@code asAgent} false: an opponent's choice, also when an opponent controls an agent seat (deck item 4). */
     void delegated(Player p, boolean asAgent, String engineDecision, DecisionType type, Collection<? extends GameObject> chosen) {
-        if (reading > 0) {
+        if (stream.reading > 0) {
             return; // asked by a read of the game, not by the game (see reading)
         }
         if (asAgent) {
@@ -1380,7 +1265,7 @@ public final class ForgeGameSession {
      * (2026-11-06: no unrecorded decision may remain); logged like an intended delegation.
      */
     void unclassified(Player p, String method) {
-        if (!isAgent(p) || reading > 0) {
+        if (!isAgent(p) || stream.reading > 0) {
             return;
         }
         stats.unclassified(method);
@@ -1437,12 +1322,12 @@ public final class ForgeGameSession {
         long decisionId = ++decisions;
         DecisionRequest.Builder requestBuilder = DecisionRequest.newBuilder()
             .setProtocolVersion(Versions.PROTOCOL).setGameId(gameId).setDecisionId(decisionId).setSeat(seat)
-            .setAppliedSeq(seq.get(seat)).setSeed(requestSeed(sessionSeed, decisionId)).setType(type)
+            .setAppliedSeq(stream.seq.get(seat)).setSeed(requestSeed(sessionSeed, decisionId)).setType(type)
             .addAllCandidates(withoutCardNumbers(candidates)).setConstraints(constraints)
             .setContext(context == null ? DecisionContext.getDefaultInstance()
                 : context.toBuilder().setEnginePrompt(withoutCardNumbers(context.getEnginePrompt())).build())
             .addAllRejections(rejections);
-        if (!quiet) {
+        if (!stream.quiet) {
             requestBuilder.setObservation(observation(seat));
         } else {
             zoneSync.withinLibrary.clear(); // kept for the observation only
@@ -1457,7 +1342,7 @@ public final class ForgeGameSession {
             requestBuilder.setBundle(StepBundle.newBuilder().setId(bundle.id).setStep(++bundle.steps));
         }
         DecisionRequest request = requestBuilder.build();
-        if (!quiet && !copyOnly) {
+        if (!stream.quiet && !copyOnly) {
             recordPrivileged(decisionId, seat);
         }
         if (type == DecisionType.DECISION_TYPE_PRIORITY) {
@@ -1708,7 +1593,7 @@ public final class ForgeGameSession {
     }
 
     void recordPrivileged(long decisionId, int seat) {
-        PrivilegedRecord r = PrivilegedRecord.newBuilder().setSeq(seq.get(seat)).setSeat(seat).setDecisionId(decisionId)
+        PrivilegedRecord r = PrivilegedRecord.newBuilder().setSeq(stream.seq.get(seat)).setSeat(seat).setDecisionId(decisionId)
             .setPrivileged(observations.privileged(seat)).build();
         log.write(LogRecord.newBuilder().setPrivileged(r).build());
         if (mode == Mode.MODE_TRAINING) {
@@ -1763,17 +1648,17 @@ public final class ForgeGameSession {
         }
         GameOver over = outcome().toBuilder().addAllPrivileged(privileged).build();
         log.write(LogRecord.newBuilder().setGameOver(over).build());
-        ended = true;
+        stream.ended = true;
         if (failed != null) {
             throw failed;
         }
-        send(AdapterMessage.newBuilder().setGameOver(over).build());
+        stream.send(AdapterMessage.newBuilder().setGameOver(over).build());
         return over;
     }
 
-    /** Whether the log already ends with the game's last record ({@link #finish()} or {@link #abort(Throwable)}). */
+    /** {@link EventStream#ended}. */
     public boolean ended() {
-        return ended;
+        return stream.ended();
     }
 
     /**
@@ -1781,10 +1666,10 @@ public final class ForgeGameSession {
      * written. Nothing is sent: agent-core is usually what failed. Returns the record, or null when none was written.
      */
     public GameAborted abort(Throwable cause) {
-        if (ended) {
+        if (stream.ended) {
             return null;
         }
-        ended = true;
+        stream.ended = true;
         GameAborted a = GameAborted.newBuilder().setGameId(gameId).setTurns(game.getPhaseHandler().getTurn())
             .setCause(causeText(cause)).build();
         log.write(LogRecord.newBuilder().setAborted(a).build());

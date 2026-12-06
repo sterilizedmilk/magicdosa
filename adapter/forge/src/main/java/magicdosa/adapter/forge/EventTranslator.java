@@ -177,7 +177,7 @@ final class EventTranslator {
      * special action, CR 116.2: a companion put into hand). Reported as an activation with no ability ID.
      */
     void playedWithoutStack(Player p, SpellAbility sa) {
-        if (session.actionEventSeen || sa.isSpell() || sa.isLandAbility()) {
+        if (session.stream.actionEventSeen || sa.isSpell() || sa.isLandAbility()) {
             return;
         }
         session.zoneSync.syncZones();
@@ -196,7 +196,7 @@ final class EventTranslator {
                     a.addProduced(ManaUnit.newBuilder().setColor(ObservationBuilder.colorLetter(m.getColor())).setAmount(1));
                 }
             }
-            session.emitAction(b -> b.setActivateManaAbility(a));
+            session.stream.emitAction(b -> b.setActivateManaAbility(a));
             return;
         }
         ActivateAbility.Builder a = ActivateAbility.newBuilder().setSeat(session.seat(p)).setSourceId(sourceId)
@@ -205,7 +205,7 @@ final class EventTranslator {
         if (key != null) {
             a.setAbility(key);
         }
-        session.emitAction(b -> b.setActivateAbility(a));
+        session.stream.emitAction(b -> b.setActivateAbility(a));
     }
 
     /** A mana ability activated as a priority action or while paying during resolution (Q6), after it resolved. */
@@ -339,7 +339,7 @@ final class EventTranslator {
             SpellAbility sa = e.getValue();
             if (!waitingIds.contains(sa.getId()) && !onStack(sa)) {
                 waitingTriggers.remove(e.getKey());
-                session.emitAll(false, b -> b.setTriggerRemoved(TriggeredAbilityRemoved.newBuilder().setAbilityId(e.getKey())));
+                session.stream.emitAll(false, b -> b.setTriggerRemoved(TriggeredAbilityRemoved.newBuilder().setAbilityId(e.getKey())));
             }
         }
     }
@@ -367,9 +367,9 @@ final class EventTranslator {
             t.setAbility(key);
         }
         if (now) {
-            session.emitNow(b -> b.setAbilityTriggered(t));
+            session.stream.emitNow(b -> b.setAbilityTriggered(t));
         } else {
-            session.emitAll(false, b -> b.setAbilityTriggered(t));
+            session.stream.emitAll(false, b -> b.setAbilityTriggered(t));
         }
     }
 
@@ -415,7 +415,7 @@ final class EventTranslator {
         boolean action = event instanceof GameEventSpellAbilityCast || event instanceof GameEventLandPlayed
             || event instanceof GameEventAttackersDeclared || event instanceof GameEventBlockersDeclared;
         if (action) {
-            session.actionDepth++; // IDs are issued now; the changes that came with the action follow its event
+            session.stream.actionDepth++; // IDs are issued now; the changes that came with the action follow its event
         }
         session.zoneSync.syncZones();
         if (event instanceof GameEventSpellAbilityCast e) {
@@ -424,7 +424,7 @@ final class EventTranslator {
             Card land = session.game.findByView(e.land());
             long id = session.ids.idOf(land);
             Player p = land.getController();
-            session.emitAction(b -> b.setPlayLand(PlayLand.newBuilder().setSeat(session.seat(p)).setCardId(session.ids.prevIdOf(id))
+            session.stream.emitAction(b -> b.setPlayLand(PlayLand.newBuilder().setSeat(session.seat(p)).setCardId(session.ids.prevIdOf(id))
                 .setLand(session.keys.faceKey(land, land.getCurrentState()))));
         } else if (event instanceof GameEventAttackersDeclared e) {
             Combat combat = session.game.getPhaseHandler().getCombat();
@@ -433,7 +433,7 @@ final class EventTranslator {
                 for (Card a : combat.getAttackers()) {
                     d.addAttacks(Attack.newBuilder().setAttackerId(session.ids.idOf(a)).setDefender(session.ref(combat.getDefenderByAttacker(a))));
                 }
-                session.emitAction(b -> b.setDeclareAttackers(d));
+                session.stream.emitAction(b -> b.setDeclareAttackers(d));
             }
         } else if (event instanceof GameEventBlockersDeclared e) {
             Combat combat = session.game.getPhaseHandler().getCombat();
@@ -447,26 +447,26 @@ final class EventTranslator {
                         }
                     }
                 }
-                session.emitAction(b -> b.setDeclareBlockers(d));
+                session.stream.emitAction(b -> b.setDeclareBlockers(d));
             }
         } else if (event instanceof GameEventCardDamaged e) {
             Card target = session.game.findByView(e.card());
             Card source = e.source() == null ? null : session.game.findByView(e.source());
-            session.emitAll(false, b -> b.setDamage(DamageDealt.newBuilder().setSourceId(session.ids.idOf(source))
+            session.stream.emitAll(false, b -> b.setDamage(DamageDealt.newBuilder().setSourceId(session.ids.idOf(source))
                 .setTarget(session.ref(target)).setAmount(e.amount())
                 .setCombat(e.type() == GameEventCardDamaged.DamageType.Normal && session.game.getPhaseHandler().inCombat())));
         } else if (event instanceof GameEventPlayerDamaged e) {
             Player target = session.game.getPlayer(e.target());
             Card source = e.source() == null ? null : session.game.findByView(e.source());
-            session.emitAll(false, b -> b.setDamage(DamageDealt.newBuilder().setSourceId(session.ids.idOf(source))
+            session.stream.emitAll(false, b -> b.setDamage(DamageDealt.newBuilder().setSourceId(session.ids.idOf(source))
                 .setTarget(session.ref(target)).setAmount(e.amount()).setCombat(e.combat())));
         } else if (event instanceof GameEventPlayerLivesChanged e) {
             Player p = session.game.getPlayer(e.player());
-            session.emitAll(false, b -> b.setLife(LifeChanged.newBuilder().setSeat(session.seat(p))
+            session.stream.emitAll(false, b -> b.setLife(LifeChanged.newBuilder().setSeat(session.seat(p))
                 .setDelta(e.newLives() - e.oldLives()).setLife(e.newLives())));
         } else if (event instanceof GameEventCardCounters e) {
             Card c = session.game.findByView(e.card());
-            session.emitAll(false, b -> b.setCounters(CountersChanged.newBuilder().setTarget(session.ref(c)).addAllCounters(counters(c))));
+            session.stream.emitAll(false, b -> b.setCounters(CountersChanged.newBuilder().setTarget(session.ref(c)).addAllCounters(counters(c))));
         } else if (event instanceof GameEventPlayerCounters e) {
             playerCounters(session.game.getPlayer(e.receiver()));
         } else if (event instanceof GameEventPlayerPoisoned e) {
@@ -474,7 +474,7 @@ final class EventTranslator {
         } else if (event instanceof GameEventCardTapped e) {
             Card c = session.game.findByView(e.card());
             session.zoneSync.reportedTapped.put(session.ids.idOf(c), e.tapped());
-            session.emitAll(false, b -> b.setTap(TapChanged.newBuilder().setId(session.ids.idOf(c)).setTapped(e.tapped())));
+            session.stream.emitAll(false, b -> b.setTap(TapChanged.newBuilder().setId(session.ids.idOf(c)).setTapped(e.tapped())));
         } else if (event instanceof forge.game.event.GameEventZone e && e.zoneType() == ZoneType.Battlefield
                 && e.mode() == EventValueChangeType.ComplexUpdate) {
             session.zoneSync.tapsWithoutEvent();
@@ -494,7 +494,7 @@ final class EventTranslator {
             session.libraryIdentity.reidentifyLibrary(p);
             session.recordPrivileged(0);
         } else if (event instanceof GameEventDayTimeChanged e) {
-            session.emitAll(false, b -> b.setDayNight(DayNightChanged.newBuilder()
+            session.stream.emitAll(false, b -> b.setDayNight(DayNightChanged.newBuilder()
                 .setDayNight(e.daytime() ? DayNight.DAY_NIGHT_DAY : DayNight.DAY_NIGHT_NIGHT)));
         }
         if (action) {
@@ -511,7 +511,7 @@ final class EventTranslator {
     }
 
     private void playerCounters(Player p) {
-        session.emitAll(false, b -> b.setCounters(CountersChanged.newBuilder().setTarget(session.ref(p)).addAllCounters(counters(p))));
+        session.stream.emitAll(false, b -> b.setCounters(CountersChanged.newBuilder().setTarget(session.ref(p)).addAllCounters(counters(p))));
     }
 
     /**
@@ -573,7 +573,7 @@ final class EventTranslator {
             // copies are created, not cast: a spell copy was reported as ObjectCreated when it appeared on the stack
             if (!sa.isSpell()) {
                 long copyId = session.ids.abilityId(si);
-                session.emitAll(false, b -> b.setObjectCreated(ObjectCreated.newBuilder().setId(copyId)
+                session.stream.emitAll(false, b -> b.setObjectCreated(ObjectCreated.newBuilder().setId(copyId)
                     .setKind(ObjectCreatedKind.OBJECT_CREATED_KIND_ABILITY_COPY).setZone(magicdosa.protocol.v1.Zone.ZONE_STACK)
                     .setOwnerSeat(seat).setControllerSeat(seat).setSourceId(sourceId)));
             }
@@ -590,7 +590,7 @@ final class EventTranslator {
             if (sa.getXManaCostPaid() != null) {
                 c.setX(sa.getXManaCostPaid());
             }
-            session.emitAction(b -> b.setCastSpell(c));
+            session.stream.emitAction(b -> b.setCastSpell(c));
             optionalCosts(si.getActivatingPlayer(), sa);
             return;
         }
@@ -607,7 +607,7 @@ final class EventTranslator {
             if (sa.getXManaCostPaid() != null) {
                 t.setX(sa.getXManaCostPaid());
             }
-            session.emitAction(b -> b.setTriggerStacked(t));
+            session.stream.emitAction(b -> b.setTriggerStacked(t));
             return;
         }
         long abilityId = session.ids.abilityId(si);
@@ -620,7 +620,7 @@ final class EventTranslator {
         if (sa.getXManaCostPaid() != null) {
             a.setX(sa.getXManaCostPaid());
         }
-        session.emitAction(b -> b.setActivateAbility(a));
+        session.stream.emitAction(b -> b.setActivateAbility(a));
     }
 
     /**

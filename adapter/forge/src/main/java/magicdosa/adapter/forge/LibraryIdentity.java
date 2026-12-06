@@ -267,7 +267,7 @@ final class LibraryIdentity {
         List<Card> library = new ArrayList<>();
         p.getCardsIn(ZoneType.Library).forEach(library::add);
         if (library.isEmpty()) {
-            session.emitAll(false, b -> b.setLibraryShuffled(LibraryShuffled.newBuilder().setSeat(session.seat(p))));
+            session.stream.emitAll(false, b -> b.setLibraryShuffled(LibraryShuffled.newBuilder().setSeat(session.seat(p))));
             return;
         }
         long round = ++shuffleRound;
@@ -301,7 +301,7 @@ final class LibraryIdentity {
                 }
             }
         }
-        session.emitAll(false, b -> b.setLibraryShuffled(LibraryShuffled.newBuilder().setSeat(session.seat(p)).addAllIds(newIds)));
+        session.stream.emitAll(false, b -> b.setLibraryShuffled(LibraryShuffled.newBuilder().setSeat(session.seat(p)).addAllIds(newIds)));
     }
 
     /**

@@ -99,7 +99,7 @@ final class ZoneSync {
      */
     void showTo(Player p, Collection<? extends Card> cards) {
         syncZones();
-        if (session.quiet) {
+        if (session.stream.quiet) {
             return;
         }
         int viewer = session.seat(p);
@@ -132,7 +132,7 @@ final class ZoneSync {
                 if (itSees) {
                     r.setOracleId(session.keys.oracleId(c)).setFace(session.keys.face(c));
                 }
-                session.emit(false, (seat, b) -> {
+                session.stream.emit(false, (seat, b) -> {
                     if (seat == stream) {
                         b.setCardRevealed(r);
                     }
@@ -183,22 +183,22 @@ final class ZoneSync {
         movedInLastSync.clear();
         for (EntityIds.Move m : moves) {
             movedInLastSync.add(m.card().getId());
-            if (session.actionDepth > 0 && m.prevId() != 0) {
+            if (session.stream.actionDepth > 0 && m.prevId() != 0) {
                 idsAtActionStart.putIfAbsent(m.card().getId(), m.prevId());
             }
-            if (session.quiet) {
+            if (session.stream.quiet) {
                 continue;
             }
             Card c = m.card();
             if (m.to() == null) {
-                session.emit(false, (viewer, b) -> b.setZoneMove(ZoneMove.newBuilder().setPrevId(m.prevId())
+                session.stream.emit(false, (viewer, b) -> b.setZoneMove(ZoneMove.newBuilder().setPrevId(m.prevId())
                     .setFrom(ObservationBuilder.zone(m.from())).setTo(magicdosa.protocol.v1.Zone.ZONE_NONE)
                     .setOwnerSeat(session.seat(c.getOwner())).setControllerSeat(session.seat(c.getController()))));
                 continue;
             }
             if (m.prevId() == 0 && m.to() == ZoneType.Stack && c.isCopiedSpell()) {
                 // a copy of a spell is created on the stack, not cast
-                session.emit(false, (viewer, b) -> b.setObjectCreated(ObjectCreated.newBuilder().setId(m.newId())
+                session.stream.emit(false, (viewer, b) -> b.setObjectCreated(ObjectCreated.newBuilder().setId(m.newId())
                     .setKind(ObjectCreatedKind.OBJECT_CREATED_KIND_SPELL_COPY).setZone(magicdosa.protocol.v1.Zone.ZONE_STACK)
                     .setOwnerSeat(session.seat(c.getOwner())).setControllerSeat(session.seat(c.getController()))
                     .setOracleId(session.keys.oracleId(c)).setFace(session.keys.face(c))
@@ -217,10 +217,10 @@ final class ZoneSync {
                 if (fallback != null) {
                     oc.setTokenFallback(fallback); // Q3: no Scryfall token found
                 }
-                session.emit(false, (viewer, b) -> b.setObjectCreated(oc));
+                session.stream.emit(false, (viewer, b) -> b.setObjectCreated(oc));
                 continue;
             }
-            session.emit(false, (viewer, b) -> {
+            session.stream.emit(false, (viewer, b) -> {
                 boolean vis = session.knowledge.visible(c, session.player(viewer));
                 ZoneMove.Builder z = ZoneMove.newBuilder().setId(m.newId()).setPrevId(m.prevId())
                     .setFrom(m.prevId() == 0 ? magicdosa.protocol.v1.Zone.ZONE_NONE : ObservationBuilder.zone(m.from()))
@@ -242,7 +242,7 @@ final class ZoneSync {
                 b.setZoneMove(z);
             });
         }
-        if (session.quiet) {
+        if (session.stream.quiet) {
             tapBaseline();
             session.translator.pollTriggers(); // trigger IDs
             return;
@@ -290,7 +290,7 @@ final class ZoneSync {
                 CardRevealed.Builder r = CardRevealed.newBuilder().setId(id).setOracleId(session.keys.oracleId(c)).setFace(session.keys.face(c))
                     .setZone(ObservationBuilder.zone(c.getZone().getZoneType())).setReason(reason)
                     .addAllRevealedToSeats(seats(seeing[i]));
-                session.emit(false, (seat, b) -> {
+                session.stream.emit(false, (seat, b) -> {
                     if (seat == viewer) {
                         b.setCardRevealed(r);
                     }
@@ -335,7 +335,7 @@ final class ZoneSync {
                 if (now.contains(viewer)) {
                     r.setOracleId(session.keys.oracleId(c)).setFace(session.keys.face(c));
                 }
-                session.emit(false, (seat, b) -> {
+                session.stream.emit(false, (seat, b) -> {
                     if (seat == viewer) {
                         b.setCardRevealed(r);
                     }
@@ -348,10 +348,10 @@ final class ZoneSync {
     void syncFacts() {
         GameFacts.EffectChanges changes = session.facts.syncEffects();
         for (var e : changes.created()) {
-            session.emitAll(false, b -> b.setEffectCreated(EffectCreated.newBuilder().setEffect(e)));
+            session.stream.emitAll(false, b -> b.setEffectCreated(EffectCreated.newBuilder().setEffect(e)));
         }
         for (long id : changes.ended()) {
-            session.emitAll(false, b -> b.setEffectEnded(EffectEnded.newBuilder().setEffectId(id)));
+            session.stream.emitAll(false, b -> b.setEffectEnded(EffectEnded.newBuilder().setEffectId(id)));
         }
         boolean cleared = poolsCleared;
         poolsCleared = false;
@@ -361,17 +361,17 @@ final class ZoneSync {
             GameFacts.PoolChange change = session.facts.pool(s, now);
             if (!change.removed().isEmpty()) {
                 if (cleared && now.isEmpty()) {
-                    session.emitAll(false, b -> b.setManaPoolEmptied(ManaPoolEmptied.newBuilder().setSeat(s)));
+                    session.stream.emitAll(false, b -> b.setManaPoolEmptied(ManaPoolEmptied.newBuilder().setSeat(s)));
                 } else {
-                    session.emitAll(false, b -> b.setManaSpent(ManaSpent.newBuilder().setSeat(s).addAllMana(change.removed())));
+                    session.stream.emitAll(false, b -> b.setManaSpent(ManaSpent.newBuilder().setSeat(s).addAllMana(change.removed())));
                 }
             }
             if (!change.added().isEmpty()) {
-                session.emitAll(false, b -> b.setManaAdded(ManaAdded.newBuilder().setSeat(s).addAllMana(change.added())));
+                session.stream.emitAll(false, b -> b.setManaAdded(ManaAdded.newBuilder().setSeat(s).addAllMana(change.added())));
             }
             var designations = session.observations.designations(p);
             if (session.facts.designationsChanged(s, designations)) {
-                session.emitAll(false, b -> b.setDesignations(DesignationsChanged.newBuilder().setSeat(s).addAllDesignations(designations)));
+                session.stream.emitAll(false, b -> b.setDesignations(DesignationsChanged.newBuilder().setSeat(s).addAllDesignations(designations)));
             }
         }
     }
@@ -391,7 +391,7 @@ final class ZoneSync {
                 if (was != null && was != c.isTapped()) {
                     reportedTapped.put(id, c.isTapped());
                     boolean tapped = c.isTapped();
-                    session.emitAll(false, b -> b.setTap(TapChanged.newBuilder().setId(id).setTapped(tapped)));
+                    session.stream.emitAll(false, b -> b.setTap(TapChanged.newBuilder().setId(id).setTapped(tapped)));
                 }
             }
         }
@@ -430,7 +430,7 @@ final class ZoneSync {
     void libraryArranged(Player owner, int toTop, int toBottom, int toGraveyard) {
         movedWithinLibraries();
         int s = session.seat(owner);
-        session.emit(false, (viewer, b) -> {
+        session.stream.emit(false, (viewer, b) -> {
             LibraryArranged.Builder a = LibraryArranged.newBuilder().setSeat(s).setLookedAt(toTop + toBottom + toGraveyard)
                 .setToTop(toTop).setToBottom(toBottom).setToGraveyard(toGraveyard);
             for (Card c : arrangedBy.getOrDefault(viewer, List.of())) {
@@ -513,7 +513,7 @@ final class ZoneSync {
     void snapshot() {
         syncZones();
         snapshotTurn = session.game.getPhaseHandler().getTurn();
-        if (session.quiet) {
+        if (session.stream.quiet) {
             return;
         }
         if (session.copyOnly) {
@@ -523,9 +523,9 @@ final class ZoneSync {
         }
         for (int viewer : session.agentSeats) {
             TurnStartSnapshot s = TurnStartSnapshot.newBuilder().setGameId(session.gameId).setSeat(viewer)
-                .setSeq(session.seq.get(viewer)).setObservation(session.observation(viewer)).build();
+                .setSeq(session.stream.seq.get(viewer)).setObservation(session.observation(viewer)).build();
             session.log.write(LogRecord.newBuilder().setSnapshot(s).build());
-            session.send(AdapterMessage.newBuilder().setSnapshot(s).build());
+            session.stream.send(AdapterMessage.newBuilder().setSnapshot(s).build());
             // hidden state at the turn start too: the shadow game is rebuilt from the snapshot (phase 2)
             session.recordPrivileged(0, viewer);
         }
