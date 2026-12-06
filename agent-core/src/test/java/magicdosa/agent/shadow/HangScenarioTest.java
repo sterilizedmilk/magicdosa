@@ -21,6 +21,7 @@ class HangScenarioTest {
 
     private static Scenario scenario(String name) {
         Scenario s = new Scenario(name, 5, 0);
+        s.expectedShadowErrors = -1; // the hangs and errors are provoked here; each test counts them
         s.seat(0).deck("Mountain", 30).deck("Lightning Bolt", 15).deck("Monastery Swiftspear", 15)
             .library("Mountain", "Lightning Bolt", "Mountain", "Monastery Swiftspear", "Mountain", "Mountain")
             .hand("Lightning Bolt", "Monastery Swiftspear", "Mountain")
