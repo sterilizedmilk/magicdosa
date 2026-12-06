@@ -73,6 +73,26 @@ class BudgetRandomizationTest {
         assertEquals(new IsMcts(oneX(), null).search(new Values(values(5)), 3).toString(), r.toString());
     }
 
+    /**
+     * A seat whose deck is off (2026-12-07: per deck and seat) runs an agent-core without the setting: whatever the seed
+     * and the number of candidates, its searches use the full budget and never record search_status 4 (reduced).
+     */
+    @Test
+    void anOffSeatNeverRecordsAReducedBudget() {
+        assertNull(BudgetRandomization.SETTING);
+        for (int arms = 1; arms <= 24; arms++) {
+            for (long seed = 0; seed < 60; seed++) {
+                for (IsMcts search : new IsMcts[] {new IsMcts(oneX()), new IsMcts(oneX(), null)}) {
+                    SearchResult r = search.search(new Values(values(arms)), seed);
+                    assertFalse(r.reducedBudget(), arms + " arms, seed " + seed);
+                    assertEquals(r.fullBudget, r.budget);
+                    assertTrue(ShardWriter.searchStatus(DecisionStep.newBuilder().setMethod(r.method()).build())
+                        != ShardWriter.STATUS_REDUCED_BUDGET, arms + " arms, seed " + seed);
+                }
+            }
+        }
+    }
+
     @Test
     void assignmentIsAFunctionOfTheSeed() {
         for (long seed = 0; seed < 200; seed++) {

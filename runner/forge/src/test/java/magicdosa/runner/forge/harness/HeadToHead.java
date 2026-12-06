@@ -300,7 +300,7 @@ public final class HeadToHead {
             : "x" + System.getProperty("magicdosa.agentBudgetMultiplier" + side, multiplier);
     }
 
-    private static Map<String, String> settings(Path logDir, String side, String label) throws Exception {
+    static Map<String, String> settings(Path logDir, String side, String label) throws Exception {
         Map<String, String> m = new java.util.HashMap<>();
         m.put("magicdosa.agentLabel", label);
         String sidePrefix = "magicdosa.side" + side + ".";
