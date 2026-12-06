@@ -171,6 +171,29 @@ def markdown(rs: List[Dict]) -> str:
     return "\n".join(lines) + "\n"
 
 
+def budget_markdown(lg: league.League) -> str:
+    """Budget randomization per deck (2026-12-07): on or off, and for a deck that turned on, the evidence (the
+    generation and the mirror-cell match scores that turned it on) and its p / f once chosen."""
+    on = league.budget_state(lg)
+    cfg = lg.config["budget_random"]
+    lines = ["", "## Budget randomization per deck", "",
+             f"On after {cfg['on_generations']} consecutive generations with the network alone (argmax) scoring "
+             f">= {100 * cfg['on_score']:.0f}% against plain Forge AI with the same deck (deck mirror cell); "
+             "self-play randomizes only the seat whose deck is on, once its p / f are set.", "",
+             "| deck | state | turned on at | evidence (match scores) | p / f |", "| --- | --- | --- | --- | --- |"]
+    for deck in cfg["decks"]:
+        pf = league.deck_settings(lg, deck)
+        pf_text = "-" if pf is None else f"{pf[0]:g} / {pf[1]:g}"
+        e = on.get(deck)
+        if e is None:
+            lines.append(f"| {deck} | off | - | - | {pf_text} |")
+            continue
+        ev = ", ".join(f"{x['generation']} {100 * x['score']:.1f}% ({x['matches']} matches)" for x in e["scores"])
+        state = "on" if pf is not None else "on (p / f not set: full budget until the ratio measurement)"
+        lines.append(f"| {deck} | {state} | {e['generation']} | {ev} | {pf_text} |")
+    return "\n".join(lines) + "\n"
+
+
 def svg(rs: List[Dict], w: int = 640, h: int = 360) -> str:
     pts = [(sum(r["cumulative"].values()) / 3600, r[k], r["generation"], r["promoted"], k)
            for r in rs for k in ("elo_plain", "elo_flatmc") if r[k] is not None]
@@ -243,7 +266,7 @@ def _table_html(rs: List[Dict]) -> str:
 def write(root: str | Path, runs: str | Path) -> List[Dict]:
     lg = league.League(root)
     rs = rows(lg, runs)
-    (lg.root / "progress.md").write_text(markdown(rs), encoding="utf-8")
+    (lg.root / "progress.md").write_text(markdown(rs) + budget_markdown(lg), encoding="utf-8")
     (lg.root / "progress.html").write_text(page(rs), encoding="utf-8")
     return rs
 

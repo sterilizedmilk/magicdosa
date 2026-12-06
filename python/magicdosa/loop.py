@@ -270,9 +270,20 @@ class Loop:
             raise StepFailed(str(e))
         model = str(self.lg.model(self.champion))
         search = league.search_props(self.lg)
+        shared = league.budget_random_props(search + list(sp.get("props", [])))
+        if shared:
+            # 2026-12-07: per deck and seat only (league.json budget_random), never for both seats at once
+            raise StepFailed("budget randomization in search.props / selfplay.props is refused (it would apply to "
+                             "both seats whatever their deck); it turns on per deck (league.json budget_random): "
+                             + " ".join(shared))
         props = league.COMMON + league.side_props("A", "search", model, search) \
             + league.side_props("B", "search", model, search) + list(sp.get("props", []))
-        if reserved is not None:
+        if reserved is None:
+            # each side is its own agent-core: a side randomizes when its deck is on and has its p / f (self-play is
+            # the mirror of loop.deck, so both sides play that deck)
+            for side in ("A", "B"):
+                props += league.seat_budget_props(self.lg, side, self.cfg["deck"])
+        else:
             # the holdout is an evaluation set (gen0 acceptance, value and policy metrics): full budget, as the gates
             props = [p for p in props if not league.budget_random_props([p])]
         if par["mode"] == "threads":
@@ -515,11 +526,11 @@ class Loop:
             raise StepFailed(f"league-at {only}: runs without GATE-DONE: {left}")
 
     def step_promotion_run(self) -> None:
-        self._league_runs("promote", lambda p: "cell" not in p and "cycle" not in p and "recheck_of" not in p)
+        self._league_runs("promote", league.is_promotion_run)
         self.mark("promotion-run")
 
     def step_benchmark_runs(self) -> None:
-        self._league_runs("bench", lambda p: "cell" in p)
+        self._league_runs("bench", lambda p: "cell" in p or "deck_cell" in p)
         self.mark("benchmark-runs")
 
     def step_bench_summary(self) -> None:

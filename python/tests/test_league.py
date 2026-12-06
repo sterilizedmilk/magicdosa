@@ -47,7 +47,7 @@ def test_plan_has_promotion_and_twelve_cells_with_fixed_fresh_seeds(lg, tmp_path
     p = league.plan(lg, "gen4", tmp_path / "runs")
     assert p[0]["kind"].endswith("promotion-sprt.json") and "cell" not in p[0]
     assert json.loads(Path(p[0]["kind"]).read_text())["p0"] == 0.45
-    cells = [x["cell"] for x in p[1:]]
+    cells = [x["cell"] for x in p[1:] if "cell" in x]
     assert len(cells) == 12 and "champion/net-sample" in cells and "forge-ai/search" in cells
     assert not any("gen0" in " ".join(x["props"]) for x in p)
     seeds = [x["seed"] for x in p]
@@ -825,3 +825,139 @@ def test_promotion_is_held_across_value_targets_unless_accepted(lg):
     lg.state["generations"]["gen4"]["status"] = "candidate"
     d = league.promote(lg, "gen4", [(0, 2), (0, 2), (2, 1)] * 100, accept_value_target="F4 switch, user decision")
     assert d["outcome"] == "promoted" and d["value_target_accepted"].startswith("F4")
+
+
+# ---------------------------------------------------------------- budget randomization per deck (2026-12-07)
+
+DECKS = ["IzzetProwess.dck", "AzoriousControl.dck", "Yawgmoth.dck", "RakdosMidrange.dck"]
+
+
+def test_deck_cells_are_four_mirrors_of_net_argmax_vs_forge_ai_every_generation(lg, tmp_path):
+    p = league.plan(lg, "gen4", tmp_path / "runs")
+    cells = [x for x in p if "deck_cell" in x]
+    assert [x["deck_cell"] for x in cells] == DECKS
+    for x in cells:
+        assert x["matches"] == 30 and json.loads(Path(x["kind"]).read_text())["cap_matches"] == 30
+        assert f"-Dmagicdosa.mirrorDeck={x['deck_cell']}" in x["props"]
+        assert "-Dmagicdosa.agentPolicyA=forge-ai" in x["props"] and "-Dmagicdosa.agentPolicyB=network" in x["props"]
+        assert not league.budget_random_props(x["props"])  # full budget, as every benchmark
+        assert not league.is_promotion_run(x)
+    seeds = [x["seed"] for x in p]
+    assert len(set(seeds)) == len(seeds)  # each its own fresh block
+    assert [league.is_promotion_run(x) for x in p].count(True) == 1
+    # every generation, also a light-benchmark one, and also without a champion to play
+    assert len([x for x in league.plan(lg, "gen3", tmp_path / "runs") if "deck_cell" in x]) == 4
+
+
+def test_deck_turns_on_after_two_consecutive_generations_at_or_above_half():
+    on = league.deck_turns_on
+    assert on([0.5, 0.5], 2, 0.5) and on([0.3, 0.55, 0.6], 2, 0.5)
+    assert not on([0.6, 0.49], 2, 0.5) and not on([0.49, 0.6], 2, 0.5)
+    assert not on([None, 0.7], 2, 0.5)  # a generation without a counted cell breaks the run
+    assert not on([0.9], 2, 0.5)        # one generation is not two
+
+
+def _deck_bench(lg, gen, scores, ok=True):
+    d = lg.gen_dir(gen)
+    cells = {deck: {"matches": 30, "score": s, "finished": True, "health": {"ok": ok}}
+             for deck, s in scores.items() if s is not None}
+    (d / "benchmark.json").write_text(json.dumps({"generation": gen, "cells": {}, "deck_cells": cells}))
+
+
+def _more_gens(lg, tmp_path, *names):
+    for n in names:
+        pt, onnx = _files(tmp_path, n)
+        league.register(lg, n, pt, onnx, "x")
+
+
+def test_budget_judge_per_deck_state_and_a_gap_resets(lg, tmp_path):
+    izz, azo, yaw, rak = DECKS
+    _more_gens(lg, tmp_path, "gen5", "gen6", "gen7")
+    _deck_bench(lg, "gen3", {izz: 0.55, azo: 0.6, yaw: 0.7, rak: 0.2})
+    assert league.budget_judge(lg, "gen3") == []  # one generation only
+    lg.gen_dir("gen4").joinpath("benchmark.json").write_text(json.dumps({"deck_cells": {
+        izz: {"matches": 30, "score": 0.5, "finished": True, "health": {"ok": True}},
+        azo: {"matches": 30, "score": 0.45, "finished": True, "health": {"ok": True}},
+        yaw: {"matches": 30, "score": 0.7, "finished": True, "health": {"ok": False}},  # unaccepted run: not counted
+        rak: {"matches": 12, "score": 0.6, "finished": False, "health": {"ok": True}}}}))
+    on = league.budget_judge(lg, "gen4")
+    assert [e["deck"] for e in on] == [izz]
+    assert on[0]["generation"] == "gen4" and [(s["generation"], s["score"]) for s in on[0]["scores"]] == \
+        [("gen3", 0.55), ("gen4", 0.5)]
+    again = league.League(lg.root)
+    assert list(league.budget_state(again)) == [izz]  # state.json, per deck
+    assert [e["deck"] for e in again.state["events"] if e["event"] == "budget-random-on"] == [izz]
+    # Azorius: 0.45 at gen4 (below), 0.6 at gen5, no cell at gen6 (a gap), 0.6 at gen7: still off
+    _deck_bench(lg, "gen5", {azo: 0.6, yaw: 0.4, rak: 0.6})
+    _deck_bench(lg, "gen6", {yaw: 0.6, rak: 0.6})
+    _deck_bench(lg, "gen7", {azo: 0.6, yaw: 0.65, rak: 0.4})
+    assert [e["deck"] for e in league.budget_judge(lg, "gen5")] == []
+    assert [e["deck"] for e in league.budget_judge(lg, "gen6")] == [rak]  # gen5 0.6, gen6 0.6
+    assert [e["deck"] for e in league.budget_judge(lg, "gen7")] == [yaw]  # gen6 0.6, gen7 0.65
+    assert azo not in league.budget_state(lg)
+    assert league.budget_judge(lg, "gen7") == []  # a deck turns on once; it stays on (rak 0.4 at gen7)
+    assert set(league.budget_state(league.League(lg.root))) == {izz, rak, yaw}
+
+
+def test_bench_summary_turns_a_deck_on_from_its_mirror_cells(lg, tmp_path):
+    runs, metrics = tmp_path / "runs", tmp_path / "metrics"
+    metrics.mkdir()
+    for gen in ("gen3", "gen4"):
+        for p in league.plan(lg, gen, runs):
+            if "deck_cell" in p and not Path(p["dir"]).exists():
+                win = p["deck_cell"] == "IzzetProwess.dck"
+                _chunk(Path(p["dir"]), 0, [(0, 2)] * 15 + ([(0, 2)] if win else [(2, 0)]) * 15)
+        b = league.bench_summary(lg, gen, runs, metrics)
+        assert b["deck_cells"]["IzzetProwess.dck"]["score"] == 1.0
+        assert b["deck_cells"]["Yawgmoth.dck"]["score"] == 0.5 and b["deck_cells"]["Yawgmoth.dck"]["finished"]
+        assert "IzzetProwess.dck" not in b["cells"]
+    # gen3 and gen4 all at >= 50%: every deck on at gen4
+    assert [e["deck"] for e in b["budget_random_on"]] == DECKS
+
+
+def test_seat_props_only_for_a_deck_that_is_on_with_its_ratio(lg):
+    izz = "IzzetProwess.dck"
+    assert league.seat_budget_props(lg, "A", izz) == []  # every deck starts off
+    league.budget_state(lg)[izz] = {"generation": "gen4", "scores": []}
+    assert league.seat_budget_props(lg, "A", izz) == []  # on, but p / f not chosen yet: full budget
+    lg.config["budget_random"]["settings"] = {izz: {"full_budget_p": 0.25, "reduced_budget_fraction": 0.25}}
+    assert league.seat_budget_props(lg, "B", izz) == ["-Dmagicdosa.sideB.magicdosa.search.fullBudgetP=0.25",
+                                                      "-Dmagicdosa.sideB.magicdosa.search.reducedBudgetFraction=0.25"]
+    assert league.seat_budget_props(lg, "A", "RakdosMidrange.dck") == []
+    assert league.DEFAULT_CONFIG["budget_random"]["settings"] == {}  # no default that turns anything on
+
+
+def test_ratio_plan_randomizes_one_side_and_stays_out_of_promotion(lg, tmp_path):
+    runs = tmp_path / "runs"
+    p = league.ratio_plan(lg, "AzoriousControl.dck", runs)
+    assert [x["run"] for x in p] == ["league-ratio-gen3-AzoriousControl-full",
+                                     "league-ratio-gen3-AzoriousControl-p0.25-f0.25",
+                                     "league-ratio-gen3-AzoriousControl-p0.5-f0.25"]
+    assert json.loads(Path(p[0]["kind"]).read_text()) == {"base": "bench", "cap_matches": 100}
+    for x in p:
+        assert "-Dmagicdosa.mirrorDeck=AzoriousControl.dck" in x["props"]
+        assert "-Dmagicdosa.agentPolicyA=search" in x["props"] and "-Dmagicdosa.agentPolicyB=search" in x["props"]
+        assert not [q for q in x["props"] if "sideA" in q and league.budget_random_props([q])]  # A always full
+    assert not league.budget_random_props(p[0]["props"])
+    assert league.budget_random_props(p[1]["props"]) == ["-Dmagicdosa.sideB.magicdosa.search.fullBudgetP=0.25",
+                                                         "-Dmagicdosa.sideB.magicdosa.search.reducedBudgetFraction=0.25"]
+    assert "-Dmagicdosa.sideB.magicdosa.search.fullBudgetP=0.5" in p[2]["props"]
+    assert len({x["seed"] for x in p}) == 3
+    # never part of a generation's plan (promotion, benchmark), which still refuses the properties
+    assert not {x["run"] for x in p} & {x["run"] for x in league.plan(lg, "gen4", runs)}
+    with pytest.raises(SystemExit, match="self-play only"):
+        league.check_full_budget(p[1:2], "promotion and benchmark")
+    # summary: B's score drop and the throughput gain against the full-vs-full run
+    _chunk(Path(p[0]["dir"]), 0, [(0, 2), (2, 0)] * 5)          # 10 matches, B 50%, 20 games
+    _chunk(Path(p[1]["dir"]), 0, [(0, 2)] * 4 + [(2, 0)] * 6)   # B 40%
+    _chunk(Path(p[2]["dir"]), 0, [(0, 2)] * 5 + [(2, 0)] * 5)   # B 50%
+    hours = {p[0]["dir"]: 4.0, p[1]["dir"]: 3.0, p[2]["dir"]: 3.5}
+    s = league.ratio_summary(lg, "AzoriousControl.dck", runs, hours_fn=lambda d: hours[d])
+    a, b = s["candidates"]
+    assert (a["p"], a["f"]) == (0.25, 0.25) and a["drop_vs_half"] == pytest.approx(0.1)
+    assert a["drop_vs_full_run"] == pytest.approx(0.1) and b["drop_vs_half"] == pytest.approx(0.0)
+    assert s["baseline"]["games_per_hour"] == pytest.approx(5.0)           # 20 games in 4 core-hours
+    assert a["gain_one_seat"] == pytest.approx((20 / 3) / 5)               # 1.33x
+    assert a["gain_both_seats_est"] == pytest.approx(2.0)  # per game 0.2 -> 0.15 h with one seat: 0.2 / (0.3 - 0.2)
+    assert (lg.root / "budget-ratio-AzoriousControl.json").exists()
+    assert "| 0.25 | 0.25 | 10 | 40.0%" in league.ratio_table(s)
