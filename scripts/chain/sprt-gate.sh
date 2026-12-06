@@ -32,13 +32,15 @@ sprt_py() { python "$(cygpath -w $C/sprt_status.py)" "$@"; }
 
 # $1 chunk dir, $2 seed base, $3 first match, $4 matches, $5 prefix; rest: -D props
 sprt_chunk() {
-  local out=$1 seed=$2 first=$3 n=$4 prefix=$5 rc; shift 5
+  local out=$1 seed=$2 first=$3 n=$4 prefix=$5 rc deck=IzzetProwess.dck a; shift 5
+  # -Dmagicdosa.mirrorDeck=<deck file> (league deck cells, budget ratio runs): both seats play that deck
+  for a in "$@"; do case $a in -Dmagicdosa.mirrorDeck=*) deck=${a#-Dmagicdosa.mirrorDeck=} ;; esac; done
   mkdir -p $out
   echo "$first $n" > $out.range
   ( cd $FORGE_GUI && exec $JAVA -Xmx1g -XX:ParallelGCThreads=2 -XX:ConcGCThreads=1 -Dfile.encoding=UTF-8 -Dmagicdosa.reproducible=true \
       "-Dmagicdosa.agentJvmArgs=-XX:ParallelGCThreads=2 -XX:ConcGCThreads=1" -Dmagicdosa.agentXmx=2g -Dmagicdosa.timing=true \
       -Dmagicdosa.seedLedger=${SEED_LEDGER:-E:/magicdosa-runs/seed-ledger.tsv} -Dmagicdosa.seedBase=$seed -Dmagicdosa.firstMatch=$first "$@" \
-      -cp "$CP" magicdosa.runner.forge.harness.HeadToHead $DECKS IzzetProwess.dck IzzetProwess.dck $n "$(cygpath -w $out)" $prefix \
+      -cp "$CP" magicdosa.runner.forge.harness.HeadToHead $DECKS $deck $deck $n "$(cygpath -w $out)" $prefix \
       > $out.log 2>&1 )
   rc=$?
   echo "$(basename $out) exit $rc $(date '+%T')" >> $(dirname $out)/done.txt
