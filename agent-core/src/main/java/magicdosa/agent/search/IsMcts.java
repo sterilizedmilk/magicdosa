@@ -118,6 +118,18 @@ public final class IsMcts {
      * this decision, 2026-11-30 directive "처리량" item 3).
      */
     public SearchResult search(SearchGame game, long seed, TreeReuse.Inherited inherited, boolean forceFull) {
+        return search(game, seed, inherited, forceFull, null, 1.0);
+    }
+
+    /**
+     * Gumbel with subtree carry-over ({@link SubtreeCarry}): {@code carried} non-null starts the root from the previous
+     * tree's subtree; its visits count toward the budget, the search runs max(0, budget - carried) fresh simulations
+     * (none when the subtree covers the budget) and sequential halving enters the best k candidates by g + logits +
+     * sigma(q_tilde) of the carried statistics. {@code budgetMultiplier} scales the budget (a search starting afresh
+     * while carry-over is on, {@link SubtreeCarry#FIRST_MULTIPLIER}; 1 otherwise). Ignored with UCB1.
+     */
+    public SearchResult search(SearchGame game, long seed, TreeReuse.Inherited inherited, boolean forceFull,
+                               SubtreeCarry.Carried carried, double budgetMultiplier) {
         List<String> rootActions = List.copyOf(game.rootActions());
         int n = rootActions.size();
         SearchResult.Builder out = new SearchResult.Builder(config, seed, n);
@@ -139,6 +151,9 @@ public final class IsMcts {
             }
         }
         long fullBudget = config.budgetFor(representatives.size());
+        if (config.gumbel() != null && budgetMultiplier != 1.0) {
+            fullBudget = Math.max(1, Math.round(fullBudget * budgetMultiplier));
+        }
         long budget = randomization == null ? fullBudget
             : randomization.budget(fullBudget, representatives.size(), config.gumbel(), seed, forceFull);
         out.budget = budget;
@@ -147,8 +162,18 @@ public final class IsMcts {
         long simulations = budget;
         SearchConfig.Gumbel gumbel = config.gumbel();
         if (gumbel != null) {
-            // tree reuse would hand the root's sequential halving visits it did not schedule: Gumbel starts fresh
+            // tree reuse would hand the root's sequential halving visits it did not schedule: Gumbel starts fresh, or
+            // from a carried subtree whose statistics the halving's entry and scores read (SubtreeCarry)
             inherited = null;
+            if (carried != null) {
+                root = carried.root(root, arms);
+                out.inheritedVisits = root.visits;
+                out.inheritedNodes = carried.nodes();
+                out.carried = true;
+                simulations = Math.max(0, budget - root.visits);
+            }
+        } else {
+            carried = null;
         }
         if (inherited != null) {
             root = inherited.root(root);
@@ -160,7 +185,8 @@ public final class IsMcts {
             ? rootLogits(game, rootActions, arms, gumbel.priorMix()) : null;
         root.logits = rootLogits;
         Halving halving = gumbel == null ? null
-            : new Halving(representatives, gumbel, budget, seed, game.rootValue(), rootLogits);
+            : new Halving(representatives, gumbel, carried == null ? budget : simulations, seed, game.rootValue(),
+                rootLogits, carried == null ? null : root);
         for (long it = 0; it < simulations; it++) {
             String forced = null;
             if (halving != null) {
@@ -472,6 +498,12 @@ public final class IsMcts {
 
         Halving(List<String> actions, SearchConfig.Gumbel gumbel, long budget, long seed, double rootValue,
                 java.util.Map<String, Double> logits) {
+            this(actions, gumbel, budget, seed, rootValue, logits, null);
+        }
+
+        /** {@code carried}: a root with carried statistics; the k entrants are the best by the full score then. */
+        Halving(List<String> actions, SearchConfig.Gumbel gumbel, long budget, long seed, double rootValue,
+                java.util.Map<String, Double> logits, Node carried) {
             this.rootValue = rootValue;
             this.logits = logits;
             this.actions = actions;
@@ -486,7 +518,12 @@ public final class IsMcts {
             this.k = Math.min(gumbel.maxK(), actions.size());
             this.rounds = k <= 1 ? 1 : 32 - Integer.numberOfLeadingZeros(k - 1); // ceil(log2 k)
             List<String> byPrior = new ArrayList<>(actions);
-            byPrior.sort(order(a -> logits == null ? g.get(a) : g.get(a) + logits.get(a))); // uniform: logits are 0
+            if (carried == null) {
+                byPrior.sort(order(a -> logits == null ? g.get(a) : g.get(a) + logits.get(a))); // uniform: logits are 0
+            } else {
+                java.util.Map<String, Double> s = sigmas(carried);
+                byPrior.sort(order(a -> (logits == null ? g.get(a) : g.get(a) + logits.get(a)) + s.get(a)));
+            }
             this.remaining = new ArrayList<>(byPrior.subList(0, k));
         }
 

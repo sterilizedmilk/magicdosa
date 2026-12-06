@@ -29,7 +29,15 @@ class SearchScenarioTest {
     void prioritySearchBacksUpSimulations() throws Exception {
         Scenario s = burn("search-0");
         s.search = SearchConfig.of(6);
-        ShadowGame.Result r = s.play(2);
+        // every search spends its whole budget: without carry-over (a carried root spends only the rest)
+        boolean carry = magicdosa.agent.search.SubtreeCarry.ON;
+        magicdosa.agent.search.SubtreeCarry.ON = false;
+        ShadowGame.Result r;
+        try {
+            r = s.play(2);
+        } finally {
+            magicdosa.agent.search.SubtreeCarry.ON = carry;
+        }
         LiveShadow.Stats st = s.stats;
         String why = st.line() + " samples: " + r.samples;
         System.out.println("search scenario: " + why);
@@ -1193,5 +1201,204 @@ class SearchScenarioTest {
         } finally {
             magicdosa.agent.model.LeafNetwork.use(null, "");
         }
+    }
+
+    /**
+     * Subtree carry-over end to end (2026-12-06, item E): seat 0 bolts the opponent three times in one main phase; the
+     * other seat holds nothing it can answer with, so after each cast it only passes and the next decision (the target,
+     * the next cast) is in the previous search's tree. Some roots carry, every answer is legal (no refusal, every
+     * shadow decision matched, no search failure), and carry off searches every root afresh.
+     */
+    @Test
+    void consecutiveOwnDecisionsCarryTheSubtree() throws Exception {
+        boolean was = magicdosa.agent.search.SubtreeCarry.ON;
+        magicdosa.agent.search.SubtreeCarry.DEBUG = Boolean.parseBoolean(System.getenv().getOrDefault("CARRY_DEBUG", "false"));
+        magicdosa.agent.model.LeafNetwork.use(new magicdosa.agent.model.Evaluator() {
+            @Override
+            public Evaluation evaluate(magicdosa.protocol.v1.DecisionRequest request, java.util.List<Integer> candidates,
+                                       java.util.List<Integer> chosen) {
+                float[] p = new float[candidates.size()];
+                java.util.Arrays.fill(p, 1f / Math.max(1, p.length));
+                int life = request.getObservation().getPlayersList().stream().filter(x -> x.getSeat() == 1)
+                    .mapToInt(magicdosa.protocol.v1.PlayerState::getLife).findFirst().orElse(20);
+                double v = Math.max(0.05, Math.min(0.95, 0.9 - 0.03 * life));
+                return new Evaluation(p, request.getSeat() == 0 ? v : 1 - v);
+            }
+
+            @Override
+            public void close() {
+            }
+        }, "carry-burn");
+        try {
+            int[] carried = new int[2];
+            int[] searched = new int[2];
+            for (int i = 0; i < 2; i++) {
+                magicdosa.agent.search.SubtreeCarry.ON = i == 0;
+                Scenario s = new Scenario("search-carry-" + i, 5, 0);
+                s.seat(0).deck("Mountain", 30).deck("Lightning Bolt", 30)
+                    .library("Mountain", "Mountain", "Mountain", "Mountain")
+                    .hand("Lightning Bolt", "Lightning Bolt", "Lightning Bolt")
+                    .battlefield("Mountain", "Mountain", "Mountain");
+                s.seat(1).deck("Forest", 60).library("Forest", "Forest", "Forest", "Forest").hand("Forest")
+                    .battlefield("Forest");
+                s.search = SearchConfig.of(12).perCandidate(12, 1);
+                ShadowGame.Result r = s.play(1);
+                String why = s.stats.line() + " samples: " + r.samples;
+                System.out.println("carry scenario " + i + ": " + why);
+                assertEquals(r.decisions, r.decisionsMatched, why);
+                assertTrue(s.sessionStats.rejected().isEmpty(), "refusals: " + s.sessionStats.rejected());
+                assertEquals(0, s.stats.withoutShadow.values().stream().mapToInt(Integer::intValue).sum(),
+                    "without shadow: " + s.stats.withoutShadow);
+                assertEquals(0, s.stats.shadowErrors, why);
+                for (magicdosa.protocol.v1.DecisionResponse resp : s.responses) {
+                    for (magicdosa.protocol.v1.DecisionStep st : resp.getStepsList()) {
+                        if (!st.getMethod().hasRan()) {
+                            continue;
+                        }
+                        magicdosa.protocol.v1.SearchRun run = st.getMethod().getRan();
+                        searched[i]++;
+                        assertTrue(run.getFailed() == 0 || run.getDeterminizations() > 0, "a failed search: " + run);
+                        if (run.getCarry() == magicdosa.protocol.v1.CarryOutcome.CARRY_OUTCOME_CARRIED) {
+                            carried[i]++;
+                            assertTrue(run.getTreeReuse() && run.getInheritedVisits() > 0, run.toString());
+                            assertEquals(Math.max(0, run.getBudget() - run.getInheritedVisits()), run.getSimulations(),
+                                run.toString());
+                        }
+                        break; // the first step carries the run
+                    }
+                }
+            }
+            assertTrue(searched[0] > 0 && searched[1] > 0);
+            assertTrue(carried[0] > 0, "no root carried: " + java.util.Arrays.toString(carried));
+            assertEquals(0, carried[1], "carry off carried");
+        } finally {
+            magicdosa.agent.search.SubtreeCarry.ON = was;
+            magicdosa.agent.model.LeafNetwork.use(null, "");
+        }
+    }
+
+    /**
+     * Subtree carry-over in a combo turn (2026-12-06, item E): Samwise Gamgee, Cauldron Familiar and Goblin Bombardment
+     * with a Food to start (the deck's loop: sacrifice the Familiar to the Bombardment, a Food brings it back, Samwise
+     * makes the next Food). The other seat holds nothing, so every own decision after the first comes with only its
+     * passes in between. Printed per searched root: type, carry outcome, carried and fresh simulations, the answer;
+     * asserted: roots carry, carried runs never exceed the budget, every answer legal, fewer simulations than carry off.
+     */
+    @Test
+    void aComboTurnCarriesItsSearches() throws Exception {
+        boolean was = magicdosa.agent.search.SubtreeCarry.ON;
+        magicdosa.agent.search.SubtreeCarry.DEBUG = Boolean.parseBoolean(System.getenv().getOrDefault("CARRY_DEBUG", "false"));
+        // measurement (CARRY_MODEL=<onnx>): the real leaf network and the evaluation search (policy prior, 0.2 mix)
+        String model = System.getenv("CARRY_MODEL");
+        SearchConfig config = SearchConfig.of(12).perCandidate(12, 1);
+        if (model != null) {
+            magicdosa.agent.model.LeafNetwork.use(new magicdosa.agent.model.OnnxEvaluator(java.nio.file.Path.of(model),
+                new magicdosa.agent.encoder.Encoder(magicdosa.agent.encoder.Vocab.load())), "carry-combo-model");
+            config = config.withGumbel(new SearchConfig.Gumbel(false, SearchConfig.Gumbel.MAX_K, SearchConfig.Gumbel.C_VISIT,
+                SearchConfig.Gumbel.C_SCALE, true, true, SearchConfig.Gumbel.Q_FLOOR, 0, SearchConfig.Gumbel.PRIOR_MIX));
+        } else {
+            magicdosa.agent.model.LeafNetwork.use(lifeValue(), "carry-combo");
+        }
+        try {
+            long[] sims = new long[2];
+            int[] carried = new int[2];
+            int[] noSearch = new int[2];
+            int[] lifeLeft = new int[2];
+            for (int i = 0; i < 2; i++) {
+                magicdosa.agent.search.SubtreeCarry.ON = i == 0;
+                if (System.getenv("CARRY_WARM") != null && i == 0) {
+                    warmUp(config); // measurement: the first game of a JVM pays its warm-up, not the "on" run
+                }
+                Scenario s = new Scenario("search-carry-combo-" + i, 5, 0);
+                s.seat(0).deck("Forest", 20).deck("Samwise Gamgee", 4).deck("Cauldron Familiar", 4)
+                    .deck("Goblin Bombardment", 4).deck("Gilded Goose", 4).deck("Swamp", 24)
+                    .library("Swamp", "Swamp", "Swamp", "Swamp")
+                    .battlefield("Samwise Gamgee", "Goblin Bombardment", "Cauldron Familiar", "Gilded Goose",
+                        "Forest", "Forest", "Swamp");
+                s.seat(1).deck("Forest", 60).library("Forest", "Forest", "Forest", "Forest").battlefield("Forest");
+                s.seat(1).life = 6;
+                s.search = config;
+                long t0 = System.nanoTime();
+                ShadowGame.Result r = s.play(1);
+                long ms = (System.nanoTime() - t0) / 1_000_000;
+                String why = s.stats.line() + " samples: " + r.samples;
+                System.out.println("carry combo " + (i == 0 ? "on" : "off") + ": " + ms + " ms, searches " + s.stats.searches
+                    + ", ms per search " + (s.stats.searches == 0 ? "-" : String.valueOf(ms / s.stats.searches)) + "; " + why);
+                assertEquals(r.decisions, r.decisionsMatched, why);
+                assertTrue(s.sessionStats.rejected().isEmpty(), "refusals: " + s.sessionStats.rejected());
+                assertEquals(0, s.stats.withoutShadow.values().stream().mapToInt(Integer::intValue).sum(),
+                    "without shadow: " + s.stats.withoutShadow);
+                for (int k = 0; k < s.responses.size(); k++) {
+                    magicdosa.protocol.v1.DecisionResponse resp = s.responses.get(k);
+                    if (resp.getStepsCount() == 0 || !resp.getSteps(0).getMethod().hasRan()) {
+                        continue;
+                    }
+                    magicdosa.protocol.v1.SearchRun run = resp.getSteps(0).getMethod().getRan();
+                    sims[i] += run.getSimulations();
+                    boolean c = run.getCarry() == magicdosa.protocol.v1.CarryOutcome.CARRY_OUTCOME_CARRIED;
+                    if (c) {
+                        carried[i]++;
+                        noSearch[i] += run.getSimulations() == 0 ? 1 : 0;
+                        assertTrue(run.getSimulations() <= run.getBudget(), run.toString());
+                    }
+                    magicdosa.protocol.v1.DecisionRequest req = s.requests.get(k);
+                    System.out.println("  combo " + (i == 0 ? "on " : "off") + " decision " + req.getDecisionId() + " "
+                        + req.getType().name().replace("DECISION_TYPE_", "") + " " + req.getObservation().getGame().getStep()
+                        + " carry=" + run.getCarry().name().replace("CARRY_OUTCOME_", "") + " carried="
+                        + run.getInheritedVisits() + " fresh=" + run.getSimulations() + " budget=" + run.getBudget()
+                        + " answer=" + resp.getChosenList() + " " + (resp.getChosenCount() == 1
+                        ? com.google.protobuf.TextFormat.shortDebugString(req.getCandidates(resp.getChosen(0))) : ""));
+                }
+                lifeLeft[i] = s.realGame().getRegisteredPlayers().get(1).getLife();
+            }
+            System.out.println("carry combo: simulations on " + sims[0] + " off " + sims[1] + ", carried roots " + carried[0]
+                + " (no fresh simulation " + noSearch[0] + "), opponent life left on " + lifeLeft[0] + " off " + lifeLeft[1]);
+            assertTrue(carried[0] > 0, "no root carried");
+            assertEquals(0, carried[1]);
+            assertTrue(sims[0] < sims[1], "carry-over saved no simulation: " + sims[0] + " vs " + sims[1]);
+        } finally {
+            magicdosa.agent.search.SubtreeCarry.ON = was;
+            magicdosa.agent.model.LeafNetwork.use(null, "");
+        }
+    }
+
+    /** Measurement only: one throwaway game of the combo scenario, carry-over off, to warm the JVM and the network. */
+    private static void warmUp(SearchConfig config) throws Exception {
+        boolean on = magicdosa.agent.search.SubtreeCarry.ON;
+        magicdosa.agent.search.SubtreeCarry.ON = false;
+        try {
+            Scenario w = new Scenario("search-carry-combo-warm", 5, 0);
+            w.seat(0).deck("Forest", 20).deck("Samwise Gamgee", 4).deck("Cauldron Familiar", 4)
+                .deck("Goblin Bombardment", 4).deck("Gilded Goose", 4).deck("Swamp", 24)
+                .library("Swamp", "Swamp", "Swamp", "Swamp")
+                .battlefield("Samwise Gamgee", "Goblin Bombardment", "Cauldron Familiar", "Gilded Goose",
+                    "Forest", "Forest", "Swamp");
+            w.seat(1).deck("Forest", 60).library("Forest", "Forest", "Forest", "Forest").battlefield("Forest");
+            w.seat(1).life = 6;
+            w.search = config;
+            w.play(1);
+        } finally {
+            magicdosa.agent.search.SubtreeCarry.ON = on;
+        }
+    }
+
+    /** A test network: uniform policy, the root seat's value rising as the other seat's life falls. */
+    private static magicdosa.agent.model.Evaluator lifeValue() {
+        return new magicdosa.agent.model.Evaluator() {
+            @Override
+            public Evaluation evaluate(magicdosa.protocol.v1.DecisionRequest request, java.util.List<Integer> candidates,
+                                       java.util.List<Integer> chosen) {
+                float[] p = new float[candidates.size()];
+                java.util.Arrays.fill(p, 1f / Math.max(1, p.length));
+                int life = request.getObservation().getPlayersList().stream().filter(x -> x.getSeat() == 1)
+                    .mapToInt(magicdosa.protocol.v1.PlayerState::getLife).findFirst().orElse(20);
+                double v = Math.max(0.05, Math.min(0.95, 0.9 - 0.03 * life));
+                return new Evaluation(p, request.getSeat() == 0 ? v : 1 - v);
+            }
+
+            @Override
+            public void close() {
+            }
+        };
     }
 }

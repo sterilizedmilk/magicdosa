@@ -962,3 +962,38 @@ Why (runs M and F of the mixed-prior re-confirmation, config B: policy prior + 0
 - The rest of the fetch "done" picks are positions the leaf network itself values above the best land (14% of fetch
   roots, paired probes): a value-network question, not the search's.
 
+
+## Subtree carry-over between a seat's searches (2026-12-06, user decision on item E; protocol 41, shard schema 13)
+
+User rule: "공개정보가 변동되었거나 상대가 탐색과 다른 행동을 하면 기존탐색 시뮬레이션을 없애버리고, 그 외에는 들고가는거지".
+A Gumbel search no longer always starts a fresh tree. The seat's next search starts from the previous tree's subtree at
+the public state the real game reached (`SubtreeCarry`, `-Dmagicdosa.search.carry`, default true):
+- Below the root action the seat played (a multi-pick answered with one card goes on through "done"), every node of the
+  seat whose G5 key equals the new root's is taken and merged into one root. The other seat's nodes are keyed by the
+  hand each sample dealt it, so one public state of ours sits below several of them; merging sums their statistics and
+  subtrees.
+- The root's key is computed without agent-core's derived inputs (combat summary, available mana, derived inputs,
+  candidate outlooks). The real request carries them and a tree request never does, so a key over them never matched
+  (2026-12-06 measurement, metrics/search-reuse-1206.md).
+- Budget: fresh simulations = max(0, budget - carried root visits). With no fresh simulation left, the answer is the
+  carried statistics' (g + logits + sigma(q_tilde) over the best k). A top-up's sequential halving enters the best k by
+  that score and splits only the fresh simulations. `-Dmagicdosa.search.carryFirstMultiplier` (default 1) scales the
+  budget of a search that starts afresh while carry-over is on.
+- Starts afresh, counted per reason ("carry: ..." and SearchRun.carry):
+  - no previous search of the seat this turn, or its answer took several candidates (`no previous`);
+  - a shadow recovery since (`recovery`);
+  - the new root is a multi-pick (`multi pick`): its later steps are keyed by the previous request;
+  - public information changed since (`public info`): a card revealed (except a card played from a hand), a card
+    leaving a library or the other seat's hand, a library shuffled or arranged;
+  - no node with this public state (`not in tree`), counted as `opponent action` when the other seat did anything but
+    pass priority since;
+  - a node with this public state that offers other candidates (`fingerprint`, the L3 check).
+- A decision answered without a search (one candidate) keeps the previous search as the next one's previous; a
+  failed search clears it.
+- Recorded: SearchRun.carry, carry_first_multiplier, tree_reuse (true when carried), inherited_visits (carried root
+  visits), simulations (fresh). Shard column `search_carry` (0 not recorded, 1 carried, 2-8 the reason).
+- `-Dmagicdosa.search.carry=false` is the search before: every Gumbel root fresh, nothing else changes.
+- Proof (`metrics/carry-1206.md`): 0 different for carry off against main and for carry twice on the replayed roots,
+  -18% ms per decision on roots-p40, and an SPRT against main (carry off), stopped at 240 matches by user decision
+  (speed changes are gated on non-inferiority): 55.8% (Wilson 49.5-62.0%), LLR +0.78; refusals, unintended fallbacks
+  and shadow errors 0 on both sides; search ms per search 1351 vs 1715 in the same games.

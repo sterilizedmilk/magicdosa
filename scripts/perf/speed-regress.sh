@@ -9,6 +9,7 @@
 #   --wait:      wait for the machine lock (E:/magicdosa-runs/perf/lock, perf/LOCK-RULES.md) instead of giving up
 #   --baseline:  mark the row as the new baseline for later comparisons
 #   GEN0_QUEUE=<perf/gen0-queue file>: removed once the lock is held (a gen0-blocker run, LOCK-RULES.md)
+#   SPEED_REGRESS_JVM="-D..." : extra JVM options for a variant of the same build (recorded in the row's note)
 # exit: 0 done (also when slower: the report says so), 2 setup problem or roots that no longer replay (no row),
 #       3 locked (without --wait)
 set -u
@@ -68,10 +69,11 @@ cd /e/workspace/magicdosa/forge/forge-gui
 /e/jdk/jdk17/bin/java -Xmx2g -XX:ParallelGCThreads=2 -Dfile.encoding=UTF-8 \
   -Dmagicdosa.reproducible=true -Dmagicdosa.timing=true -Dmagicdosa.search.debug=true -Dfollow=true \
   -Dmagicdosa.replaySeat=0 -Dmagicdosa.search.algorithm=gumbel -Dmagicdosa.search.gumbelNoise=false \
-  "-Dmagicdosa.search.leafModel=$(cygpath -w "$MODEL")" \
+  "-Dmagicdosa.search.leafModel=$(cygpath -w "$MODEL")" ${SPEED_REGRESS_JVM:-} \
   -cp "$CP" magicdosa.agent.shadow.SearchReplay 12 1 0 $LOGS > "$OUT" 2>&1
 CODE=$?
 cd - > /dev/null
 [ $CODE = 0 ] || { echo "SearchReplay failed ($CODE): $OUT"; tail -20 "$OUT"; exit 2; }
 python "$HERE/speed_regress.py" "$OUT" "$P/speed-regress.tsv" --build "$LABEL" --vocab "$VOCAB" --forge "$FORGE_SHA" \
-  --others "${OTHERS:-0}" --roots "$(basename "$ROOTS")" ${BASE:+$([ $BASE = 1 ] && echo --baseline)} --note "$NOTE" || exit 2
+  --others "${OTHERS:-0}" --roots "$(basename "$ROOTS")" ${BASE:+$([ $BASE = 1 ] && echo --baseline)} \
+  --note "$NOTE${SPEED_REGRESS_JVM:+ [jvm: $SPEED_REGRESS_JVM]}" || exit 2

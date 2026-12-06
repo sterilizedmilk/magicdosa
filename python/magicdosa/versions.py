@@ -1,6 +1,9 @@
 """Versions checked against agent-core. Keep in step with magicdosa.protocol.Versions and AgentCore.ENCODER_VERSION."""
 
-PROTOCOL_VERSION = 40
+PROTOCOL_VERSION = 41
+# 41 (2026-12-06, subtree carry-over): SearchRun.carry and carry_first_multiplier: a Gumbel search starts from the
+# seat's previous tree at the same public state (CARRIED) or afresh (the reason). Shard schema 13 (search_carry);
+# protocol 40 shards are read as is (0).
 # 40 (2026-12-05, user decision "탐색 보장"): SearchRun.prior_mix, the uniform share mixed into the root's policy prior
 # (0.2 by default with the policy prior; cand_prior holds the mixed root logits). Shard schema 11 (search_prior_mix);
 # protocol 38 and 39 shards are read as is (0 where a search ran).
@@ -39,7 +42,7 @@ PROTOCOL_VERSION = 40
 # Older protocols whose shards have the same tensors, read without being asked for: 15 (protocol 16 only added
 # LEAF_EVALUATION_NETWORK, a new value of the search_leaf_evaluation column, 2026-11-28) and 16 (protocol 17 added the
 # per-candidate search statistics; read_shard fills their columns for older shards).
-COMPATIBLE_PROTOCOLS = (15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39)
+COMPATIBLE_PROTOCOLS = (15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40)
 # Shard layout (schema metadata shard_schema_version; agent-core ShardWriter.SHARD_SCHEMA_VERSION). A shard without it
 # is 1. 2 (protocol 17): search_status, search_root_value, cand_visits, cand_q, cand_prior, search_tree_reuse,
 # search_inherited_visits, kill_check (0 not checked, 1 none, 2 confirmed kill, 3 confirmed death), kill_check_approximate.
@@ -78,7 +81,9 @@ COMPATIBLE_PROTOCOLS = (15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 
 # 12 (2026-12-04 audit-search F4, time-consistent value target): row_kind (0 a decision step, 1 a turn-boundary header:
 # the seat's value-only request at a turn start, the search's horizon request; never a policy target) and game_turn
 # (the observation's game turn, uncapped). Older shards read row_kind 0 and game_turn from the "turn" feature.
-SHARD_SCHEMA_VERSION = 12
+# 13 (protocol 41, 2026-12-06 subtree carry-over): search_carry (0 not recorded or no search, 1 carried, 2-8 why the
+# search started afresh). Older shards read 0.
+SHARD_SCHEMA_VERSION = 13
 # Encoder 6 (2026-11-29, protocol 21): the combat summary columns at the end of 'global' (combat_known first).
 # Encoder 7 (2026-11-29, protocol 25): decision-context token (kind 5), available-mana 'global' columns, current
 # characteristics, mode multi-hot, potential casts, token fallback key, attribute lists (attr_*). docs/encoder.md.

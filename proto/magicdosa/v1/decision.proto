@@ -473,6 +473,25 @@ message SearchRun {
   // prior = (1 - prior_mix) x policy head + prior_mix x uniform over the root's arms. 0 without the policy prior and in
   // protocol 39 and older runs (the policy head as it was). CandidateStats.prior holds the mixed root logits.
   float prior_mix = 37;
+  // protocol 41 (2026-12-06, subtree carry-over, docs/search.md): whether this Gumbel search started from the seat's
+  // previous tree (CARRIED) or afresh, and why. With CARRIED, tree_reuse is true, inherited_visits the root visits taken
+  // over and simulations the fresh ones (max(0, budget - inherited_visits): 0 when the carried subtree covered the
+  // budget, the answer then the carried statistics'). UNSPECIFIED: carry-over off, UCB1, or protocol 40 and older.
+  CarryOutcome carry = 38;
+  // the budget multiplier a search that started afresh got while carry-over was on (1: none; 0 when not recorded)
+  float carry_first_multiplier = 39;
+}
+
+enum CarryOutcome {
+  CARRY_OUTCOME_UNSPECIFIED = 0;
+  CARRY_OUTCOME_CARRIED = 1;          // started from the previous tree's subtree at this public state
+  CARRY_OUTCOME_NO_PREVIOUS = 2;      // no previous search of the seat this turn, or its answer took several candidates
+  CARRY_OUTCOME_RECOVERY = 3;         // a shadow recovery came since the previous search
+  CARRY_OUTCOME_MULTI_PICK = 4;       // this root may take more than one candidate (its later steps are not carried)
+  CARRY_OUTCOME_PUBLIC_INFO = 5;      // something hidden became known since (a draw, a reveal, a shuffle, ...)
+  CARRY_OUTCOME_OPPONENT_ACTION = 6;  // the other seat acted and the tree holds no node of this public state below it
+  CARRY_OUTCOME_NOT_IN_TREE = 7;      // the tree holds no node of this public state
+  CARRY_OUTCOME_FINGERPRINT = 8;      // the tree's node of this public state offers other candidates (L3 check)
 }
 
 enum TurnPlayout {
