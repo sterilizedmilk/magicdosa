@@ -62,7 +62,7 @@ import java.util.function.LongFunction;
  * Decision types delegated inside simulations (decision 2, 11-16): mana payment (pool allocation), damage assignment,
  * trigger order, and the pre-game ones.
  */
-public final class ForgeSearchGame implements SearchGame, TreeReuse.Names {
+public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, SubtreeCarry.Root {
     /**
      * The game's waiting triggers (a guard: a simulation must never add to the source game's; Forge's copier once let a
      * copy's spent mana queue ManaExpend triggers in the shadow, which then held every copy).
@@ -553,6 +553,67 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names {
     @Override
     public Map<String, String> rootArms() {
         return rootArms;
+    }
+
+    /** Subtree carry-over: the root seat's tree nodes (G5 key) -> their type and sorted canonical candidate names. */
+    private final Map<String, String> nodeSignatures = new java.util.concurrent.ConcurrentHashMap<>();
+    /** Subtree carry-over: the root request's G5 node key and canonical candidate names, computed once. */
+    private CanonicalKey.Canon rootNode;
+
+    static String signature(DecisionType type, List<String> names) {
+        List<String> sorted = new ArrayList<>(names);
+        java.util.Collections.sort(sorted);
+        return type.name() + "|" + String.join(" ;; ", sorted);
+    }
+
+    /**
+     * The request without agent-core's own inputs derived from the state (combat summary, available mana, derived
+     * inputs, candidate outlooks): the real request carries them, a tree request never does (they are computed at the
+     * leaves), so a key over them never matched a tree node (2026-12-06 measurement).
+     */
+    static DecisionRequest derivedFree(DecisionRequest r) {
+        return r.toBuilder().clearCandidateOutlooks().setObservation(r.getObservation().toBuilder().clearCombatSummary()
+            .clearAvailableMana().clearOpponentAvailableMana().clearDerivedInputs()).build();
+    }
+
+    private CanonicalKey.Canon rootNode() {
+        if (rootNode == null) {
+            rootNode = CanonicalKey.node(derivedFree(root));
+        }
+        return rootNode;
+    }
+
+    @Override
+    public String rootNodeKey() {
+        return rootNode().key();
+    }
+
+    @Override
+    public String rootNodeSignature() {
+        return signature(root.getType(), rootNode().candidates());
+    }
+
+    @Override
+    public String rootNodeName(String rootAction) {
+        if (DONE.equals(rootAction)) {
+            return DONE;
+        }
+        int i = rootNames.indexOf(rootAction);
+        return i < 0 ? null : rootNode().candidates().get(i);
+    }
+
+    /** Subtree carry-over: the signatures of the searches whose nodes this search's carried root brought along. */
+    private java.util.function.Function<String, String> inheritedSignatures;
+
+    /** Subtree carry-over: a carried root's nodes were made by earlier searches, whose signatures this one answers too. */
+    public void inheritNodeSignatures(java.util.function.Function<String, String> earlier) {
+        this.inheritedSignatures = earlier;
+    }
+
+    /** Subtree carry-over: a root-seat tree node's signature ({@link #rootNodeSignature}); null if not kept. */
+    public String nodeSignature(String info) {
+        String s = nodeSignatures.get(info);
+        return s == null && inheritedSignatures != null ? inheritedSignatures.apply(info) : s;
     }
 
     /** Tree reuse for this search: {@link TreeReuse#MODE}, off with Gumbel search ({@link #withSettings}). */
@@ -1946,6 +2007,9 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names {
                 names.addAll(canon.candidates());
                 if (canon.outsideRefs() > 0) {
                     count("node key: candidates naming objects outside the key " + r.getType().name().replace("DECISION_TYPE_", ""));
+                }
+                if (SubtreeCarry.ON && r.getSeat() == rootSeat && !nodeSignatures.containsKey(info)) {
+                    nodeSignatures.put(info, signature(r.getType(), names)); // subtree carry-over's L3 check
                 }
                 if (NODE_KEY_STATS) {
                     count("node key: tree request " + r.getType().name().replace("DECISION_TYPE_", "")

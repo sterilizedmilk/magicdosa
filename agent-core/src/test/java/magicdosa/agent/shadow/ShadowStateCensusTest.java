@@ -72,6 +72,10 @@ class ShadowStateCensusTest {
         rows(On.KEPT, "ShadowSearchBridge.anchorGame", "ShadowSearchBridge.anchorAt", "ShadowSearchBridge.anchorRecoveries", "ShadowSearchBridge.anchorSeq",
             "ShadowSearchBridge.reusePrev", "ShadowSearchBridge.reusePrevTurn", "ShadowSearchBridge.reusePrevRecoveries", "ShadowSearchBridge.justSearched",
             "ShadowSearchBridge.justSearchedGame", "ShadowLibrary.searchLooks", "ShadowLibrary.searchSeqs");
+        // subtree carry-over: the previous search, invalidated by the recovery counters it is compared with; the just
+        // searched root's sequence number and failure, read right after the search
+        rows(On.KEPT, "ShadowSearchBridge.carryPrev", "ShadowSearchBridge.carryPrevTurn", "ShadowSearchBridge.carryPrevRecoveries",
+            "ShadowSearchBridge.carryPrevSeq", "ShadowSearchBridge.justSearchedSeq", "ShadowSearchBridge.justSearchedFailed");
         rows(On.KEPT, "ShadowGame.searchBridge", "ShadowSearchBridge.shadowGame"); // the collaborator and its back-reference
         rows(On.KEPT, "ShadowGame.shadowLibrary", "ShadowLibrary.shadowGame"); // the collaborator and its back-reference
         rows(On.KEPT, "ShadowGame.shadowIdentity", "ShadowIdentity.shadowGame"); // the collaborator and its back-reference

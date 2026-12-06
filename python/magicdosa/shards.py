@@ -123,7 +123,8 @@ def with_schema2_columns(table: pa.Table) -> pa.Table:
         table = table.append_column(pa.field("payment_format", pa.int32(), nullable=False),
                                     pa.array(np.zeros(n, dtype=np.int32)))
     # shard schema 9 (protocol 35): the node key; older shards did not record it (0; they keyed nodes raw)
-    for name in ("search_node_key", "search_depth_max", "search_leaf_view"):   # 0: not recorded
+    # shard schema 13 (protocol 41): search_carry, the subtree carry-over outcome (0: not recorded)
+    for name in ("search_node_key", "search_depth_max", "search_leaf_view", "search_carry"):   # 0: not recorded
         if name not in table.column_names:
             table = table.append_column(pa.field(name, pa.int32(), nullable=False), pa.array(np.zeros(n, dtype=np.int32)))
     for name in ("search_simulations", "search_failed_sims"):   # 0: not recorded

@@ -43,8 +43,10 @@ public final class SearchResult {
     public final long inheritedNodes;
     /** Gumbel: the candidates that entered sequential halving (0 with UCB1). */
     public final int gumbelK;
-    /** Tree reuse was on for this search (its root may still be fresh: nothing to inherit). */
+    /** Tree reuse was on for this search (its root may still be fresh: nothing to inherit), or its root was carried. */
     public final boolean treeReuse;
+    /** Gumbel subtree carry-over: the root started from the previous tree's subtree ({@link SubtreeCarry}). */
+    public final boolean carried;
     /** Value of the root seat's position, the visit-weighted mean reward; NaN when nothing was backed up. */
     public final double rootValue;
     private final long[] visits;
@@ -114,7 +116,9 @@ public final class SearchResult {
         this.inheritedVisits = b.inheritedVisits;
         this.inheritedNodes = b.inheritedNodes;
         this.gumbelK = b.gumbelK;
-        this.treeReuse = TreeReuse.MODE == TreeReuse.Mode.ON && b.config.gumbel() == null; // Gumbel starts fresh
+        this.carried = b.carried;
+        // UCB1 reuse by its switch; Gumbel only when it carried a subtree
+        this.treeReuse = b.carried || (TreeReuse.MODE == TreeReuse.Mode.ON && b.config.gumbel() == null);
         this.rootValue = rootValue;
         this.visits = visits.clone();
         this.problems = Collections.unmodifiableMap(new TreeMap<>(b.problems));
@@ -163,9 +167,27 @@ public final class SearchResult {
         return out;
     }
 
-    /** Whether any simulation was backed up (else the search did not decide anything). */
+    /**
+     * Whether the answer rests on simulations: any backed up, or a carried root's (a carried subtree that covered the
+     * budget runs none of its own).
+     */
     public boolean searched() {
-        return determinizations > 0;
+        return determinizations > 0 || (carried && inheritedVisits > 0);
+    }
+
+    /** Protocol 41: whether this search carried the previous tree's subtree, and why not (else unspecified). */
+    private magicdosa.protocol.v1.CarryOutcome carry = magicdosa.protocol.v1.CarryOutcome.CARRY_OUTCOME_UNSPECIFIED;
+    private double carryFirstMultiplier;
+
+    /** Records the carry-over decision and the multiplier a fresh start got (protocol 41). */
+    public SearchResult withCarry(magicdosa.protocol.v1.CarryOutcome outcome, double firstMultiplier) {
+        this.carry = outcome;
+        this.carryFirstMultiplier = firstMultiplier;
+        return this;
+    }
+
+    public magicdosa.protocol.v1.CarryOutcome carry() {
+        return carry;
     }
 
     /** Visits / all root visits, parallel to the root candidates; all zero when nothing was backed up. */
@@ -227,7 +249,8 @@ public final class SearchResult {
                 ? ForgeSearchGame.TURN_PLAYOUT_MAX_REQUESTS : 0)
             .setReducedBudget(reducedBudget()).setFullBudget(fullBudget)
             .setFullBudgetP(randomization == null ? 0f : (float) randomization.fullP())
-            .setReducedBudgetFraction(randomization == null ? 0f : (float) randomization.reducedFraction())).build();
+            .setReducedBudgetFraction(randomization == null ? 0f : (float) randomization.reducedFraction())
+            .setCarry(carry).setCarryFirstMultiplier((float) carryFirstMultiplier)).build();
     }
 
     /**
@@ -306,6 +329,8 @@ public final class SearchResult {
             + String.format(java.util.Locale.ROOT, " depth=%.3f/%d depthHist=%s", depthMean, depthMax,
                 java.util.Arrays.toString(depthHist).replace(" ", ""))
             + (inheritedVisits > 0 || inheritedNodes > 0 ? " inherited=" + inheritedVisits + "/" + inheritedNodes : "")
+            + (carry == magicdosa.protocol.v1.CarryOutcome.CARRY_OUTCOME_UNSPECIFIED ? ""
+                : " carry=" + carry.name().replace("CARRY_OUTCOME_", "").toLowerCase(java.util.Locale.ROOT) + "/" + iterations)
             + " value=" + rootValue + " visits=" + java.util.Arrays.toString(visits) + " q=" + rootQ() + " tie=" + rootTie() + (problems.isEmpty() ? "" : " " + problems);
     }
 
@@ -314,6 +339,7 @@ public final class SearchResult {
         final long seed;
         long budget, iterations, determinizations, noDeterminization, rootMismatches, failures, nodes;
         long inheritedVisits, inheritedNodes;
+        boolean carried;
         long fullBudget;
         long depthSum, depthCount;
         int depthMax;

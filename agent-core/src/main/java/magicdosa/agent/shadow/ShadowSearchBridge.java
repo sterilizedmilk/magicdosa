@@ -264,6 +264,46 @@ final class ShadowSearchBridge {
     private magicdosa.agent.search.IsMcts justSearched;
     private magicdosa.agent.search.ForgeSearchGame justSearchedGame;
 
+    /** Subtree carry-over ({@link magicdosa.agent.search.SubtreeCarry}): the seat's previous Gumbel search and where. */
+    private magicdosa.agent.search.SubtreeCarry.Previous carryPrev;
+    private int carryPrevTurn = -1;
+    private int carryPrevRecoveries = -1;
+    private long carryPrevSeq = -1;
+    /** The applied sequence number of the root {@link #searchedOnce} just searched, and whether that search failed. */
+    private long justSearchedSeq = -1;
+    private boolean justSearchedFailed;
+
+    /** Carry-over is on and the search is Gumbel. */
+    private boolean carryOn() {
+        return magicdosa.agent.search.SubtreeCarry.ON && shadowGame.live.search() != null
+            && shadowGame.live.search().gumbel() != null;
+    }
+
+    /**
+     * Whether this root carries the previous tree's subtree (counted as "carry: ..."): only within the turn of the
+     * previous search, with no shadow recovery since and a single-pick root; then {@link
+     * magicdosa.agent.search.SubtreeCarry#decide} on the events since the previous root.
+     */
+    private magicdosa.agent.search.SubtreeCarry.Decision carryDecision(magicdosa.agent.search.ForgeSearchGame g,
+                                                                     DecisionRequest real) {
+        magicdosa.agent.search.SubtreeCarry.Decision d;
+        if (carryPrev == null || carryPrevTurn != shadowGame.game.getPhaseHandler().getTurn()) {
+            d = new magicdosa.agent.search.SubtreeCarry.Decision(magicdosa.protocol.v1.CarryOutcome.CARRY_OUTCOME_NO_PREVIOUS, null);
+        } else if (carryPrevRecoveries != shadowGame.result.recoveries1 + shadowGame.result.recoveries2) {
+            d = new magicdosa.agent.search.SubtreeCarry.Decision(magicdosa.protocol.v1.CarryOutcome.CARRY_OUTCOME_RECOVERY, null);
+        } else if (real.getConstraints().getMax() > 1) {
+            d = new magicdosa.agent.search.SubtreeCarry.Decision(magicdosa.protocol.v1.CarryOutcome.CARRY_OUTCOME_MULTI_PICK, null);
+        } else {
+            long tc = magicdosa.agent.Timing.start(); // measurement only
+            d = magicdosa.agent.search.SubtreeCarry.decide(carryPrev, g,
+                shadowGame.rec.events.subMap(carryPrevSeq, false, real.getAppliedSeq(), true).values(), shadowGame.viewer);
+            magicdosa.agent.Timing.add("search.carryDecision", tc);
+        }
+        shadowGame.live.searched(null, Map.of("carry: " + d.outcome().name().replace("CARRY_OUTCOME_", "")
+            .toLowerCase(java.util.Locale.ROOT).replace('_', ' '), 1));
+        return d;
+    }
+
     /**
      * Protocol 17: the run's root estimate, the leaf network's value of the root request over the first step's
      * candidates when a leaf model is loaded (else the root mean stays). Recorded only; the search does not read it.
@@ -304,6 +344,7 @@ final class ShadowSearchBridge {
             // audit-adapter S1 item 3): the search runs on copies, the shadow game is as it was. This decision is a
             // failed search (the network alone), logged in full and counted; before, the shadow ended in an error
             reusePrev = null;
+            carryPrev = null;
             String detail = ShadowGame.describe(e);
             System.err.println("agent-core: search error game=" + shadowGame.rec.header.getGameId() + " seat=" + shadowGame.viewer + " decision "
                 + real.getDecisionId() + " " + real.getType() + " turn " + real.getObservation().getGame().getTurn()
@@ -316,6 +357,18 @@ final class ShadowSearchBridge {
                     .setSkipped(magicdosa.protocol.v1.SearchSkipReason.SEARCH_SKIP_REASON_SEARCH_FAILED)));
             }
             return b.build();
+        }
+        if (carryOn() && justSearched != null) {
+            // the action the seat played (with -Dfollow the recorded one): the next search carries what lies below it.
+            // A decision answered without a search (one candidate) leaves the previous search in place: the events
+            // since and the public state decide at the next root
+            String played = justSearchedFailed || resp.getChosenCount() != 1 ? null : justSearchedGame.rootName(resp.getChosen(0));
+            magicdosa.agent.search.ForgeSearchGame pg = justSearchedGame;
+            carryPrev = played == null || justSearched.lastTree() == null ? null
+                : new magicdosa.agent.search.SubtreeCarry.Previous(justSearched.lastTree(), pg::nodeSignature, real.getSeat(), played);
+            carryPrevTurn = shadowGame.game.getPhaseHandler().getTurn();
+            carryPrevRecoveries = shadowGame.result.recoveries1 + shadowGame.result.recoveries2;
+            carryPrevSeq = justSearchedSeq;
         }
         if (reuseOn() && justSearched != null) {
             // the action the seat played (with -Dfollow the recorded one): the next search looks below it
@@ -519,9 +572,23 @@ final class ShadowSearchBridge {
                 inherited = magicdosa.agent.search.TreeReuse.inherit(reusePrev, found, g);
             }
         }
+        magicdosa.agent.search.SubtreeCarry.Decision carry = carryOn() ? carryDecision(g, real) : null;
+        if (carry != null && carry.carries()) {
+            g.inheritNodeSignatures(carryPrev.signatures()); // the carried nodes were made by earlier searches
+        }
+        double multiplier = carry == null || carry.carries() ? 1.0 : magicdosa.agent.search.SubtreeCarry.FIRST_MULTIPLIER;
         // budget randomization (self-play only, off by default): a confirmed kill on the table always gets the full budget
         boolean forceFull = magicdosa.agent.search.BudgetRandomization.SETTING != null && attackKillPossible(real);
-        magicdosa.agent.search.SearchResult r = mcts.search(g, real.getSeed() ^ ShadowGame.SEED_SALT, inherited, forceFull);
+        magicdosa.agent.search.SearchResult r = mcts.search(g, real.getSeed() ^ ShadowGame.SEED_SALT, inherited, forceFull,
+            carry == null ? null : carry.carried(), multiplier);
+        if (carry != null) {
+            r.withCarry(carry.outcome(), multiplier);
+            if (carry.carries()) {
+                shadowGame.live.searched(null, Map.of(r.iterations == 0 ? "carry: no fresh simulation" : "carry: topped up", 1));
+            }
+        }
+        justSearchedSeq = real.getAppliedSeq();
+        justSearchedFailed = !r.searched();
         if (r.randomization != null) {
             shadowGame.live.searched(null, Map.of(forceFull ? "budget: full (kill)" : r.reducedBudget() ? "budget: reduced"
                 : "budget: full", 1));
