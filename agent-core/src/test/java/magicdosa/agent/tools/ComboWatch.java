@@ -45,10 +45,20 @@ import java.util.zip.GZIPInputStream;
  * else an <b>unfinished combo</b>. A <b>pieces-ready</b> turn is an agent turn whose first agent decision sees Yawgmoth or
  * Goblin Bombardment on the agent's battlefield with a returning creature: Young Wolf without a +1/+1 counter (undying
  * ready), or Cauldron Familiar on the battlefield or in the graveyard with a Food on the battlefield.
+ * <p>
+ * The deck's drain loop is Samwise Gamgee + Cauldron Familiar + any free sacrifice outlet (Viscera Seer, Carrion Feeder, Goblin
+ * Bombardment, Yawgmoth): each return makes a Food through Samwise and drains 1. A turn is <b>drain-ready</b> when some
+ * agent decision in the agent's own turn sees all three and a Food (the first return's cost).
+ * Decisions offering an outlet activation or the Familiar's return are written as {@code act} lines.
  */
 public final class ComboWatch {
     static final Set<String> OUTLETS = Set.of("Yawgmoth, Thran Physician", "Goblin Bombardment");
-    static final Set<String> INFO_OUTLETS = Set.of("Yawgmoth, Thran Physician", "Goblin Bombardment", "Viscera Seer");
+    static final Set<String> INFO_OUTLETS = Set.of("Yawgmoth, Thran Physician", "Goblin Bombardment", "Viscera Seer",
+        "Carrion Feeder");
+    /** Sources whose activations are combo steps: the outlets, Viscera Seer and the Familiar's return. */
+    static final Set<String> COMBO_SOURCES = Set.of("Yawgmoth, Thran Physician", "Goblin Bombardment", "Viscera Seer",
+        "Carrion Feeder",
+        "Cauldron Familiar");
 
     private ComboWatch() {
     }
@@ -115,6 +125,10 @@ public final class ComboWatch {
             int active = -1;
             Boolean piecesReady;
             String pieces = "";
+            int drainReadyAt = -1;
+            int oppLifeAtReady;
+            int oppLifeLast;
+            int drainDecisionsAfter;
             final Map<String, Integer> acts = new TreeMap<>();
             final Map<Long, Integer> sacrificed = new HashMap<>();
             final Map<Long, Integer> returned = new HashMap<>();
@@ -241,6 +255,16 @@ public final class ComboWatch {
             if (t.piecesReady == null && t.active == agent) {
                 pieces(t, o);
             }
+            if (t.active == agent) {
+                if (t.drainReadyAt < 0 && drainReady(o)) {
+                    t.drainReadyAt = t.decisions;
+                    t.oppLifeAtReady = oppLife(o);
+                }
+                t.oppLifeLast = oppLife(o);
+                if (t.drainReadyAt >= 0) {
+                    t.drainDecisionsAfter++;
+                }
+            }
             List<DecisionStep> steps = d.getResponse().getStepsList();
             if (steps.isEmpty()) {
                 return;
@@ -258,7 +282,7 @@ public final class ComboWatch {
                     continue;
                 }
                 Candidate c = d.getRequest().getCandidates(sc.getIndex());
-                if (c.hasActivateAbility() && OUTLETS.contains(name(c.getActivateAbility().getSourceId()))) {
+                if (c.hasActivateAbility() && COMBO_SOURCES.contains(name(c.getActivateAbility().getSourceId()))) {
                     outletArms.add(i);
                 } else if (c.hasPass()) {
                     passArm = i;
@@ -280,6 +304,7 @@ public final class ComboWatch {
                 .append(",\"type\":").append(q(d.getRequest().getType().name()))
                 .append(",\"step\":").append(q(o.getGame().getStep().name()))
                 .append(",\"n_arms\":").append(s0.getCandidatesCount())
+                .append(",\"drain_ready\":").append(t.drainReadyAt >= 0)
                 .append(",\"chosen\":").append(q(describe(d, s0, s0.getChosen())))
                 .append(",\"chosen_outlet\":").append(chosenOutlet)
                 .append(",\"decider\":").append(q(s0.getDecider().name()))
@@ -288,7 +313,8 @@ public final class ComboWatch {
                 var ran = s0.getMethod().getRan();
                 b.append(",\"root_value\":").append(ran.getRootValue()).append(",\"nodes\":").append(ran.getNodes())
                     .append(",\"sims\":").append(ran.getSimulations()).append(",\"failed\":").append(ran.getFailed())
-                    .append(",\"reduced\":").append(ran.getReducedBudget());
+                    .append(",\"reduced\":").append(ran.getReducedBudget())
+                    .append(",\"depth_mean\":").append(ran.getDepthMean()).append(",\"depth_max\":").append(ran.getDepthMax());
             } else if (s0.getMethod().hasSkipped()) {
                 b.append(",\"skipped\":").append(q(s0.getMethod().getSkipped().name()));
             }
@@ -375,6 +401,35 @@ public final class ComboWatch {
             t.pieces = String.join("+", seen);
         }
 
+        int oppLife(Observation o) {
+            for (var p : o.getPlayersList()) {
+                if (p.getSeat() != agent) {
+                    return p.getLife();
+                }
+            }
+            return 0;
+        }
+
+        boolean drainReady(Observation o) {
+            boolean outlet = false;
+            boolean samwise = false;
+            boolean familiarBf = false;
+            boolean familiarGy = false;
+            boolean food = false;
+            for (GameObject g : o.getObjectsList()) {
+                String n = g.getCharacteristics().getName().isEmpty() ? name(g.getId()) : g.getCharacteristics().getName();
+                boolean bf = g.getZone() == Zone.ZONE_BATTLEFIELD && g.getControllerSeat() == agent;
+                boolean gy = g.getZone() == Zone.ZONE_GRAVEYARD && g.getOwnerSeat() == agent;
+                outlet |= bf && INFO_OUTLETS.contains(n);
+                samwise |= bf && n.equals("Samwise Gamgee");
+                familiarBf |= bf && n.equals("Cauldron Familiar");
+                familiarGy |= gy && n.equals("Cauldron Familiar");
+                food |= bf && (n.equals("Food") || g.getCharacteristics().getTypesList().contains("Food"));
+            }
+            // every return costs a Food, and Samwise makes the next one when the Familiar enters
+            return outlet && samwise && food && (familiarBf || familiarGy);
+        }
+
         void emit() {
             for (Turn t : turns.values()) {
                 int maxActs = 0;
@@ -389,6 +444,11 @@ public final class ComboWatch {
                     .append(",\"my_turn\":").append(t.active == agent)
                     .append(",\"pieces_ready\":").append(Boolean.TRUE.equals(t.piecesReady))
                     .append(",\"pieces\":").append(q(t.pieces))
+                    .append(",\"drain_ready\":").append(t.drainReadyAt >= 0)
+                    .append(",\"drain_ready_at\":").append(t.drainReadyAt)
+                    .append(",\"drain_decisions_after\":").append(t.drainDecisionsAfter)
+                    .append(",\"opp_life_at_ready\":").append(t.oppLifeAtReady)
+                    .append(",\"opp_life_last_decision\":").append(t.oppLifeLast)
                     .append(",\"acts\":{");
                 int k = 0;
                 for (var e : t.acts.entrySet()) {
