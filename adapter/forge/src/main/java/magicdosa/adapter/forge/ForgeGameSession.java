@@ -266,6 +266,11 @@ public final class ForgeGameSession {
     private final List<Event.Builder> deferred = new ArrayList<>();
     /** The player who goes first, from the game start on (Forge sets its starting player only after mulligans). */
     private Player firstPlayer;
+    /** The legal-action skip check's counts ({@code -Dmagicdosa.check.legalActionsSkip=true}), else empty. */
+    public static String legalActionsSkipCheckLine() {
+        return PriorityWindow.skipCheckLine();
+    }
+
     /** See {@link #quiet()}. */
     private boolean quiet;
 
@@ -1946,7 +1951,7 @@ public final class ForgeGameSession {
         tapBaseline();
         // reveals: objects whose identity the viewer sees now and did not see before (nothing below moves a card: one
         // list of the game's cards serves every viewer and revealFacts)
-        List<Card> all = EntityIds.allCards(game);
+        List<Card> all = ids.cardsAtLastSync(); // the list sync() just walked (no card moved since)
         int[] seeing = seeing(all);
         for (int viewer : agentSeats) {
             Player v = player(viewer);

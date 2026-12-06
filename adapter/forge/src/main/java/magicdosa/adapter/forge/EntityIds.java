@@ -10,10 +10,8 @@ import forge.game.zone.ZoneType;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 
 /**
  * Entity IDs of one Forge game (design: protocol 엔티티 ID; Q4). One counter per game starting at 1.
@@ -242,13 +240,28 @@ final class EntityIds {
         return !c.isToken() && !c.isCopiedSpell() && !c.isImmutable();
     }
 
+    /** The game's cards as {@link #sync} last listed them ({@link #allCards}), or null before the first sync. */
+    private List<Card> lastAll;
+
+    /**
+     * {@link #allCards} as of the last {@link #sync}: the same list while no card has moved since (the caller's
+     * reveal pass right after a sync; search cost 12-06, one walk of the game's cards instead of two per event).
+     */
+    List<Card> cardsAtLastSync() {
+        return lastAll;
+    }
+
     /** Finds every zone change since the last call and issues new IDs for them. */
     List<Move> sync(Game game) {
         record Pending(Card card, long prevId, ZoneType from, ZoneType to, int forgeId) {}
         List<Pending> pending = new ArrayList<>();
-        Set<Integer> present = new HashSet<>();
-        for (Card c : allCards(game)) {
-            present.add(c.getId());
+        // Forge card numbers are small per-game counters: a bit set, not a set of boxed integers (search cost 12-06:
+        // this method runs at every game event of every search copy)
+        java.util.BitSet present = new java.util.BitSet();
+        List<Card> all = allCards(game);
+        lastAll = all;
+        for (Card c : all) {
+            present.set(c.getId());
             ZoneType zone = c.getZone() == null ? null : c.getZone().getZoneType();
             Tracked t = cards.get(c.getId());
             if (t == null) {
@@ -259,10 +272,10 @@ final class EntityIds {
                 cards.put(c.getId(), new Tracked(t.id(), zone, c)); // Forge replaced the object in place (LKI copy)
             }
         }
-        for (Map.Entry<Integer, Tracked> e : new ArrayList<>(cards.entrySet())) {
+        for (Map.Entry<Integer, Tracked> e : cards.entrySet()) { // read only: the pending moves are applied below
             Tracked t = e.getValue();
             // A card found in no zone is between zones (Forge fires events mid-move); only tokens cease to exist.
-            if (!present.contains(e.getKey()) && t.card().isToken()) {
+            if (!present.get(e.getKey()) && t.card().isToken()) {
                 pending.add(new Pending(t.card(), t.id(), t.zone(), null, e.getKey()));
             }
         }
