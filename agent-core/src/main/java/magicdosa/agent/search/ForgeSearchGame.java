@@ -170,12 +170,30 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
      */
     public ForgeSearchGame withNetworkLeaf(magicdosa.agent.model.Evaluator network) {
         this.leafNetwork = network;
+        this.netCache = network == null ? null : new magicdosa.agent.model.NetworkCache(network,
+            magicdosa.agent.model.NetworkCache.MODE);
         if (!LEAF_PLAYOUT.isEmpty() && !LEAF_PLAYOUT.equals("policy") && !LEAF_PLAYOUT.equals("forge-ai")
                 && !LEAF_PLAYOUT.equals("random")) {
             throw new IllegalArgumentException("unknown leaf playout " + LEAF_PLAYOUT + " (policy, forge-ai, random)");
         }
-        this.playoutPolicy = network == null ? null : new magicdosa.agent.policy.NetworkPolicy(network, "playout");
+        this.playoutPolicy = network == null ? null : new magicdosa.agent.policy.NetworkPolicy(net("playout"), "playout");
         return this;
+    }
+
+    /**
+     * This search's exact cache of the leaf network's answers ({@link magicdosa.agent.model.NetworkCache}, property
+     * {@code magicdosa.search.netCache}); null without a leaf network.
+     */
+    private magicdosa.agent.model.NetworkCache netCache;
+
+    /** The leaf network as {@code caller} asks it, through this search's cache (the network itself when the cache is off). */
+    private magicdosa.agent.model.Evaluator net(String caller) {
+        return netCache.view(caller);
+    }
+
+    /** This search's network cache (measurement), null without a leaf network. */
+    public magicdosa.agent.model.NetworkCache netCache() {
+        return netCache;
     }
 
     /** The leaf playout's uniform random player ({@link #LEAF_PLAYOUT} "random"), its numbers from each request's seed. */
@@ -471,7 +489,7 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
         long t = magicdosa.agent.Timing.start(); // measurement only
         int active = copy.getRegisteredPlayers().indexOf(copy.getPhaseHandler().getPlayerTurn());
         int seat = boundaryRootView() ? rootSeat : active;
-        double v = seatValue(s, copy, seat, active, magicdosa.protocol.v1.Step.STEP_UPKEEP);
+        double v = seatValue(s, copy, seat, active, magicdosa.protocol.v1.Step.STEP_UPKEEP, "boundary");
         traceLeaf("horizon", seat);
         magicdosa.agent.Timing.addHistogram("search.boundaryValue", t);
         return seat == rootSeat ? v : 1 - v;
@@ -483,9 +501,10 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
      * shown with {@code prioritySeat}, the step {@code step} (null: the current one). The candidates of a request the
      * other seat is asked would name its hidden cards, so a leaf valued for the root seat never takes them.
      */
-    private double seatValue(ForgeGameSession s, Game copy, int seat, int prioritySeat, magicdosa.protocol.v1.Step step) {
+    private double seatValue(ForgeGameSession s, Game copy, int seat, int prioritySeat, magicdosa.protocol.v1.Step step,
+                             String caller) {
         DecisionRequest r = BoundaryHeader.request(s, copy, root.getGameId(), seat, prioritySeat, step);
-        return leafNetwork.evaluate(r, List.of(0), List.of()).value();
+        return net(caller).evaluate(r, List.of(0), List.of()).value();
     }
 
     /**
@@ -503,7 +522,7 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
             return 1 - askedSeatValue;
         }
         traceLeaf(kind, rootSeat);
-        return seatValue(s, copy, rootSeat, r.getSeat(), null);
+        return seatValue(s, copy, rootSeat, r.getSeat(), null, "root-view leaf");
     }
 
     /**
@@ -894,7 +913,7 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
             for (String a : rootActions) {
                 candidates.add(rootCandidate(a));
             }
-            rootEvaluation = leafNetwork.evaluate(root, candidates, List.of());
+            rootEvaluation = net("root").evaluate(root, candidates, List.of());
         }
         return rootEvaluation;
     }
@@ -1922,7 +1941,7 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
                     long tn = magicdosa.agent.Timing.start();
                     // the asked seat's own request only where it is the value (the root seat's, or the old view)
                     double v = r.getSeat() == rootSeat || !LEAF_ROOT_VIEW
-                        ? leafNetwork.evaluate(CombatFeatures.attach(r, copyGame, session), stepCandidates, List.of()).value()
+                        ? net("cut").evaluate(CombatFeatures.attach(r, copyGame, session), stepCandidates, List.of()).value()
                         : Double.NaN;
                     leafValue = leafFor(r, session, copyGame, v, combatPlayout ? "combat" : playout() ? "playout"
                         : turnPlayout ? "turn-playout-cut" : "horizon");
@@ -2117,7 +2136,7 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
                             stepCandidates.add(-1);
                         }
                         List<Integer> chosenNow = List.copyOf(chosen);
-                        priors = () -> leafNetwork.evaluate(CombatFeatures.attach(r, copyGame, session), stepCandidates,
+                        priors = () -> net("tree prior").evaluate(CombatFeatures.attach(r, copyGame, session), stepCandidates,
                             chosenNow).priors();
                     }
                     if (KEY_TRACE != null) {
@@ -2168,7 +2187,7 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
                         double v = Double.NaN;
                         if (r.getSeat() == rootSeat || !LEAF_ROOT_VIEW || policyPrior) {
                             magicdosa.agent.model.Evaluator.Evaluation e =
-                                leafNetwork.evaluate(CombatFeatures.attach(r, copyGame, session), stepCandidates, chosen);
+                                net("exit").evaluate(CombatFeatures.attach(r, copyGame, session), stepCandidates, chosen);
                             v = e.value();
                             if (policyPrior) {
                                 chooser.leafPriors(e.priors()); // the new node's prior, from this same evaluation
