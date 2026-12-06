@@ -521,6 +521,7 @@ final class ShadowSearchBridge {
         }
         // budget randomization (self-play only, off by default): a confirmed kill on the table always gets the full budget
         boolean forceFull = magicdosa.agent.search.BudgetRandomization.SETTING != null && attackKillPossible(real);
+        magicdosa.agent.model.OnnxEvaluator.cacheProbeReset(); // measurement only (-Dmagicdosa.measure.evalCache)
         magicdosa.agent.search.SearchResult r = mcts.search(g, real.getSeed() ^ ShadowGame.SEED_SALT, inherited, forceFull);
         if (r.randomization != null) {
             shadowGame.live.searched(null, Map.of(forceFull ? "budget: full (kill)" : r.reducedBudget() ? "budget: reduced"

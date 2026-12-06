@@ -53,6 +53,7 @@ public final class SearchReplay {
                 th.getTotalStartedThreadCount() - threads0);
             System.out.println(LiveShadow.totals());
             System.out.println(Timing.line());
+            System.out.println(magicdosa.agent.model.OnnxEvaluator.cacheProbeLine());
             System.out.println(magicdosa.adapter.forge.ForgeGameSession.observationTiming());
             System.out.println(magicdosa.agent.search.SearchDepth.line());
             System.out.println(magicdosa.agent.search.ForgeSearchGame.boundaryDiff());

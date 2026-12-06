@@ -50,6 +50,10 @@ public final class OnnxEvaluator implements Evaluator {
             o.setIntraOpNumThreads(1); // parallelism is by process (2026-11-11), and one thread keeps answers fixed
             o.setInterOpNumThreads(1);
             o.setExecutionMode(OrtSession.SessionOptions.ExecutionMode.SEQUENTIAL);
+            String opt = System.getProperty("magicdosa.measure.ortOpt", ""); // measurement only (search-cost 12-05)
+            if (!opt.isEmpty()) {
+                o.setOptimizationLevel(OrtSession.SessionOptions.OptLevel.valueOf(opt));
+            }
             session = env.createSession(model.toString(), o);
             metadata = Map.copyOf(session.getMetadata().getCustomMetadata());
         } catch (OrtException e) {
@@ -113,8 +117,14 @@ public final class OnnxEvaluator implements Evaluator {
         if (candidates.isEmpty()) {
             throw new IllegalArgumentException("a step without candidates");
         }
+        long t0 = magicdosa.agent.Timing.start(); // measurement only
         Encoder.Encoded e = encoder.encode(request);
         Encoder.Step st = Encoder.step(e, candidates, chosen); // as the shards flag them (ShardWriter)
+        magicdosa.agent.Timing.add("onnx.encode", t0);
+        if (CACHE_PROBE) {
+            probe(request, e, st);
+        }
+        long t1 = magicdosa.agent.Timing.start(); // measurement only
         float[] logits;
         float value;
         Map<String, OnnxTensor> in = new HashMap<>();
@@ -151,7 +161,10 @@ public final class OnnxEvaluator implements Evaluator {
             if (e.global().length != gw) {
                 throw new IllegalStateException("global width " + e.global().length);
             }
+            magicdosa.agent.Timing.add("onnx.tensors", t1);
+            long t2 = magicdosa.agent.Timing.start(); // measurement only
             try (OrtSession.Result r = session.run(in)) {
+                magicdosa.agent.Timing.add("onnx.run", t2);
                 logits = ((float[][]) value(r, "policy_logits"))[0];
                 value = ((float[]) value(r, "value"))[0];
             }
@@ -164,6 +177,65 @@ public final class OnnxEvaluator implements Evaluator {
             throw new IllegalStateException("policy over " + logits.length + " candidates, the step has " + candidates.size());
         }
         return new Evaluation(softmax(logits), Math.min(1, Math.max(0, value)));
+    }
+
+    /**
+     * Measurement only (2026-12-05 search-cost study, lever "cache by state"; {@code -Dmagicdosa.measure.evalCache=true}),
+     * never read by a decision: per thread and search, how many evaluations repeat an earlier one exactly (the same
+     * encoded inputs and step) and how many only repeat its observation (a value cache that ignores the candidates).
+     */
+    static final boolean CACHE_PROBE = Boolean.getBoolean("magicdosa.measure.evalCache");
+    private static final ThreadLocal<java.util.Set<Long>> EXACT = ThreadLocal.withInitial(java.util.HashSet::new);
+    private static final ThreadLocal<java.util.Set<Long>> OBSERVED = ThreadLocal.withInitial(java.util.HashSet::new);
+    private static final java.util.concurrent.atomic.LongAdder CALLS = new java.util.concurrent.atomic.LongAdder();
+    private static final java.util.concurrent.atomic.LongAdder EXACT_HITS = new java.util.concurrent.atomic.LongAdder();
+    private static final java.util.concurrent.atomic.LongAdder OBSERVED_HITS = new java.util.concurrent.atomic.LongAdder();
+
+    /** A search starts on this thread: its probe keys start empty. */
+    public static void cacheProbeReset() {
+        EXACT.get().clear();
+        OBSERVED.get().clear();
+    }
+
+    /** "evalCache calls=N exactHits=N observationHits=N" (empty when the probe is off). */
+    public static String cacheProbeLine() {
+        return !CACHE_PROBE ? "" : "evalCache calls=" + CALLS.sum() + " exactHits=" + EXACT_HITS.sum()
+            + " observationHits=" + OBSERVED_HITS.sum();
+    }
+
+    private static void probe(DecisionRequest request, Encoder.Encoded e, Encoder.Step st) {
+        long obs = 1469598103934665603L;
+        obs = mix(obs, request.getSeat());
+        obs = mix(obs, java.util.Arrays.hashCode(e.global()));
+        obs = mix(obs, java.util.Arrays.hashCode(e.tokenKind()));
+        obs = mix(obs, java.util.Arrays.hashCode(e.tokenCard()));
+        obs = mix(obs, java.util.Arrays.hashCode(e.tokenKey()));
+        obs = mix(obs, java.util.Arrays.hashCode(e.tokenFeat()));
+        obs = mix(obs, java.util.Arrays.hashCode(e.attrToken()));
+        obs = mix(obs, java.util.Arrays.hashCode(e.attrValue()));
+        obs = mix(obs, java.util.Arrays.hashCode(e.relSrc()));
+        obs = mix(obs, java.util.Arrays.hashCode(e.relDst()));
+        obs = mix(obs, java.util.Arrays.hashCode(e.relKind()));
+        long exact = mix(obs, request.getTypeValue());
+        exact = mix(exact, java.util.Arrays.hashCode(st.tokenFeat()));
+        exact = mix(exact, java.util.Arrays.hashCode(st.candKind()));
+        exact = mix(exact, java.util.Arrays.hashCode(st.candRef0()));
+        exact = mix(exact, java.util.Arrays.hashCode(st.candRef1()));
+        exact = mix(exact, java.util.Arrays.hashCode(st.candCard()));
+        exact = mix(exact, java.util.Arrays.hashCode(st.candKey()));
+        exact = mix(exact, java.util.Arrays.hashCode(st.candString()));
+        exact = mix(exact, java.util.Arrays.hashCode(st.candFeat()));
+        CALLS.increment();
+        if (!EXACT.get().add(exact)) {
+            EXACT_HITS.increment();
+        }
+        if (!OBSERVED.get().add(obs)) {
+            OBSERVED_HITS.increment();
+        }
+    }
+
+    private static long mix(long h, long v) {
+        return (h ^ v) * 1099511628211L;
     }
 
     private static Object value(OrtSession.Result r, String name) throws OrtException {
