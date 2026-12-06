@@ -299,7 +299,7 @@ public final class CanonicalKey {
      * Every other field (tapped, counters, characteristics, ...) and every other object compare as in contentName. A
      * land without characteristics is not known to be a land and stays as today.
      */
-    static String armName(DecisionRequest r, Candidate c) {
+    public static String armName(DecisionRequest r, Candidate c) {
         Map<Long, String> content = new HashMap<>();
         collect(r.getObservation(), content);
         int turn = r.getObservation().getGame().getTurn();

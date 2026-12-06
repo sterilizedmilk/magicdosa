@@ -187,8 +187,23 @@ public final class SearchReplay {
                     }
                     int missedBefore = shadow.stats().search.getOrDefault("kill: missed", 0);
                     int availableBefore = shadow.stats().search.getOrDefault("kill: available", 0);
+                    long decideStart = System.nanoTime();
                     DecisionResponse mine = shadow.decide(r.getDecision().getRequest());
+                    long decideNanos = System.nanoTime() - decideStart;
                     long id = r.getDecision().getRequest().getDecisionId();
+                    if (Boolean.getBoolean("magicdosa.replay.answers")) {
+                        // per decision: the answer by root arm class (CanonicalKey.armName, so equivalent cards compare
+                        // equal across arm keys) and the decision's time, to compare two settings root by root
+                        var q = r.getDecision().getRequest();
+                        List<String> classes = new ArrayList<>();
+                        for (int c : mine.getChosenList()) {
+                            classes.add(magicdosa.agent.search.CanonicalKey.armName(q, q.getCandidates(c)));
+                        }
+                        java.util.Collections.sort(classes);
+                        System.out.printf("answer %s D%d %s cands=%d ms=%.1f chosen=%s%n", file.getFileName(), id,
+                            q.getType().name().replace("DECISION_TYPE_", ""), q.getCandidatesCount(), decideNanos / 1e6,
+                            Integer.toHexString(classes.hashCode()));
+                    }
                     if (killRoots.contains(id)) {
                         // the recorded verdict's root: what the search's own answer was judged (missed / taken / not judged)
                         boolean judged = shadow.stats().search.getOrDefault("kill: available", 0) > availableBefore;
