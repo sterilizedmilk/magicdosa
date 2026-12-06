@@ -219,20 +219,63 @@ User directive 2026-11-29, item 6.
   draw rate, and the auxiliary outcome head's three-class log loss at k = 2, 4, 8 game turns when the checkpoint has
   it (`magicdosa/outcome.py`, docs/python-training.md). No alarm rule reads it yet.
 
-## Budget randomization (self-play only)
+## Budget randomization per deck and seat (self-play only)
 
-User directive 2026-11-30 "처리량" item 3 (docs/search.md, "Budget randomization"; protocol 29).
+User decision 2026-12-07, replacing the 11-30 start rule (docs/search.md, "Budget randomization"; protocol 29). It
+does not start at gen0: each deck turns on by itself once its network is good enough, and only the seat playing that
+deck mixes in reduced budgets.
 
-- **Turning it on:** only through `league.json` `selfplay.props`, e.g. `"-Dmagicdosa.search.fullBudgetP=0.25",
-  "-Dmagicdosa.search.reducedBudgetFraction=0.25"`. The default `selfplay.props` leave it off; nothing turns it on
-  until the user decides to (self-play is on hold, 2026-11-30).
-- **Never elsewhere:** `plan` (promotion and benchmark cells), `gate-plan` and `gen0_runs` refuse a run whose
+- **On condition:** the deck's network alone (`net-argmax`, no search) scores a match score >= 50% against plain
+  Forge AI playing the same deck, in two consecutive generations (registration order; every generation counts
+  whatever its promotion outcome). No game-count minimum. `league.json` `budget_random.on_score` (0.50) and
+  `on_generations` (2).
+- **Deck cells:** `plan` adds one run per deck in `budget_random.decks` (Izzet, Azorius, Yawgmoth, Rakdos) to every
+  generation's benchmark: `league-<gen>-bench-deck-<deck>-net-argmax`, side A plain Forge AI, side B the new
+  generation's network alone, both seats playing that deck (`-Dmagicdosa.mirrorDeck=<deck>`, which `sprt-gate.sh`
+  turns into HeadToHead's two deck arguments; without it the Izzet mirror as before). Light size every generation
+  (30 Bo3 matches, `bench-light.json`), full budget, a fresh league seed block each (recorded in the seed ledger by
+  the runner). They run in the loop's `benchmark-runs` step. `bench-summary` keeps them in `benchmark.json`
+  `deck_cells`, apart from `cells`: no win-rate or behaviour alarm and no recheck reads them.
+- **Judging (automatic):** at the end of every `bench-summary`, `league.budget_judge` turns a deck on when its last
+  two generations' deck cells both count and both reach the threshold. A cell counts only when it finished its 30
+  matches on an accepted run (`run_health`: no fallbacks, refusals or failed summaries); a generation without a
+  counted cell breaks the run, so a gap resets it. The switch goes to `state.json` `budget_random` (deck -> the
+  generation and both scores), an event `budget-random-on`, and `progress.md` ("Budget randomization per deck": the
+  generation and the two match scores). A deck that is on stays on. `league budget-status <root>` lists the state.
+  Every deck starts off.
+- **Ratio (p / f):** no default. A deck that is on searches on the full budget until `league.json`
+  `budget_random.settings.<deck>` = `{"full_budget_p": p, "reduced_budget_fraction": f}` is set by hand after the
+  deck's ratio measurement (below).
+- **Per seat:** in self-play each side has its own agent-core, so `Loop.play_plan` gives a side
+  `-Dmagicdosa.side<X>.magicdosa.search.fullBudgetP=p` and `...reducedBudgetFraction=f` only when that side's deck is
+  on with its p / f (`league.seat_budget_props`). A side whose deck is off gets no randomization property, and its
+  agent-core never records search_status 4 (`BudgetRandomizationTest.anOffSeatNeverRecordsAReducedBudget`,
+  `HeadToHeadSeatsTest.budgetRandomizationReachesOnlyItsOwnSide`). The shared properties in `search.props` or
+  `selfplay.props` (both seats whatever their deck) are refused.
+- **Self-play is still the Izzet mirror** (`loop.deck`, both sides): until self-play includes other decks, only Izzet
+  can actually randomize. Other decks can turn on from their deck cells, but no self-play seat plays them yet.
+- **Never elsewhere:** `plan` (promotion, benchmark and deck cells), `gate-plan` and `gen0_runs` refuse a run whose
   properties carry `search.fullBudgetP` or `search.reducedBudgetFraction` (`league.check_full_budget`: directly, for a
-  side, or inside `agentJvmArgs`). The holdout run reuses the self-play properties and drops these two
-  (`Loop.play_plan` with `reserved`): it is an evaluation set, played on the full budget like the gates.
-- **Training:** reduced-budget rows (shard search_status 4) are value samples only (docs/python-training.md), so a
-  generation trained with it on has fewer policy rows than games x decisions: about p of the searched decisions plus
-  the forced-full kill decisions.
+  side, or inside `agentJvmArgs`). The holdout run gets no seat properties: it is an evaluation set, played on the
+  full budget like the gates.
+- **Training:** reduced-budget rows (shard search_status 4) are value samples only (docs/python-training.md).
+
+### Ratio measurement (once per deck, when it first turns on)
+
+The one exception to "never elsewhere": a run kind of its own that never feeds promotion, the benchmark or training.
+`league ratio-plan <root> <deck> [--model <gen>]` lists the runs (tab-separated as `plan`);
+`scripts/chain/budget-ratio-at.sh <root> <deck> <build>` plays them (with the coordinator's go and the perf lock
+rules) and prints `league ratio-summary`.
+
+- Search vs search in the deck's mirror, one model (the champion by default), the self-play search settings
+  (`search.props`, `selfplay.props`), paired seeds, no shards. Side A always on the full budget; side B randomized at
+  each candidate of `budget_random.ratio.candidates` (p .25 / f .25 and p .5 / f .25), plus one full-vs-full run.
+  `budget_random.ratio.matches` Bo3 matches per run (100, a starting value), fresh seed blocks.
+- `ratio-summary` writes `<root>/budget-ratio-<deck>.json` and a table: side B's match score (Wilson 95%), its drop
+  from 50% and from the full-vs-full run's side B, games per core-hour (the runner summaries' process CPU, so other load
+  does not move it) against the full-vs-full run with one seat randomized, and an estimate for self-play with both
+  seats randomized (per-game cost t_both ~ 2 t_one - t_full).
+- The user then chooses p / f and sets `budget_random.settings.<deck>`.
 
 ## Gen0 acceptance
 
