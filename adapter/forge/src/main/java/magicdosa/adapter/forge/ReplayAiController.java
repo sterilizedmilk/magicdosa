@@ -1470,9 +1470,19 @@ public class ReplayAiController extends ObservedAiController {
         return out;
     }
 
+    /** While an unless cost the record says was paid is paid here after Forge AI declined it (answerPayCostToPreventEffect). */
+    private boolean payingRecordedUnlessCost;
+
     @Override
     protected boolean answerConfirmPayment(forge.game.cost.CostPart costPart, String string, SpellAbility sa) {
         ResolutionChoice r = choice("confirmPayment");
+        if (r == null && payingRecordedUnlessCost) {
+            // the record says the unless cost was paid and this controller pays it (below): the agent seat's controller
+            // answers Forge's second question for a part it does not treat as mandatory (an UnlessCost never is: Wrath of
+            // the Skies' energy) without asking (AgentPlayerController.answerConfirmPayment), so the record has no
+            // answer here; Forge AI's confirmPayment is not implemented (it throws)
+            return true;
+        }
         if (r == null && scripted) {
             // a cost of the recorded action played here: the real game paid it (Forge AI pays without being asked; its
             // own answer here weighs its life, e.g. a fetch land's 1 life at low life, and could cancel the action)
@@ -1497,7 +1507,12 @@ public class ReplayAiController extends ObservedAiController {
         if (!paid && r != null && flag(r, false)) {
             // 12-03 audit (payUnlessCost): an agent seat chooses to pay costs Forge AI declines (Wrath of the Skies'
             // energy, a behold): paid as the agent seat pays it, its questions answered from the record
-            return forge.game.player.PlaySpellAbility.payCostDuringAbilityResolve(this, player, cost, sa, null);
+            payingRecordedUnlessCost = true;
+            try {
+                return forge.game.player.PlaySpellAbility.payCostDuringAbilityResolve(this, player, cost, sa, null);
+            } finally {
+                payingRecordedUnlessCost = false;
+            }
         }
         return paid;
     }

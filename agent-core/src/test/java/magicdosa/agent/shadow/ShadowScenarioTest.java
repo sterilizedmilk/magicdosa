@@ -876,7 +876,8 @@ class ShadowScenarioTest {
     /**
      * 12-03 audit B1/B2: an agent seat casts Wrath of the Skies (X=2, pays 2 energy). Its unless cost is
      * PayEnergy<Y>, whose Cost.toSimpleString threw (Integer.parseInt("Y")) and killed the game; after "pay", Forge's
-     * payment asked confirmPayment again (an UnlessCost is never mandatory). The payment is now asked once.
+     * payment asked confirmPayment again (an UnlessCost is never mandatory). The payment is now asked once. The other
+     * seat's shadow pays it from the record without asking Forge AI's confirmPayment (12-07).
      */
     @Test
     void wrathOfTheSkiesEnergyIsAskedOnce() throws Exception {
@@ -937,6 +938,9 @@ class ShadowScenarioTest {
         long destroyed = s.events.stream().filter(e -> e.hasZoneMove() && e.getZoneMove().getFrom() == magicdosa.protocol.v1.Zone.ZONE_BATTLEFIELD
             && e.getZoneMove().getTo() == magicdosa.protocol.v1.Zone.ZONE_GRAVEYARD && e.getZoneMove().getOwnerSeat() == 0).count();
         assertEquals(2, destroyed, "seat 0's two creatures (mana value 1) destroyed");
+        // 12-07: seat 0's shadow replays the payment Forge AI declines (it pays to keep its own permanents, here none):
+        // Forge asked confirmPayment for the energy, which Forge AI does not implement (it threw, one shadow error)
+        assertEquals(0, s.stats.shadowErrors, "shadow errors");
         clean(r);
     }
 }
