@@ -762,12 +762,29 @@ gen1 logs).
   A payment step neither game asks (one option) taps the source the recorded payment names (12-05: the land tapped
   for one spell and sacrificed for the next is not among the cards the root shows tapped).
 - A stack item whose source has left its zone keeps an ID no object has (matched from the bottom of the stacks).
-- **Known gap (C1, audit-adapter):** other requests of the other seat that its replayed action sets off (ordering its own
-  triggers, a surveil) go to the copy's Forge AI (counted "before the root"), not to the record's public answers. The
-  root observation check found no root they changed in the six logs; replaying them from the record is left for later.
-  One kind did change a root (12-05, mod-0-g3 decision 119, 24 copies): the other seat's flashback Lava Dart sacrificed
-  the copy's other Mountain. A card-choice cost is now answered from the recorded action's `cost_ids`; cost cards the
-  root seat cannot name (a discard from a hidden hand) still go to Forge AI.
+- **The other seat's choices before the root (C1, audit-adapter; closed 12-06 for what the record shows):** a request
+  of the other seat that is no part of a recorded cast or activation is answered from its public choices since the
+  anchor (`Anchor.record`, `Client.recordedChoice`): the request's engine method (`ForgeGameSession.askingMethod`)
+  names the `ResolutionChoice` (a surveil's graveyard cards and their order, a fetched or chosen card, a yes / no, an
+  unless cost paid or not); a trigger order comes from `TriggerOrderChoice` and a triggered ability's targets from
+  `TriggeredAbilityStacked`. A card-choice cost comes from the recorded action's `cost_ids` (mod-0-g3 decision 119: the
+  copy's Forge AI sacrificed the other Mountain in all 24 copies). Cards that left its hand since the anchor and are
+  shown now are dealt into its hand, so the replayed choice finds them.
+  Three things the recorded answers needed (12-06, gen0-c305 mixed-prior logs):
+  - A recorded target that has ceased to exist by the root (a token) is found by its Forge card number
+    (`EntityIds.cardNumberOfFormer`; mxs-24-g3: a Lightning Bolt at a Monk token went to the player in every copy).
+  - Games 2 and 3: a card the record shows after the anchor may be one the shadow's sampled 60 did not have (the
+    reveal brings it in from the sideboard). Anchor copies keep the sideboards (`GameCopier.withSideboards`), a search
+    copy keeps them only when such a card is needed, and the deal trades it for the sampled card that went out
+    (mxs-7-g2: a surveil's Expressive Iteration no copy had).
+  - The other seat's recorded priorities are every priority it had, also those it was not asked at (an
+    engine-handled pass: nothing to do). With the copy's dealt hand it is asked at other priorities than in the real
+    game; an engine-handled pass in the copy takes one recorded priority too. Counting only the asked ones made its
+    next spell come a priority late or not at all (mxs-7-g2 decision 213).
+- **What the record does not show** follows the copy's deal and is counted ("replay: the other seat's recorded scry
+  count, its cards by the copy's deal", "... hidden order, left as the copy has it"): which cards a scry put on the
+  bottom, an order inside a library. A request the record does not answer at all goes to the copy's Forge AI, counted
+  with its cause ("before the root, not answered from the record: <method> (<why>)").
 - Floating mana the other seat made outside a payment (`ACTIVATE_MANA_ABILITY`) is not replayed (≤0.27% of roots).
 
 ### Real gen1 roots (audit-skew recheck, 2026-12-03)

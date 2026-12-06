@@ -23,6 +23,11 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * seat's replayed spell set off requests of its own before the root.
  * mod-0-g3 (decision 119, 2026-12-05): the other seat's flashback Lava Dart sacrificed a Mountain before the root (a
  * surveil); the copy's Forge AI sacrificed its other land, the recorded cast names the one that was paid.
+ * The other seat's choices before the root answered from the record (2026-12-06, gen0-c305 mixed-prior logs):
+ * mxf-42-g1 (decision 84), a surveil that Forge AI answered otherwise. mxs-24-g3 (188, 189), a Lightning Bolt whose
+ * recorded target, a Monk token, has ceased to exist by the root: the copy's Forge AI hit the player. mxs-7-g2 (213 to
+ * 218, game 2), a surveil of a card the shadow's sampled 60 did not have (in the copy's sideboard), and the other
+ * seat's priorities it is not asked at with the copy's hand, after which its flashback Lava Dart was not cast.
  */
 class AnchoredRootObservationTest {
 
@@ -37,7 +42,8 @@ class AnchoredRootObservationTest {
         ForgeSearchGame.ROOT_OBSERVATION_DIFFERENT.reset();
         try {
             for (String log : new String[] {"sgen1-62-g2.pb.gz", "sgen1-12-g1.pb.gz", "sgen1-158-g2.pb.gz",
-                    "sgen1-172-g2.pb.gz", "sgen1-77-g3.pb.gz", "sgen1-6-g1.pb.gz", "mod-0-g3.pb.gz"}) {
+                    "sgen1-172-g2.pb.gz", "sgen1-77-g3.pb.gz", "sgen1-6-g1.pb.gz", "mod-0-g3.pb.gz",
+                    "mxf-42-g1.pb.gz", "mxs-24-g3.pb.gz", "mxs-7-g2.pb.gz"}) {
                 SearchReplay.replay(Path.of(getClass().getResource(log).toURI()), keys,
                     SearchConfig.fromSystemProperties(1).perCandidate(2, 1), 0);
             }
