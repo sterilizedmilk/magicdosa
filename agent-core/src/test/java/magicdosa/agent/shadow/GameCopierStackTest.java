@@ -156,6 +156,53 @@ class GameCopierStackTest {
         }
     }
 
+    /**
+     * An activated ability on the stack whose source is a token sacrificed as its cost: a Food token's "{2}, {T},
+     * Sacrifice: gain 3 life" (Samwise Gamgee's Food, Yawgmoth deck). The token is in no zone of the game once it was
+     * sacrificed, so the ability's source had no copy: "Couldn't map Food Token zone=Graveyard current=none" in copyStack
+     * and the anchor copy failed (search-cost 12-06 Azorius vs Yawgmoth, seed 6480000, game 1 turn 11: the shadow
+     * stopped). The copy now puts the ability on its stack with a last-known copy of the token as its source, and it
+     * resolves as in the real game.
+     */
+    @Test
+    void anAbilityWhoseSacrificedTokenSourceIsGoneIsCopiedAndResolves() throws Exception {
+        Scenario.keys();
+        AtomicReference<Throwable> failed = new AtomicReference<>();
+        Thread t = new Thread(() -> {
+            try {
+                Game game = game("copier-stack-food-test", "humanbattlefield=Mountain;Island");
+                Player human = game.getPlayers().get(0);
+                Card food = forge.game.card.CardFactory.getCard(
+                    forge.StaticData.instance().getAllTokens().getToken("c_a_food_sac"), human, game);
+                food = game.getAction().moveToPlay(food, human, null, null);
+                SpellAbility sa = food.getSpellAbilities().stream().filter(SpellAbility::isActivatedAbility)
+                    .findFirst().orElseThrow();
+                sa.setActivatingPlayer(human);
+                game.getAction().moveToGraveyard(food, sa, null); // sacrificed as its cost: a token, gone
+                game.getStack().addAndUnfreeze(sa);
+                assertEquals(1, game.getStack().size(), "the Food ability is on the stack");
+                assertEquals(null, game.getCardState(sa.getHostCard(), null), "its source is no object of the game");
+
+                Game copy = new GameCopier(game).withStack(true).makeCopy();
+                assertEquals(1, copy.getStack().size(), "the Food ability is on the copy's stack");
+                assertEquals(null, copy.getStack().peekAbility().getHostCard().getZone(),
+                    "its source is in no zone in the copy");
+                int life = copy.getPlayers().get(0).getLife();
+                copy.getStack().resolveStack();
+                assertEquals(0, copy.getStack().size(), "the copy's Food ability resolved");
+                assertEquals(life + 3, copy.getPlayers().get(0).getLife(), "and gained 3 life");
+                assertEquals(20, human.getLife(), "the original is untouched");
+            } catch (Throwable e) {
+                failed.set(e);
+            }
+        }, "Game-copier-stack-food-test");
+        t.start();
+        t.join();
+        if (failed.get() != null) {
+            throw new AssertionError(failed.get());
+        }
+    }
+
     private static Game game(String name, String... state) throws Exception {
         Deck deck = DeckFiles.load(new File(System.getProperty("magicdosa.decks", "../../decks"), "IzzetProwess.dck"));
         List<RegisteredPlayer> ps = new ArrayList<>();

@@ -342,7 +342,7 @@ public class GameCopier {
             Card origHostCard = origSa.getHostCard();
             // a triggered ability's source may be its last known information: mapped loosely below (full P4)
             Card newCard = copyStackTriggers() && origSa instanceof forge.game.trigger.WrappedAbility && !origSa.isCopied()
-                ? null : map.map(origHostCard);
+                ? null : stackHost(origSa, origHostCard, map);
             SpellAbility newSa = null;
             boolean triggered = false;
             if (copyStackTriggers() && origSa instanceof forge.game.trigger.WrappedAbility w && !origSa.isCopied()) {
@@ -395,6 +395,21 @@ public class GameCopier {
                 stackMap.put(origSa, newSa);
             }
         } 
+    }
+
+    /**
+     * The copy of a spell's or activated ability's source. An activated ability whose source was a token sacrificed as
+     * its cost (a Food token's "Sacrifice: gain 3 life") has a source that is no object of the game any more (a token
+     * that leaves the battlefield ceases to exist, rule 111.7): it gets a last-known-information copy in no zone, as a
+     * triggered ability's gone source does ({@link #mapLoose}), and the ability is found on it by its text. Before, the
+     * copy failed ("Couldn't map Food Token zone=Graveyard current=none", search-cost 12-06 four-deck match, seed
+     * 6480000: the shadow stopped).
+     */
+    private Card stackHost(SpellAbility sa, Card host, IEntityMap map) {
+        if (host != null && sa.isActivatedAbility() && !cardMap.containsKey(host)) {
+            return mapLoose(host);
+        }
+        return map.map(host);
     }
 
     /**
