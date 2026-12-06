@@ -602,6 +602,19 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
         return i < 0 ? null : rootNode().candidates().get(i);
     }
 
+    /** Diagnosis ({@link SubtreeCarry#DEBUG}): the root seat's tree nodes -> the renumbered message their key hashes. */
+    final Map<String, com.google.protobuf.Message> nodeMessages = new java.util.concurrent.ConcurrentHashMap<>();
+
+    /** Diagnosis: a root-seat node's renumbered key message (kept with {@link SubtreeCarry#DEBUG}); null if not kept. */
+    public com.google.protobuf.Message nodeMessage(String info) {
+        return nodeMessages.get(info);
+    }
+
+    /** Diagnosis: the root's renumbered key message, as a tree node of the root seat would have it. */
+    com.google.protobuf.Message rootNodeMessage() {
+        return CanonicalKey.nodeMessage(derivedFree(root));
+    }
+
     /** Subtree carry-over: the signatures of the searches whose nodes this search's carried root brought along. */
     private java.util.function.Function<String, String> inheritedSignatures;
 
@@ -2010,6 +2023,9 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
                 }
                 if (SubtreeCarry.ON && r.getSeat() == rootSeat && !nodeSignatures.containsKey(info)) {
                     nodeSignatures.put(info, signature(r.getType(), names)); // subtree carry-over's L3 check
+                    if (SubtreeCarry.DEBUG) {
+                        nodeMessages.put(info, CanonicalKey.nodeMessage(r));
+                    }
                 }
                 if (NODE_KEY_STATS) {
                     count("node key: tree request " + r.getType().name().replace("DECISION_TYPE_", "")

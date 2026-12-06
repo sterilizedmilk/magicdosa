@@ -49,7 +49,11 @@ public final class SubtreeCarry {
     }
 
     /** A seat's previous search: its tree, the node signatures of its game, the seat and the root action it played. */
-    public record Previous(IsMcts.Tree tree, Function<String, String> signatures, int seat, String played) {
+    public record Previous(IsMcts.Tree tree, Function<String, String> signatures, int seat, String played,
+                           Function<String, com.google.protobuf.Message> messages) {
+        public Previous(IsMcts.Tree tree, Function<String, String> signatures, int seat, String played) {
+            this(tree, signatures, seat, played, null);
+        }
     }
 
     /** The new root as the previous tree names things: its node key, its signature, its actions' canonical names. */
@@ -127,6 +131,41 @@ public final class SubtreeCarry {
             }
         }
         return new Found(out, visits, mismatch && out.isEmpty(), mismatchSig);
+    }
+
+    /** Diagnosis: the seat's node below the played action whose key message differs least from the root's. */
+    private static void explainMiss(Previous prev, com.google.protobuf.Message root) {
+        IsMcts.Edge played = prev.tree().root.edges.get(prev.played());
+        if (played == null) {
+            System.out.println("carry debug: not in tree: played arm missing " + prev.played());
+            return;
+        }
+        Deque<Map.Entry<String, IsMcts.Node>> queue = new ArrayDeque<>(played.next.entrySet());
+        Set<IsMcts.Node> seen = java.util.Collections.newSetFromMap(new IdentityHashMap<>());
+        List<magicdosa.agent.shadow.Fingerprint.Diff> best = null;
+        int nodes = 0;
+        while (!queue.isEmpty()) {
+            Map.Entry<String, IsMcts.Node> q = queue.poll();
+            if (!seen.add(q.getValue())) {
+                continue;
+            }
+            IsMcts.Node n = q.getValue();
+            if (!n.continuation && n.seat == prev.seat()) {
+                com.google.protobuf.Message m = prev.messages().apply(q.getKey().substring(q.getKey().indexOf('|') + 1));
+                if (m != null) {
+                    nodes++;
+                    List<magicdosa.agent.shadow.Fingerprint.Diff> d = magicdosa.agent.shadow.Fingerprint.diff(root, m);
+                    if (best == null || d.size() < best.size()) {
+                        best = d;
+                    }
+                }
+            }
+            for (IsMcts.Edge e : n.edges.values()) {
+                queue.addAll(e.next.entrySet());
+            }
+        }
+        System.out.println("carry debug: not in tree: seat nodes below the arm " + nodes + ", nearest "
+            + (best == null ? "none" : best.size() + " diffs " + best.stream().limit(10).toList()));
     }
 
     /** One node with the summed statistics and the merged subtrees of {@code nodes} (none of them is changed). */
@@ -257,6 +296,9 @@ public final class SubtreeCarry {
             if (DEBUG && f.signatureMismatch()) {
                 System.out.println("carry debug: fingerprint mismatch\n  root: " + next.rootNodeSignature()
                     + "\n  node: " + f.mismatchSignature());
+            }
+            if (DEBUG && !f.signatureMismatch() && prev.messages() != null && next instanceof ForgeSearchGame g) {
+                explainMiss(prev, g.rootNodeMessage());
             }
             return new Decision(f.signatureMismatch() ? CarryOutcome.CARRY_OUTCOME_FINGERPRINT
                 : opponentActed(events, viewer) ? CarryOutcome.CARRY_OUTCOME_OPPONENT_ACTION

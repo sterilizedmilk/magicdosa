@@ -365,7 +365,8 @@ final class ShadowSearchBridge {
             String played = justSearchedFailed || resp.getChosenCount() != 1 ? null : justSearchedGame.rootName(resp.getChosen(0));
             magicdosa.agent.search.ForgeSearchGame pg = justSearchedGame;
             carryPrev = played == null || justSearched.lastTree() == null ? null
-                : new magicdosa.agent.search.SubtreeCarry.Previous(justSearched.lastTree(), pg::nodeSignature, real.getSeat(), played);
+                : new magicdosa.agent.search.SubtreeCarry.Previous(justSearched.lastTree(), pg::nodeSignature, real.getSeat(), played,
+                    magicdosa.agent.search.SubtreeCarry.DEBUG ? pg::nodeMessage : null);
             carryPrevTurn = shadowGame.game.getPhaseHandler().getTurn();
             carryPrevRecoveries = shadowGame.result.recoveries1 + shadowGame.result.recoveries2;
             carryPrevSeq = justSearchedSeq;
