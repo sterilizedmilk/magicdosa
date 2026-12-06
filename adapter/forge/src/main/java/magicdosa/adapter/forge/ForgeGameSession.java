@@ -1946,7 +1946,7 @@ public final class ForgeGameSession {
         tapBaseline();
         // reveals: objects whose identity the viewer sees now and did not see before (nothing below moves a card: one
         // list of the game's cards serves every viewer and revealFacts)
-        List<Card> all = EntityIds.allCards(game);
+        List<Card> all = ids.cardsAtLastSync(); // the list sync() just walked (no card moved since)
         int[] seeing = seeing(all);
         for (int viewer : agentSeats) {
             Player v = player(viewer);
