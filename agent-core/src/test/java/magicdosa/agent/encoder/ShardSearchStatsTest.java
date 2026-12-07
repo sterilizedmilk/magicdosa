@@ -66,6 +66,15 @@ class ShardSearchStatsTest {
                 : magicdosa.protocol.v1.KillCheckOutcome.KILL_CHECK_OUTCOME_NONE).build();
     }
 
+    /** Shard schema 14/15: a step with mulligan values, an exploration mulligan. */
+    private static DecisionResponse withMulligan(DecisionResponse a) {
+        DecisionResponse.Builder b = a.toBuilder();
+        b.setSteps(0, b.getSteps(0).toBuilder().setDiagnostics(magicdosa.protocol.v1.Diagnostics.newBuilder()
+            .setMulligan(magicdosa.protocol.v1.MulliganValues.newBuilder().setKeep(0.5f).setV6(0.4f).setHands6(2000)
+                .setExplored(true))));
+        return b.build();
+    }
+
     @Test
     void searchStatisticsAndStatusAreWritten(@TempDir Path dir) throws Exception {
         Vocab v = Vocab.read(new ByteArrayInputStream("#version 1\ncard\tbolt\n".getBytes(StandardCharsets.UTF_8)));
@@ -79,7 +88,7 @@ class ShardSearchStatsTest {
         Path file = w.write(Hello.newBuilder().setGameId("g1").setMatchId("m1").setGameNumber(1).build(), List.of(
             new ShardWriter.Decided(request(1), answer(1, ran, List.of(CandidateStats.newBuilder().setVisits(0).build(),
                 CandidateStats.newBuilder().setVisits(5).setMeanValue(0.75f).build()))),
-            new ShardWriter.Decided(request(2), answer(2, stopped, List.of()))),
+            new ShardWriter.Decided(request(2), withMulligan(answer(2, stopped, List.of())))),
             GameOver.newBuilder().setWinnerSeat(0).build());
         try (RootAllocator alloc = new RootAllocator();
              ArrowFileReader r = new ArrowFileReader(FileChannel.open(file), alloc, ZstdCodec.factory(3))) {
@@ -127,6 +136,12 @@ class ShardSearchStatsTest {
             assertEquals("m.onnx", root.getVector("search_leaf_model").getObject(0).toString());
             assertEquals("0123456789abcdef", root.getVector("search_leaf_model_sha256").getObject(0).toString());
             assertEquals("", root.getVector("search_leaf_model").getObject(1).toString());
+            // shard schema 15 (protocol 44): an exploration mulligan; shard schema 14: its values
+            assertEquals(0, ((IntVector) root.getVector("mull_explored")).get(0));
+            assertEquals(1, ((IntVector) root.getVector("mull_explored")).get(1));
+            assertTrue(Float.isNaN(((Float4Vector) root.getVector("mull_v6")).get(0)));
+            assertEquals(0.4f, ((Float4Vector) root.getVector("mull_v6")).get(1), 1e-6);
+            assertEquals(1, ((IntVector) root.getVector("mull_cached")).get(1));
         }
     }
 }

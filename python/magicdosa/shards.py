@@ -124,6 +124,15 @@ def with_schema2_columns(table: pa.Table) -> pa.Table:
                                     pa.array(np.zeros(n, dtype=np.int32)))
     # shard schema 9 (protocol 35): the node key; older shards did not record it (0; they keyed nodes raw)
     # shard schema 13 (protocol 41): search_carry, the subtree carry-over outcome (0: not recorded)
+    # shard schema 14 (protocol 43): the mulligan values a value-network MULLIGAN compared (NaN / 0 elsewhere and before)
+    # shard schema 15 (protocol 44): mull_explored, a self-play exploration mulligan (0 before)
+    for name in ("mull_hands6", "mull_hands5", "mull_hands4", "mull_cached", "mull_explored"):
+        if name not in table.column_names:
+            table = table.append_column(pa.field(name, pa.int32(), nullable=False), pa.array(np.zeros(n, dtype=np.int32)))
+    for name in ("mull_keep", "mull_v6", "mull_v5", "mull_v4"):
+        if name not in table.column_names:
+            table = table.append_column(pa.field(name, pa.float32(), nullable=False),
+                                        pa.array(np.full(n, np.nan, dtype=np.float32)))
     for name in ("search_node_key", "search_depth_max", "search_leaf_view", "search_carry"):   # 0: not recorded
         if name not in table.column_names:
             table = table.append_column(pa.field(name, pa.int32(), nullable=False), pa.array(np.zeros(n, dtype=np.int32)))
@@ -322,9 +331,6 @@ DECISION_BOTTOM_CARDS = 10
 DECISION_PLAY_OR_DRAW = 11
 DECISION_SIDEBOARD = 12
 NOT_PLAY_POLICY = (DECISION_MULLIGAN, DECISION_BOTTOM_CARDS, DECISION_PLAY_OR_DRAW, DECISION_SIDEBOARD)
-# Decision types never an ExIt policy target. MULLIGAN is one when a search decided it (protocol 42, the pregame search:
-# its rows carry visits); the value network's pregame rows (search skipped, VALUE_NETWORK) have none and stay out.
-NOT_SEARCH_POLICY = (DECISION_BOTTOM_CARDS, DECISION_PLAY_OR_DRAW, DECISION_SIDEBOARD)
 # Rewarded by the match result, not the game result (design: 보상 분리), so not a play-module value sample.
 NOT_PLAY_VALUE = (DECISION_SIDEBOARD,)
 
@@ -358,13 +364,13 @@ def read_shards(paths: Sequence[Path | str]) -> pa.Table:
 
 def policy_target_rows(table: pa.Table) -> np.ndarray:
     """Rows with an ExIt policy target: decided by the model, with search visit ratios, of a decision type the play
-    module's policy learns (a searched MULLIGAN too, protocol 42). Delegated or fallback rows are never policy samples (design: 폴백 검증 "학습 데이터"), and
+    module's policy learns. Delegated or fallback rows are never policy samples (design: 폴백 검증 "학습 데이터"), and
     neither are reduced-budget searches (budget randomization, 2026-11-30 directive "처리량" item 3: value only)."""
     decider = table.column("decider").to_numpy()
     has_visits = list_lengths(table, "visit_ratio") > 0
     dtype = table.column("decision_type").to_numpy()
-    return ((decider == DECIDER_MODEL) & has_visits & ~np.isin(dtype, NOT_SEARCH_POLICY)
-            & ~reduced_budget_rows(table) & ~boundary_rows(table))
+    return ((decider == DECIDER_MODEL) & has_visits & ~np.isin(dtype, NOT_PLAY_POLICY)
+            & ~reduced_budget_rows(table) & ~boundary_rows(table) & ~explored_rows(table))
 
 
 DECIDER_UNINTENDED_FALLBACK = 3
@@ -384,9 +390,19 @@ def value_target_rows(table: pa.Table) -> np.ndarray:
     """Rows with a play-module value target (the result of that game, not the match): rows of every decider
     (model, intended delegation; the design excludes delegated rows from the policy only), draws included (target
     0.5, `value_targets`), not sideboard rows (rewarded by the match), no row of a game with an unintended fallback.
-    Turn-boundary header rows (shard schema 12) are left out here; the time-consistent value target reads them."""
+    Turn-boundary header rows (shard schema 12) are left out here; the time-consistent value target reads them.
+    An exploration mulligan's own row (shard schema 15, `explored_rows`) is left out too: its result follows a forced
+    action, not the state's value under the seat's choice (2026-12-08); the rows after it are value rows as usual."""
     dtype = table.column("decision_type").to_numpy()
-    return ~np.isin(dtype, NOT_PLAY_VALUE) & ~fallback_games(table) & ~boundary_rows(table)
+    return ~np.isin(dtype, NOT_PLAY_VALUE) & ~fallback_games(table) & ~boundary_rows(table) & ~explored_rows(table)
+
+
+def explored_rows(table: pa.Table) -> np.ndarray:
+    """Rows of a self-play exploration mulligan (shard schema 15 mull_explored; user decision 2026-12-08): the seat took
+    the mulligan whatever the values. Never a value target; a MULLIGAN row is never a policy target either."""
+    if "mull_explored" not in table.column_names:
+        return np.zeros(table.num_rows, dtype=bool)
+    return table.column("mull_explored").to_numpy() == 1
 
 
 def value_targets(table: pa.Table) -> np.ndarray:

@@ -543,8 +543,9 @@ enum SearchHorizon {
   // default): no cut at a turn boundary. With a leaf network a simulation ends where the walk leaves the tree (inside
   // combat: after combat damage, the combat leaf FORGE_AI unless set otherwise), without one it plays to the game's end.
   SEARCH_HORIZON_NONE = 3;
-  // protocol 42 (2026-12-07 user decision, search at the mulligan): a MULLIGAN root searched from the game start to the
-  // end of the root seat's second own turn (magicdosa.pregame.searchTurns), the next turn's boundary valued.
+  // protocol 42 (2026-12-07): a MULLIGAN root searched from the game start to the end of the root seat's second own
+  // turn. The pregame search was removed in protocol 43 (2026-12-07 user decision: per-match mulligan mean values,
+  // docs/mulligan-value.md); the value stays reserved so older logs read as they were. Never written now.
   SEARCH_HORIZON_PREGAME = 4;
 }
 
@@ -611,6 +612,27 @@ message Diagnostics {
   repeated float policy_prob = 1;   // parallel to the step's candidates
   optional float value = 2;         // observation-only value network, win probability for the deciding seat
   repeated StrategyValue strategy_values = 3;
+  // protocol 43 (2026-12-07 user decision, docs/mulligan-value.md): a MULLIGAN decided by the value network, the values
+  // it compared.
+  MulliganValues mulligan = 4;
+}
+
+// The mulligan decision's values (protocol 43): the hand's keep value (best bottom cards) and the per-match mean values
+// of taking a mulligan at each level: the value network on the decision state right after the mulligan (seven cards
+// dealt from the seat's own 60, the mulligans taken, before the bottom cards), one evaluation per hand.
+message MulliganValues {
+  float keep = 1;
+  float v6 = 2;                     // a mulligan from 7 cards: the mean state value with one mulligan taken
+  float v5 = 3;                     // from 6 cards: two mulligans taken
+  float v4 = 4;                     // from 5 cards: three mulligans taken
+  uint32 hands6 = 5;                // hands dealt for each level
+  uint32 hands5 = 6;
+  uint32 hands4 = 7;
+  bool cached = 8;                  // the match's table, computed by an earlier decision of the seat
+  uint64 evaluations = 9;           // value-network evaluations of the table's computation
+  // Protocol 44 (2026-12-08 user decision): an exploration mulligan (self-play only, -Dmagicdosa.pregame.exploreMulligan):
+  // the seat took the mulligan whatever the values, drawn from the decision seed. The row's own value target is left out.
+  bool explored = 10;
 }
 
 message StrategyValue {

@@ -140,3 +140,20 @@ def test_search_health_over_new_and_old_columns():
     assert abs(new["failed_sim_rate"] - 0.1) < 1e-9
     assert abs(new["depth1_share"] - float((depth_max[ran] <= 1).mean())) < 1e-9
     assert 1.0 <= new["depth_mean"] <= 2.0
+
+
+def test_an_exploration_mulligans_row_is_not_a_value_target():
+    """Shard schema 15 (protocol 44, user decision 2026-12-08): an older shard reads mull_explored 0; a row marked
+    explored (the self-play exploration mulligan itself) is neither a value nor a policy target, the others unchanged."""
+    table = shards.read_shard(SAMPLE)
+    n = table.num_rows
+    assert "mull_explored" in table.column_names and not shards.explored_rows(table).any()
+    before = shards.value_target_rows(table)
+    i = int(np.where(before)[0][0])
+    explored = np.zeros(n, np.int32)
+    explored[i] = 1
+    t = _with(table, mull_explored=explored)
+    rows = shards.value_target_rows(t)
+    assert not rows[i] and not shards.policy_target_rows(t)[i]
+    others = np.arange(n) != i
+    assert (rows[others] == before[others]).all()

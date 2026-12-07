@@ -26,12 +26,14 @@ class PregameValueTest {
 
     /** P(win) = lands in the seat's hand / 7, plus 0.05 when the seat starts; the seat asked is seat 0. */
     private static final class LandCounter implements Evaluator {
-        int calls;
+        /** Calls, from the mulligan table's threads too. */
+        final java.util.concurrent.atomic.AtomicInteger calls = new java.util.concurrent.atomic.AtomicInteger();
 
         @Override
         public Evaluation evaluate(DecisionRequest r, List<Integer> candidates, List<Integer> chosen) {
-            calls++;
-            assertEquals(DecisionType.DECISION_TYPE_MULLIGAN, r.getType(), "every start position is valued alike");
+            calls.incrementAndGet();
+            // every start position is valued alike; the mulligan table values the states after a mulligan (BOTTOM_CARDS)
+            assertTrue(r.getType() == DecisionType.DECISION_TYPE_MULLIGAN || r.getType() == DecisionType.DECISION_TYPE_BOTTOM_CARDS);
             int lands = 0;
             for (GameObject g : r.getObservation().getObjectsList()) {
                 if (g.getOwnerSeat() == 0 && g.getZone() == Zone.ZONE_HAND && g.getOracleId().equals("land")) {
@@ -88,7 +90,7 @@ class PregameValueTest {
         }
         LandCounter net = new LandCounter();
         DecisionResponse resp = new PregameValue(net).decide(r.build());
-        assertEquals(21, net.calls, "every combination of 2 out of 7");
+        assertEquals(21, net.calls.get(), "every combination of 2 out of 7");
         assertEquals(2, resp.getChosenCount());
         for (int i : resp.getChosenList()) {
             assertEquals("spell", o.getObjects(i).getOracleId(), "a spell goes to the bottom: " + resp.getChosenList());
@@ -101,28 +103,35 @@ class PregameValueTest {
         assertEquals(3 / 7.0, resp.getSteps(0).getDiagnostics().getValue(), 1e-6);
     }
 
+    /** Evaluations of a seat's mulligan table (MulliganTable): one per hand of V(6), V(5), V(4). */
+    private static final long TABLE = 3L * MulliganTable.HANDS;
+
     @Test
     void aHandWithoutLandsIsMulliganedAndAGoodOneKept() {
+        MulliganTable.clear();
         LandCounter net = new LandCounter();
         PregameValue pv = new PregameValue(net);
         DecisionResponse bad = pv.decide(mulligan(observation(0, "spell", "spell", "spell", "spell", "spell", "spell", "spell"), 3));
         assertEquals(1, bad.getChosen(0), "mulligan");
-        assertEquals(1 + PregameValue.SAMPLES * 7, net.calls, "keep, and each dealt hand's 7 ways of one bottom card");
-        DecisionResponse good = pv.decide(mulligan(observation(0, "land", "land", "land", "spell", "spell", "spell", "spell"), 3));
+        assertEquals(1 + TABLE, net.calls.get(), "keep, and the seat's mulligan table (2026-12-07)");
+        DecisionResponse good = pv.decide(mulligan(observation(0, "land", "land", "land", "land", "spell", "spell", "spell"), 3));
+        assertEquals(1 + TABLE + 1, net.calls.get(), "the table is reused");
         assertEquals(0, good.getChosen(0), "keep");
-        assertEquals(bad, pv.decide(mulligan(observation(0, "spell", "spell", "spell", "spell", "spell", "spell", "spell"), 3)),
-            "the same request gives the same answer");
+        // the same request gives the same answer (from the match's table, now marked as reused)
+        assertEquals(bad.getChosenList(), pv.decide(mulligan(observation(0, "spell", "spell", "spell", "spell", "spell", "spell",
+            "spell"), 3)).getChosenList(), "the same request gives the same answer");
         assertTrue(pv.counts.containsKey("pregame value: mulligan 0 -> mulligan"), pv.counts.toString());
     }
 
     /** Forge bottoms right after a mulligan: a 6-card hand after one mulligan is kept as it is, not bottomed again. */
     @Test
     void aReducedHandIsValuedAsItIs() {
+        MulliganTable.clear();
         LandCounter net = new LandCounter();
         DecisionResponse r = new PregameValue(net).decide(
-            mulligan(observation(1, "land", "land", "land", "spell", "spell", "spell"), 4));
-        assertEquals(1 + PregameValue.SAMPLES * 21, net.calls, "keep once; each dealt hand's 21 ways of two bottom cards");
-        assertEquals(0, r.getChosen(0), "3 lands of 6 kept: " + r.getSteps(0).getDiagnostics().getValue());
+            mulligan(observation(1, "land", "land", "land", "land", "spell", "spell"), 4));
+        assertEquals(1 + TABLE, net.calls.get(), "keep once (not bottomed again), and the table");
+        assertEquals(0, r.getChosen(0), "4 lands of 6 kept: " + r.getSteps(0).getDiagnostics());
     }
 
     @Test
@@ -139,7 +148,7 @@ class PregameValueTest {
         LandCounter net = new LandCounter();
         DecisionResponse resp = new PregameValue(net).decide(r);
         assertEquals(0, resp.getChosen(0), "play: starting is worth 0.05 more on the same dealt hands");
-        assertEquals(2 * PregameValue.SAMPLES, net.calls);
+        assertEquals(2 * PregameValue.SAMPLES, net.calls.get());
         Observation dealt = PregameValue.dealBoth(o.build(), 0, new java.util.SplittableRandom(1));
         assertEquals(7, PregameValue.handIds(dealt, 0).size());
         assertEquals(7, PregameValue.handIds(dealt, 1).size());

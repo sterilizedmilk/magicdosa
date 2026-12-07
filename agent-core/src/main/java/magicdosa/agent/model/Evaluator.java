@@ -39,6 +39,19 @@ public interface Evaluator extends AutoCloseable {
         throw new UnsupportedOperationException(getClass().getSimpleName() + " gives no inputs");
     }
 
+    /**
+     * The answers to several inputs from {@link #input} at once (the mulligan values' many start positions, 2026-12-07):
+     * one call per input by default; {@link OnnxEvaluator} runs them as one padded batch. A batch's answers may differ
+     * from batch-1 answers at the float level, never between two runs of the same batch.
+     */
+    default List<Evaluation> evaluateBatch(List<NetworkInput> inputs) {
+        List<Evaluation> out = new java.util.ArrayList<>(inputs.size());
+        for (NetworkInput x : inputs) {
+            out.add(evaluate(x));
+        }
+        return out;
+    }
+
     /** The first step of {@code request}: all its candidates, nothing chosen yet. */
     default Evaluation evaluate(DecisionRequest request) {
         List<Integer> all = new java.util.ArrayList<>();

@@ -31,9 +31,9 @@ import java.util.TreeMap;
  *   <li><b>Bottom cards:</b> every combination of the hand's cards of the size asked is valued; the best is chosen.</li>
  *   <li><b>Mulligan:</b> keep is valued as the hand now (Forge asks for the bottom cards right after each mulligan,
  *       so the hand is already reduced; an engine that asks after keeping gets the hand after its best bottom cards);
- *       mulligan is the mean over {@link #SAMPLES} hands of 7 dealt from the seat's current 60, each after its best
- *       bottom cards for one more mulligan. Keep when keep &ge; mulligan. One level: a sampled hand is not itself
- *       compared with a further mulligan (the design's full recursion is left for the precomputed table).</li>
+ *       mulligan is the next level's mean value of {@link MulliganTable} (2026-12-07: V(6), V(5), V(4) computed backwards
+ *       once per seat and match, hands dealt from the seat's own 60). Keep when keep &ge; mulligan; at four cards
+ *       keep.</li>
  *   <li><b>Play or draw:</b> the mean value over {@link #SAMPLES} dealt hands (both seats get 7, the other seat's hidden),
  *       with the seat starting and with the other seat starting; the higher is chosen.</li>
  * </ul>
@@ -46,6 +46,23 @@ public final class PregameValue {
     }
     /** Hands dealt per estimate (mulligan, and each of play and draw). */
     static final int SAMPLES = Integer.getInteger("magicdosa.pregame.samples", 16);
+
+    /**
+     * Exploration mulligans (2026-12-08 user decision "모험적으로 멀리건 시키긴 해야겠다잉 10%"): the probability that a
+     * MULLIGAN is answered with a mulligan whatever the values, {@code -Dmagicdosa.pregame.exploreMulligan}, default 0.
+     * Self-play only: the league adds it to self-play runs and refuses it on gates, promotion, benchmark, acceptance and
+     * the holdout. The bottom cards after it are chosen by the value head as always. Recorded as
+     * MulliganValues.explored (shard mull_explored); that row's value target is left out of training.
+     */
+    static double exploreMulligan() {
+        return Double.parseDouble(System.getProperty("magicdosa.pregame.exploreMulligan", "0"));
+    }
+
+    /** Whether this MULLIGAN explores: a draw from the decision seed, so the same seed explores the same way. */
+    static boolean explore(DecisionRequest r) {
+        double p = exploreMulligan();
+        return p > 0 && new SplittableRandom(r.getSeed() ^ 0x6578706C6F72654DL).nextDouble() < p;
+    }
     static final int HAND = 7;
 
     private final Evaluator net;
@@ -58,10 +75,8 @@ public final class PregameValue {
 
     /** Whether the switch is on, a leaf network is loaded and this is a decision of the module. */
     static boolean applies(DecisionRequest r) {
-        boolean search = magicdosa.agent.search.ForgeSearchGame.pregameSearchOn();
-        // with the pregame search (2026-12-07) the MULLIGAN is searched; the bottom cards and play or draw stay here
-        return (on() || search) && magicdosa.agent.model.LeafNetwork.get() != null
-            && (r.getType() == DecisionType.DECISION_TYPE_MULLIGAN && !search || r.getType() == DecisionType.DECISION_TYPE_BOTTOM_CARDS
+        return on() && magicdosa.agent.model.LeafNetwork.get() != null
+            && (r.getType() == DecisionType.DECISION_TYPE_MULLIGAN || r.getType() == DecisionType.DECISION_TYPE_BOTTOM_CARDS
                 || r.getType() == DecisionType.DECISION_TYPE_PLAY_OR_DRAW);
     }
 
@@ -97,15 +112,26 @@ public final class PregameValue {
                 // reduced already; any cards still to be bottomed when keeping are chosen the best way
                 int owed = Math.max(0, hand.size() - (HAND - m));
                 double keep = bestBottom(r, r.getObservation(), seat, hand, owed).value;
-                double mull = 0;
-                for (int i = 0; i < SAMPLES; i++) {
-                    Observation dealt = deal(r.getObservation(), seat, rng, m + 1);
-                    mull += bestBottom(r, dealt, seat, handIds(dealt, seat), Math.min(HAND, m + 1)).value;
+                // the mulligan's value: the per-match mean of the next level (MulliganTable, 2026-12-07), computed
+                // once per seat, match and key; at four cards the seat keeps
+                MulliganTable.Values t = MulliganTable.values(net, magicdosa.agent.model.LeafNetwork.fileName() + "@"
+                    + magicdosa.agent.model.LeafNetwork.sha256(), r);
+                double mull = t.mulligan(m);
+                boolean keepIt = Double.isNaN(mull) || keep >= mull;
+                // exploration mulligan (2026-12-08 user decision, self-play only): with probability EXPLORE, drawn
+                // from the decision seed, the seat takes the mulligan whatever the values (not at four cards)
+                boolean explored = !Double.isNaN(mull) && explore(r);
+                if (explored) {
+                    keepIt = false;
+                    count("pregame value: exploration mulligan");
                 }
-                mull /= SAMPLES;
-                boolean keepIt = keep >= mull;
                 chosen = List.of(index(r, keepIt));
                 value = keepIt ? keep : mull;
+                mulliganValues = magicdosa.protocol.v1.MulliganValues.newBuilder().setKeep((float) keep)
+                    .setV6((float) t.v6()).setV5((float) t.v5()).setV4((float) t.v4()).setHands6(t.hands6())
+                    .setHands5(t.hands5()).setHands4(t.hands4()).setCached(t.cached()).setEvaluations(t.evaluations())
+                    .setExplored(explored).build();
+                count("pregame value: mulligan table " + (t.cached() ? "reused" : "computed"));
                 count("pregame value: mulligan " + m + " -> " + (keepIt ? "keep" : "mulligan"));
             }
             case DECISION_TYPE_PLAY_OR_DRAW -> {
@@ -124,21 +150,20 @@ public final class PregameValue {
             }
             default -> throw new IllegalArgumentException("not a pregame decision: " + r.getType());
         }
-        return response(r, chosen, value);
+        DecisionResponse out = response(r, chosen, value);
+        if (mulliganValues != null) {
+            DecisionResponse.Builder b = out.toBuilder();
+            for (int i = 0; i < b.getStepsCount(); i++) {
+                b.setSteps(i, b.getSteps(i).toBuilder().setDiagnostics(b.getSteps(i).getDiagnostics().toBuilder()
+                    .setMulligan(mulliganValues)));
+            }
+            out = b.build();
+        }
+        return out;
     }
 
-    /**
-     * The value head's bottom cards for a BOTTOM_CARDS request (the best combination, as {@link #decide} answers it): the
-     * candidate indices. For a pregame search's copy ({@code ForgeSearchGame.pregameRoot}).
-     */
-    public static List<Integer> bottomCards(Evaluator net, DecisionRequest r) {
-        return new PregameValue(net).decide(r).getChosenList();
-    }
-
-    /** The mulligans the seat has taken, as its observation shows them. */
-    public static int mulligansOf(Observation o, int seat) {
-        return mulligans(o, seat);
-    }
+    /** The last MULLIGAN decision's values (recorded on its steps' diagnostics), else null. */
+    private magicdosa.protocol.v1.MulliganValues mulliganValues;
 
     private void count(String k) {
         counts.merge(k, 1, Integer::sum);
@@ -179,15 +204,76 @@ public final class PregameValue {
 
     /** The deciding seat's P(win) of a start position: a MULLIGAN request (keep / mulligan) on {@code o}. */
     double value(DecisionRequest r, Observation o) {
-        DecisionRequest header = DecisionRequest.newBuilder(r).setType(DecisionType.DECISION_TYPE_MULLIGAN)
-            .clearCandidates().addCandidates(Candidate.newBuilder().setKeep(true))
-            .addCandidates(Candidate.newBuilder().setKeep(false))
-            .setConstraints(magicdosa.protocol.v1.SelectionConstraints.newBuilder().setMin(1).setMax(1))
-            .setObservation(o).build();
+        DecisionRequest header = header(r, o);
         long t = magicdosa.agent.Timing.start(); // measurement only
         double v = net.evaluate(header).value();
         magicdosa.agent.Timing.addHistogram("pregame.value", t);
         return v;
+    }
+
+    /**
+     * The values of several start positions at once (MulliganTable): one batch for an evaluator that gives its inputs
+     * (OnnxEvaluator), one call each otherwise.
+     */
+    List<Double> values(DecisionRequest r, List<Observation> positions) {
+        List<DecisionRequest> headers = new ArrayList<>(positions.size());
+        for (Observation o : positions) {
+            headers.add(header(r, o));
+        }
+        return values(headers);
+    }
+
+    /** The values of several requests at once (all candidates of each, nothing chosen). */
+    List<Double> values(List<DecisionRequest> headers) {
+        List<magicdosa.agent.model.NetworkInput> inputs = new ArrayList<>(headers.size());
+        for (DecisionRequest h : headers) {
+            List<Integer> all = new ArrayList<>();
+            for (int i = 0; i < h.getCandidatesCount(); i++) {
+                all.add(i);
+            }
+            magicdosa.agent.model.NetworkInput x = net.input(h, all, List.of());
+            if (x == null) {
+                inputs = null;
+                break;
+            }
+            inputs.add(x);
+        }
+        List<Double> out = new ArrayList<>(headers.size());
+        if (inputs != null) {
+            for (Evaluator.Evaluation e : net.evaluateBatch(inputs)) {
+                out.add(e.value());
+            }
+        } else {
+            for (DecisionRequest h : headers) {
+                out.add(net.evaluate(h).value());
+            }
+        }
+        return out;
+    }
+
+    /** A MULLIGAN request (keep / mulligan) on {@code o}: the start position the value head values. */
+    static DecisionRequest header(DecisionRequest r, Observation o) {
+        return DecisionRequest.newBuilder(r).setType(DecisionType.DECISION_TYPE_MULLIGAN)
+            .clearCandidates().addCandidates(Candidate.newBuilder().setKeep(true))
+            .addCandidates(Candidate.newBuilder().setKeep(false))
+            .setConstraints(magicdosa.protocol.v1.SelectionConstraints.newBuilder().setMin(1).setMax(1))
+            .setObservation(o).build();
+    }
+
+    /**
+     * The decision state right after a mulligan, before its bottom cards (the 2026-12-07 user decision "그냥 2멀도 7장으로
+     * 평가하면 안되나"): Forge's BOTTOM_CARDS request on {@code o} (seven cards in hand, {@code m} mulligans taken, the hand's
+     * cards the candidates, m of them to pick). Its value includes the bottom, keep and further mulligan choices as the
+     * network learned them from the request's outcome.
+     */
+    static DecisionRequest bottomState(DecisionRequest r, Observation o, int seat, int m) {
+        DecisionRequest.Builder b = DecisionRequest.newBuilder(r).setType(DecisionType.DECISION_TYPE_BOTTOM_CARDS)
+            .clearCandidates().setObservation(o)
+            .setConstraints(magicdosa.protocol.v1.SelectionConstraints.newBuilder().setMin(m).setMax(m).setOrdered(true));
+        for (long id : handIds(o, seat)) {
+            b.addCandidates(Candidate.newBuilder().setCardId(id));
+        }
+        return b.build();
     }
 
     record Best(List<Long> bottom, double value, int tried) {
