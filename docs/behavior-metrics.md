@@ -1,6 +1,6 @@
 # Behaviour metrics (monitoring)
 
-User directive 2026-11-28 (①–⑤) and 2026-11-30 (⑥–⑧, mana waste). **Observation only: these numbers never feed a
+User directive 2026-11-28 (①–⑤), 2026-11-30 (⑥–⑧, mana waste), 2026-12-05 (⑨) and 2026-12-08 (⑩). **Observation only: these numbers never feed a
 training signal, reward, target or network input.** They watch how the agent plays across generations. The code and
 these definitions are the one source: `agent-core/src/test/java/magicdosa/agent/tools/BehaviorMetrics.java` and
 `ManaWaste.java` (tests: `BehaviorMetricsTest`, `ManaWasteTest`).
@@ -87,6 +87,29 @@ records are never read.
   then each part, the turn count and the mean untapped lands per counted turn. Any land counts (a fetch land too), and
   the cast in the opponent's turn need not be the held spell. The game's last turn is left out.
 
+- **⑨ Library search found nothing (2026-12-05, search noise):** this covers the seat's CHOOSE_CARDS requests that
+  search its own library (the engine prompt names "from your library": a fetch land, a tutor) with at least one card
+  offered and a minimum of 0. The metric is the share answered with no card.
+- **⑩ Last win condition pitched (2026-12-08):** user: "카히라가 소진된 상태에서 마지막 solitude를 피치스펠로 쓰면
+  실수겠네?". Each deck may have a win-condition list (`BehaviorMetrics.WIN_CONDITIONS`, keyed by the deck name the
+  log header carries, e.g. "Azorius Control (Kaheera)"): Azorius Control wins only with Solitude and Kaheera, the
+  Orphanguard (or by the opponent decking). Decks without a list show `n/a (no win-condition list)`. A *pitch* is a
+  PRIORITY answer of the seat that casts a win-condition card by an alternative cost (`SpellKey.cast_method` set:
+  Solitude's evoke, "exile a white card from your hand"; a hard cast is not a pitch). It is a *last* pitch when no
+  other win condition remains available to the seat at that request: no other copy in hand, on the battlefield or in
+  its library, and no companion in the command zone. The library holds the seat's current deck
+  (`MatchPlayer.current_deck`, its own 60, which it knows) plus its companions (copies seen in its command zone during
+  the game, since a companion put into hand can be shuffled into the library by Day's Undoing) minus the copies it
+  owns in every other zone (hand, battlefield, graveyard, exile, stack, command); privileged records are not read.
+  The cell prints last pitches as a share of pitches, then, when there are any, the outcome of the game after each:
+  won, lost by decking, lost otherwise, draw. Approximations: a copy the seat owns whose identity it cannot see is
+  not subtracted (none seen in practice); other ways to win (Teferi, Narset, opponent decking) are not win
+  conditions here; whether the pitch stopped lethal damage that turn is omitted (it needs the kill checker on the
+  opponent's attack, not logged for the pitching seat). First numbers (2026-12-08, existing logs):
+  `league-gen1-bench-deck-AzoriousControl-net-argmax` (network alone vs Forge AI, Azorius mirror, 82 games) 0.0%
+  (0/93) and `rejudge-gen1-deck-AzoriousControl-search` (search, 27 games) 0.0% (0/29); the closest case was one
+  evoke with exactly one other Solitude left in the library. Observation only, no alarm.
+
 Shares print as `percent (count/denominator)`, and `-` means the denominator is 0.
 
 ## Alarms
@@ -94,6 +117,7 @@ Shares print as `percent (count/denominator)`, and `-` means the denominator is 
 `league.py` reads the `all` row of each benchmark cell's mode. ①–③ alarm when worse by 10 points, ④ when it moves 10
 points either way (`behaviour_worse`, `behaviour_either`). ⑥, ⑦ and ⑧ alarm when worse (higher) than the champion's
 same cell by 10% of the champion's value or more, a rise from 0 included (`behaviour_worse_ratio`, 2026-11-30).
+⑨ and ⑩ are reported in each cell's `behaviour` (bench-summary reads every column's leading number), not alarmed.
 
 ## Trend by generation
 
@@ -106,7 +130,8 @@ PRIORITY candidates, so ④'s denominator is almost every priority request with 
 them); ④ values from protocol 29 or earlier use another denominator and are not comparable with these. The search
 rows are small check runs (±3 points on ④; pooled 71.3%, 4295/6025). Report: `E:/magicdosa-runs/metrics/mana-payment-a-prime-1201.md`.
 
-One row for each run and seat mode, over all matchups. The per-matchup tables are in `E:/magicdosa-runs/metrics/<run>.md`.
+One row for each run and seat mode, over all matchups. ⑨ and ⑩ are not in this table (they came later; the
+per-run tables carry them). The per-matchup tables are in `E:/magicdosa-runs/metrics/<run>.md`.
 
 | run (generation, date) | mode | games | win % | ① kill not closed | ② free damage missed | ③ land not played | ④ pass share | ⑤ mean turns | ⑤ turns from value ≥ 0.9 to end (games, won %) | ⑥ mana burned / turn | ⑦ colour screw | ⑧ mana left (b)+(c) |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
