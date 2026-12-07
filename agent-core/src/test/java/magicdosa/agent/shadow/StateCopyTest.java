@@ -38,4 +38,26 @@ class StateCopyTest {
         assertEquals(3, h.turn);
         assertEquals(Set.of(0, 1), h.seats);
     }
+
+    static final class UnknownContainers {
+        final java.util.EnumMap<java.time.DayOfWeek, Integer> byDay = new java.util.EnumMap<>(java.time.DayOfWeek.class);
+    }
+
+    static final class ConcurrentContainer {
+        java.util.Map<Long, Long> seen = new java.util.concurrent.ConcurrentHashMap<>();
+    }
+
+    /**
+     * A container StateCopy cannot copy fails at the checkpoint, also when empty (audit 12-07 R1): kept as it was, a
+     * final one was cleared and refilled from itself on restore (empty), a non-final one restored nothing; the guard
+     * test, which fills an empty container with a marker, passed either way.
+     */
+    @Test
+    void aContainerItCannotCopyFailsAtTheCheckpoint() {
+        IllegalStateException e = org.junit.jupiter.api.Assertions.assertThrows(IllegalStateException.class,
+            () -> StateCopy.of(new UnknownContainers(), Object.class));
+        org.junit.jupiter.api.Assertions.assertTrue(e.getMessage().contains("EnumMap"), e.getMessage());
+        org.junit.jupiter.api.Assertions.assertThrows(IllegalStateException.class,
+            () -> StateCopy.of(new ConcurrentContainer(), Object.class));
+    }
 }
