@@ -222,27 +222,23 @@ User directive 2026-11-29, item 6.
 ## Budget randomization per deck and seat (self-play only)
 
 User decision 2026-12-07, replacing the 11-30 start rule (docs/search.md, "Budget randomization"; protocol 29). It
-does not start at gen0: each deck turns on by itself once its network is good enough, and only the seat playing that
-deck mixes in reduced budgets.
+does not start at gen0, and only the seat playing a deck that is on mixes in reduced budgets.
 
-- **On condition:** the deck's network alone (`net-argmax`, no search) scores a match score >= 50% against plain
-  Forge AI playing the same deck, in two consecutive generations (registration order; every generation counts
-  whatever its promotion outcome). No game-count minimum. `league.json` `budget_random.on_score` (0.50) and
-  `on_generations` (2).
-- **Deck cells:** `plan` adds one run per deck in `budget_random.decks` (Izzet, Azorius, Yawgmoth, Rakdos) to every
-  generation's benchmark: `league-<gen>-bench-deck-<deck>-net-argmax`, side A plain Forge AI, side B the new
-  generation's network alone, both seats playing that deck (`-Dmagicdosa.mirrorDeck=<deck>`, which `sprt-gate.sh`
-  turns into HeadToHead's two deck arguments; without it the Izzet mirror as before). Light size every generation
-  (30 Bo3 matches, `bench-light.json`), full budget, a fresh league seed block each (recorded in the seed ledger by
-  the runner). They run in the loop's `benchmark-runs` step. `bench-summary` keeps them in `benchmark.json`
-  `deck_cells`, apart from `cells`: no win-rate or behaviour alarm and no recheck reads them.
-- **Judging (automatic):** at the end of every `bench-summary`, `league.budget_judge` turns a deck on when its last
-  two generations' deck cells both count and both reach the threshold. A cell counts only when it finished its 30
-  matches on an accepted run (`run_health`: no fallbacks, refusals or failed summaries); a generation without a
-  counted cell breaks the run, so a gap resets it. The switch goes to `state.json` `budget_random` (deck -> the
-  generation and both scores), an event `budget-random-on`, and `progress.md` ("Budget randomization per deck": the
-  generation and the two match scores). A deck that is on stays on. `league budget-status <root>` lists the state.
-  Every deck starts off.
+- **Switch (by hand):** `league.json` `budget_random.on` lists the decks that are on; empty by default, so every
+  deck stays on the full budget. Nothing turns a deck on by itself. A first version (same day) turned a deck on
+  automatically once its network alone scored >= 50% against plain Forge AI in two consecutive generations; the user
+  dropped that rule on 2026-12-07. When to turn a deck on is decided later, by a criterion that is not Forge AI.
+  `league.budget_on` reads the list and refuses a deck that is not in `budget_random.decks`. An old `state.json`
+  `budget_random` entry is ignored. `league budget-status <root>` lists each deck's state and p / f.
+- **Deck cells (reference only):** `plan` adds one run per deck in `budget_random.decks` (Izzet, Azorius, Yawgmoth,
+  Rakdos) to every generation's benchmark: `league-<gen>-bench-deck-<deck>-net-argmax`, side A plain Forge AI, side B
+  the new generation's network alone, both seats playing that deck (`-Dmagicdosa.mirrorDeck=<deck>`, which
+  `sprt-gate.sh` turns into HeadToHead's two deck arguments; without it the Izzet mirror as before). Light size every
+  generation (30 Bo3 matches, `bench-light.json`), full budget, a fresh league seed block each (recorded in the seed
+  ledger by the runner). They run in the loop's `benchmark-runs` step. `bench-summary` keeps them in `benchmark.json`
+  `deck_cells`, apart from `cells`: no win-rate or behaviour alarm, no recheck, no judgement and no state change
+  reads them. `progress.md` ("Budget randomization per deck") shows each deck's latest finished cell as a reference
+  column next to its state and p / f.
 - **Ratio (p / f):** no default. A deck that is on searches on the full budget until `league.json`
   `budget_random.settings.<deck>` = `{"full_budget_p": p, "reduced_budget_fraction": f}` is set by hand after the
   deck's ratio measurement (below).
@@ -253,14 +249,14 @@ deck mixes in reduced budgets.
   `HeadToHeadSeatsTest.budgetRandomizationReachesOnlyItsOwnSide`). The shared properties in `search.props` or
   `selfplay.props` (both seats whatever their deck) are refused.
 - **Self-play is still the Izzet mirror** (`loop.deck`, both sides): until self-play includes other decks, only Izzet
-  can actually randomize. Other decks can turn on from their deck cells, but no self-play seat plays them yet.
+  can actually randomize. Other decks can be turned on, but no self-play seat plays them yet.
 - **Never elsewhere:** `plan` (promotion, benchmark and deck cells), `gate-plan` and `gen0_runs` refuse a run whose
   properties carry `search.fullBudgetP` or `search.reducedBudgetFraction` (`league.check_full_budget`: directly, for a
   side, or inside `agentJvmArgs`). The holdout run gets no seat properties: it is an evaluation set, played on the
   full budget like the gates.
 - **Training:** reduced-budget rows (shard search_status 4) are value samples only (docs/python-training.md).
 
-### Ratio measurement (once per deck, when it first turns on)
+### Ratio measurement (once per deck, before its p / f are chosen)
 
 The one exception to "never elsewhere": a run kind of its own that never feeds promotion, the benchmark or training.
 `league ratio-plan <root> <deck> [--model <gen>]` lists the runs (tab-separated as `plan`);
