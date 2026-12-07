@@ -24,33 +24,34 @@ The module keeps when keep ≥ mulligan, and keeps at four cards in any case.
 
 ## The table (`magicdosa.agent.shadow.MulliganTable`)
 
-The value of taking a mulligan depends on:
-- the seat's own current 60,
-- the opponent's deck as the seat knows it,
-- play or draw,
-- the mulligans taken.
+The method was changed the same day. User: "그냥 2멀도 7장으로 평가하면 안되나". The first version took the best bottom
+cards over every combination and a max over further mulligans, with 42,000 evaluations; it was not kept.
 
-It does not depend on the hand thrown away. So the table is computed backwards. Every hand is dealt from the seat's own 60
-(no hidden information), and every start position is valued by the value head after its best bottom cards:
+The value of taking a mulligan depends on the seat's own 60, play or draw and the mulligans taken. It does not depend on
+the hand thrown away. For each level the value network values the decision state right after the mulligan:
+- seven cards dealt from the seat's own current 60 (no hidden information),
+- m mulligans taken,
+- before the bottom cards, i.e. Forge's BOTTOM_CARDS request there (`PregameValue.bottomState`).
 
-| Level | Meaning | Hands | Bottom combinations | Per-hand value |
-| --- | --- | --- | --- | --- |
-| V(4) | a mulligan to four | 500 (`magicdosa.pregame.hands4`) | 35 | the best combination; the seat must keep at four |
-| V(5) | to five | 500 (`hands5`) | 21 | max(best keep, V(4)) |
-| V(6) | to six | 2,000 (`hands6`) | 7 | max(best keep, V(5)) |
+| Level | Meaning | Hands (`magicdosa.pregame.hands`) |
+| --- | --- | --- |
+| V(6) | one mulligan taken (to six) | 2,000 |
+| V(5) | two mulligans taken | 2,000 |
+| V(4) | three mulligans taken; the seat must keep at four | 2,000 |
 
-- Each level's value is the mean over its hands.
-- A MULLIGAN with m mulligans taken compares the hand's keep value with V(6 − m). At four cards the seat keeps.
-- **Going below four is not valued:** the seat must keep at four. It would be cheap to add, but four is already a rare,
-  almost always lost start, and the user asked for three levels.
-- **Cost:** 500 × 35 + 500 × 21 + 2,000 × 7 = 42,000 value-head evaluations per table.
-- **Batching:** the start positions are valued in batches of 32 (`magicdosa.pregame.batch`, `Evaluator.evaluateBatch`:
-  one padded ONNX batch) on 4 threads (`magicdosa.pregame.threads`).
+- Each level's value is the mean over its hands. There is one evaluation per hand: no bottom combinations and no max
+  over further mulligans, because the state's value includes the later choices (bottom cards, keep, a further
+  mulligan) as the network learned them from that request's outcome.
+- **Cost:** 6,000 evaluations per table.
+- A MULLIGAN with m mulligans taken compares the hand's keep value with V(6 − m). At four cards the seat keeps. Going
+  below four is not valued.
+- **Batching:** the states are valued in batches of 32 (`magicdosa.pregame.batch`, `Evaluator.evaluateBatch`: one
+  padded ONNX batch) on 4 threads (`magicdosa.pregame.threads`).
 - **Cache:** a table is computed once per seat and key, and reused by the match's later games.
-  - The key holds the match ID, the seat, the own 60, the opponent's registered deck with its known current 60 and the
-    cards seen in earlier games, play or draw, and the model file with its sha256.
-  - Sideboarding or the other starting seat makes another key, so the table is computed again: at most once for play and
-    once for draw per seat and match, plus a sideboarded 60.
+  - The key holds the match ID, the seat, the own 60, play or draw, and the model file with its sha256.
+  - The opponent's deck is not in it: what the seat learns of it in earlier games would make every game compute again.
+  - Sideboarding or the other starting seat makes another key, so a seat computes at most once for play and once for
+    draw, plus a sideboarded 60.
   - The cache keeps the last 256 tables per JVM.
 - **Determinism:**
   - The hands' seeds are drawn in a fixed order from the first deciding request's seed.
@@ -58,8 +59,18 @@ It does not depend on the hand thrown away. So the table is computed backwards. 
   - So the same seed gives the same values, whatever the threads do.
   - `cached` is told by the request (the first request of a key records "computed"), so a same-seed rerun in a JVM that
     still holds the table records the same flags (`MulliganValueMatchTest`).
-- **Not modeled:** the other seat's mulligans. Its hand stays hidden and the start positions keep its state as the
-  request shows it.
+- **Training data for these states:** the states valued are the BOTTOM_CARDS requests of the self-play data. They are
+  value rows like every decision row, never policy targets. gen1's self-play (league-e11-selfplay/gen1, 534 games)
+  holds:
+
+  | Mulligans taken | BOTTOM_CARDS (7 cards) | MULLIGAN requests |
+  | --- | ---: | ---: |
+  | 0 | – | 1,068 (7 cards) |
+  | 1 | 146 | 146 (6 cards) |
+  | 2 | 12 | 12 (5 cards) |
+  | 3 | 3 | 3 (4 cards) |
+
+  The deeper levels rest on very few rows.
 
 ## Records
 
@@ -71,12 +82,34 @@ It does not depend on the hand thrown away. So the table is computed backwards. 
 
 ## Tests
 
-- `MulliganTableTest`: the recursion, the cache and its keys, seed determinism, and a landless 7 against a good 7.
+- `MulliganTableTest`: the levels (each the state after m mulligans), the cache and its keys, seed determinism, and a
+  landless 7 against a good 7.
 - `PregameValueTest`.
 - `OnnxBatchTest`: a batch against single calls, with a model from `MAGICDOSA_TEST_MODEL`.
 - `MulliganValueMatchTest` (runner): a real match with the switch on, the same seed played twice.
 - `PregameShadowTest`.
 
-## Verification
+## Verification (2026-12-08)
 
-See `E:/magicdosa-runs/metrics/mulligan-table-1207/REPORT.md`.
+Fixed hands: the pregame-search-1207 roots (113 with their logs), one fresh table per root, `MulliganTableCheck`
+under perf/lock. Details: `E:/magicdosa-runs/metrics/mulligan-table-1207/REPORT.md`.
+
+Mulligan rate of 7-card hands, by lands:
+
+| Lands | Hands | Table, gen0-2ce3ebc | Table, gen1 (league-e11) | Value-only module (gen0) | Search 12/cand. (gen0) | Forge AI |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 0 | 38 | 0% | 0% | 26% | 51% | 100% |
+| 1 | 38 | 0% | 0% | 13% | 28% | 100% |
+| 2 | 19 | 0% | 0% | 5% | 26% | 0% |
+| 3 | 18 | 0% | 0% | 10% | 45% | 0% |
+
+- The table never takes a mulligan: every 7-card hand's keep value is above V(6). With gen0, keep ranges over
+  0.28–0.6 and its mean is 0.42 for landless hands. V(6) has a mean of 0.33 and a maximum of 0.48. With gen1, the
+  landless keep mean is 0.31 and the V(6) mean is 0.25.
+- V(6) ≥ V(5) ≥ V(4) held at every root for both models. Means: gen0 0.331 / 0.302 / 0.266, gen1 0.247 / 0.198 /
+  0.154.
+- In gen1 self-play the seat won 52.2% after keeping 7 (922 seats) and 39.6% after one mulligan (134 seats). Both
+  models' V(6) (0.33 and 0.25) is below that 39.6%. With 146 BOTTOM_CARDS rows at one mulligan, the network
+  undervalues the after-mulligan state and does not tell a landless 7 from a good one by much.
+- Time: 0.71–1.3 s per table, mean 0.80 s (gen0) and 0.83 s (gen1), 6,000 evaluations on 4 threads. A seat computes
+  one or two tables per match (play, draw), plus one per sideboarded 60, so about 1–3 s per seat per match.
