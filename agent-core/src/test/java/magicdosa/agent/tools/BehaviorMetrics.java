@@ -5,6 +5,7 @@ import magicdosa.protocol.v1.DecisionRecord;
 import magicdosa.protocol.v1.DecisionRequest;
 import magicdosa.protocol.v1.DecisionStep;
 import magicdosa.protocol.v1.DecisionType;
+import magicdosa.protocol.v1.GameEndReason;
 import magicdosa.protocol.v1.GameObject;
 import magicdosa.protocol.v1.GameOver;
 import magicdosa.protocol.v1.KillCheckOutcome;
@@ -89,6 +90,13 @@ public final class BehaviorMetrics {
         public int passed;
         public int librarySearches;     // ⑨ a search of the own library for a card (a fetch land, a tutor) with cards offered
         public int librarySearchNothing; // ⑨ ... answered with nothing ("done", fail to find)
+        public int winconKnownGames;    // ⑩ games whose seat's deck has a win-condition list
+        public int winconPitches;       // ⑩ win-condition cards cast for an alternative cost (Solitude's evoke)
+        public int winconLast;          // ⑩ ... while no other win condition remained available
+        public int winconLastWon;       // ⑩ outcome of the game after each last-win-condition pitch
+        public int winconLastDecked;
+        public int winconLastLostOther;
+        public int winconLastDraw;
         public long turns;
         public int confidentGames;
         public long confidentTurnsToEnd;
@@ -110,6 +118,13 @@ public final class BehaviorMetrics {
             passed += o.passed;
             librarySearches += o.librarySearches;
             librarySearchNothing += o.librarySearchNothing;
+            winconKnownGames += o.winconKnownGames;
+            winconPitches += o.winconPitches;
+            winconLast += o.winconLast;
+            winconLastWon += o.winconLastWon;
+            winconLastDecked += o.winconLastDecked;
+            winconLastLostOther += o.winconLastLostOther;
+            winconLastDraw += o.winconLastDraw;
             turns += o.turns;
             confidentGames += o.confidentGames;
             confidentTurnsToEnd += o.confidentTurnsToEnd;
@@ -149,6 +164,9 @@ public final class BehaviorMetrics {
             boolean learned = false;
             boolean uniform = false;
             boolean greedyOnly = true;
+            Set<String> wincons = winConditions(deck(h, seat));
+            t.winconKnownGames = wincons == null ? 0 : 1;
+            Map<String, Integer> companions = wincons == null ? Map.of() : companions(records, seat);
             Set<Integer> killTurns = new HashSet<>();
             Set<Integer> killExact = new HashSet<>();
             Set<Integer> landOffered = new HashSet<>();
@@ -195,6 +213,31 @@ public final class BehaviorMetrics {
                         }
                     }
                     case DECISION_TYPE_PRIORITY -> {
+                        if (wincons != null) {
+                            for (int i : d.getAppliedList()) {
+                                if (i >= q.getCandidatesCount() || !q.getCandidates(i).hasCastSpell()) {
+                                    continue;
+                                }
+                                var cast = q.getCandidates(i).getCastSpell();
+                                String name = types.name(cast.getSpell().getCard().getOracleId());
+                                if (name == null || !wincons.contains(name) || !cast.getSpell().hasCastMethod()) {
+                                    continue;
+                                }
+                                t.winconPitches++;
+                                if (otherWinConditions(q.getObservation(), seat, cast.getCardId(), wincons, types, companions) == 0) {
+                                    t.winconLast++;
+                                    if (won) {
+                                        t.winconLastWon++;
+                                    } else if (!over.hasWinnerSeat() || over.getReason() == GameEndReason.GAME_END_REASON_DRAW) {
+                                        t.winconLastDraw++;
+                                    } else if (over.getReason() == GameEndReason.GAME_END_REASON_DECKED) {
+                                        t.winconLastDecked++;
+                                    } else {
+                                        t.winconLastLostOther++;
+                                    }
+                                }
+                            }
+                        }
                         if (q.getObservation().getGame().getActiveSeat() == seat
                             && q.getCandidatesList().stream().anyMatch(Candidate::hasPlayLand)) {
                             landOffered.add(turn);
@@ -257,6 +300,89 @@ public final class BehaviorMetrics {
     }
 
     /**
+     * ⑩ Win conditions by deck (2026-12-08, user: "카히라가 소진된 상태에서 마지막 solitude를 피치스펠로 쓰면 실수"): the
+     * cards a deck can win with (by name), keyed by the deck's name with everything but letters and digits dropped,
+     * lower case (the log header names the deck by its .dck "Name", e.g. "Azorius Control (Kaheera)"). Azorius Control
+     * wins only with Solitude and Kaheera, the Orphanguard, or by the opponent decking. Decks not listed show n/a.
+     */
+    static final Map<String, Set<String>> WIN_CONDITIONS = Map.of(
+        "azoriuscontrolkaheera", Set.of("Solitude", "Kaheera, the Orphanguard"),
+        "azoriouscontrol", Set.of("Solitude", "Kaheera, the Orphanguard"));
+
+    public static Set<String> winConditions(String deck) {
+        String key = deck.toLowerCase(Locale.ROOT).replaceAll("\\.dck$", "").replaceAll("[^a-z0-9]", "");
+        return WIN_CONDITIONS.get(key);
+    }
+
+    /**
+     * ⑩ The seat's companion cards (oracle id -> copies): the most copies it owned in the command zone at any of its
+     * requests in the game. A companion joins the seat's cards when put into hand, so it can later be shuffled into
+     * the library (Day's Undoing) though it is not in {@code current_deck}.
+     */
+    public static Map<String, Integer> companions(List<LogRecord> records, int seat) {
+        Map<String, Integer> out = new HashMap<>();
+        for (LogRecord r : records) {
+            if (!r.hasDecision() || r.getDecision().getRequest().getSeat() != seat) {
+                continue;
+            }
+            Map<String, Integer> here = new HashMap<>();
+            for (GameObject o : r.getDecision().getRequest().getObservation().getObjectsList()) {
+                if (o.getOwnerSeat() == seat && o.getZone() == Zone.ZONE_COMMAND && !o.getOracleId().isEmpty()) {
+                    here.merge(o.getOracleId(), 1, Integer::sum);
+                }
+            }
+            here.forEach((k, v) -> out.merge(k, v, Math::max));
+        }
+        return out;
+    }
+
+    /**
+     * ⑩ The seat's win-condition cards still available besides the one it casts ({@code castId}), from its own request:
+     * in hand, on the battlefield, in the command zone (a companion not yet put into hand), and in its library, counted
+     * as its current deck ({@code MatchPlayer.current_deck}, the viewer's own 60) plus its companions ({@link
+     * #companions}) minus the copies it owns in every zone but the library (hand, battlefield, graveyard, exile, stack,
+     * command). A card it owns whose identity it cannot see is not
+     * subtracted (none in practice: its own exiled and face-down cards are known to it).
+     */
+    public static int otherWinConditions(magicdosa.protocol.v1.Observation obs, int seat, long castId, Set<String> wincons,
+                                  Types types, Map<String, Integer> companions) {
+        Map<String, Integer> deckCount = new HashMap<>(companions);
+        if (seat < obs.getMatch().getPlayersCount()) {
+            for (var c : obs.getMatch().getPlayers(seat).getCurrentDeckList()) {
+                deckCount.merge(c.getOracleId(), c.getCount(), Integer::sum);
+            }
+        }
+        Map<String, Integer> outside = new HashMap<>();  // owned copies out of the library, by oracle id
+        int available = 0;
+        for (GameObject o : obs.getObjectsList()) {
+            if (o.getOwnerSeat() != seat || o.getOracleId().isEmpty() || o.getId() == castId) {
+                if (o.getId() == castId) {
+                    outside.merge(o.getOracleId(), 1, Integer::sum);
+                }
+                continue;
+            }
+            String name = types.name(o.getOracleId());
+            if (name == null || !wincons.contains(name) || o.getCopy()) {
+                continue;
+            }
+            switch (o.getZone()) {
+                case ZONE_HAND, ZONE_BATTLEFIELD, ZONE_COMMAND -> available++;
+                default -> { }
+            }
+            if (o.getZone() != Zone.ZONE_OUTSIDE_GAME && o.getZone() != Zone.ZONE_LIBRARY) {
+                outside.merge(o.getOracleId(), 1, Integer::sum);
+            }
+        }
+        for (var e : deckCount.entrySet()) {
+            String name = types.name(e.getKey());
+            if (name != null && wincons.contains(name)) {
+                available += Math.max(0, e.getValue() - outside.getOrDefault(e.getKey(), 0));
+            }
+        }
+        return available;
+    }
+
+    /**
      * A search step of the one-step value-greedy policy (league mode value-greedy: UCB1, one simulation per candidate):
      * its budget equals the request's candidate count (or the step's, which can be smaller: later steps of a
      * multi-pick, merged identical candidates). A seat whose every searched step is one is reported as "value-greedy".
@@ -282,8 +408,9 @@ public final class BehaviorMetrics {
         List<String> out = new ArrayList<>();
         out.add("| matchup | mode | games | win % | ① kill not closed | ② free damage missed | ③ land not played"
             + " | ④ pass share | ⑤ mean turns | ⑤ turns from value ≥ 0.9 to end (games, won %)"
-            + " | ⑥ mana burned / turn | ⑦ colour screw | ⑧ mana left (b)+(c) | ⑨ library search found nothing |");
-        out.add("| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |");
+            + " | ⑥ mana burned / turn | ⑦ colour screw | ⑧ mana left (b)+(c) | ⑨ library search found nothing"
+            + " | ⑩ last win condition pitched |");
+        out.add("| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |");
         groups.forEach((key, t) -> out.add(row(key.split("\t")[0], key.split("\t")[1], t)));
         return out;
     }
@@ -299,7 +426,21 @@ public final class BehaviorMetrics {
             + share(t.passed, t.priorityChoices) + " | "
             + String.format(Locale.ROOT, "%.1f", (double) t.turns / Math.max(1, t.games)) + " | " + confident + " | "
             + ManaWaste.burnedCell(t.mana, t.games, t.turns) + " | " + ManaWaste.screwCell(t.mana, t.games) + " | "
-            + ManaWaste.leftCell(t.mana) + " | " + share(t.librarySearchNothing, t.librarySearches) + " |";
+            + ManaWaste.leftCell(t.mana) + " | " + share(t.librarySearchNothing, t.librarySearches) + " | "
+            + winconCell(t) + " |";
+    }
+
+    /** ⑩: n/a without a win-condition list; else last pitches / pitches, then the games' outcomes after them. */
+    static String winconCell(Tally t) {
+        if (t.winconKnownGames == 0) {
+            return "n/a (no win-condition list)";
+        }
+        String cell = share(t.winconLast, t.winconPitches);
+        if (t.winconLast > 0) {
+            cell += String.format(Locale.ROOT, "; after: won %d, lost decked %d, lost otherwise %d, draw %d",
+                t.winconLastWon, t.winconLastDecked, t.winconLastLostOther, t.winconLastDraw);
+        }
+        return cell;
     }
 
     static String share(int k, int n) {

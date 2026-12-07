@@ -116,7 +116,7 @@ class BehaviorMetricsTest {
         assertEquals(5, t.turns);
         assertEquals(1, t.confidentGames);
         assertEquals(2, t.confidentTurnsToEnd); // first root value >= 0.9 on turn 3, game ends turn 5
-        assertEquals("| A vs B | search | 1 | 100.0 | 50.0% (1/2) | 100.0% (1/1) | 50.0% (1/2) | 75.0% (3/4) | 5.0 | 2.0 (1, 100%) | 0.000 (0.00/game) | n/a (protocol < 25) | - | - |",
+        assertEquals("| A vs B | search | 1 | 100.0 | 50.0% (1/2) | 100.0% (1/1) | 50.0% (1/2) | 75.0% (3/4) | 5.0 | 2.0 (1, 100%) | 0.000 (0.00/game) | n/a (protocol < 25) | - | - | n/a (no win-condition list) |",
             BehaviorMetrics.row("A vs B", "search", t));
     }
 
@@ -140,7 +140,7 @@ class BehaviorMetricsTest {
     @Test
     void killCheckNotAvailableBeforeProtocol17() {
         Tally t = BehaviorMetrics.game(game(16), TYPES).get(0).tally();
-        assertEquals("| x | search | 1 | 100.0 | n/a (protocol < 17) | 100.0% (1/1) | 50.0% (1/2) | 75.0% (3/4) | 5.0 | 2.0 (1, 100%) | 0.000 (0.00/game) | n/a (protocol < 25) | - | - |",
+        assertEquals("| x | search | 1 | 100.0 | n/a (protocol < 17) | 100.0% (1/1) | 50.0% (1/2) | 75.0% (3/4) | 5.0 | 2.0 (1, 100%) | 0.000 (0.00/game) | n/a (protocol < 25) | - | - | n/a (no win-condition list) |",
             BehaviorMetrics.row("x", "search", t));
     }
 
@@ -161,5 +161,81 @@ class BehaviorMetricsTest {
         assertEquals(3, t.librarySearches);
         assertEquals(1, t.librarySearchNothing);
         assertEquals(0, BehaviorMetrics.game(game(17), TYPES).get(0).tally().librarySearches);
+    }
+
+    /**
+     * ⑩ (2026-12-08): Solitude cast for its evoke cost while no other win condition (another Solitude in hand, library
+     * or on the battlefield; Kaheera in the command zone, hand, library or on the battlefield) remains.
+     */
+    @Test
+    void lastWinConditionPitched() {
+        BehaviorMetrics.Types names = new BehaviorMetrics.Types() {
+            @Override
+            public boolean isCreature(GameObject o) {
+                return false;
+            }
+
+            @Override
+            public String name(String oracleId) {
+                return switch (oracleId) {
+                    case "sol" -> "Solitude";
+                    case "kah" -> "Kaheera, the Orphanguard";
+                    case "isl" -> "Island";
+                    default -> null;
+                };
+            }
+        };
+        magicdosa.protocol.v1.MatchContext match = magicdosa.protocol.v1.MatchContext.newBuilder()
+            .addPlayers(MatchPlayer.newBuilder().setSeat(0)
+                .addCurrentDeck(magicdosa.protocol.v1.CardCount.newBuilder().setOracleId("sol").setCount(4))
+                .addCurrentDeck(magicdosa.protocol.v1.CardCount.newBuilder().setOracleId("isl").setCount(56)))
+            .addPlayers(MatchPlayer.newBuilder().setSeat(1)).build();
+        DecisionStep step = search(0.5f);
+        List<LogRecord> g = new ArrayList<>();
+        g.add(LogRecord.newBuilder().setHeader(LogHeader.newBuilder().setProtocolVersion(41).addAgentSeats(0)
+            .addPlayers(MatchPlayer.newBuilder().setSeat(0).setDeckName("Azorius Control (Kaheera)"))
+            .addPlayers(MatchPlayer.newBuilder().setSeat(1).setDeckName("Izzet Prowess"))).build());
+        // 1: Kaheera still in the command zone -> not the last; 2: Kaheera in the graveyard, the other three Solitudes
+        // exiled -> the last; 3: the same, hard cast -> not a pitch; 4: one Solitude still in the library -> not the last
+        g.add(cast(match, List.of(own(20, "sol", Zone.ZONE_HAND), own(21, "sol", Zone.ZONE_EXILE),
+            own(22, "sol", Zone.ZONE_EXILE), own(23, "sol", Zone.ZONE_GRAVEYARD), own(30, "kah", Zone.ZONE_COMMAND)), 20, true, step));
+        g.add(cast(match, List.of(own(24, "sol", Zone.ZONE_HAND), own(21, "sol", Zone.ZONE_EXILE),
+            own(22, "sol", Zone.ZONE_EXILE), own(25, "sol", Zone.ZONE_EXILE), own(31, "kah", Zone.ZONE_GRAVEYARD)), 24, true, step));
+        g.add(cast(match, List.of(own(24, "sol", Zone.ZONE_HAND), own(21, "sol", Zone.ZONE_EXILE),
+            own(22, "sol", Zone.ZONE_EXILE), own(25, "sol", Zone.ZONE_EXILE)), 24, false, step));
+        g.add(cast(match, List.of(own(26, "sol", Zone.ZONE_HAND), own(21, "sol", Zone.ZONE_EXILE),
+            own(31, "kah", Zone.ZONE_GRAVEYARD)), 26, true, step));
+        // 5: Kaheera (the companion, seen in the command zone in 1) was shuffled into the library: not the last
+        g.add(cast(match, List.of(own(27, "sol", Zone.ZONE_HAND), own(21, "sol", Zone.ZONE_EXILE),
+            own(22, "sol", Zone.ZONE_EXILE), own(25, "sol", Zone.ZONE_EXILE)), 27, true, step));
+        g.add(LogRecord.newBuilder().setGameOver(GameOver.newBuilder().setWinnerSeat(1).setTurns(40)
+            .setReason(GameEndReason.GAME_END_REASON_DECKED)).build());
+        Tally t = BehaviorMetrics.game(g, names).get(0).tally();
+        assertEquals(4, t.winconPitches);
+        assertEquals(1, t.winconLast);
+        assertEquals(1, t.winconLastDecked);
+        assertEquals("25.0% (1/4); after: won 0, lost decked 1, lost otherwise 0, draw 0", BehaviorMetrics.winconCell(t));
+        assertEquals(java.util.Set.of("Solitude", "Kaheera, the Orphanguard"), BehaviorMetrics.winConditions("AzoriousControl.dck"));
+        assertEquals(null, BehaviorMetrics.winConditions("Izzet Prowess"));
+    }
+
+    private static GameObject own(long id, String oracle, Zone zone) {
+        return GameObject.newBuilder().setId(id).setOracleId(oracle).setZone(zone).setOwnerSeat(0).setControllerSeat(0).build();
+    }
+
+    private LogRecord cast(magicdosa.protocol.v1.MatchContext match, List<GameObject> objects, long card, boolean evoke,
+                           DecisionStep step) {
+        magicdosa.protocol.v1.SpellKey.Builder spell = magicdosa.protocol.v1.SpellKey.newBuilder()
+            .setCard(magicdosa.protocol.v1.CardFaceKey.newBuilder().setOracleId("sol").setFace(1));
+        if (evoke) {
+            spell.setCastMethod(magicdosa.protocol.v1.AbilityKey.newBuilder()
+                .setKeyword(magicdosa.protocol.v1.KeywordAbility.newBuilder().setName("evoke")));
+        }
+        Candidate c = Candidate.newBuilder().setCastSpell(magicdosa.protocol.v1.CastSpellCandidate.newBuilder()
+            .setCardId(card).setSpell(spell)).build();
+        LogRecord r = decision(30, 0, DecisionType.DECISION_TYPE_PRIORITY, objects, List.of(PASS, c), List.of(1), step,
+            KillCheckOutcome.KILL_CHECK_OUTCOME_NONE);
+        return r.toBuilder().setDecision(r.getDecision().toBuilder().setRequest(r.getDecision().getRequest().toBuilder()
+            .setObservation(r.getDecision().getRequest().getObservation().toBuilder().setMatch(match)))).build();
     }
 }
