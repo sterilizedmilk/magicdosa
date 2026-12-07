@@ -1213,9 +1213,11 @@ public final class ShadowGame {
                 DecisionResponse followDelegated = FOLLOW;
                 if (shadowRecovery.stage != 3 && followDelegated != null && followDelegated.getDecisionId() == real.getDecisionId()
                         && (real.getType() == magicdosa.protocol.v1.DecisionType.DECISION_TYPE_MULLIGAN
+                            && !(magicdosa.agent.search.ForgeSearchGame.pregameRoot(real) && live.search() != null)
                             || real.getType() == magicdosa.protocol.v1.DecisionType.DECISION_TYPE_BOTTOM_CARDS)) {
                     // measurement only (SearchReplay -Dfollow): the recorded mulligan and bottom cards, as the real
-                    // game applied them (a log of the value-network pregame), in place of the shadow's Forge AI
+                    // game applied them (a log of the value-network pregame), in place of the shadow's Forge AI; a
+                    // mulligan the pregame search takes is searched below and followed there (as any search root)
                     resp = followDelegated;
                     live.answer(resp, "follow");
                 } else if (shadowRecovery.stage != 3 && PregameValue.applies(real)) {
