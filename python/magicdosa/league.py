@@ -893,7 +893,7 @@ def mix_props(lg: League, run: str, seed: int, grid: bool = False) -> List[str]:
     f = lg.root / "schedules" / f"{run}.txt"
     if not f.exists():  # frozen once written: a run keeps its schedule while it resumes, whatever the config does
         write_schedule(f, mix_schedule(list(mu["decks"]), weights, n, seed, cross_weight=2.0 if grid else 1.0))
-    return [f"-Dmagicdosa.h2hSchedule={f}"]
+    return [f"-Dmagicdosa.h2hSchedule={f.as_posix()}"]  # forward slashes: the props pass through bash (league-at.sh)
 
 
 _MATCH_LINE = re.compile(r"^match \S*?(\d+): (\S+) in seat 0 \((\S+) vs (\S+)\); games won (\S+) (\d+), (\S+) (\d+)\s*$",
