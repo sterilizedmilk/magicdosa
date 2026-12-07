@@ -293,6 +293,26 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
      */
     public static volatile int TURN_PLAYOUT_MAX_REQUESTS = Integer.getInteger("magicdosa.search.turnPlayoutMaxRequests", 0);
 
+    /**
+     * Loop diagnosis switches (2026-12-08, measurement only, off by default; not recorded in SearchRun): the turn playout
+     * answers a single-pick request by sampling the policy head at {@code magicdosa.search.playoutTemperature} (0:
+     * argmax), or with probability {@code magicdosa.search.playoutEpsilon} uniformly among the fitting candidates; with
+     * {@code magicdosa.search.playoutLoosen=own} only the root seat's requests are loosened (argmax for the other seat).
+     * Draws come from a per-simulation stream. {@code magicdosa.search.pathTrace=true} prints each simulation's path.
+     */
+    static final double PLAYOUT_TEMPERATURE = Double.parseDouble(System.getProperty("magicdosa.search.playoutTemperature", "0"));
+    static final double PLAYOUT_EPSILON = Double.parseDouble(System.getProperty("magicdosa.search.playoutEpsilon", "0"));
+    static final boolean PLAYOUT_LOOSEN_OWN = "own".equals(System.getProperty("magicdosa.search.playoutLoosen", "all"));
+    static final boolean PATH_TRACE = Boolean.getBoolean("magicdosa.search.pathTrace");
+    /** Any loop diagnosis switch on (or {@code magicdosa.search.loopDiag=true}): only then are answers noted and counted. */
+    static final boolean LOOP_DIAG = PATH_TRACE || PLAYOUT_TEMPERATURE > 0 || PLAYOUT_EPSILON > 0
+        || Boolean.getBoolean("magicdosa.search.loopDiag");
+    static String abbreviateAction(String a) {
+        return a.length() > 60 ? a.substring(0, 60) : a;
+    }
+
+    private static final java.util.concurrent.atomic.AtomicLong SIMULATIONS = new java.util.concurrent.atomic.AtomicLong();
+
     static String turnPlayout(String v) {
         return switch (v) {
             case "policy", "on", "true" -> "policy";
@@ -1594,6 +1614,11 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
                     : "horizon"));
                 COMBAT_PLAYOUT_STEPS.add(client.combatRequests);
             }
+            if (PATH_TRACE) {
+                System.out.println("path trace: root " + (client.path.isEmpty() ? "?" : abbreviateAction(client.path.get(0)))
+                    + " graveyard " + client.graveyardActivations + " playout " + client.turnPlayoutRequests
+                    + (copy.isGameOver() ? " gameover" : "") + " :" + client.trace);
+            }
             if (client.turnPlayout) {
                 count("turn playout: " + (copy.isGameOver() ? "game over" : client.valueNext ? "cut, valued at a request"
                     : "valued at the turn boundary"));
@@ -1697,6 +1722,10 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
         boolean turnPlayout;
         /** Requests the turn playout answered ({@link #TURN_PLAYOUT_MAX_REQUESTS}, measurement). */
         int turnPlayoutRequests;
+        /** Loop diagnosis: this simulation's path trace and draw stream ({@link #PATH_TRACE}, {@link #PLAYOUT_EPSILON}). */
+        final StringBuilder trace = new StringBuilder();
+        final java.util.SplittableRandom loosenRng = new java.util.SplittableRandom(0x6C6F6F70L * SIMULATIONS.incrementAndGet());
+        int graveyardActivations;
         /** {@link #DEPTH_STATS}: tree steps chosen, requests after the root, and the copy's turn and phase at the root. */
         int treeSteps;
         int requests;
@@ -2383,6 +2412,79 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
          * to Forge AI. Until the policy head is repaired the fast policy is Forge AI or random only (2026-11-28 user
          * directive); "policy" stays for comparison only.
          */
+        /** The turn playout's answer: the policy head (argmax), loosened by the loop diagnosis switches when set. */
+        private DecisionResponse turnPlayoutAnswer(DecisionRequest r, DecisionResponse.Builder out) {
+            boolean loosen = (PLAYOUT_TEMPERATURE > 0 || PLAYOUT_EPSILON > 0) && r.getConstraints().getMax() == 1
+                && r.getCandidatesCount() > 1 && (!PLAYOUT_LOOSEN_OWN || r.getSeat() == rootSeat);
+            DecisionResponse answer;
+            if (!loosen) {
+                answer = fastAnswer(r, out, "policy");
+            } else {
+                List<Integer> all = new ArrayList<>();
+                for (int i = 0; i < r.getCandidatesCount(); i++) {
+                    all.add(i);
+                }
+                List<Integer> fit = fitting(r, all, List.of());
+                if (fit.isEmpty()) {
+                    answer = fastAnswer(r, out, "policy");
+                } else if (PLAYOUT_EPSILON > 0 && loosenRng.nextDouble() < PLAYOUT_EPSILON) {
+                    count("loop diag: playout uniform pick");
+                    answer = out.addChosen(fit.get(loosenRng.nextInt(fit.size()))).build();
+                } else if (PLAYOUT_TEMPERATURE > 0) {
+                    float[] p = net("playout").evaluate(r, fit, List.of()).priors();
+                    double max = 0;
+                    for (float x : p) {
+                        max = Math.max(max, x);
+                    }
+                    double[] w = new double[p.length];
+                    double sum = 0;
+                    for (int k = 0; k < p.length; k++) {
+                        w[k] = p[k] <= 0 ? 0 : Math.exp((Math.log(p[k]) - Math.log(max)) / PLAYOUT_TEMPERATURE);
+                        sum += w[k];
+                    }
+                    double u = loosenRng.nextDouble() * sum;
+                    int k = 0;
+                    while (k < p.length - 1 && (u -= w[k]) > 0) {
+                        k++;
+                    }
+                    count("loop diag: playout sampled pick");
+                    answer = out.addChosen(fit.get(k)).build();
+                } else {
+                    answer = fastAnswer(r, out, "policy");
+                }
+            }
+            for (int c : answer.getChosenList()) {
+                noteAnswer(r, c, false);
+            }
+            return answer;
+        }
+
+        /** Loop diagnosis: an answered candidate in the path trace; an own activation whose source is in a graveyard is counted. */
+        private void noteAnswer(DecisionRequest r, int c, boolean tree) {
+            if (!LOOP_DIAG || c < 0 || c >= r.getCandidatesCount()) {
+                return;
+            }
+            magicdosa.protocol.v1.Candidate cand = r.getCandidates(c);
+            if (cand.hasActivateAbility() && r.getSeat() == rootSeat) {
+                long src = cand.getActivateAbility().getSourceId();
+                boolean grave = r.getObservation().getObjectsList().stream()
+                    .anyMatch(o -> o.getId() == src && o.getZone() == magicdosa.protocol.v1.Zone.ZONE_GRAVEYARD);
+                if (grave) {
+                    graveyardActivations++;
+                    count("loop diag: own graveyard activation in " + (tree ? "tree" : "playout"));
+                }
+            }
+            if (PATH_TRACE) {
+                trace.append(r.getSeat() == rootSeat ? " S" : " O").append(tree ? "" : "p").append(':')
+                    .append(r.getType().name().replace("DECISION_TYPE_", "").toLowerCase(java.util.Locale.ROOT))
+                    .append('/').append(r.getCandidatesCount()).append('=')
+                    .append(cand.hasPass() ? "pass" : cand.hasActivateAbility() ? (cand.getActivateAbility().getManaAbility()
+                        ? "mana" : "act" + cand.getActivateAbility().getSourceId())
+                        : cand.hasCastSpell() ? "cast" : cand.hasCardId() ? "card" + cand.getCardId()
+                        : cand.getActionCase().name().toLowerCase(java.util.Locale.ROOT));
+            }
+        }
+
         private DecisionResponse playoutAnswer(DecisionRequest r, DecisionResponse.Builder out) {
             return fastAnswer(r, out, LEAF_PLAYOUT);
         }
@@ -2595,7 +2697,7 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
             }
             if (!isRoot && turnPlayout) {
                 turnPlayoutRequests++;
-                return fastAnswer(r, out, "policy");
+                return turnPlayoutAnswer(r, out);
             }
             if (!isRoot && chooser.outOfTree() && playout()) {
                 return playoutAnswer(r, out);
@@ -2749,6 +2851,11 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
                     pick = chooser.choose(new Decision(r.getSeat(), chosen.isEmpty() ? info : info + "|" + chosenKey, actions,
                         !chosen.isEmpty(), priors));
                     treeSteps++;
+                    if (pick >= 0 && pick < fit.size()) {
+                        noteAnswer(r, fit.get(pick), true);
+                    } else if (PATH_TRACE && pick == Chooser.ROLLOUT) {
+                        trace.append(" |exit");
+                    }
                     if (DEPTH_STATS && Boolean.getBoolean("magicdosa.search.debug") && chooser.outOfTree() && !isRoot
                             && r.getSeat() == rootSeat) {
                         // diagnosis only: the first request seen after this path, and what differs in a later one
@@ -2814,7 +2921,7 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
                         }
                         if (chosen.isEmpty() && turnPlayout) {
                             turnPlayoutRequests++;
-                            return fastAnswer(r, out, "policy");
+                            return turnPlayoutAnswer(r, out);
                         }
                         if (chosen.isEmpty() && combatPlayout) {
                             combatRequests++;
