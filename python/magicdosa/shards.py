@@ -322,6 +322,9 @@ DECISION_BOTTOM_CARDS = 10
 DECISION_PLAY_OR_DRAW = 11
 DECISION_SIDEBOARD = 12
 NOT_PLAY_POLICY = (DECISION_MULLIGAN, DECISION_BOTTOM_CARDS, DECISION_PLAY_OR_DRAW, DECISION_SIDEBOARD)
+# Decision types never an ExIt policy target. MULLIGAN is one when a search decided it (protocol 42, the pregame search:
+# its rows carry visits); the value network's pregame rows (search skipped, VALUE_NETWORK) have none and stay out.
+NOT_SEARCH_POLICY = (DECISION_BOTTOM_CARDS, DECISION_PLAY_OR_DRAW, DECISION_SIDEBOARD)
 # Rewarded by the match result, not the game result (design: 보상 분리), so not a play-module value sample.
 NOT_PLAY_VALUE = (DECISION_SIDEBOARD,)
 
@@ -355,12 +358,12 @@ def read_shards(paths: Sequence[Path | str]) -> pa.Table:
 
 def policy_target_rows(table: pa.Table) -> np.ndarray:
     """Rows with an ExIt policy target: decided by the model, with search visit ratios, of a decision type the play
-    module's policy learns. Delegated or fallback rows are never policy samples (design: 폴백 검증 "학습 데이터"), and
+    module's policy learns (a searched MULLIGAN too, protocol 42). Delegated or fallback rows are never policy samples (design: 폴백 검증 "학습 데이터"), and
     neither are reduced-budget searches (budget randomization, 2026-11-30 directive "처리량" item 3: value only)."""
     decider = table.column("decider").to_numpy()
     has_visits = list_lengths(table, "visit_ratio") > 0
     dtype = table.column("decision_type").to_numpy()
-    return ((decider == DECIDER_MODEL) & has_visits & ~np.isin(dtype, NOT_PLAY_POLICY)
+    return ((decider == DECIDER_MODEL) & has_visits & ~np.isin(dtype, NOT_SEARCH_POLICY)
             & ~reduced_budget_rows(table) & ~boundary_rows(table))
 
 

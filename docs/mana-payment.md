@@ -128,8 +128,8 @@ training: N1–N3, convoke, card choices for costs, E1–E10) only has seams her
    with the same steps (no stop candidate). While a Phyrexian symbol remains, "pay 2 life" is a candidate when the life
    is there and the rest stays payable (the checker counts life).
 
-**Stage-2 context already added (N3, general)**: `DecisionContext.paid_mana_units`, `paid_life`, `paid_convoke` (0 until
-convoke is a payment step) and `Candidate.spends_mana` (pay_life: false); encoded as `paid_units`, `paid_life`,
+**Stage-2 context already added (N3, general)**: `DecisionContext.paid_mana_units`, `paid_life`, `paid_convoke` (the creatures
+tapped for convoke before the payment, 12-07) and `Candidate.spends_mana` (pay_life: false); encoded as `paid_units`, `paid_life`,
 `paid_convoke` (context token) and `spends_mana` (candidate). N1 (Halfling), N2 (convoke creatures) and card choices for
 costs are not implemented.
 
@@ -159,7 +159,7 @@ nothing here decides them.
 
 | # | extension | state in this implementation | where it attaches |
 | ---: | --- | --- | --- |
-| E1 | convoke (Chord of Calling) | out of scope; Forge's cost adjustment taps the creatures before `applyManaToCost` (delegated as today) | a creature-tap source kind in `ManaSources.uses`, an option per colour in `ManaSolver`; grouping is §6 point 2 |
+| E1 | convoke (Chord of Calling) | 12-07 (was unclassified, Forge AI chose): `ConvokeSteps` asks CHOOSE_CARDS one creature per step (bundle, prompt `convoke`) while Forge's cost adjustment runs, before `applyManaToCost`; each creature is its own candidate, its shard is assigned (a coloured shard of its colour first, then generic); a cost check assumes the largest reduction from creatures without a mana ability; `paid_convoke` counts them in the payment steps. Not a payment kind yet: §6 point 2 (grouping, kind apart from lands) and point 3 (mana-0 payment) stay open | a creature-tap source kind in `ManaSources.uses`, an option per colour in `ManaSolver`; grouping is §6 point 2 |
 | E2 | spend-restricted, uncounterable mana (Delighted Halfling's any colour) | restricted mana is offered only where `meetsManaRestrictions` holds and restrictions are in the kind key; the ability is still mana-only (not an exception) | §6 point 1 decides exception or not: `manaOnly` / `ManaSources.Use.exception` |
 | E3 | sacrifice mana abilities (Gilded Goose's Food) | not mana-only, so a priority action and an exception kind of its own (same name merged); which Food is the cost decision's; two sources sharing one Food are not modelled | `ManaSolver.Option` would need a shared resource |
 | E4 | damage mana abilities (City of Brass) | not mana-only (tap trigger): priority action and exception kind (same name merged) | — |

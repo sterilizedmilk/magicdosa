@@ -15,6 +15,26 @@ class HeadToHeadSeatsTest {
         assertEquals(Set.of(1), HeadToHead.agentSeats(1, false, true));
     }
 
+    /**
+     * Multi-deck self-play (2026-12-07): with h2hFixedSeats side A sits in seat 0 in every match, so it always plays deck0
+     * (decks belong to seats) and its own budget setting follows its deck; without it the seats alternate as before.
+     */
+    @Test
+    void fixedSeatsKeepEachSideOnItsDeck() {
+        assertEquals(1, HeadToHead.seatOfA(1));
+        System.setProperty("magicdosa.h2hFixedSeats", "true");
+        try {
+            for (int m = 0; m < 6; m++) {
+                assertEquals(0, HeadToHead.seatOfA(m));
+                assertEquals(Set.of(1), HeadToHead.agentSeats(m, true, false)); // A plain, always in seat 0
+            }
+        } finally {
+            System.clearProperty("magicdosa.h2hFixedSeats");
+        }
+        assertEquals(0, HeadToHead.seatOfA(2));
+        assertEquals(1, HeadToHead.seatOfA(3));
+    }
+
     @Test
     void randomGamesAgentSeats() {
         assertEquals(Set.of(0), RandomGames.agentSeats("0"));

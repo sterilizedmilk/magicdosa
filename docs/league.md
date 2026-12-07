@@ -218,6 +218,17 @@ User directive 2026-11-29, item 6.
   the deciding seat's **own** turns (1-3, 4-6, 7+; not game turns; rows before its first turn count in 1-3), the
   draw rate, and the auxiliary outcome head's three-class log loss at k = 2, 4, 8 game turns when the checkpoint has
   it (`magicdosa/outcome.py`, docs/python-training.md). No alarm rule reads it yet.
+- **Mulligan trend** (user decision 2026-12-07, observation only; the value network decides mulligans, bottom cards and
+  play or draw, `-Dmagicdosa.pregame.valueNetwork`, docs/pregame-value.md): `league pregame-metrics <root> <gen>`
+  (`magicdosa/pregame_metrics.py`) merges into `generations/<gen>/pregame.json` and rebuilds `<root>/pregame-trend.md`
+  (also a "Mulligan" section of progress.md). Parts: `--start-values`, the generation's value head on the holdout's
+  start positions against the results (ECE, gap per on the play / draw x hand 7 / 6 / <=5; the loop runs it in
+  `alarms-policy`); `--calibration <tsv>`, agent-core `PregameCalibration` with the generation's ONNX on held-out
+  Forge AI games (module vs Forge AI mulligan share per hand size, agreement; the loop runs it when league.json
+  `pregame.calibration` is `{"games": <shard list>, "logs": [<log roots>], "threads": N}`); `--play <runs>`, the
+  generation's own games (mulligan share per hand size and of 7-card hands by lands 0-1 / 2-5 / 6-7, win rate after
+  keeping 7 vs after a mulligan; the loop runs it in `collect` on the champion's self-play). A failure of these parts
+  is recorded in the generation's loop state (`observation_failures`) and never stops the loop.
 
 ## Budget randomization per deck and seat (self-play only)
 
@@ -248,8 +259,10 @@ does not start at gen0, and only the seat playing a deck that is on mixes in red
   agent-core never records search_status 4 (`BudgetRandomizationTest.anOffSeatNeverRecordsAReducedBudget`,
   `HeadToHeadSeatsTest.budgetRandomizationReachesOnlyItsOwnSide`). The shared properties in `search.props` or
   `selfplay.props` (both seats whatever their deck) are refused.
-- **Self-play is still the Izzet mirror** (`loop.deck`, both sides): until self-play includes other decks, only Izzet
-  can actually randomize. Other decks can be turned on, but no self-play seat plays them yet.
+- **Self-play is still the Izzet mirror** by default (`loop.selfplay_matchups.mode` `single`): only Izzet can
+  actually randomize. Other decks can be turned on, but no self-play seat plays them until the
+  multi-deck mode is turned on (below). In that mode each unit's sides get the properties of their own deck, so a
+  cross-deck game randomizes only the seat whose deck is on.
 - **Never elsewhere:** `plan` (promotion, benchmark and deck cells), `gate-plan` and `gen0_runs` refuse a run whose
   properties carry `search.fullBudgetP` or `search.reducedBudgetFraction` (`league.check_full_budget`: directly, for a
   side, or inside `agentJvmArgs`). The holdout run gets no seat properties: it is an evaluation set, played on the
@@ -463,6 +476,68 @@ with no pass-weight correction.
 - **The thread-parallel mode** waits for the patched Forge and a runner entry point that runs RandomGames units on
   threads.
 
+## Multi-deck self-play
+
+User decision 2026-12-07: all four decks enter self-play together, not one at a time ("그냥 네 덱 모두 한꺼번에
+시작하자 다만 forge ai 상대로 우위 점하는건 확인하고"). The vs-Forge-AI check runs apart (test-runner); this section
+is the loop's part. One shared network plays every deck; matchups are tracked apart and sampled in balance (design,
+학습·평가 tab).
+
+- **Switch:** `league.json` `loop.selfplay_matchups.mode`. `single` (the default) is today's behaviour: the mirror
+  of `loop.deck` (Izzet), units as before. `all` plays every matchup of `selfplay_matchups.decks` (4 mirrors + 6
+  cross pairs = 10). The coordinator sets `all` after the vs-Forge-AI check passes and gen0 is accepted.
+- **Weights:** `selfplay_matchups.weights`, keyed `"<deck>|<deck>"` with the two decks in name order (e.g.
+  `"AzoriousControl.dck|Yawgmoth.dck"`); a missing key weighs 1, so the default is equal over the 10; 0 leaves a
+  matchup out. Keys in another order or naming a deck outside `decks` are refused.
+- **Layout (reproducible):** `league.matchup_layout` gives each matchup its weight's share of the generation's
+  ceil(games / `games_per_match`) matches, rounded by largest remainder with ties drawn from the seed. It splits a cross
+  pair between its two seatings (each deck in seat 0 for half; an odd match goes to a seeded coin) and shuffles the
+  groups by the seed block. Each seated matchup is one HeadToHead unit on a contiguous range of the block's match
+  keys, named `u<i>-<deck0>-<deck1>`; every match key of the block is used once. The same seed block gives the same
+  layout. A per-match independent draw would leave counts to chance and would need one runner per match, so the
+  allocation is a seeded quota. An extra unit for a short run (games below the target) draws its seated matchup by
+  weight from the seed and its first match key (`league.draw_matchup`).
+- **Seats and budget:** decks belong to seats in HeadToHead (deck0 is seat 0's), and side A normally alternates
+  seats. The multi-deck units add `-Dmagicdosa.h2hFixedSeats=true`: side A sits in seat 0 in every match, so side A
+  always plays deck0 and side B deck1. Each side's own budget-randomization properties then follow its deck
+  (`Loop.matchup_props`, `league.seat_budget_props`). Seat alternation comes from the two seatings of each cross
+  pair. Tests: `HeadToHeadSeatsTest.fixedSeatsKeepEachSideOnItsDeck` and
+  `test_cross_deck_units_randomize_only_the_side_whose_deck_is_on`.
+- **Parallelism:** 16 units (4 mirrors + 12 seatings) run `parallel.workers` at a time in processes mode. In threads
+  mode they run one at a time, each with min(`threads`, its matches) lanes. With 500 games (209 matches) a unit has
+  about 13 matches, so lanes finish unevenly in threads mode (an open question below).
+- **Records:**
+  - Shards already carry the matchup in their schema metadata (`our_deck`, `opponent_deck`). finetune balances
+    training rows by it (`generation.balance_matchups`, on) and reports `train_rows_by_matchup`.
+  - The `selfplay` step records per matchup the matches, games, the seat-0 game win rate and, in a cross pair, the
+    first deck's (name order) game win rate over both seatings (`league.selfplay_matchups`, read from the units'
+    summaries).
+  - `progress.md` has the same per recorded self-play entry ("Self-play by matchup").
+  - Holdout value metrics get `by_matchup` in `value.json` (from the deciding seat's side). `value-trend.md` shows
+    a per-matchup table once a holdout has more than one matchup.
+
+What stays and what changes:
+
+- **Holdout:** it stays the frozen Izzet mirror. The holdout run (`loop holdout`) always plays `loop.deck`'s mirror on
+  the full budget. New matchups could join only through `league holdout-add` (the existing holdout never changes).
+- **Promotion:** still the Izzet mirror, unchanged.
+- **Benchmark cells:** unchanged (the Izzet mirror cells). The per-deck mirror cells (budget randomization) already
+  cover each deck against plain Forge AI.
+- **Gates:** composition unchanged.
+
+Open questions (planning, not decided here):
+
+1. Should the holdout gain the other matchups (a dedicated multi-deck holdout run added with `holdout-add`)? Until
+   then, value and policy alarms read Izzet-mirror rows only.
+2. Should promotion stay the Izzet mirror, or play a matchup mix (and with which weights)? A network that gets worse
+   on other decks would still be promoted today.
+3. Should the benchmark add cross-deck cells, and should the champion cells cover other decks?
+4. Should the matchup weights move away from equal (e.g. more weight on matchups the network loses), and who
+   changes them?
+5. Should the self-play game count per generation grow? 500 games give each matchup about 50 games.
+6. Threads mode with 16 small units leaves lanes idle at each unit's end. Should units run two or more at a time,
+   or should HeadToHead take several seated matchups in one JVM?
+
 ## Generation loop runner
 
 `python -m magicdosa.loop run <root> [--gen NAME] [--dry-run] [--until STEP]` runs one generation end to end.
@@ -474,7 +549,8 @@ archive that lacks a file the run reads (`sprt_status.py` among them, which `lea
 
 The steps run in this order:
 
-1. `selfplay`: the champion against itself in HeadToHead, search 1× on both sides with the champion's model.
+1. `selfplay`: the champion against itself in HeadToHead, search 1× on both sides with the champion's model
+   (the mirror of `loop.deck`, or every matchup with `selfplay_matchups.mode` `all`: "Multi-deck self-play").
    It uses `selfplay.props` (Gumbel noise on). The search horizon and the combat leaf are agent-core defaults
    (direction A1), not self-play properties: self-play, promotion, benchmark and gates must search alike. The run is
    `generation.games` games, sized as ceil(games / `loop.games_per_match`) matches, on a fresh league seed block.

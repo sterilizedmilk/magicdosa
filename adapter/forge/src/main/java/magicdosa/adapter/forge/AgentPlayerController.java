@@ -113,10 +113,12 @@ public class AgentPlayerController extends ObservedAiController {
     final TriggerOrder triggerOrder = new TriggerOrder(this);
     final CombatDeclarations combatDeclarations = new CombatDeclarations(this);
     final Asking asking = new Asking(this);
+    /** Convoke, improvise, waterbend: asked one card at a time in a real payment. */
+    final ConvokeSteps convoke = new ConvokeSteps(this);
 
     @Override
     protected List<Object> checkpointParts() {
-        return List.of(castPlan, paymentSteps, costOrder, priorityWindow, castChoices, cardChoices, targetRequests, triggerOrder, combatDeclarations, asking);
+        return List.of(castPlan, paymentSteps, costOrder, convoke, priorityWindow, castChoices, cardChoices, targetRequests, triggerOrder, combatDeclarations, asking);
     }
     /** Engine refusals of one decision before it counts as an unintended fallback (Q15). */
     static final int MAX_REJECTIONS = 3;
@@ -438,6 +440,7 @@ public class AgentPlayerController extends ObservedAiController {
         if (effect) {
             ObservedAiController.forgetCastPayment(sa);
         }
+        convoke.paid = 0;
         costOrder.planCostOrder(toPay, costPartMana, sa, effect);
         costOrder.realCostAdjust = true; // until applyManaToCost starts: Forge adjusts the cost of this payment in between
         try {
@@ -578,6 +581,29 @@ public class AgentPlayerController extends ObservedAiController {
         List<Card> chosen = costOrder.chooseCostCards(cpl.getClass().getSimpleName(), optionList, amount, sa,
             () -> forgeAi(() -> super.answerChooseCardsForCost(optionList, sa, cpl, amount, isOptional, prompt)));
         return chosen == null ? forgeAi(() -> super.answerChooseCardsForCost(optionList, sa, cpl, amount, isOptional, prompt)) : new CardCollection(chosen);
+    }
+
+    /** Convoke in a real payment: the cost being adjusted by {@link #payManaCost} itself, not a check inside it. */
+    @Override
+    protected boolean convokeIsReal() {
+        return costOrder.realCostAdjust && !checkingCosts && !isWeighing();
+    }
+
+    @Override
+    protected Map<Card, forge.card.mana.ManaCostShard> answerChooseCardsForConvokeOrImprovise(SpellAbility sa, ManaCost manaCost,
+            CardCollectionView untappedCards, boolean artifacts, boolean creatures, Integer maxReduction, boolean real) {
+        if (!real) {
+            return convoke.largest(manaCost, untappedCards, artifacts, creatures, maxReduction);
+        }
+        java.util.function.Supplier<Map<Card, forge.card.mana.ManaCostShard>> forgeAiAnswer = () -> forgeAi(
+            () -> super.answerChooseCardsForConvokeOrImprovise(sa, manaCost, untappedCards, artifacts, creatures, maxReduction, true));
+        Map<Card, forge.card.mana.ManaCostShard> chosen = convoke.choose(sa, manaCost, untappedCards, artifacts, creatures,
+            maxReduction, forgeAiAnswer);
+        if (chosen == null) {
+            chosen = forgeAiAnswer.get();
+        }
+        convoke.paid = chosen.size();
+        return chosen;
     }
 
     @Override

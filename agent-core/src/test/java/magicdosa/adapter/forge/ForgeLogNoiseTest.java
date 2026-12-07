@@ -66,4 +66,27 @@ class ForgeLogNoiseTest {
             bus.removeHandler(h);
         }
     }
+
+    /**
+     * Once compiled, the turn event's toString() throws the JIT's preallocated NullPointerException with no stack
+     * (2026-12-05 error sweep, 15,280 records in a 10k conversion). It is dropped only while this thread applies a
+     * snapshot.
+     */
+    @Test
+    void theStacklessFastThrowIsDroppedOnlyWhileApplyingASnapshot() {
+        NullPointerException stackless = new NullPointerException();
+        stackless.setStackTrace(new StackTraceElement[0]);
+        assertFalse(ForgeLogNoise.nullPhaseTurnEvent(record(stackless)), "outside a snapshot apply it is logged");
+        boolean[] inside = new boolean[3];
+        ForgeLogNoise.whileApplyingSnapshot(() -> {
+            inside[0] = ForgeLogNoise.nullPhaseTurnEvent(record(stackless));
+            inside[1] = ForgeLogNoise.nullPhaseTurnEvent(record(npeFrom("forge.game.GameLogFormatter", "visit")));
+            ForgeLogNoise.whileApplyingSnapshot(() -> { }); // nested: the mark stays
+            inside[2] = ForgeLogNoise.nullPhaseTurnEvent(record(stackless));
+        });
+        assertTrue(inside[0], "a stackless NullPointerException while applying is the known record");
+        assertFalse(inside[1], "a NullPointerException with another stack is still logged");
+        assertTrue(inside[2]);
+        assertFalse(ForgeLogNoise.nullPhaseTurnEvent(record(stackless)), "the mark is cleared afterwards");
+    }
 }

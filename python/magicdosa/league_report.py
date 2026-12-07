@@ -210,6 +210,27 @@ def latest_deck_cells(lg: league.League) -> dict:
     return out
 
 
+def matchup_markdown(lg: league.League) -> str:
+    """Self-play by matchup (2026-12-07, multi-deck self-play): per recorded self-play entry (the champion that
+    played it) and matchup, matches, games, the seat-0 game win rate (deck0 sits in seat 0) and, in a cross pair, the
+    first deck's (name order) game win rate over both seatings. Read from the units' summaries."""
+    lines = ["", "## Self-play by matchup", "",
+             "Seat 0 rate: games won by the deck in seat 0. First deck rate (cross pairs): games won by the first "
+             "deck of the matchup over both seatings (draws count against it).", "",
+             "| played by | matchup | matches | games | seat 0 rate | first deck rate |",
+             "| --- | --- | ---: | ---: | ---: | ---: |"]
+    n = 0
+    for e in lg.state.get("selfplay", []):
+        for k, m in sorted(league.selfplay_matchups(e["runs"]).items()):
+            first = "-" if m["first_rate"] is None else f"{100 * m['first_rate']:.1f}%"
+            lines.append(f"| {e['generation']} | {k.replace('|', ' vs ')} | {m['matches']} | {m['games']} | "
+                         f"{100 * m['seat0_rate']:.1f}% | {first} |")
+            n += 1
+    if not n:
+        lines.append("| - | - | - | - | - | - |")
+    return "\n".join(lines) + "\n"
+
+
 def svg(rs: List[Dict], w: int = 640, h: int = 360) -> str:
     pts = [(sum(r["cumulative"].values()) / 3600, r[k], r["generation"], r["promoted"], k)
            for r in rs for k in ("elo_plain", "elo_flatmc") if r[k] is not None]
@@ -279,10 +300,20 @@ def _table_html(rs: List[Dict]) -> str:
     return ("<table><tr>" + "".join(f"<th>{x}</th>" for x in head) + "</tr>" + "".join(body) + "</table>")
 
 
+def pregame_section(lg: league.League) -> str:
+    """The mulligan table (pregame_metrics, generations/<name>/pregame.json) for progress.md; empty without one."""
+    from . import pregame_metrics as pm
+    gens = [(g, json.loads((lg.gen_dir(g) / "pregame.json").read_text(encoding="utf-8")))
+            for g in lg.state["generations"] if (lg.gen_dir(g) / "pregame.json").exists()]
+    if not gens:
+        return ""
+    return "\n".join(["", "## Mulligan", "", pm.INTRO, ""] + pm.HEADER + pm.trend_rows(gens)) + "\n"
+
+
 def write(root: str | Path, runs: str | Path) -> List[Dict]:
     lg = league.League(root)
     rs = rows(lg, runs)
-    (lg.root / "progress.md").write_text(markdown(rs) + budget_markdown(lg), encoding="utf-8")
+    (lg.root / "progress.md").write_text(markdown(rs) + pregame_section(lg) + budget_markdown(lg) + matchup_markdown(lg), encoding="utf-8")
     (lg.root / "progress.html").write_text(page(rs), encoding="utf-8")
     return rs
 

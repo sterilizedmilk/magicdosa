@@ -108,13 +108,14 @@ public class ReplayAiController extends ObservedAiController {
             Event e = source.peek(seat);
             if (e == null) {
                 source.mismatch(seat, "priority asked; the record has no more");
-                passed();
+                passed(false);
                 return null;
             }
             switch (e.getBodyCase()) {
                 case PASS_PRIORITY -> {
                     source.consume(seat);
-                    passed();
+                    // as recorded: the real seat's pass was the engine's when it had nothing but pass
+                    passed(e.getEngineHandled());
                     return null;
                 }
                 case CAST_SPELL, ACTIVATE_ABILITY, PLAY_LAND, ACTIVATE_MANA_ABILITY -> {
@@ -210,8 +211,8 @@ public class ReplayAiController extends ObservedAiController {
         }
     }
 
-    private void passed() {
-        session.action(player, false, b -> b.setPassPriority(PassPriority.newBuilder().setSeat(seat)));
+    private void passed(boolean engineHandled) {
+        session.action(player, engineHandled, b -> b.setPassPriority(PassPriority.newBuilder().setSeat(seat)));
     }
 
     private SpellAbility action(Event e) {
@@ -1175,6 +1176,31 @@ public class ReplayAiController extends ObservedAiController {
     protected CardCollectionView answerChooseCardsToDelve(int genericAmount, CardCollection grave) {
         ResolutionChoice r = choice("chooseCardsToDelve");
         return r == null ? super.answerChooseCardsToDelve(genericAmount, grave) : new CardCollection(cards(r));
+    }
+
+    /** A real payment's convoke: the recorded cards with the recorded shards (a cost check: Forge AI's own answer). */
+    @Override
+    protected Map<Card, forge.card.mana.ManaCostShard> answerChooseCardsForConvokeOrImprovise(SpellAbility sa,
+            forge.card.mana.ManaCost manaCost, CardCollectionView untappedCards, boolean artifacts, boolean creatures,
+            Integer maxReduction, boolean real) {
+        if (!real) {
+            return super.answerChooseCardsForConvokeOrImprovise(sa, manaCost, untappedCards, artifacts, creatures, maxReduction, false);
+        }
+        ResolutionChoice r = choice("chooseCardsForConvokeOrImprovise");
+        if (r != null) {
+            List<Card> cards = cards(r);
+            List<forge.card.mana.ManaCostShard> shards = convokeShards(r.getValuesList());
+            if (shards != null && shards.size() == cards.size() && cards.size() == r.getChosenCount()
+                    && cards.stream().allMatch(untappedCards::contains)) {
+                Map<Card, forge.card.mana.ManaCostShard> out = new java.util.LinkedHashMap<>();
+                for (int i = 0; i < cards.size(); i++) {
+                    out.put(cards.get(i), shards.get(i));
+                }
+                return out;
+            }
+            source.mismatch(seat, "chooseCardsForConvokeOrImprovise: recorded cards or shards not usable here");
+        }
+        return super.answerChooseCardsForConvokeOrImprovise(sa, manaCost, untappedCards, artifacts, creatures, maxReduction, true);
     }
 
     @Override

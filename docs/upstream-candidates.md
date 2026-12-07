@@ -529,3 +529,45 @@ Root-cause analysis of every entry (Forge file:line, minimal repro, scope, fix o
 - **Fix upstream:** in `DestroyAllAi.willPayUnlessCost`, when the ability's `UnlessSwitched` is true, judge the
   payment as the caster's choice to destroy (weigh the opponent's matching permanents against the payer's), as the
   other AI classes do.
+
+## 29. TokenDb loads tokens lazily into an unsynchronized map; preloadTokens stops at a broken entry (2026-12-07)
+
+- **What:** `TokenDb.loadTokenFromSet` fills `allTokenByName` (a `HashMultimap`) the first time a token of an edition
+  is asked for, with no synchronization. `getToken` calls it on every token creation. `extraTokensByName` (a
+  `TreeMap`) is filled the same way for tokens without an edition. `TokenDb.preloadTokens` would fill the map up
+  front, but it throws on the first edition entry that has no token script (`wrong token name:
+  w_3_3_angel_flying_vigilance`). Only the deck editor's token viewer calls it.
+- **Effect:** two games in one JVM that make a token at the same time can corrupt the map. The league gen1 benchmark
+  (2026-12-07, threads mode, 12 games per JVM) hit an NPE in `CompactHashMap.requireEntries` under
+  `TokenDb.loadTokenFromSet`. It happened in a shadow game making a token, gave one shadow error, and failed the
+  cell's health check.
+- **Our side:** `GameCreation` loads every (edition, token) pair through `loadTokenFromSet` once, before the first
+  game, under its lock. It skips the broken entries, which fail the same way without the load. After that, token
+  lookups only read the map. The load draws no random numbers. Test: `TokenPreloadTest`, 16 threads of lookups
+  leave the map's size unchanged. Still open: `extraTokensByName` for tokens that are in no edition. None of our
+  decks makes one.
+- **Fix upstream:** make the token maps concurrent, or load under a lock. Make `preloadTokens` skip, or report,
+  entries without a script.
+
+## 30. "N or more card types among them" exile costs: canPay ignores the amount, Forge AI cannot pay (2026-12-07)
+
+- **What:** Nethergoyf's escape is `ExileFromGrave<X/Card.Other+withTypesGE4>`.
+  - `CostExile.canPay` strips `+withTypesGE4` and counts card types over *all* the cards that could be exiled, not
+    over X of them. So any X, 0 included, passes the check.
+  - Forge AI's payment (`AiCostDecision.visit(CostExile)` → `ComputerUtil.chooseExileFrom`) passes the type with
+    `+withTypesGE4` still in it to `CardLists.getValidCards`. There `withTypesGE4` reads as a "with keyword" property
+    that no card has, so the list is empty and the cost is never paid for X ≥ 1. Forge AI never casts the escape
+    (deck-intro-1201: offered 16 times, cast 0).
+  - With X = 0, the AI path returns an empty choice. Whether the payment then checks the types was not checked.
+- **Effect:** in the league gen1 Rakdos deck cell (2026-12-07), the agent's escape candidates offered X from 0 to the
+  graveyard's size. The exile choice was delegated to Forge AI. Forge refused the cast every time: 28 unintended
+  fallbacks and 56 re-requests in 33 matches.
+- **Our side:** `ExileWithTypes`.
+  - The X check (`CastChoices.costPayable`) offers only X from the fewest cards that reach N types up to the number
+    of cards.
+  - The delegated exile choice (`AgentCostDecision`, still recorded as `cost:CostExile(...)`) takes the cards in Forge
+    AI's order of preference and keeps those that leave N types reachable.
+  - Test: `FourDeckCastTest.nethergoyfEscapeOffersOnlyXThatReachFourTypesAndIsCast`.
+  - Moving the choice itself to agent-core is audit-adapter D2.
+- **Fix upstream:** in `ComputerUtil.chooseExileFrom`, strip `+withTypesGE` as `CostExile.canPay` does, and choose a
+  set that reaches the types. In `canPay`, or at payment, check the types over the cards actually chosen (X of them).

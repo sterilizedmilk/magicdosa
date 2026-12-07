@@ -35,7 +35,8 @@ import java.util.stream.Stream;
  * teacher did and the seat's game result:
  *
  * <ul>
- *   <li>{@code v_here}: the value of the start position as it is (the module's valuation, no edit);</li>
+ *   <li>{@code v_here}: the value of the start position as it is (the module's valuation, no edit), on the request as
+ *       agent-core encoded it live (with the summaries recorded on the answer, as the shards have them);</li>
  *   <li>MULLIGAN: {@code keep_best} / {@code keep_mean} (cards still owed bottomed the best way / mean over the ways),
  *       {@code mull_best} (the module's mulligan value: the mean over the dealt hands of each hand's best bottom cards,
  *       the same samples as the module) and {@code mull_mean} (each dealt hand's mean over its bottom combinations
@@ -155,7 +156,12 @@ public final class PregameCalibration {
     }
 
     static String row(PregameValue pv, String game, DecisionRecord d, GameOver over) {
-        DecisionRequest q = d.getRequest();
+        // the request as agent-core encoded it live: the combat summary, available mana and derived inputs agent-core
+        // attached (ShadowGame, before PregameValue answers) are recorded on the answer, not on the logged request
+        // (ShardWriter reads them the same way). Without this the values miss inputs the network was trained with
+        // (2026-12-07: gen0's 5c-1 first run, ECE 0.055, was mostly that)
+        DecisionRequest q = d.hasResponse() ? magicdosa.agent.search.CombatFeatures.asEncoded(d.getRequest(), d.getResponse())
+            : d.getRequest();
         Observation o = q.getObservation();
         int seat = q.getSeat();
         int m = PregameValue.mulligans(o, seat);

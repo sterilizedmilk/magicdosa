@@ -136,8 +136,9 @@ def test_full_generation_and_rerun_is_a_no_op(root):
     assert lp.run() == "finished"
     kinds = [k for k, _ in f.calls]
     assert kinds.count("selfplay") == 5
-    assert kinds[5:] == ["input-coverage", "magicdosa.finetune", "magicdosa.export", "magicdosa.league", "magicdosa.league",
-                         "magicdosa.league",  # register, alarms (policy), value-trend
+    assert kinds[5:] == ["magicdosa.league",  # pregame metrics of the champion's self-play (collect)
+                         "input-coverage", "magicdosa.finetune", "magicdosa.export", "magicdosa.league", "magicdosa.league",
+                         "magicdosa.league", "magicdosa.league",  # register, alarms (policy), value-trend, pregame metrics
                          "league-at-promote", "league-at-bench", "magicdosa.league", "magicdosa.league",
                          "magicdosa.league", "magicdosa.league_report"]
     st = json.loads((root / "loop" / "gen1" / "state.json").read_text())
@@ -147,6 +148,8 @@ def test_full_generation_and_rerun_is_a_no_op(root):
     lg = league.League(root)
     assert lg.state["champion"] == "gen1" and league.buffer_runs(lg) == [st["steps"]["selfplay"]["run"]]
     assert (root / "progress.md").exists()
+    assert json.loads((lg.gen_dir("gen0") / "pregame.json").read_text())["play"]["games"] == 0  # empty fake shards
+    assert "observation_failures" not in st
     # a new run starts the next generation; the finished one is not touched
     f2 = Fake()
     assert loop.Loop(root, executor=f2).gen == "gen2"
@@ -258,7 +261,18 @@ def test_threads_mode(root):
     lp = loop.Loop(root, executor=Fake())
     plan = lp.selfplay_plan()
     assert plan["units"] == [("u0", 0, 209)] and "-Dmagicdosa.h2hThreads=8" in plan["props"]
-    assert lp.league_at("promote")["env"] == {"NO_DECIDE": "1", "LEAGUE_THREADS": "8"}
+    assert lp.league_at("promote")["env"] == {"NO_DECIDE": "1", "LEAGUE_THREADS": "8", "LEAGUE_AGENT_XMX": "2g"}
+
+
+def test_chain_scripts_override(root, tmp_path):
+    lp = loop.Loop(root, executor=Fake())
+    assert Path(lp.league_at("bench")["argv"][1]).parent == Path(lp.cfg["chain_dir"])
+    cfg = json.loads((root / "league.json").read_text())
+    cfg["loop"]["chain_scripts"] = str(tmp_path / "chain-frozen")
+    (root / "league.json").write_text(json.dumps(cfg))
+    lp = loop.Loop(root, executor=Fake())
+    assert Path(lp.league_at("bench")["argv"][1]) == tmp_path / "chain-frozen" / "league-at.sh"
+    assert "chain-frozen" not in lp.classpath()  # builds and cp-template.txt stay in chain_dir
 
 
 def test_dry_run_prints_every_command_and_writes_nothing(root):
@@ -398,3 +412,151 @@ def test_unit_games_sums_the_lanes_of_a_threads_unit(tmp_path):
     (tmp_path / "summary.txt").write_text("x vs y: matches=40 games=97 errors=0\nRESULT PASS\n")
     assert loop.Loop.unit_games(tmp_path) == 97
     assert loop.Loop.unit_games(tmp_path / "none") is None
+
+
+# ---------------------------------------------------------------- multi-deck self-play (2026-12-07)
+
+FOUR = ["IzzetProwess.dck", "AzoriousControl.dck", "Yawgmoth.dck", "RakdosMidrange.dck"]
+
+
+def _all_decks(root, **mu):
+    cfg = json.loads((root / "league.json").read_text())
+    cfg["loop"]["selfplay_matchups"] = {"mode": "all", "decks": FOUR, **mu}
+    (root / "league.json").write_text(json.dumps(cfg))
+
+
+class SeatedFake(Fake):
+    """Writes HeadToHead's real summary lines for the unit's decks: deck0 (seat 0) wins `seat0` of every 3 games."""
+
+    def __init__(self, seat0=2, **kw):
+        super().__init__(**kw)
+        self.seat0 = seat0
+        self.batches = []
+
+    def run(self, jobs):
+        self.batches.append(len(jobs))
+        return super().run(jobs)
+
+    def do_selfplay(self, j):
+        a = j["argv"]
+        i = a.index("magicdosa.runner.forge.harness.HeadToHead")
+        d0, d1, matches = a[i + 2], a[i + 3], int(a[i + 4])
+        out = Path(j["out"])
+        out.mkdir(parents=True, exist_ok=True)
+        games = 3 * matches
+        won = self.seat0 * matches
+        (out / "summary.txt").write_text(
+            f"seat 0 won {won} of {games} games with x1-A in it, 0 of 0 with x1-B in it\n"
+            f"{d0} (agent, random) vs {d1} (Forge AI): matches={matches} games={games} errors=0\n" + self.unit_tail)
+        return 0
+
+
+def test_single_mode_is_the_izzet_mirror_as_before(root):
+    plan = loop.Loop(root, executor=Fake()).selfplay_plan()
+    assert "matchups" not in plan and "-Dmagicdosa.h2hFixedSeats=true" not in plan["props"]
+    job = loop.Loop(root, executor=Fake()).unit_job("u0", 0, 42, plan)
+    i = job["argv"].index("magicdosa.runner.forge.harness.HeadToHead")
+    assert job["argv"][i + 2:i + 4] == ["IzzetProwess.dck", "IzzetProwess.dck"]
+
+
+def test_all_decks_lay_out_ten_matchups_with_both_seatings(root):
+    _all_decks(root)
+    plan = loop.Loop(root, executor=Fake()).selfplay_plan()
+    units = plan["units"]
+    assert len(units) == 16  # 4 mirrors + 6 cross pairs in both seatings
+    assert sum(u[2] for u in units) == 209 and plan["jobs"] == 5
+    assert sorted((u[1], u[1] + u[2]) for u in units)[0][0] == 0
+    keys = sorted(k for u in units for k in range(u[1], u[1] + u[2]))
+    assert keys == list(range(209))  # each match key of the seed block once
+    per = {}
+    for name, _f, n in units:
+        d0, d1 = plan["decks"][name]
+        per.setdefault(league.matchup_key(d0, d1), []).append(n)
+        assert name.endswith(f"-{league.deck_stem(d0)}-{league.deck_stem(d1)}")
+    assert len(per) == 10 and all(sum(v) in (20, 21) for v in per.values())  # balanced
+    assert all(abs(v[0] - v[1]) <= 1 for k, v in per.items() if len(v) == 2)  # each deck in seat 0 for half
+    assert "-Dmagicdosa.h2hFixedSeats=true" in plan["props"]
+    again = loop.Loop(root, executor=Fake()).selfplay_plan()
+    assert again["units"] == units and again["decks"] == plan["decks"]  # seeded: reproducible
+    name, first, n = units[3]
+    job = loop.Loop(root, executor=Fake()).unit_job(name, first, n, plan)
+    i = job["argv"].index("magicdosa.runner.forge.harness.HeadToHead")
+    assert tuple(job["argv"][i + 2:i + 4]) == plan["decks"][name]
+    assert f"-Dmagicdosa.firstMatch={first}" in job["argv"] and job["argv"][i + 5].endswith(name)
+
+
+def test_matchup_weights_and_refusals(root):
+    _all_decks(root, weights={"Yawgmoth.dck|Yawgmoth.dck": 0, "IzzetProwess.dck|IzzetProwess.dck": 3})
+    plan = loop.Loop(root, executor=Fake()).selfplay_plan()
+    per = {}
+    for name, _f, n in plan["units"]:
+        k = league.matchup_key(*plan["decks"][name])
+        per[k] = per.get(k, 0) + n
+    assert "Yawgmoth.dck|Yawgmoth.dck" not in per and len(per) == 9
+    assert per["IzzetProwess.dck|IzzetProwess.dck"] in (57, 58)  # 3 / 11 of 209
+    _all_decks(root, weights={"Yawgmoth.dck|AzoriousControl.dck": 1})
+    with pytest.raises(loop.StepFailed, match="name order"):
+        loop.Loop(root, executor=Fake()).selfplay_plan()
+    _all_decks(root, weights={"AzoriousControl.dck|Brood.dck": 1})
+    with pytest.raises(loop.StepFailed, match="outside"):
+        loop.Loop(root, executor=Fake()).selfplay_plan()
+    cfg = json.loads((root / "league.json").read_text())
+    cfg["loop"]["selfplay_matchups"] = {"mode": "both"}
+    (root / "league.json").write_text(json.dumps(cfg))
+    with pytest.raises(loop.StepFailed, match="'single' or 'all'"):
+        loop.Loop(root, executor=Fake()).selfplay_plan()
+
+
+def test_cross_deck_units_randomize_only_the_side_whose_deck_is_on(root):
+    # side A always plays deck0 and side B deck1 (h2hFixedSeats), so a side's own properties follow its deck
+    _all_decks(root)
+    cfg = json.loads((root / "league.json").read_text())
+    cfg["budget_random"] = {"on": ["RakdosMidrange.dck"],
+                            "settings": {"RakdosMidrange.dck": {"full_budget_p": 0.5, "reduced_budget_fraction": 0.25}}}
+    (root / "league.json").write_text(json.dumps(cfg))
+    lp = loop.Loop(root, executor=Fake())
+    plan = lp.selfplay_plan()
+    assert not league.budget_random_props(plan["props"])  # nothing shared by both seats
+    seen = set()
+    for name, first, n in plan["units"]:
+        d0, d1 = plan["decks"][name]
+        job = lp.unit_job(name, first, n, plan)
+        r = league.budget_random_props(job["argv"])
+        sides = {p.split(".")[1] for p in r}
+        assert sides == ({"sideA"} if d0 == "RakdosMidrange.dck" else set()) | (
+            {"sideB"} if d1 == "RakdosMidrange.dck" else set()), (d0, d1, r)
+        assert all(p.endswith(("fullBudgetP=0.5", "reducedBudgetFraction=0.25")) for p in r)
+        seen.add(frozenset(sides))
+    assert seen == {frozenset(), frozenset({"sideA"}), frozenset({"sideB"}), frozenset({"sideA", "sideB"})}
+    holdout = lp.play_plan(10, "holdout-gen0", lp.holdout_dir(), "hgen0-", reserved="holdout")
+    assert not league.budget_random_props(holdout["props"])  # the holdout stays full budget
+
+
+def test_threads_mode_runs_one_matchup_unit_at_a_time_with_its_lanes(root):
+    _all_decks(root)
+    cfg = json.loads((root / "league.json").read_text())
+    cfg["loop"]["parallel"] = {"mode": "threads", "workers": 5, "threads": 8}
+    (root / "league.json").write_text(json.dumps(cfg))
+    lp = loop.Loop(root, executor=Fake())
+    plan = lp.selfplay_plan()
+    assert plan["jobs"] == 1 and not any(p.startswith("-Dmagicdosa.h2hThreads=") for p in plan["props"])
+    name, first, n = plan["units"][0]
+    assert f"-Dmagicdosa.h2hThreads={min(8, n)}" in lp.unit_job(name, first, n, plan)["argv"]
+
+
+def test_multi_deck_selfplay_records_matchups_in_state_and_progress(root):
+    _all_decks(root)
+    f = SeatedFake(seat0=2, games_per_unit=0)
+    lp = loop.Loop(root, executor=f)
+    lp.step_selfplay()
+    assert f.batches and max(f.batches) <= 5 and sum(f.batches) == 16  # in batches of the workers
+    st = json.loads((root / "loop" / "gen1" / "state.json").read_text())
+    mu = st["steps"]["selfplay"]["matchups"]
+    assert len(mu) == 10 and sum(m["matches"] for m in mu.values()) == 209
+    assert all(abs(m["seat0_rate"] - 2 / 3) < 1e-9 for m in mu.values())
+    cross = mu["AzoriousControl.dck|IzzetProwess.dck"]
+    assert cross["first_rate"] is not None and mu["Yawgmoth.dck|Yawgmoth.dck"]["first_rate"] is None
+    lg = league.League(root)
+    league.add_selfplay(lg, "gen0", [str(lp.selfplay_dir())])
+    md = league_report.matchup_markdown(lg)
+    assert md.count("| gen0 |") == 10 and "AzoriousControl.dck vs IzzetProwess.dck" in md and "66.7%" in md

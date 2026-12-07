@@ -708,6 +708,109 @@ def seat_budget_props(lg: League, side: str, deck: str) -> List[str]:
     return [] if pf is None else randomization_props(side, *pf)
 
 
+# ---------------------------------------------------------------- multi-deck self-play (user decision 2026-12-07)
+
+def matchup_key(x: str, y: str) -> str:
+    """The unordered matchup of two decks: "<deck>|<deck>" in name order (mirrors "<deck>|<deck>" of one deck)."""
+    a, b = sorted((x, y))
+    return f"{a}|{b}"
+
+
+def all_matchups(decks: Sequence[str]) -> List[tuple]:
+    """Every matchup of the decks, mirrors first, then the cross pairs (4 decks: 4 + 6 = 10), each as (x, y) with
+    x <= y by name."""
+    ds = sorted(set(decks))
+    return [(d, d) for d in ds] + [(x, y) for i, x in enumerate(ds) for y in ds[i + 1:]]
+
+
+def matchup_layout(decks: Sequence[str], weights: Dict[str, float], matches: int, seed: int) -> List[tuple]:
+    """The self-play matches of a seed block by matchup: (deck0, deck1, matches) groups in the order they take the
+    block's match keys. Each matchup gets its weight's share of the matches (weights by matchup_key, default 1, 0
+    leaves it out), rounded by largest remainder with ties drawn from the seed; a cross pair's matches are split
+    between its two seatings (each deck in seat 0 for half, the odd one by a seeded coin); the groups' order is a
+    seeded shuffle. Reproducible: the same decks, weights, match count and seed give the same layout."""
+    import random
+    rng = random.Random(f"selfplay-matchups:{seed}")
+    pairs = [(m, float(weights.get(matchup_key(*m), 1.0))) for m in all_matchups(decks)]
+    pairs = [(m, w) for m, w in pairs if w > 0]
+    if not pairs:
+        raise ValueError("no matchup has a positive weight")
+    total = sum(w for _, w in pairs)
+    exact = [matches * w / total for _, w in pairs]
+    quota = [int(math.floor(e)) for e in exact]
+    tie = [rng.random() for _ in pairs]
+    order = sorted(range(len(pairs)), key=lambda i: (-(exact[i] - quota[i]), tie[i]))
+    for i in order[:matches - sum(quota)]:
+        quota[i] += 1
+    groups = []
+    for ((x, y), _w), q in zip(pairs, quota):
+        if x == y:
+            groups.append((x, y, q))
+        else:
+            first = q // 2 + (q % 2 if rng.random() < 0.5 else 0)
+            groups += [(x, y, first), (y, x, q - first)]
+    groups = [g for g in groups if g[2] > 0]
+    rng.shuffle(groups)
+    return groups
+
+
+def draw_matchup(decks: Sequence[str], weights: Dict[str, float], seed: int, key: int) -> tuple:
+    """One seated matchup (deck0, deck1) drawn by weight from the seed and a match key (the extra unit a short
+    self-play run adds)."""
+    import random
+    rng = random.Random(f"selfplay-matchup:{seed}:{key}")
+    pairs = [(m, float(weights.get(matchup_key(*m), 1.0))) for m in all_matchups(decks)]
+    pairs = [(m, w) for m, w in pairs if w > 0]
+    x, y = rng.choices([m for m, _ in pairs], [w for _, w in pairs])[0]
+    return (x, y) if rng.random() < 0.5 else (y, x)
+
+
+_LANE_DECKS = re.compile(r"^(\S+) \(agent, random\) vs (\S+) \(Forge AI\): matches=(\d+) games=(\d+)", re.M)
+_SEAT0 = re.compile(r"^seat 0 won (\d+) of (\d+) games with .+? in it, (\d+) of (\d+) with .+? in it", re.M)
+
+
+def unit_matchup(summary: str | Path) -> Optional[Dict]:
+    """deck0, deck1, matches, games and seat-0 games won of one HeadToHead unit (its summary.txt). Decks belong to
+    seats (deck0 is seat 0's), so seat 0's wins are deck0's. None without a summary."""
+    f = Path(summary)
+    if not f.exists():
+        return None
+    t = f.read_text(encoding="utf-8", errors="replace")
+    lanes = _LANE_DECKS.findall(t)
+    if not lanes:
+        return None
+    s = _SEAT0.search(t)
+    won = (int(s.group(1)) + int(s.group(3))) if s else None
+    return {"deck0": lanes[0][0], "deck1": lanes[0][1], "matches": sum(int(l[2]) for l in lanes),
+            "games": sum(int(l[3]) for l in lanes), "seat0_won": won}
+
+
+def selfplay_matchups(run_dirs: Sequence[str | Path]) -> Dict[str, Dict]:
+    """Per matchup (matchup_key) of self-play runs (their unit folders with a summary.txt): matches, games, the
+    seat-0 game win rate, and in a cross pair the first deck's (by name) game win rate over both seatings."""
+    out: Dict[str, Dict] = {}
+    for run in run_dirs:
+        d = Path(run)
+        for sub in sorted(d.iterdir()) if d.exists() else []:
+            u = unit_matchup(sub / "summary.txt") if sub.is_dir() else None
+            if u is None:
+                continue
+            k = matchup_key(u["deck0"], u["deck1"])
+            m = out.setdefault(k, {"matches": 0, "games": 0, "seat0_won": 0, "first_won": 0})
+            m["matches"] += u["matches"]
+            m["games"] += u["games"]
+            won = u["seat0_won"] or 0
+            m["seat0_won"] += won
+            # games deck0 won are the first deck's when it sits in seat 0, else the second deck's
+            m["first_won"] += won if u["deck0"] == k.split("|")[0] else u["games"] - won
+    for k, m in out.items():
+        g = max(1, m["games"])
+        m["seat0_rate"] = m["seat0_won"] / g
+        x, y = k.split("|")
+        m["first_rate"] = None if x == y else m["first_won"] / g  # draws count against the first deck
+    return out
+
+
 def ratio_plan(lg: League, deck: str, runs: str | Path, model: Optional[str] = None) -> List[Dict]:
     """The ratio measurement of a deck (its own run kind, never part of promotion or the benchmark): search vs search
     in the deck's mirror with one model (the champion by default), side A on the full budget, side B randomized at
@@ -895,7 +998,7 @@ def holdout_value(checkpoint: str | Path, tables) -> Dict:
     net, _ = finetune.load_net(checkpoint)
     net.eval()
     has_aux = getattr(net.config, "aux_outcome", False)
-    v_all, y_all, own_all, cls_all, aux_all = [], [], [], [], []
+    v_all, y_all, own_all, cls_all, aux_all, mu_all = [], [], [], [], [], []
     gap = value_target.GapAccumulator()
     facts = {}
     with torch.no_grad():
@@ -909,6 +1012,7 @@ def holdout_value(checkpoint: str | Path, tables) -> Dict:
             gap.add(v.numpy(), bk[rows], nk[rows], mine[rows], keep)
             v_all.append(v.numpy()[keep])
             y_all.append(shards.value_targets(t)[rows][keep])
+            mu_all += [finetune.matchup(t)] * int(keep.sum())
             own_all.append(own[rows][keep])
             cls_all.append(cls[rows][keep])
             if has_aux:
@@ -918,6 +1022,11 @@ def holdout_value(checkpoint: str | Path, tables) -> Dict:
     out = {**value_errors(v, y), "auc": finetune.auc(v, y), "by_own_turn": outcome.value_by_bucket(v, y, own),
            "draw_rate": outcome.draw_rate(cls), "time_gap": gap.result(),
            "value_target": value_target.from_checkpoint(torch.load(str(checkpoint), map_location="cpu"))}
+    # per matchup from the deciding seat's side ("<our deck> vs <opponent deck>", the label training balances on;
+    # multi-deck self-play 2026-12-07): one entry while the holdout is a single mirror
+    mu = np.array(mu_all)
+    out["by_matchup"] = {k: {**value_errors(v[mu == k], y[mu == k]), "auc": finetune.auc(v[mu == k], y[mu == k])}
+                         for k in sorted(set(mu_all))}
     if has_aux:
         out["aux"] = outcome.aux_by_bucket(np.concatenate(aux_all), cls, own)
     return out
@@ -943,6 +1052,30 @@ def value_trend(lg: League, name: str, value_fn=holdout_value) -> Optional[Dict]
     lg.event("value-trend", name, auc=value.get("auc"), ece=value.get("ece"))
     lg.save()
     return value
+
+
+def pregame_metrics(lg: League, name: str, start_values: bool = False, calibration: Optional[str] = None,
+                    play: Sequence[str] = (), value_fn=None) -> Dict:
+    """Mulligan metrics of generation `name` (magicdosa.pregame_metrics; user decision 2026-12-07, observation only)
+    merged into generations/<name>/pregame.json, and <root>/pregame-trend.md over every generation. start_values: the
+    generation's value head on the holdout's start positions; calibration: a PregameCalibration TSV of its model;
+    play: run folders of its own games."""
+    from . import pregame_metrics as pm, shards
+    parts: Dict = {}
+    if start_values:
+        holdout = holdout_shards(lg)
+        if holdout:
+            tables = [shards.read_shard(q, holdout_protocols(lg)) for q in holdout]
+            parts["start_values"] = (value_fn or pm.start_values)(lg.model(name, "pt"), tables)
+    if calibration:
+        parts["calibration"] = {**pm.calibration(calibration), "tsv": str(calibration)}
+    if play:
+        parts["play"] = {**pm.play(pm.run_shards(play)), "runs": [str(r) for r in play]}
+    out = pm.update(lg.gen_dir(name), name, time=_now(), **parts)
+    pm.write_trend(lg.root, list(lg.state["generations"]), lg.gen_dir)
+    lg.event("pregame-metrics", name, parts=sorted(parts))
+    lg.save()
+    return out
 
 
 def write_value_trend(lg: League) -> None:
@@ -975,6 +1108,18 @@ def write_value_trend(lg: League) -> None:
                      + " / ".join(_f(b.get(k, {}).get("ece")) for k in buckets) + " | "
                      + " / ".join(str(b.get(k, {}).get("rows", 0)) for k in buckets)
                      + f" | {aux_s} | {_f(v.get('draw_rate'))} | {gap_s} |")
+    per, several = [], False
+    for g in lg.state["generations"]:
+        f = lg.gen_dir(g) / "value.json"
+        if f.exists():
+            bm = json.loads(f.read_text(encoding="utf-8")).get("by_matchup") or {}
+            several |= len(bm) > 1
+            for k, m in sorted(bm.items()):
+                per.append(f"| {g} | {k} | {m.get('rows', 0)} | {_f(m.get('auc'))} | {_f(m.get('ece'))} | "
+                           f"{_f(m.get('bce'))} |")
+    if several:  # a single-mirror holdout's one matchup would repeat the table above
+        lines += ["", "## By matchup", "", "The same on each matchup's rows, from the deciding seat's side.", "",
+                  "| generation | matchup | rows | AUC | ECE | BCE |", "| --- | --- | ---: | ---: | ---: | ---: |", *per]
     (lg.root / "value-trend.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
@@ -1063,12 +1208,37 @@ def check_prior_props(lg: League, name: str, props: Sequence[str]) -> None:
             raise SystemExit(f"-Dmagicdosa.search.prior=policy refused: {why}")
 
 
+def h2h_label(props: Sequence[str], side: str) -> str:
+    """The name HeadToHead gives side A or B of a run with these properties (HeadToHead.label): its shards folder is
+    shards-<name>. forge-ai / forge-ai-flatmc, random, network, or x<budget multiplier> for a searching side; when both
+    sides get the same name, -A / -B follow it."""
+    def one(s: str, multiplier: str) -> str:
+        val = {}
+        for p in props:
+            if p.startswith("-D") and "=" in p:
+                k, v = p[2:].split("=", 1)
+                val[k] = v
+        policy = val.get(f"magicdosa.agentPolicy{s}", val.get("magicdosa.agentPolicy", "random"))
+        if policy == "forge-ai":
+            return "forge-ai-flatmc" if val.get(f"magicdosa.flatMonteCarlo{s}") == "true" else "forge-ai"
+        if policy in ("random", "network"):
+            return policy
+        return "x" + val.get(f"magicdosa.agentBudgetMultiplier{s}", multiplier)
+    a, b = one("A", "1"), one("B", "4")
+    return (a if side == "A" else b) + (f"-{side}" if a == b else "")
+
+
 def entropy_shards(lg: League, name: str, plan: Sequence[Dict]) -> List[str]:
-    """Shards of generation `name` (its shards-<name> folders) in the prior-health entropy runs of a gen0_runs plan.
-    Crashed, unfinished and repro folders never count (finetune.not_training_data)."""
+    """Shards of generation `name` (side B, HeadToHead's shards-<h2h_label> folder of that side) in the prior-health
+    entropy runs of a gen0_runs plan. Crashed, unfinished and repro folders never count (finetune.not_training_data).
+    (Until 12-07 this looked for shards-<name>, a folder HeadToHead never writes: the search side's is shards-x1.)"""
     want = set(lg.config["gen0_acceptance"]["prior_health"].get("entropy_runs", []))
-    dirs = [p["dir"] for p in plan if p["accept"] in want and Path(p["dir"]).exists()]
-    return [q for q in holdout_paths({"kind": "runs", "runs": dirs}) if f"shards-{name}" in Path(q).parts]
+    out = []
+    for p in plan:
+        if p["accept"] in want and Path(p["dir"]).exists():
+            own = "shards-" + h2h_label(p["props"], "B")
+            out += [q for q in holdout_paths({"kind": "runs", "runs": [p["dir"]]}) if own in Path(q).parts]
+    return out
 
 
 def gen0_acceptance(lg: League, name: str, runs: str | Path, value_fn=holdout_value,
@@ -1717,6 +1887,13 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
     s.add_argument("--no-policy", action="store_true"); s.add_argument("--threads", type=int, default=4)
     s = sub.add_parser("value-trend", help="holdout value accuracy per own-turn bucket -> value.json, value-trend.md")
     s.add_argument("root"); s.add_argument("name"); s.add_argument("--threads", type=int, default=4)
+    s = sub.add_parser("pregame-metrics", help="mulligan metrics of a generation -> pregame.json, pregame-trend.md "
+                                               "(observation only, magicdosa.pregame_metrics)")
+    s.add_argument("root"); s.add_argument("name")
+    s.add_argument("--start-values", action="store_true", help="the value head on the holdout's start positions")
+    s.add_argument("--calibration", help="agent-core PregameCalibration TSV of this generation's model")
+    s.add_argument("--play", nargs="*", default=[], help="run folders of this generation's own games (shards)")
+    s.add_argument("--threads", type=int, default=4)
     s = sub.add_parser("rollback"); s.add_argument("root"); s.add_argument("--to"); s.add_argument("--reason", required=True)
     s = sub.add_parser("status"); s.add_argument("root")
     a = ap.parse_args(argv)
@@ -1783,6 +1960,13 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
         _setup_threads(a.threads)
         v = value_trend(lg, a.name)
         print("value-trend: no holdout" if v is None else json.dumps({k: v[k] for k in ("rows", "auc", "ece")}))
+    elif a.cmd == "pregame-metrics":
+        if a.start_values and holdout_shards(lg):  # torch only for the value head (--play and --calibration need none)
+            from .pretrain import _setup_threads
+            _setup_threads(a.threads)
+        d = pregame_metrics(lg, a.name, start_values=a.start_values, calibration=a.calibration, play=a.play)
+        print(json.dumps({k: (v.get("ece") if k == "start_values" else v.get("agree") if k == "calibration"
+                              else v.get("games")) for k, v in d.items() if isinstance(v, dict)}))
     elif a.cmd == "promote":
         p = [x for x in plan(lg, a.name, a.runs) if is_promotion_run(x)]
         if not p:
