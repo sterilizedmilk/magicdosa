@@ -1,0 +1,167 @@
+package magicdosa.agent.shadow;
+
+import magicdosa.agent.model.Evaluator;
+import magicdosa.protocol.v1.Candidate;
+import magicdosa.protocol.v1.CardCount;
+import magicdosa.protocol.v1.DecisionRequest;
+import magicdosa.protocol.v1.DecisionResponse;
+import magicdosa.protocol.v1.DecisionType;
+import magicdosa.protocol.v1.GameObject;
+import magicdosa.protocol.v1.MatchContext;
+import magicdosa.protocol.v1.MatchPlayer;
+import magicdosa.protocol.v1.Observation;
+import magicdosa.protocol.v1.PlayerState;
+import magicdosa.protocol.v1.SelectionConstraints;
+import magicdosa.protocol.v1.Zone;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+
+import java.util.List;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/**
+ * The per-match mulligan values (2026-12-07 user decision, docs/mulligan-value.md): the backward recursion
+ * V(4) -> V(5) -> V(6), the cache per seat and match, determinism by seed, and the MULLIGAN decision with them. A
+ * synthetic start position: seat 0's 60 is 24 lands ("land") and 36 spells ("spell").
+ */
+class MulliganTableTest {
+    @BeforeEach
+    void clean() {
+        MulliganTable.clear();
+    }
+
+    /** A MULLIGAN request of seat 0 holding {@code lands} lands of 7, its library hidden, after {@code m} mulligans. */
+    static DecisionRequest request(int lands, int m, long seed, String match, int startingSeat) {
+        Observation.Builder o = Observation.newBuilder().setViewerSeat(0);
+        o.setMatch(MatchContext.newBuilder().setMatchId(match).setGameNumber(1).setStartingSeat(startingSeat)
+            .addPlayers(MatchPlayer.newBuilder().setSeat(0).setDeckName("test")
+                .addCurrentDeck(CardCount.newBuilder().setOracleId("land").setCount(24))
+                .addCurrentDeck(CardCount.newBuilder().setOracleId("spell").setCount(36)))
+            .addPlayers(MatchPlayer.newBuilder().setSeat(1).setDeckName("other")));
+        o.addPlayers(PlayerState.newBuilder().setSeat(0).setHandSize(7 - m).setLibrarySize(53 + m).setMulligans(m));
+        o.addPlayers(PlayerState.newBuilder().setSeat(1).setHandSize(7).setLibrarySize(53));
+        long id = 1;
+        for (int i = 0; i < 7 - m; i++) {
+            o.addObjects(GameObject.newBuilder().setId(id++).setZone(Zone.ZONE_HAND).setOwnerSeat(0)
+                .setControllerSeat(0).setOracleId(i < lands ? "land" : "spell").setFace(1));
+        }
+        for (int i = 0; i < 53 + m; i++) {
+            o.addObjects(GameObject.newBuilder().setId(id++).setZone(Zone.ZONE_LIBRARY).setOwnerSeat(0));
+        }
+        return DecisionRequest.newBuilder().setGameId(match + "-g1").setDecisionId(1).setSeat(0).setSeed(seed)
+            .setType(DecisionType.DECISION_TYPE_MULLIGAN)
+            .addCandidates(Candidate.newBuilder().setKeep(true)).addCandidates(Candidate.newBuilder().setKeep(false))
+            .setConstraints(SelectionConstraints.newBuilder().setMin(1).setMax(1)).setObservation(o).build();
+    }
+
+    /** A value read off the start position: {@link #value} of the seat's hand. */
+    private abstract static class ByHand implements Evaluator {
+        abstract double value(int hand, int lands);
+
+        @Override
+        public Evaluation evaluate(DecisionRequest r, List<Integer> candidates, List<Integer> chosen) {
+            int hand = 0;
+            int lands = 0;
+            for (GameObject g : r.getObservation().getObjectsList()) {
+                if (g.getZone() == Zone.ZONE_HAND && g.getOwnerSeat() == r.getSeat()) {
+                    hand++;
+                    lands += "land".equals(g.getOracleId()) ? 1 : 0;
+                }
+            }
+            return new Evaluation(new float[candidates.size()], value(hand, lands));
+        }
+
+        @Override
+        public void close() {
+        }
+    }
+
+    /** Worth a tenth per card in hand: V(4) .4, V(5) max(.5, .4), V(6) max(.6, .5). */
+    private static final class Cards extends ByHand {
+        @Override
+        double value(int hand, int lands) {
+            return hand / 10.0;
+        }
+    }
+
+    /** Best with three lands; nothing without one. */
+    private static final class Lands extends ByHand {
+        @Override
+        double value(int hand, int lands) {
+            return Math.max(0, 1 - Math.abs(lands - 3) / 3.0);
+        }
+    }
+
+    @Test
+    void theLevelsAreComputedBackwards() {
+        MulliganTable.Values v = MulliganTable.compute(new Cards(), request(3, 0, 7, "m", 0));
+        assertEquals(0.4, v.v4(), 1e-6);
+        assertEquals(0.5, v.v5(), 1e-6);
+        assertEquals(0.6, v.v6(), 1e-6);
+        assertEquals(MulliganTable.HANDS6, v.hands6());
+        assertEquals(MulliganTable.HANDS5, v.hands5());
+        assertEquals(MulliganTable.HANDS4, v.hands4());
+        assertEquals(MulliganTable.HANDS4 * 35L + MulliganTable.HANDS5 * 21L + MulliganTable.HANDS6 * 7L, v.evaluations());
+        assertEquals(0.6, v.mulligan(0), 1e-6);
+        assertEquals(0.5, v.mulligan(1), 1e-6);
+        assertEquals(0.4, v.mulligan(2), 1e-6);
+        assertTrue(Double.isNaN(v.mulligan(3)), "at four cards the seat keeps");
+
+        // a lower level's value is a floor for the one above (max(keep, V(next)) per hand)
+        MulliganTable.Values l = MulliganTable.compute(new Lands(), request(3, 0, 7, "m", 0));
+        assertTrue(l.v5() >= l.v4() && l.v6() >= l.v5(), l.toString());
+        assertTrue(l.v6() > 0.5, "most 6-card starts of a 24-land deck hold 2-4 lands: " + l);
+    }
+
+    @Test
+    void theTableIsComputedOncePerSeatAndKeyAndReused() {
+        Evaluator net = new Lands();
+        MulliganTable.Values first = MulliganTable.values(net, "model", request(0, 0, 7, "match-a", 0));
+        assertFalse(first.cached());
+        // the match's next game, another seed: the same table
+        MulliganTable.Values again = MulliganTable.values(net, "model", request(3, 0, 99, "match-a", 0));
+        assertTrue(again.cached());
+        assertEquals(first.v6(), again.v6());
+        // on the draw, another model, another match: computed again
+        assertFalse(MulliganTable.values(net, "model", request(3, 0, 7, "match-a", 1)).cached());
+        assertFalse(MulliganTable.values(net, "model2", request(3, 0, 7, "match-a", 0)).cached());
+        assertFalse(MulliganTable.values(net, "model", request(3, 0, 7, "match-b", 0)).cached());
+        // a sideboarded 60 is another key
+        DecisionRequest r = request(3, 0, 7, "match-a", 0);
+        DecisionRequest boarded = r.toBuilder().setObservation(r.getObservation().toBuilder().setMatch(
+            r.getObservation().getMatch().toBuilder().setPlayers(0, r.getObservation().getMatch().getPlayers(0).toBuilder()
+                .setCurrentDeck(0, CardCount.newBuilder().setOracleId("land").setCount(23))
+                .addCurrentDeck(CardCount.newBuilder().setOracleId("hate").setCount(1))))).build();
+        assertFalse(MulliganTable.values(net, "model", boarded).cached());
+    }
+
+    @Test
+    void theSameSeedGivesTheSameValues() {
+        Evaluator net = new Lands();
+        MulliganTable.Values a = MulliganTable.compute(net, request(0, 0, 7, "m", 0));
+        MulliganTable.Values b = MulliganTable.compute(net, request(0, 0, 7, "m", 0));
+        assertEquals(a, b);
+        MulliganTable.Values c = MulliganTable.compute(net, request(0, 0, 8, "m", 0));
+        assertNotEquals(a.v4(), c.v4(), "another seed deals other hands");
+    }
+
+    @Test
+    void aLandless7MulligansAndAGood7Keeps() {
+        PregameValue pv = new PregameValue(new Lands());
+        DecisionResponse landless = pv.decide(request(0, 0, 7, "m", 0));
+        assertTrue(!request(0, 0, 7, "m", 0).getCandidates(landless.getChosen(0)).getKeep(), "landless 7 kept");
+        var mv = landless.getSteps(0).getDiagnostics().getMulligan();
+        assertEquals(0, mv.getKeep(), 1e-6);
+        assertTrue(mv.getV6() > 0.5 && !mv.getCached() && mv.getHands6() == MulliganTable.HANDS6, mv.toString());
+        DecisionResponse good = new PregameValue(new Lands()).decide(request(3, 0, 11, "m", 0));
+        assertTrue(request(3, 0, 11, "m", 0).getCandidates(good.getChosen(0)).getKeep(), "3-land 7 mulliganed");
+        assertTrue(good.getSteps(0).getDiagnostics().getMulligan().getCached(), "the match's table reused");
+        // four cards: kept whatever the hand
+        DecisionResponse four = new PregameValue(new Lands()).decide(request(0, 3, 12, "m", 0));
+        assertTrue(request(0, 3, 12, "m", 0).getCandidates(four.getChosen(0)).getKeep());
+    }
+}
