@@ -74,14 +74,22 @@ def test_progress_shows_budget_randomization_per_deck(tmp_path):
     root = tmp_path / "league"
     root.mkdir()
     (root / "league.json").write_text(json.dumps({"holdout": {"kind": "runs", "runs": []}, "budget_random": {
+        "on": ["IzzetProwess.dck", "Yawgmoth.dck"],
         "settings": {"IzzetProwess.dck": {"full_budget_p": 0.25, "reduced_budget_fraction": 0.25}}}}))
     lg = league.init(root)
-    league.budget_state(lg)["IzzetProwess.dck"] = {"deck": "IzzetProwess.dck", "generation": "gen4", "scores": [
-        {"generation": "gen3", "score": 0.55, "matches": 30}, {"generation": "gen4", "score": 0.5, "matches": 30}]}
-    league.budget_state(lg)["Yawgmoth.dck"] = {"deck": "Yawgmoth.dck", "generation": "gen4", "scores": []}
+    for g in ("gen3", "gen4"):
+        lg.state["generations"][g] = {"status": "rejected", "parent": None}
+        lg.gen_dir(g).mkdir(parents=True, exist_ok=True)
+    lg.gen_dir("gen3").joinpath("benchmark.json").write_text(json.dumps({"deck_cells": {
+        "IzzetProwess.dck": {"matches": 30, "score": 0.55, "finished": True},
+        "AzoriousControl.dck": {"matches": 30, "score": 0.6, "finished": True}}}))
+    lg.gen_dir("gen4").joinpath("benchmark.json").write_text(json.dumps({"deck_cells": {
+        "IzzetProwess.dck": {"matches": 30, "score": 0.5, "finished": True},
+        "AzoriousControl.dck": {"matches": 12, "score": 0.9, "finished": False}}}))
     lg.save()
     league_report.write(root, tmp_path / "runs")
     md = (root / "progress.md").read_text(encoding="utf-8")
-    assert "## Budget randomization per deck" in md
-    assert "| IzzetProwess.dck | on | gen4 | gen3 55.0% (30 matches), gen4 50.0% (30 matches) | 0.25 / 0.25 |" in md
-    assert "| Yawgmoth.dck | on (p / f not set" in md and "| RakdosMidrange.dck | off | - | - | - |" in md
+    assert "## Budget randomization per deck" in md and "reference only" in md and "consecutive" not in md
+    assert "| IzzetProwess.dck | on | 0.25 / 0.25 | gen4 50.0% (30 matches) |" in md
+    assert "| AzoriousControl.dck | off | - | gen3 60.0% (30 matches) |" in md  # unfinished gen4 cell skipped
+    assert "| Yawgmoth.dck | on (p / f not set" in md and "| RakdosMidrange.dck | off | - | - |" in md

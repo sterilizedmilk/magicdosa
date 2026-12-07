@@ -172,26 +172,42 @@ def markdown(rs: List[Dict]) -> str:
 
 
 def budget_markdown(lg: league.League) -> str:
-    """Budget randomization per deck (2026-12-07): on or off, and for a deck that turned on, the evidence (the
-    generation and the mirror-cell match scores that turned it on) and its p / f once chosen."""
-    on = league.budget_state(lg)
+    """Budget randomization per deck (2026-12-07): on or off (league.json budget_random.on, set by hand), its p / f
+    once chosen, and the latest per-deck reference cell (network alone vs plain Forge AI, same deck), which is a
+    reference only: nothing turns on from it."""
+    on = league.budget_on(lg)
     cfg = lg.config["budget_random"]
+    ref = latest_deck_cells(lg)
     lines = ["", "## Budget randomization per deck", "",
-             f"On after {cfg['on_generations']} consecutive generations with the network alone (argmax) scoring "
-             f">= {100 * cfg['on_score']:.0f}% against plain Forge AI with the same deck (deck mirror cell); "
-             "self-play randomizes only the seat whose deck is on, once its p / f are set.", "",
-             "| deck | state | turned on at | evidence (match scores) | p / f |", "| --- | --- | --- | --- | --- |"]
+             "Every deck is on the full budget until it is turned on by hand (league.json `budget_random.on`); "
+             "self-play randomizes only the seat whose deck is on, once its p / f are set. The network-alone cell "
+             "against plain Forge AI is a reference only: no alarm, no judgement, it turns nothing on.", "",
+             "| deck | state | p / f | network alone vs Forge AI (reference) |", "| --- | --- | --- | --- |"]
     for deck in cfg["decks"]:
         pf = league.deck_settings(lg, deck)
         pf_text = "-" if pf is None else f"{pf[0]:g} / {pf[1]:g}"
-        e = on.get(deck)
-        if e is None:
-            lines.append(f"| {deck} | off | - | - | {pf_text} |")
-            continue
-        ev = ", ".join(f"{x['generation']} {100 * x['score']:.1f}% ({x['matches']} matches)" for x in e["scores"])
-        state = "on" if pf is not None else "on (p / f not set: full budget until the ratio measurement)"
-        lines.append(f"| {deck} | {state} | {e['generation']} | {ev} | {pf_text} |")
+        if deck not in on:
+            state = "off"
+        else:
+            state = "on" if pf is not None else "on (p / f not set: full budget until the ratio measurement)"
+        r = ref.get(deck)
+        r_text = "-" if r is None else f"{r[0]} {100 * r[1]['score']:.1f}% ({r[1]['matches']} matches)"
+        lines.append(f"| {deck} | {state} | {pf_text} | {r_text} |")
     return "\n".join(lines) + "\n"
+
+
+def latest_deck_cells(lg: league.League) -> dict:
+    """deck -> (generation, cell) of the latest registered generation whose benchmark.json has a finished cell for
+    that deck with matches."""
+    out = {}
+    for g in reversed(list(lg.state.get("generations", []))):
+        f = lg.gen_dir(g) / "benchmark.json"
+        if not f.exists():
+            continue
+        for deck, c in json.loads(f.read_text(encoding="utf-8")).get("deck_cells", {}).items():
+            if deck not in out and c and c.get("finished") and c.get("matches"):
+                out[deck] = (g, c)
+    return out
 
 
 def svg(rs: List[Dict], w: int = 640, h: int = 360) -> str:
