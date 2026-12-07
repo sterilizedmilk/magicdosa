@@ -1181,8 +1181,9 @@ def test_behaviour_rows_carry_the_deck_metrics():
     # ⑪–⑬ (2026-12-08): the leading number where the deck applies, n/a left out elsewhere
     md = ("| matchup | mode | games | ⑪ combo assembled, not finished | ⑫ Blood Moon self-harm | ⑬ life paid when low |\n"
           "| --- | --- | ---: | ---: | ---: | ---: |\n"
-          "| Yawgmoth vs Yawgmoth | network | 67 | 100.0% (13/13); started 4 turns (1.8 returns/turn), stopped 4; "
-          "tutor chances 39, piece fetched 1 | n/a (not Rakdos) | n/a (not Rakdos) |\n"
+          "| Yawgmoth vs Yawgmoth | network | 67 | 100.0% (31/31) (with Bombardment 13); started 10 turns (2.2 "
+          "returns/turn, 0 with >= 5), stopped 10; most returns in a turn 4; tutor chances 69, piece fetched 6 "
+          "| n/a (not Rakdos) | n/a (not Rakdos) |\n"
           "| Rakdos Midrange vs Izzet | search | 250 | n/a (not Yawgmoth) | 30.8% (4/13); after: won 1, lost 3, draw 0 "
           "| 91 payments (141 life) at life <= 8 in 70 of 250 games; those lost by damage 47.1% (33/70) |\n")
     rows = league.behaviour_rows(md)
