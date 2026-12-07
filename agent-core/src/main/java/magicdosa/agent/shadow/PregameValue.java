@@ -46,6 +46,23 @@ public final class PregameValue {
     }
     /** Hands dealt per estimate (mulligan, and each of play and draw). */
     static final int SAMPLES = Integer.getInteger("magicdosa.pregame.samples", 16);
+
+    /**
+     * Exploration mulligans (2026-12-08 user decision "모험적으로 멀리건 시키긴 해야겠다잉 10%"): the probability that a
+     * MULLIGAN is answered with a mulligan whatever the values, {@code -Dmagicdosa.pregame.exploreMulligan}, default 0.
+     * Self-play only: the league adds it to self-play runs and refuses it on gates, promotion, benchmark, acceptance and
+     * the holdout. The bottom cards after it are chosen by the value head as always. Recorded as
+     * MulliganValues.explored (shard mull_explored); that row's value target is left out of training.
+     */
+    static double exploreMulligan() {
+        return Double.parseDouble(System.getProperty("magicdosa.pregame.exploreMulligan", "0"));
+    }
+
+    /** Whether this MULLIGAN explores: a draw from the decision seed, so the same seed explores the same way. */
+    static boolean explore(DecisionRequest r) {
+        double p = exploreMulligan();
+        return p > 0 && new SplittableRandom(r.getSeed() ^ 0x6578706C6F72654DL).nextDouble() < p;
+    }
     static final int HAND = 7;
 
     private final Evaluator net;
@@ -101,11 +118,19 @@ public final class PregameValue {
                     + magicdosa.agent.model.LeafNetwork.sha256(), r);
                 double mull = t.mulligan(m);
                 boolean keepIt = Double.isNaN(mull) || keep >= mull;
+                // exploration mulligan (2026-12-08 user decision, self-play only): with probability EXPLORE, drawn
+                // from the decision seed, the seat takes the mulligan whatever the values (not at four cards)
+                boolean explored = !Double.isNaN(mull) && explore(r);
+                if (explored) {
+                    keepIt = false;
+                    count("pregame value: exploration mulligan");
+                }
                 chosen = List.of(index(r, keepIt));
                 value = keepIt ? keep : mull;
                 mulliganValues = magicdosa.protocol.v1.MulliganValues.newBuilder().setKeep((float) keep)
                     .setV6((float) t.v6()).setV5((float) t.v5()).setV4((float) t.v4()).setHands6(t.hands6())
-                    .setHands5(t.hands5()).setHands4(t.hands4()).setCached(t.cached()).setEvaluations(t.evaluations()).build();
+                    .setHands5(t.hands5()).setHands4(t.hands4()).setCached(t.cached()).setEvaluations(t.evaluations())
+                    .setExplored(explored).build();
                 count("pregame value: mulligan table " + (t.cached() ? "reused" : "computed"));
                 count("pregame value: mulligan " + m + " -> " + (keepIt ? "keep" : "mulligan"));
             }

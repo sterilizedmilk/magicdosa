@@ -630,6 +630,9 @@ message MulliganValues {
   uint32 hands4 = 7;
   bool cached = 8;                  // the match's table, computed by an earlier decision of the seat
   uint64 evaluations = 9;           // value-network evaluations of the table's computation
+  // Protocol 44 (2026-12-08 user decision): an exploration mulligan (self-play only, -Dmagicdosa.pregame.exploreMulligan):
+  // the seat took the mulligan whatever the values, drawn from the decision seed. The row's own value target is left out.
+  bool explored = 10;
 }
 
 message StrategyValue {

@@ -58,7 +58,7 @@ public final class ShardWriter {
     private static final List<String> INT_COLS = List.of("game_number", "seat", "acting_seat", "decision_type", "step",
         "steps", "bundle_step", "decider", "prior", "search_skip_reason", "search_rollout", "search_horizon", "search_leaf_evaluation", "search_status", "search_tree_reuse", "kill_check", "kill_check_approximate", "search_algorithm", "search_gumbel_noise", "not_teacher_choice", "payment_format",
         "search_gumbel_k", "search_q_normalize", "search_combat_leaf", "search_root_arms", "search_copy_knowledge", "search_node_key", "search_depth_max", "search_leaf_view", "search_carry", "row_kind", "game_turn", "chosen",
-        "mull_hands6", "mull_hands5", "mull_hands4", "mull_cached",
+        "mull_hands6", "mull_hands5", "mull_hands4", "mull_cached", "mull_explored",
         "end_reason", "turns", "oov");
     private static final List<String> FLOAT_COLS = List.of("search_c_visit", "search_c_scale", "search_q_floor",
         "search_q_floor_tree", "search_depth_mean", "search_prior_mix", "mull_keep", "mull_v6", "mull_v5", "mull_v4");
@@ -106,8 +106,10 @@ public final class ShardWriter {
      * values it compared (Diagnostics.mulligan): mull_keep, mull_v6, mull_v5, mull_v4 (NaN elsewhere), mull_hands6/5/4
      * (hands dealt per level, 0 elsewhere), mull_cached (0 no table, 1 computed by this decision, 2 the match's table
      * reused). Older shards read NaN and 0.
+     * 15 (protocol 44, 2026-12-08 user decision): mull_explored (1 a self-play exploration mulligan, whose row is not a
+     * value target; 0 elsewhere). Older shards read 0.
      */
-    public static final int SHARD_SCHEMA_VERSION = 14;
+    public static final int SHARD_SCHEMA_VERSION = 15;
 
     /** {@code row_kind}: a decision step. */
     public static final int ROW_DECISION = 0;
@@ -419,6 +421,7 @@ public final class ShardWriter {
         r.put("mull_hands5", mv == null ? 0 : mv.getHands5());
         r.put("mull_hands4", mv == null ? 0 : mv.getHands4());
         r.put("mull_cached", mv == null ? 0 : mv.getCached() ? 2 : 1);
+        r.put("mull_explored", mv != null && mv.getExplored() ? 1 : 0); // shard schema 15 (protocol 44)
         r.put("game_turn", q.getObservation().getGame().getTurn());
         r.put("search_leaf_model", run == null ? "" : run.getLeafModel());
         r.put("search_leaf_model_sha256", run == null ? "" : run.getLeafModelSha256());

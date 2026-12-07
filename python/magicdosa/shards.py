@@ -125,7 +125,8 @@ def with_schema2_columns(table: pa.Table) -> pa.Table:
     # shard schema 9 (protocol 35): the node key; older shards did not record it (0; they keyed nodes raw)
     # shard schema 13 (protocol 41): search_carry, the subtree carry-over outcome (0: not recorded)
     # shard schema 14 (protocol 43): the mulligan values a value-network MULLIGAN compared (NaN / 0 elsewhere and before)
-    for name in ("mull_hands6", "mull_hands5", "mull_hands4", "mull_cached"):
+    # shard schema 15 (protocol 44): mull_explored, a self-play exploration mulligan (0 before)
+    for name in ("mull_hands6", "mull_hands5", "mull_hands4", "mull_cached", "mull_explored"):
         if name not in table.column_names:
             table = table.append_column(pa.field(name, pa.int32(), nullable=False), pa.array(np.zeros(n, dtype=np.int32)))
     for name in ("mull_keep", "mull_v6", "mull_v5", "mull_v4"):

@@ -176,4 +176,39 @@ class MulliganTableTest {
         DecisionResponse four = new PregameValue(new Lands()).decide(request(0, 3, 12, "m", 0));
         assertTrue(request(0, 3, 12, "m", 0).getCandidates(four.getChosen(0)).getKeep());
     }
+
+    /** Exploration mulligans (2026-12-08 user decision, self-play only): from the decision seed, recorded, never at 4. */
+    @Test
+    void anExplorationMulliganIsDrawnFromTheSeedAndRecorded() {
+        Evaluator net = new Lands();
+        // off by default: a good 7 keeps, not explored
+        var off = new PregameValue(net).decide(request(3, 0, 11, "x", 0));
+        assertTrue(request(3, 0, 11, "x", 0).getCandidates(off.getChosen(0)).getKeep());
+        assertFalse(off.getSteps(0).getDiagnostics().getMulligan().getExplored());
+        System.setProperty("magicdosa.pregame.exploreMulligan", "0.10");
+        try {
+            int explored = 0;
+            int n = 2000;
+            for (long seed = 1; seed <= n; seed++) {
+                DecisionRequest r = request(3, 0, seed, "x", 0);
+                var resp = new PregameValue(net).decide(r);
+                var mv = resp.getSteps(0).getDiagnostics().getMulligan();
+                boolean keep = r.getCandidates(resp.getChosen(0)).getKeep();
+                assertEquals(PregameValue.explore(r), mv.getExplored(), "drawn from the decision seed");
+                assertEquals(!mv.getExplored(), keep, "a good 7 keeps unless explored: seed " + seed);
+                explored += mv.getExplored() ? 1 : 0;
+                // the same seed again: the same draw
+                assertEquals(mv.getExplored(), new PregameValue(net).decide(r).getSteps(0).getDiagnostics()
+                    .getMulligan().getExplored());
+                // at four cards the seat keeps, never explored
+                DecisionRequest four = request(3, 3, seed, "x", 0);
+                var f = new PregameValue(net).decide(four);
+                assertTrue(four.getCandidates(f.getChosen(0)).getKeep());
+                assertFalse(f.getSteps(0).getDiagnostics().getMulligan().getExplored());
+            }
+            assertTrue(explored > 0.08 * n && explored < 0.12 * n, explored + " of " + n);
+        } finally {
+            System.clearProperty("magicdosa.pregame.exploreMulligan");
+        }
+    }
 }
