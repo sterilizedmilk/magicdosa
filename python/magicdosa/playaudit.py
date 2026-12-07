@@ -146,6 +146,8 @@ class Game:
         self.step = col("step")
         self.decider = col("decider")
         self.chosen = col("chosen")
+        # shard schema 15: a self-play exploration mulligan (0 before)
+        self.mull_explored = col("mull_explored") if "mull_explored" in table.column_names else np.zeros(self.n, np.int32)
         self.result = col("result")
         self.is_draw = col("is_draw")
         # turn index: counts changes of (turn number, active seat); the turn column is capped at 40

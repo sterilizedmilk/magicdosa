@@ -84,9 +84,10 @@ def start_rows(game, land: Optional[int] = None) -> List[Dict]:
             ch = int(game.chosen[r])
             if 0 <= ch < len(game.ckind.get(r)):
                 keep = game.cv(r, ch, "keep") > 0.5
+        explored = getattr(game, "mull_explored", None)
         out.append({"row": r, "seat": key[0], "decision": key[1], "type": dt, "hand": hand, "lands": lands,
                     "on_play": game.gv(r, "on_the_play") > 0.5, "keep": keep, "result": int(game.result[r] > 0.5),
-                    "decider": int(game.decider[r])})
+                    "decider": int(game.decider[r]), "explored": bool(explored is not None and explored[r] == 1)})
     return out
 
 
@@ -178,12 +179,16 @@ def play_games(games_in: Iterable, deciders: Optional[Sequence[int]] = None, lan
     dec: Dict[str, List[int]] = defaultdict(lambda: [0, 0])          # hand -> [decisions, mulligans]
     by_lands: Dict[str, List[int]] = defaultdict(lambda: [0, 0])     # 7-card hands: land group -> [decisions, mulligans]
     kept: Dict[str, List[int]] = defaultdict(lambda: [0, 0])         # "7" / "mulligan" (+ " play"/" draw") -> [n, wins]
+    explored = 0   # exploration mulligans (2026-12-08): not the module's choice, left out of the mulligan shares
     games = 0
     for g in games_in:
         games += 1
         final: Dict[int, Dict] = {}
         for s in start_rows(g, land):
             if s["type"] != D_MULLIGAN or s["keep"] is None or (deciders and s["decider"] not in deciders):
+                continue
+            if s.get("explored"):
+                explored += 1
                 continue
             c = dec[hand_label(s["hand"])]
             c[0] += 1
@@ -200,7 +205,7 @@ def play_games(games_in: Iterable, deciders: Optional[Sequence[int]] = None, lan
             for key in (k, f"{k} {'play' if s['on_play'] else 'draw'}"):
                 kept[key][0] += 1
                 kept[key][1] += s["result"]
-    return {"games": games,
+    return {"games": games, "explored_mulligans": explored,
             "by_hand": {h: {"decisions": dec[h][0], "mulligan": dec[h][1] / dec[h][0]} for h in HANDS if dec[h][0]},
             "seven_by_lands": {k: {"decisions": n, "mulligan": m / n} for k, (n, m) in by_lands.items() if n},
             "kept": {k: {"seat_games": n, "win_rate": w / n} for k, (n, w) in sorted(kept.items()) if n}}

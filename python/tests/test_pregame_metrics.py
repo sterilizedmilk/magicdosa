@@ -51,6 +51,17 @@ def test_start_rows_and_play():
     assert p["kept"]["mulligan play"]["seat_games"] == 1
 
 
+def test_an_exploration_mulligan_is_not_the_modules_choice():
+    # 2026-12-08: seat 0's 7-card mulligan was explored (shard mull_explored): counted apart, not in the mulligan share;
+    # the hand it then kept still counts as kept after a mulligan
+    g = FakeGame([(0, 1, 9, 7, True, False, False), (0, 2, 9, 6, True, True, False), (1, 1, 9, 7, False, True, True)])
+    g.mull_explored = np.array([1, 0, 0])
+    p = pm.play_games([g])
+    assert p["explored_mulligans"] == 1
+    assert p["by_hand"]["7"] == {"decisions": 1, "mulligan": 0.0}
+    assert p["kept"]["mulligan"] == {"seat_games": 1, "win_rate": 0.0}
+
+
 def test_calibration_tsv(tmp_path):
     f = tmp_path / "rows.tsv"
     head = "game\tseat\ttype\thand_size\tteacher\tmodule\n"
