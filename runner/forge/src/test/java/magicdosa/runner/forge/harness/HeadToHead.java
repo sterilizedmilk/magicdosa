@@ -31,7 +31,9 @@ import java.util.Set;
  * agent-core (the seat is not an agent seat: Forge's own AI plays it, as RandomGames' Forge AI seat), and
  * {@code -Dmagicdosa.flatMonteCarloA=true} turns Flat Monte Carlo on for that plain Forge AI side (Forge's FLAT_MC_*
  * defaults, recorded in the summary). {@code -Dmagicdosa.pairedSeeds=true}: matches 2k and 2k+1 share a seed, so each
- * deal is played from both seats.
+ * deal is played from both seats. {@code -Dmagicdosa.h2hFixedSeats=true} (multi-deck self-play, 2026-12-07): A always
+ * sits in seat 0, so A always plays deck0 and B deck1 (decks belong to seats), and a side's own settings (its deck's
+ * budget randomization) follow its deck; the caller alternates the decks' seats by swapping deck0 and deck1 itself.
  *
  * {@code -Dmagicdosa.h2hThreads=N} plays N blocks of matches on threads of this JVM at once, against the same two
  * agent-cores (needs a Forge with per-game ability IDs, forge-patches/; one JVM per game stays the default).
@@ -47,9 +49,14 @@ public final class HeadToHead {
         return "forge-ai".equals(System.getProperty("magicdosa.agentPolicy" + side));
     }
 
-    /** Agent seats of a match: the seats of the sides that have an agent-core (A sits in seat 0 in even matches). */
+    /** A's seat in a match: seat 0 in even matches and seat 1 in odd ones, or always seat 0 with h2hFixedSeats. */
+    static int seatOfA(int match) {
+        return Boolean.getBoolean("magicdosa.h2hFixedSeats") ? 0 : match % 2;
+    }
+
+    /** Agent seats of a match: the seats of the sides that have an agent-core (A sits in seat {@link #seatOfA}). */
     static Set<Integer> agentSeats(int match, boolean plainA, boolean plainB) {
-        int seatOfA = match % 2;
+        int seatOfA = seatOfA(match);
         Set<Integer> seats = new java.util.TreeSet<>();
         if (!plainA) {
             seats.add(seatOfA);
@@ -191,10 +198,10 @@ public final class HeadToHead {
                 public Set<Integer> flatMonteCarloSeats(int match) {
                     Set<Integer> seats = new java.util.TreeSet<>();
                     if (flatA) {
-                        seats.add(match % 2);
+                        seats.add(seatOfA(match));
                     }
                     if (flatB) {
-                        seats.add(1 - match % 2);
+                        seats.add(1 - seatOfA(match));
                     }
                     return seats;
                 }
@@ -203,7 +210,7 @@ public final class HeadToHead {
                 public void beforeMatch(int match) {
                     DecisionClient ca = a == null ? null : a.client();
                     DecisionClient cb = b == null ? null : b.client();
-                    if (match % 2 == 0) {
+                    if (seatOfA(match) == 0) {
                         router.assign(ca, cb);
                     } else {
                         router.assign(cb, ca);
@@ -212,7 +219,7 @@ public final class HeadToHead {
 
                 @Override
                 public void afterMatch(int match, ForgeMatchRunner.Result r) {
-                    int seatOfA = match % 2;
+                    int seatOfA = seatOfA(match);
                     int wa = r.gamesWon()[seatOfA];
                     int wb = r.gamesWon()[1 - seatOfA];
                     synchronized (perMatch) {
