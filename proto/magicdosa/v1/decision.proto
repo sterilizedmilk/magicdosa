@@ -543,6 +543,9 @@ enum SearchHorizon {
   // default): no cut at a turn boundary. With a leaf network a simulation ends where the walk leaves the tree (inside
   // combat: after combat damage, the combat leaf FORGE_AI unless set otherwise), without one it plays to the game's end.
   SEARCH_HORIZON_NONE = 3;
+  // protocol 42 (2026-12-07 user decision, search at the mulligan): a MULLIGAN root searched from the game start to the
+  // end of the root seat's second own turn (magicdosa.pregame.searchTurns), the next turn's boundary valued.
+  SEARCH_HORIZON_PREGAME = 4;
 }
 
 // How a simulation's last state is valued when the game has not ended and no network values it. FORGE_STATIC is a

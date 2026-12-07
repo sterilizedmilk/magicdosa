@@ -1,6 +1,9 @@
 """Versions checked against agent-core. Keep in step with magicdosa.protocol.Versions and AgentCore.ENCODER_VERSION."""
 
-PROTOCOL_VERSION = 41
+PROTOCOL_VERSION = 42
+# 42 (2026-12-07, user decision "멀리건 탐색"): SearchHorizon PREGAME (4, a new value of search_horizon): a MULLIGAN
+# request searched from the game start to the end of the seat's second own turn (switch magicdosa.pregame.search). Its
+# rows carry visits and are policy targets (shards.policy_target_rows); no shard column changes, 41 is read as is.
 # 41 (2026-12-06, subtree carry-over): SearchRun.carry and carry_first_multiplier: a Gumbel search starts from the
 # seat's previous tree at the same public state (CARRIED) or afresh (the reason). Shard schema 13 (search_carry);
 # protocol 40 shards are read as is (0).
@@ -42,7 +45,7 @@ PROTOCOL_VERSION = 41
 # Older protocols whose shards have the same tensors, read without being asked for: 15 (protocol 16 only added
 # LEAF_EVALUATION_NETWORK, a new value of the search_leaf_evaluation column, 2026-11-28) and 16 (protocol 17 added the
 # per-candidate search statistics; read_shard fills their columns for older shards).
-COMPATIBLE_PROTOCOLS = (15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40)
+COMPATIBLE_PROTOCOLS = (15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41)
 # Shard layout (schema metadata shard_schema_version; agent-core ShardWriter.SHARD_SCHEMA_VERSION). A shard without it
 # is 1. 2 (protocol 17): search_status, search_root_value, cand_visits, cand_q, cand_prior, search_tree_reuse,
 # search_inherited_visits, kill_check (0 not checked, 1 none, 2 confirmed kill, 3 confirmed death), kill_check_approximate.
