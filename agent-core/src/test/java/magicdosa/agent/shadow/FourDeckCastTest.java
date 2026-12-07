@@ -97,4 +97,63 @@ class FourDeckCastTest {
         assertEquals(1, s.sessionStats.delegated().getOrDefault("cost:CostCollectEvidence", 0),
             "evidence choice not recorded as an intended delegation: " + s.sessionStats.delegated());
     }
+
+    /** Seat 0 can pay Nethergoyf's escape ({2}{B}); its graveyard as given. */
+    private static Scenario nethergoyf(String name, String... graveyard) {
+        Scenario s = new Scenario(name, 5, 0);
+        s.seat(0).deck("Swamp", 40).deck("Nethergoyf", 4).deck("Lightning Bolt", 8).deck("Mishra's Bauble", 4)
+            .deck("Fear of Missing Out", 4)
+            .library("Swamp", "Swamp", "Swamp")
+            .hand("Swamp")
+            .battlefield("Swamp", "Swamp", "Swamp")
+            .graveyard(graveyard);
+        s.seat(1).deck("Swamp", 60).library("Swamp", "Swamp", "Swamp").hand("Swamp");
+        return s;
+    }
+
+    /**
+     * league gen1 benchmark, Rakdos deck cell (2026-12-07, ldgen1-11-g2 decisions 70-72): Nethergoyf's escape offered X
+     * from 0 to the graveyard's size (Forge checks "four or more card types among them" over the whole graveyard), and
+     * the exile choice went to Forge AI, which cannot pay it (it filters cards by "withTypesGE4" as a keyword): Forge
+     * refused the cast every time (28 unintended fallbacks, 56 refusals in 33 matches). Now X is offered only from the
+     * fewest cards that reach four types, and the delegated choice exiles cards that do.
+     */
+    @Test
+    void nethergoyfEscapeOffersOnlyXThatReachFourTypesAndIsCast() throws Exception {
+        // other cards: land, artifact, enchantment creature, instant: four types take three cards (FOMO gives two)
+        Scenario s = nethergoyf("fourdeck-nethergoyf-0", "Nethergoyf", "Swamp", "Mishra's Bauble", "Fear of Missing Out",
+            "Lightning Bolt");
+        boolean[] offered = {false};
+        java.util.List<Long> xs = new java.util.ArrayList<>();
+        s.search = magicdosa.agent.search.SearchConfig.of(2); // the scripted answers are played (Scenario.script)
+        s.script = r -> {
+            if (r.getType() == DecisionType.DECISION_TYPE_PRIORITY && !offered[0]
+                && r.getObservation().getGame().getActiveSeat() == 0
+                && r.getObservation().getGame().getStep() == Step.STEP_MAIN1) {
+                int c = find(r, x -> x.hasCastSpell() && isCard(r, x.getCastSpell().getCardId(), "Nethergoyf")
+                    && x.getCastSpell().getSpell().hasCastMethod());
+                if (c >= 0) {
+                    offered[0] = true;
+                    return pick(r, c);
+                }
+            }
+            if (r.getType() == DecisionType.DECISION_TYPE_CHOOSE_OPTION && r.getContext().getChoiceKind().equals("x")
+                && xs.isEmpty()) {
+                r.getCandidatesList().forEach(c -> xs.add(c.getOption().getX()));
+                return pick(r, 0); // the smallest X offered
+            }
+            return null;
+        };
+        s.play(1);
+        assertTrue(offered[0], "escape not offered");
+        assertEquals(java.util.List.of(3L, 4L), xs, "X offered");
+        assertEquals(0, s.sessionStats.rejected().size(), "refusals: " + s.sessionStats.rejected() + " notes: " + s.sessionStats.notes());
+        assertEquals(0, s.sessionStats.fallbacks().size(), "fallbacks: " + s.sessionStats.fallbacks());
+        assertEquals(1, s.sessionStats.delegated().getOrDefault("cost:CostExile(Card.Other+withTypesGE4)", 0),
+            "exile choice not recorded as an intended delegation: " + s.sessionStats.delegated());
+        long exiled = s.events.stream().filter(e -> e.hasZoneMove() && e.getViewerSeat() == 0
+            && e.getZoneMove().getFrom() == magicdosa.protocol.v1.Zone.ZONE_GRAVEYARD
+            && e.getZoneMove().getTo() == magicdosa.protocol.v1.Zone.ZONE_EXILE).count();
+        assertEquals(3, exiled, "cards exiled for the escape");
+    }
 }
