@@ -181,6 +181,109 @@ public final class OnnxEvaluator implements Evaluator {
         return new Evaluation(softmax(logits), Math.min(1, Math.max(0, value)));
     }
 
+    /**
+     * The model's answers to {@code xs} as one batch (2026-12-07, the mulligan values): every list padded to the batch's
+     * longest with masked slots, as the training batches are. The same batch always gives the same answers (one thread).
+     */
+    @Override
+    public List<Evaluation> evaluateBatch(List<NetworkInput> xs) {
+        int b = xs.size();
+        if (b == 0) {
+            return List.of();
+        }
+        int tw = Encoder.TOKEN.size(), cw = Encoder.CANDIDATE.size();
+        int tokens = 1, attrs = 1, rels = 1, deck = 1, cands = 1;
+        for (NetworkInput x : xs) {
+            tokens = Math.max(tokens, x.tokenKind.length);
+            attrs = Math.max(attrs, x.attrToken.length);
+            rels = Math.max(rels, x.relSrc.length);
+            deck = Math.max(deck, x.deckCard.length);
+            cands = Math.max(cands, x.candidates);
+        }
+        float[][] global = new float[b][];
+        float[][][] tokenFeat = new float[b][][];
+        float[][] attrValue = new float[b][attrs];
+        float[][][] candFeat = new float[b][][];
+        long[] type = new long[b];
+        for (int i = 0; i < b; i++) {
+            NetworkInput x = xs.get(i);
+            global[i] = x.global;
+            tokenFeat[i] = rows(x.tokenFeat, tokens, tw);
+            System.arraycopy(x.attrValue, 0, attrValue[i], 0, x.attrValue.length);
+            candFeat[i] = rows(x.candFeat, cands, cw);
+            type[i] = x.decisionType;
+        }
+        Map<String, OnnxTensor> in = new HashMap<>();
+        float[][] logits;
+        float[] value;
+        try {
+            in.put("global", OnnxTensor.createTensor(env, global));
+            in.put("token_kind", longs(xs, x -> x.tokenKind, tokens, 0));
+            in.put("token_card", longs(xs, x -> x.tokenCard, tokens, 0));
+            in.put("token_key", longs(xs, x -> x.tokenKey, tokens, 0));
+            in.put("token_feat", OnnxTensor.createTensor(env, tokenFeat));
+            in.put("token_mask", masks(xs, x -> x.tokenKind.length, tokens));
+            in.put("attr_token", longs(xs, x -> x.attrToken, attrs, -1));
+            in.put("attr_string", longs(xs, x -> x.attrString, attrs, 0));
+            in.put("attr_value", OnnxTensor.createTensor(env, attrValue));
+            in.put("attr_mask", masks(xs, x -> x.attrToken.length, attrs));
+            in.put("rel_src", longs(xs, x -> x.relSrc, rels, -1));
+            in.put("rel_dst", longs(xs, x -> x.relDst, rels, -1));
+            in.put("rel_kind", longs(xs, x -> x.relKind, rels, 0));
+            in.put("rel_mask", masks(xs, x -> x.relSrc.length, rels));
+            in.put("deck_card", longs(xs, x -> x.deckCard, deck, 0));
+            in.put("deck_count", longs(xs, x -> x.deckCount, deck, 0));
+            in.put("deck_group", longs(xs, x -> x.deckGroup, deck, 0));
+            in.put("deck_mask", masks(xs, x -> x.deckCard.length, deck));
+            in.put("decision_type", OnnxTensor.createTensor(env, type));
+            in.put("cand_kind", longs(xs, x -> x.candKind, cands, 0));
+            in.put("cand_ref0", longs(xs, x -> x.candRef0, cands, -1));
+            in.put("cand_ref1", longs(xs, x -> x.candRef1, cands, -1));
+            in.put("cand_card", longs(xs, x -> x.candCard, cands, 0));
+            in.put("cand_key", longs(xs, x -> x.candKey, cands, 0));
+            in.put("cand_string", longs(xs, x -> x.candString, cands, 0));
+            in.put("cand_feat", OnnxTensor.createTensor(env, candFeat));
+            in.put("cand_mask", masks(xs, x -> x.candidates, cands));
+            try (OrtSession.Result r = session.run(in)) {
+                logits = (float[][]) value(r, "policy_logits");
+                value = (float[]) value(r, "value");
+            }
+        } catch (OrtException ex) {
+            throw new IllegalStateException("inference failed: " + ex.getMessage(), ex);
+        } finally {
+            in.values().forEach(OnnxTensor::close);
+        }
+        List<Evaluation> out = new ArrayList<>(b);
+        for (int i = 0; i < b; i++) {
+            float[] l = java.util.Arrays.copyOf(logits[i], xs.get(i).candidates);
+            out.add(new Evaluation(softmax(l), Math.min(1, Math.max(0, value[i]))));
+        }
+        return out;
+    }
+
+    /** [B, width] int64 of one list per input, padded with {@code fill} (masked slots). */
+    private OnnxTensor longs(List<NetworkInput> xs, java.util.function.Function<NetworkInput, int[]> f, int width, long fill)
+            throws OrtException {
+        long[][] out = new long[xs.size()][width];
+        for (int i = 0; i < xs.size(); i++) {
+            int[] a = f.apply(xs.get(i));
+            java.util.Arrays.fill(out[i], fill);
+            for (int j = 0; j < a.length; j++) {
+                out[i][j] = a[j];
+            }
+        }
+        return OnnxTensor.createTensor(env, out);
+    }
+
+    private OnnxTensor masks(List<NetworkInput> xs, java.util.function.ToIntFunction<NetworkInput> n, int width)
+            throws OrtException {
+        boolean[][] out = new boolean[xs.size()][width];
+        for (int i = 0; i < xs.size(); i++) {
+            java.util.Arrays.fill(out[i], 0, n.applyAsInt(xs.get(i)), true);
+        }
+        return OnnxTensor.createTensor(env, out);
+    }
+
     private static Object value(OrtSession.Result r, String name) throws OrtException {
         OnnxValue v = r.get(name).orElseThrow(() -> new IllegalStateException("no output " + name));
         return v.getValue();
