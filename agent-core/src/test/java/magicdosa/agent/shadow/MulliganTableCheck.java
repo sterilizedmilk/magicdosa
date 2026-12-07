@@ -4,6 +4,7 @@ import magicdosa.agent.model.Evaluator;
 import magicdosa.agent.model.LeafNetwork;
 import magicdosa.protocol.v1.DecisionRecord;
 import magicdosa.protocol.v1.DecisionResponse;
+import magicdosa.protocol.v1.DecisionType;
 import magicdosa.protocol.v1.LogRecord;
 
 import java.nio.file.Files;
@@ -34,9 +35,12 @@ public final class MulliganTableCheck {
                     continue;
                 }
                 long decision = Long.parseLong(f[3]);
+                int seat = Integer.parseInt(f[2]);
                 DecisionRecord d = null;
                 for (LogRecord r : GameRecord.read(Path.of(f[6]))) {
-                    if (r.hasDecision() && r.getDecision().getRequest().getDecisionId() == decision) {
+                    if (r.hasDecision() && r.getDecision().getRequest().getDecisionId() == decision
+                            && r.getDecision().getRequest().getType() == DecisionType.DECISION_TYPE_MULLIGAN
+                            && r.getDecision().getRequest().getSeat() == seat) {
                         d = r.getDecision();
                         break;
                     }
