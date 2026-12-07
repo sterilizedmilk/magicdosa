@@ -62,6 +62,16 @@ DEFAULT_LOOP: Dict = {
     "python": sys.executable,
     "decks": "E:/workspace/magicdosa/decks",
     "deck": "IzzetProwess.dck",
+    # Self-play matchups (user decision 2026-12-07: the four decks enter self-play together, one shared network;
+    # design 학습·평가: matchups tracked apart and sampled in balance). mode "single": the mirror of `deck` (the
+    # behaviour before; the default until the coordinator turns "all" on after the vs-Forge-AI check and gen0's
+    # acceptance). mode "all": every matchup of `decks` (4 mirrors + 6 cross pairs), each getting its weight's share
+    # of the generation's matches (weights by "<deck>|<deck>" in name order, default 1 = equal), each cross pair half
+    # with either deck in seat 0; league.matchup_layout lays them out on the seed block reproducibly. The holdout stays
+    # the mirror of `deck` (it is frozen; new matchups would join by `league holdout-add`).
+    "selfplay_matchups": {"mode": "single",
+                          "decks": ["IzzetProwess.dck", "AzoriousControl.dck", "Yawgmoth.dck", "RakdosMidrange.dck"],
+                          "weights": {}},
     "selfplay_dir": "E:/magicdosa-runs/league-selfplay",
     "train_dir": "E:/magicdosa-runs/league-train",
     "runs": "E:/magicdosa-runs/league-runs",
@@ -250,8 +260,68 @@ class Loop:
 
     # ---------------- self-play
     def selfplay_plan(self) -> Dict:
-        return self.play_plan(self.lg.config["generation"]["games"], f"selfplay-{self.gen}", self.selfplay_dir(),
+        plan = self.play_plan(self.lg.config["generation"]["games"], f"selfplay-{self.gen}", self.selfplay_dir(),
                               f"s{self.gen}-")
+        mu = self.cfg.get("selfplay_matchups") or {}
+        mode = mu.get("mode", "single")
+        if mode == "single":
+            return plan
+        if mode != "all":
+            raise StepFailed(f"loop.selfplay_matchups.mode {mode!r}: expected 'single' or 'all'")
+        return self.multi_deck(plan, list(mu.get("decks") or []), dict(mu.get("weights") or {}))
+
+    def multi_deck(self, plan: Dict, decks: List[str], weights: Dict[str, float]) -> Dict:
+        """The self-play plan over every matchup of `decks` (2026-12-07): one unit per seated matchup on its own
+        contiguous match keys of the seed block (league.matchup_layout). Each unit sits side A in seat 0 for good
+        (-Dmagicdosa.h2hFixedSeats=true), so side A always plays deck0 and side B deck1, and each side's own budget
+        randomization follows its deck (league.seat_budget_props). Units run `parallel.workers` at a time in
+        processes mode, one at a time (with its lanes) in threads mode."""
+        if len(decks) < 2:
+            raise StepFailed("loop.selfplay_matchups.decks: mode 'all' needs two decks or more")
+        bad = [k for k in weights if "|" not in k or k != league.matchup_key(*k.split("|", 1))]
+        if bad:
+            raise StepFailed(f"loop.selfplay_matchups.weights keys are '<deck>|<deck>' in name order: {bad}")
+        unknown = [k for k in weights if any(d not in decks for d in k.split("|"))]
+        if unknown:
+            raise StepFailed(f"loop.selfplay_matchups.weights name decks outside selfplay_matchups.decks: {unknown}")
+        matches = math.ceil(plan["games"] / self.cfg["games_per_match"])  # the units of play_plan round up per unit
+        try:
+            groups = league.matchup_layout(decks, weights, matches, plan["seed"])
+        except ValueError as e:
+            raise StepFailed(f"loop.selfplay_matchups: {e}")
+        par = self.cfg["parallel"]
+        shared = [p for p in plan["props"] if not league.budget_random_props([p])
+                  and not p.startswith("-Dmagicdosa.h2hThreads=")]
+        units, decks_of, unit_props, first = [], {}, {}, 0
+        for i, (d0, d1, n) in enumerate(groups):
+            name = f"u{i}-{league.deck_stem(d0)}-{league.deck_stem(d1)}"
+            units.append((name, first, n))
+            decks_of[name] = (d0, d1)
+            unit_props[name] = self.matchup_props(d0, d1, n)
+            first += n
+        return {**plan, "units": units, "props": shared + ["-Dmagicdosa.h2hFixedSeats=true"], "decks": decks_of,
+                "unit_props": unit_props, "matchups": {"decks": decks, "weights": weights},
+                "jobs": 1 if par["mode"] == "threads" else max(1, par["workers"])}
+
+    def matchup_props(self, d0: str, d1: str, matches: int) -> List[str]:
+        """A seated matchup unit's own properties: each side's budget randomization by its deck, and its lanes in
+        threads mode."""
+        props = league.seat_budget_props(self.lg, "A", d0) + league.seat_budget_props(self.lg, "B", d1)
+        par = self.cfg["parallel"]
+        if par["mode"] == "threads":
+            props.append(f"-Dmagicdosa.h2hThreads={max(1, min(par['threads'], matches))}")
+        return props
+
+    def unit_decks(self, name: str, first: int, plan: Dict) -> tuple:
+        """deck0 and deck1 of a unit: the plan's (multi-deck), a seeded draw for an extra unit a multi-deck run adds
+        (league.draw_matchup on its first match key), else the mirror of loop.deck."""
+        if name in plan.get("decks", {}):
+            return plan["decks"][name]
+        if "matchups" in plan:
+            d = league.draw_matchup(plan["matchups"]["decks"], plan["matchups"]["weights"], plan["seed"], first)
+            plan["decks"][name] = d
+            return d
+        return self.cfg["deck"], self.cfg["deck"]
 
     def play_plan(self, games: int, seed_run: str, out: Path, prefix: str, reserved: Optional[str] = None) -> Dict:
         """Champion-vs-itself HeadToHead units for `games` games on the seed block of `seed_run` (the reserved block
@@ -308,13 +378,17 @@ class Loop:
 
     def unit_job(self, name: str, first: int, matches: int, plan: Dict) -> Dict:
         out = Path(plan.get("out") or self.selfplay_dir()) / name
+        d0, d1 = self.unit_decks(name, first, plan)
+        own = plan.get("unit_props", {}).get(name)
+        if own is None and "matchups" in plan:
+            own = plan.setdefault("unit_props", {})[name] = self.matchup_props(d0, d1, matches)
         java = [self.cfg["java"], f"-Xmx{self.cfg['runner_xmx']}", "-XX:ParallelGCThreads=2", "-Dfile.encoding=UTF-8",
                 f"-Dmagicdosa.agentJvmArgs={self.agent_gc_args()}",
                 f"-Dmagicdosa.agentXmx={self.cfg['agent_xmx']}", "-Dmagicdosa.timing=true",
                 f"-Dmagicdosa.seedLedger={self.cfg['seed_ledger']}",
-                f"-Dmagicdosa.seedBase={plan['seed']}", f"-Dmagicdosa.firstMatch={first}", *plan["props"],
+                f"-Dmagicdosa.seedBase={plan['seed']}", f"-Dmagicdosa.firstMatch={first}", *plan["props"], *(own or []),
                 "-cp", self.classpath(), "magicdosa.runner.forge.harness.HeadToHead", self.cfg["decks"],
-                self.cfg["deck"], self.cfg["deck"], str(matches), str(out), plan.get("prefix", f"s{self.gen}-")]
+                d0, d1, str(matches), str(out), plan.get("prefix", f"s{self.gen}-")]
         return {"argv": java, "cwd": self.cfg["forge_gui"], "log": str(out) + ".log", "out": str(out)}
 
     @staticmethod
@@ -348,8 +422,11 @@ class Loop:
     def step_selfplay(self) -> None:
         plan = self.selfplay_plan()
         units, games = self.play(plan, "self-play")
+        detail = {}
+        if "matchups" in plan and not self.dry:
+            detail["matchups"] = league.selfplay_matchups([self.selfplay_dir()])
         self.mark("selfplay", run=str(self.selfplay_dir()), seed=plan["seed"],
-                  matches=sum(u[2] for u in units), games=games)
+                  matches=sum(u[2] for u in units), games=games, **detail)
 
     def play(self, plan: Dict, what: str) -> tuple:
         """Plays the plan's units, resuming finished ones (summary.txt) and replaying crashed ones; adds a unit when
@@ -369,7 +446,12 @@ class Loop:
                     d = out / name
                     if d.exists() and not self.dry:
                         self.move_crashed(d)
-                self.ex.run([self.unit_job(n, f, m, plan) for n, f, m in todo])
+                jobs = [self.unit_job(n, f, m, plan) for n, f, m in todo]
+                at_once = plan.get("jobs") or len(jobs)  # multi-deck: more units than workers, in batches
+                for k in range(0, len(jobs), at_once):
+                    if k and self.stopped():
+                        raise Stopped(f"STOP during {what}")
+                    self.ex.run(jobs[k:k + at_once])
             games = sum(self.unit_games(out / u[0]) or 0 for u in units)
             if self.dry:
                 break
@@ -377,7 +459,7 @@ class Loop:
                 if games >= plan["games"]:
                     break
                 # short of the target (shorter matches than assumed): one more unit after the last match
-                last = units[-1]
+                last = max(units, key=lambda u: u[1] + u[2])
                 more = math.ceil((plan["games"] - games) / self.cfg["games_per_match"])
                 units.append((f"u{len(units)}", last[1] + last[2], more))
         else:
