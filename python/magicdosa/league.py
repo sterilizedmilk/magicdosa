@@ -111,8 +111,12 @@ DEFAULT_CONFIG: Dict = {
     # "-Dmagicdosa.side<X>.magicdosa.<key>=v". The policy prior on self-play still needs a prior-health pass
     # (check_prior_props). Default none: the search as it was.
     "search": {"props": []},
+    # Exploration mulligans (user decision 2026-12-08 "모험적으로 멀리건 시키긴 해야겠다잉 10%"): self-play runs get
+    # -Dmagicdosa.pregame.exploreMulligan=<explore_mulligan> (each MULLIGAN of both seats takes the mulligan with that
+    # probability, drawn from the decision seed; the row is not a value target). Never on the holdout, gates,
+    # promotion, benchmark or acceptance; the property itself is refused in search.props / selfplay.props.
     "selfplay": {"exploration": "gumbel-noise", "opening_randomisation": False, "opponents": "self",
-                 "props": ["-Dmagicdosa.search.gumbelNoise=true"]},
+                 "props": ["-Dmagicdosa.search.gumbelNoise=true"], "explore_mulligan": 0.10},
     # Budget randomization (playout cap randomization) per deck and seat (user decisions 2026-12-07; replaces the
     # 11-30 start rule). Every deck starts off and stays off until it is turned on by hand: `on` lists the decks that
     # are on (the automatic Forge AI-based rule was dropped the same day; when to turn a deck on is decided later by a
@@ -1190,12 +1194,33 @@ def budget_random_props(props: Sequence[str]) -> List[str]:
 
 
 def check_full_budget(runs: Sequence[Dict], what: str) -> None:
-    """Refuses planned runs (promotion, benchmark, gates, acceptance) that carry budget-randomization properties."""
+    """Refuses planned runs (promotion, benchmark, gates, acceptance) that carry budget-randomization properties or
+    exploration mulligans (both self-play only)."""
     for r in runs:
         bad = budget_random_props(r.get("props", []))
         if bad:
             raise SystemExit(f"{what} run {r.get('run')}: budget randomization is for self-play only, refused: "
                              + " ".join(bad))
+        bad = explore_mulligan_props(r.get("props", []))
+        if bad:
+            raise SystemExit(f"{what} run {r.get('run')}: exploration mulligans are for self-play only, refused: "
+                             + " ".join(bad))
+
+
+_EXPLORE_MULLIGAN = re.compile(r"pregame\.exploreMulligan=")
+
+
+def explore_mulligan_props(props: Sequence[str]) -> List[str]:
+    """The properties that turn exploration mulligans on (directly, for a side, or inside agentJvmArgs)."""
+    return [p for p in props if _EXPLORE_MULLIGAN.search(p)]
+
+
+def explore_mulligan_prop(lg: "League") -> List[str]:
+    """The self-play exploration-mulligan property (league.json selfplay.explore_mulligan; none at 0)."""
+    p = float(lg.config["selfplay"].get("explore_mulligan", 0) or 0)
+    if not 0 <= p < 1:
+        raise SystemExit(f"selfplay.explore_mulligan {p}: a probability in [0, 1)")
+    return [f"-Dmagicdosa.pregame.exploreMulligan={p:g}"] if p > 0 else []
 
 
 def check_prior_props(lg: League, name: str, props: Sequence[str]) -> None:

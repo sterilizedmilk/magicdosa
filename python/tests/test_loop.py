@@ -560,3 +560,23 @@ def test_multi_deck_selfplay_records_matchups_in_state_and_progress(root):
     league.add_selfplay(lg, "gen0", [str(lp.selfplay_dir())])
     md = league_report.matchup_markdown(lg)
     assert md.count("| gen0 |") == 10 and "AzoriousControl.dck vs IzzetProwess.dck" in md and "66.7%" in md
+
+
+def test_exploration_mulligans_are_on_self_play_only(root):
+    # user decision 2026-12-08: 10% exploration mulligans in self-play (both seats), never on the holdout or any
+    # evaluation run; the property is set from selfplay.explore_mulligan and refused in the props lists
+    lp = loop.Loop(root, executor=Fake())
+    assert league.explore_mulligan_props(lp.selfplay_plan()["props"]) == ["-Dmagicdosa.pregame.exploreMulligan=0.1"]
+    holdout = lp.play_plan(10, "holdout-gen0", lp.holdout_dir(), "hgen0-", reserved="holdout")
+    assert not league.explore_mulligan_props(holdout["props"])
+    with pytest.raises(SystemExit, match="exploration mulligans are for self-play only"):
+        league.check_full_budget([{"run": "x", "props": ["-Dmagicdosa.sideA.magicdosa.pregame.exploreMulligan=0.1"]}],
+                                 "gate")
+    cfg = json.loads((root / "league.json").read_text())
+    cfg["selfplay"] = {"explore_mulligan": 0}
+    (root / "league.json").write_text(json.dumps(cfg))
+    assert not league.explore_mulligan_props(loop.Loop(root, executor=Fake()).selfplay_plan()["props"])
+    cfg["selfplay"] = {"props": ["-Dmagicdosa.pregame.exploreMulligan=0.2"]}
+    (root / "league.json").write_text(json.dumps(cfg))
+    with pytest.raises(loop.StepFailed, match="exploration mulligans in search.props / selfplay.props are refused"):
+        loop.Loop(root, executor=Fake()).selfplay_plan()
