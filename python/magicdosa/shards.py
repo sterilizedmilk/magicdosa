@@ -370,7 +370,7 @@ def policy_target_rows(table: pa.Table) -> np.ndarray:
     has_visits = list_lengths(table, "visit_ratio") > 0
     dtype = table.column("decision_type").to_numpy()
     return ((decider == DECIDER_MODEL) & has_visits & ~np.isin(dtype, NOT_PLAY_POLICY)
-            & ~reduced_budget_rows(table) & ~boundary_rows(table))
+            & ~reduced_budget_rows(table) & ~boundary_rows(table) & ~explored_rows(table))
 
 
 DECIDER_UNINTENDED_FALLBACK = 3
@@ -390,9 +390,19 @@ def value_target_rows(table: pa.Table) -> np.ndarray:
     """Rows with a play-module value target (the result of that game, not the match): rows of every decider
     (model, intended delegation; the design excludes delegated rows from the policy only), draws included (target
     0.5, `value_targets`), not sideboard rows (rewarded by the match), no row of a game with an unintended fallback.
-    Turn-boundary header rows (shard schema 12) are left out here; the time-consistent value target reads them."""
+    Turn-boundary header rows (shard schema 12) are left out here; the time-consistent value target reads them.
+    An exploration mulligan's own row (shard schema 15, `explored_rows`) is left out too: its result follows a forced
+    action, not the state's value under the seat's choice (2026-12-08); the rows after it are value rows as usual."""
     dtype = table.column("decision_type").to_numpy()
-    return ~np.isin(dtype, NOT_PLAY_VALUE) & ~fallback_games(table) & ~boundary_rows(table)
+    return ~np.isin(dtype, NOT_PLAY_VALUE) & ~fallback_games(table) & ~boundary_rows(table) & ~explored_rows(table)
+
+
+def explored_rows(table: pa.Table) -> np.ndarray:
+    """Rows of a self-play exploration mulligan (shard schema 15 mull_explored; user decision 2026-12-08): the seat took
+    the mulligan whatever the values. Never a value target; a MULLIGAN row is never a policy target either."""
+    if "mull_explored" not in table.column_names:
+        return np.zeros(table.num_rows, dtype=bool)
+    return table.column("mull_explored").to_numpy() == 1
 
 
 def value_targets(table: pa.Table) -> np.ndarray:
