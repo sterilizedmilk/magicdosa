@@ -43,11 +43,6 @@ final class EventStream {
         quiet = true;
     }
 
-    /** Whether {@link #quiet()} was called. */
-    boolean isQuiet() {
-        return quiet;
-    }
-
     /** See {@link #stopListening()}. */
     boolean deaf;
 

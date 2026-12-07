@@ -587,15 +587,12 @@ public final class LiveShadow implements ShadowGame.Live {
     /**
      * Search skipped (the answer of {@code alone}: the network alone with a model, else uniform random), counted by cause and recorded with
      * the skip reason (2026-11-24 directive: "shadow stop" is a cause of search skipped, not a category of its own).
+     * An answer without steps (the empty selection) gets one carrying the reason, as a failed search's does (G7).
      */
-    private DecisionResponse skippedLocked(DecisionRequest r, String cause, magicdosa.protocol.v1.SearchSkipReason reason) {
+    DecisionResponse skippedLocked(DecisionRequest r, String cause, magicdosa.protocol.v1.SearchSkipReason reason) {
         String key = "search skipped: " + cause;
         stats.withoutShadow.merge(key.length() > 70 ? key.substring(0, 70) : key, 1, Integer::sum);
-        DecisionResponse.Builder b = alone.decide(r).toBuilder();
-        for (int i = 0; i < b.getStepsCount(); i++) {
-            b.setSteps(i, b.getSteps(i).toBuilder().setMethod(b.getSteps(i).getMethod().toBuilder().setSkipped(reason)));
-        }
-        return b.build();
+        return ShadowSearchBridge.skipped(alone.decide(r), reason);
     }
 
     private static DecisionRecord record(DecisionRequest r, DecisionResponse resp) {

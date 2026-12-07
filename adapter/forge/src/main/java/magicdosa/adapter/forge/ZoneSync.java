@@ -99,7 +99,7 @@ final class ZoneSync {
      */
     void showTo(Player p, Collection<? extends Card> cards) {
         syncZones();
-        if (session.stream.quiet) {
+        if (session.isQuiet()) {
             return;
         }
         int viewer = session.seat(p);
@@ -186,7 +186,7 @@ final class ZoneSync {
             if (session.stream.actionDepth > 0 && m.prevId() != 0) {
                 idsAtActionStart.putIfAbsent(m.card().getId(), m.prevId());
             }
-            if (session.stream.quiet) {
+            if (session.isQuiet()) {
                 continue;
             }
             Card c = m.card();
@@ -242,7 +242,7 @@ final class ZoneSync {
                 b.setZoneMove(z);
             });
         }
-        if (session.stream.quiet) {
+        if (session.isQuiet()) {
             tapBaseline();
             session.translator.pollTriggers(); // trigger IDs
             return;
@@ -513,7 +513,7 @@ final class ZoneSync {
     void snapshot() {
         syncZones();
         snapshotTurn = session.game.getPhaseHandler().getTurn();
-        if (session.stream.quiet) {
+        if (session.isQuiet()) {
             return;
         }
         if (session.copyOnly) {

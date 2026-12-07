@@ -377,6 +377,26 @@ public final class ShadowGame {
     /** How far ahead in the record a shadow event is looked for. */
     private static final int ALIGN_WINDOW = 64;
 
+    /**
+     * A rebuild at the real turn-start snapshot {@code seq} of {@code turn}: the new session numbers its events from
+     * the snapshot's number, so the rewind that alignedEvent does after a restore does not happen. The abandoned
+     * attempt's events and matches go (the turn again, or the turns a recovery ③ skipped) and the record is searched
+     * again from the snapshot on: a cursor left before a skipped stretch longer than the search window matched nothing
+     * for the rest of the game. The matches kept are keyed by their record number from here on: the earlier attempts
+     * numbered ahead of the record or behind it, and a key above the snapshot's would take the new attempt's events
+     * for a rewind.
+     */
+    void eventsRebuiltAt(long seq, int turn) {
+        TreeMap<Long, Long> kept = new TreeMap<>();
+        alignedTo.values().stream().filter(r -> r <= seq).forEach(r -> kept.put(r, r));
+        alignedTo.clear();
+        alignedTo.putAll(kept);
+        // the start (nothing matched yet) keeps the first search near the shadow's first number
+        realCursor = alignedTo.isEmpty() ? Long.MIN_VALUE : seq;
+        lastShadowSeq = seq;
+        shadowEvents.removeIf(e -> e.getTurn() >= turn);
+    }
+
     private Event alignedEvent(Event e) {
         if (!alignedTo.isEmpty() && e.getSeq() <= alignedTo.lastKey()) {
             alignedTo.tailMap(e.getSeq(), true).clear();
@@ -461,6 +481,18 @@ public final class ShadowGame {
     }
 
     private int resumeAfterTurn = -1;
+
+    /**
+     * Tests only: at the start of turn {@code from} the shadow gives up as a recovery ③ does and goes on from the real
+     * start of turn {@code to} (a rebuild past the turns between).
+     */
+    void skipTurnsForTest(int from, int to) {
+        skipTestFrom = from;
+        skipTestTo = to;
+    }
+
+    private int skipTestFrom = -1;
+    private int skipTestTo;
 
     public void stop() {
         stop = true;
@@ -954,6 +986,11 @@ public final class ShadowGame {
 
         private void snapshot(TurnStartSnapshot s) {
             int turn = s.getObservation().getGame().getTurn();
+            if (turn == skipTestFrom) {
+                skipTestFrom = -1;
+                result.recoveries3++;
+                throw new Unwind("test: skip to turn " + skipTestTo, Unwind.Kind.NEXT_TURN, skipTestTo - 1);
+            }
             GameRecord.Snapshot real = shadowRecovery.snapshotOfTurn(turn);
             result.snapshots++;
             shadowRecovery.lastComparedTurn = turn;

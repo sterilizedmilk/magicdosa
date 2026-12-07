@@ -62,4 +62,32 @@ class NothingFitsTest {
         assertEquals(1, kept.getStepsCount(), "a response with steps keeps them");
         assertEquals(SearchSkipReason.SEARCH_SKIP_REASON_SEARCH_FAILED, kept.getSteps(0).getMethod().getSkipped());
     }
+
+    /**
+     * The live shadow's own search skips (recovery ③'s turn, the shadow stopped) mark the network-alone answer the
+     * same way (audit 12-07 M2: LiveShadow.skippedLocked kept the loop G7 replaced).
+     */
+    @Test
+    void aShadowStopWithoutStepsKeepsItsSkipReason() {
+        magicdosa.agent.policy.Policy empty = new magicdosa.agent.policy.Policy() {
+            @Override
+            public String modelVersion() {
+                return "test";
+            }
+
+            @Override
+            public DecisionResponse decide(DecisionRequest request) {
+                return DecisionResponse.newBuilder().setDecisionId(request.getDecisionId()).build();
+            }
+        };
+        LiveShadow live = new LiveShadow(magicdosa.protocol.v1.Hello.newBuilder().setGameId("m2").build(), 0, null, empty);
+        for (SearchSkipReason why : new SearchSkipReason[] {SearchSkipReason.SEARCH_SKIP_REASON_SHADOW_STOPPED,
+                SearchSkipReason.SEARCH_SKIP_REASON_SHADOW_RECOVERY_FAILED}) {
+            DecisionResponse marked = live.skippedLocked(blockers(true), "test", why);
+            assertEquals(0, marked.getChosenCount(), "still no blocks");
+            assertEquals(1, marked.getStepsCount(), why.name());
+            assertTrue(marked.getSteps(0).getCandidates(0).getDone());
+            assertEquals(why, marked.getSteps(0).getMethod().getSkipped());
+        }
+    }
 }
