@@ -612,6 +612,23 @@ message Diagnostics {
   repeated float policy_prob = 1;   // parallel to the step's candidates
   optional float value = 2;         // observation-only value network, win probability for the deciding seat
   repeated StrategyValue strategy_values = 3;
+  // protocol 43 (2026-12-07 user decision, docs/mulligan-value.md): a MULLIGAN decided by the value network, the values
+  // it compared.
+  MulliganValues mulligan = 4;
+}
+
+// The mulligan decision's values (protocol 43): the hand's keep value (best bottom cards) and the per-match mean values
+// of taking a mulligan at each level, computed backwards from hands dealt from the seat's own 60.
+message MulliganValues {
+  float keep = 1;
+  float v6 = 2;                     // a mulligan from 7 cards: the mean over 6-card starts of max(keep, v5)
+  float v5 = 3;                     // from 6 cards: the mean over 5-card starts of max(keep, v4)
+  float v4 = 4;                     // from 5 cards: the mean over 4-card starts (kept)
+  uint32 hands6 = 5;                // hands dealt for each level
+  uint32 hands5 = 6;
+  uint32 hands4 = 7;
+  bool cached = 8;                  // the match's table, computed by an earlier decision of the seat
+  uint64 evaluations = 9;           // value-network evaluations of the table's computation
 }
 
 message StrategyValue {
