@@ -41,7 +41,9 @@ The run uses Bo3 match units, alternating seats and fresh seeds, played from the
 (`sprt_gate_run`). Matches are read in order up to the first unfinished one. A failed match is retried once and then
 excluded.
 
-The run stops by an SPRT on B's match score: H0 p = 0.45 against H1 p = 0.55, α = β = 0.05.
+The run stops by an SPRT on B's match score: H0 p = 0.45 against H1 p = 0.55, α = β = 0.05. In self-play mode `all`
+the run plays the matchup mix (user decision 2026-12-07; "Multi-deck self-play", operating decision 2), judged on the
+one mixed match score; otherwise the Izzet mirror.
 
 | outcome | what happens |
 | --- | --- |
@@ -168,8 +170,10 @@ definition, including its source and seed range, in `state.json`.
 - **Protocols:** holdout shards are read at `league.holdout_protocols()`, which is `versions.PROTOCOL_VERSION` and
   `versions.COMPATIBLE_PROTOCOLS` and follows `versions.py` with no edit to `league.json`. A `holdout_protocols` list
   that an older `league.json` froze is ignored. `holdout_extra_protocols` may add older ones (default none).
-- **Additions:** `holdout-add <root> <runs...> --seed-range ... --reason ...` appends shards only when decks or
-  matchups are added. Shards already in the holdout never change.
+- **Additions:** `holdout-add <root> <runs...> --seed-range ... --reason ... [--label <part>]` appends shards only
+  when decks or matchups are added. Shards already in the holdout never change. The multi-deck holdout (2026-12-07)
+  is such an addition, labelled `multideck`; the alarms then check each part on its own ("Multi-deck self-play",
+  operating decision 1).
 - **Training:** finetune `--exclude <root>/holdout.txt` leaves the holdout out of every split.
 - **Overlap check:** `register --split` counts how many holdout shards a generation trained on (`holdout_overlap` in
   `meta.json`).
@@ -488,55 +492,85 @@ is the loop's part. One shared network plays every deck; matchups are tracked ap
   cross pairs = 10). The coordinator sets `all` after the vs-Forge-AI check passes and gen0 is accepted.
 - **Weights:** `selfplay_matchups.weights`, keyed `"<deck>|<deck>"` with the two decks in name order (e.g.
   `"AzoriousControl.dck|Yawgmoth.dck"`); a missing key weighs 1, so the default is equal over the 10; 0 leaves a
-  matchup out. Keys in another order or naming a deck outside `decks` are refused.
+  matchup out of self-play, the promotion mix and the champion-cell mix (the multi-deck holdout and the 4x4 cycle
+  check still play it). Keys in another order, naming a deck outside `decks`, or below 0 are refused
+  (`league.matchup_config`, which promotion and the benchmark read too; defaults in `league.MATCHUPS_DEFAULT`).
+- **Generation size:** `selfplay_matchups.games`, 1,000 self-play games per generation in mode `all` (417 matches,
+  about 100 games per matchup); `generation.games` (500) stays the single-mode size.
 - **Layout (reproducible):** `league.matchup_layout` gives each matchup its weight's share of the generation's
   ceil(games / `games_per_match`) matches, rounded by largest remainder with ties drawn from the seed. It splits a cross
   pair between its two seatings (each deck in seat 0 for half; an odd match goes to a seeded coin) and shuffles the
-  groups by the seed block. Each seated matchup is one HeadToHead unit on a contiguous range of the block's match
-  keys, named `u<i>-<deck0>-<deck1>`; every match key of the block is used once. The same seed block gives the same
-  layout. A per-match independent draw would leave counts to chance and would need one runner per match, so the
-  allocation is a seeded quota. An extra unit for a short run (games below the target) draws its seated matchup by
-  weight from the seed and its first match key (`league.draw_matchup`).
+  groups by the seed block. Every match key of the block is used once; the same seed block gives the same layout. A
+  per-match independent draw would leave counts to chance, so the allocation is a seeded quota. An extra unit for a
+  short run (games below the target) draws its seated matchup by weight from the seed and its first match key
+  (`league.draw_matchup`).
 - **Seats and budget:** decks belong to seats in HeadToHead (deck0 is seat 0's), and side A normally alternates
-  seats. The multi-deck units add `-Dmagicdosa.h2hFixedSeats=true`: side A sits in seat 0 in every match, so side A
-  always plays deck0 and side B deck1. Each side's own budget-randomization properties then follow its deck
-  (`Loop.matchup_props`, `league.seat_budget_props`). Seat alternation comes from the two seatings of each cross
-  pair. Tests: `HeadToHeadSeatsTest.fixedSeatsKeepEachSideOnItsDeck` and
+  seats. Self-play adds `-Dmagicdosa.h2hFixedSeats=true`: side A sits in seat 0 in every match, so side A always
+  plays deck0 and side B deck1. Each side's own budget-randomization properties then follow its deck
+  (`Loop.side_budget`, `league.seat_budget_props`). Seat alternation comes from the two seatings of each cross pair.
+  Tests: `HeadToHeadSeatsTest.fixedSeatsKeepEachSideOnItsDeck` and
   `test_cross_deck_units_randomize_only_the_side_whose_deck_is_on`.
-- **Parallelism:** 16 units (4 mirrors + 12 seatings) run `parallel.workers` at a time in processes mode. In threads
-  mode they run one at a time, each with min(`threads`, its matches) lanes. With 500 games (209 matches) a unit has
-  about 13 matches, so lanes finish unevenly in threads mode (an open question below).
+- **Several matchups in one JVM:** `-Dmagicdosa.h2hSchedule=<file>` gives HeadToHead the decks of each match, one
+  line `<match> <deck0> <deck1>` per absolute match number (`league.write_schedule`); every match the run plays must
+  have a line. The per-match summary lines name the decks (`match <id>: <label> in seat 0 (<deck0> vs <deck1>); games
+  won ...`), and there is one `matches= games=` line per seated matchup. `HeadToHeadSeatsTest.scheduleGivesEachMatchItsDecks`.
+- **Parallelism:** processes mode: one unit per seated matchup (16), `parallel.workers` at a time. Threads mode
+  (`selfplay_matchups.one_jvm`, on): one unit per budget setting (`u<k>-mix`, one unit while every deck is off, at most
+  four) that plays its matchups through a schedule file on `threads` lanes, so lanes stay busy until the end instead
+  of idling at each of 16 small units' ends. The layout is the processes-mode one, grouped by budget setting with the
+  seeded order kept. `one_jvm: false` runs the 16 units one at a time as before. Throughput:
+  `metrics/fourdeck-threads-<date>.md`.
 - **Records:**
   - Shards already carry the matchup in their schema metadata (`our_deck`, `opponent_deck`). finetune balances
     training rows by it (`generation.balance_matchups`, on) and reports `train_rows_by_matchup`.
   - The `selfplay` step records per matchup the matches, games, the seat-0 game win rate and, in a cross pair, the
-    first deck's (name order) game win rate over both seatings (`league.selfplay_matchups`, read from the units'
-    summaries).
+    first deck's (name order) game win rate over both seatings (`league.selfplay_matchups`, from the per-match lines;
+    a draw counts in neither side's games there).
   - `progress.md` has the same per recorded self-play entry ("Self-play by matchup").
   - Holdout value metrics get `by_matchup` in `value.json` (from the deciding seat's side). `value-trend.md` shows
     a per-matchup table once a holdout has more than one matchup.
 
-What stays and what changes:
+### Operating decisions (user, 2026-12-07)
 
-- **Holdout:** it stays the frozen Izzet mirror. The holdout run (`loop holdout`) always plays `loop.deck`'s mirror on
-  the full budget. New matchups could join only through `league holdout-add` (the existing holdout never changes).
-- **Promotion:** still the Izzet mirror, unchanged.
-- **Benchmark cells:** unchanged (the Izzet mirror cells). The per-deck mirror cells (budget randomization) already
-  cover each deck against plain Forge AI.
-- **Gates:** composition unchanged.
+These settle the six open questions the first version listed.
 
-Open questions (planning, not decided here):
+1. **Holdout:** when self-play switches to mode `all`, the champion of that moment plays a fixed multi-deck holdout:
+   all 10 matchups (whatever their weights) × `selfplay_matchups.holdout_games` (20) games, i.e. ceil(20 / 2.4) = 9
+   Bo3 matches each, cross pairs half with either deck in seat 0, on the full budget, on a seed block of its own
+   (`holdout-multideck-<champion>`), into `<selfplay_dir>/holdout-multideck-<champion>`. `league holdout-add
+   --label multideck` appends it to `holdout.txt` (never in the buffer: finetune excludes `holdout.txt`). The first
+   `selfplay` step in mode `all` plays it by itself when it is missing (`Loop.make_multideck_holdout`; or
+   `python -m magicdosa.loop holdout-decks <root>`). The Izzet holdout stays.
+   Both are read: `league.holdout_parts` splits `holdout.txt` into the first holdout (`holdout`) and each labelled
+   addition; once there are two parts, the policy alarms (flattened entropy, entropy change, KL) run on each part on
+   its own and fire per part (`holdout <part>: ...`, `alarms.json` `policy_by_holdout`), and `value.json` /
+   `value-trend.md` report the value head per part (`by_holdout`, "By holdout part").
+2. **Promotion:** a matchup mix weighted like `selfplay_matchups.weights` (equal now). `plan` gives the promotion run a
+   schedule (`<root>/schedules/<run>.txt`, written once per run, a seed block's worth of matches;
+   `league.mix_schedule`): matches come in pairs on the same decks (sides alternate seats by match, so in a pair each
+   side plays each deck of a cross matchup once); pair slots are a mirror at its weight and each seating of a cross
+   matchup at half its weight (cross matchups half with either deck in seat 0); slots are picked by smooth weighted
+   round robin with a seeded tie order, so every prefix of the run follows the weights (the SPRT may stop early;
+   with equal weights each round of 20 pairs = 40 matches covers every seated matchup). SPRT 45/55, α = β = 0.05,
+   cap 800 games, unchanged, on the one mixed match score. `promotion.json` adds `by_deck` (side B's score per
+   "<B deck> vs <A deck>", `league.run_by_deck`), reported only.
+3. **Benchmark:** the champion cells play the promotion's mix under their own cell name, `champion-mix/<mode>` (so
+   they are compared only with mixed champion cells; `by_deck` per cell, reported only). No cross-deck cells are
+   added. The per-deck "network alone vs Forge AI" cells stay (reference). The other cells (random, Forge AI, ...)
+   stay the Izzet mirror, which keeps the existing win-rate and behaviour alarms as the Izzet-forgetting alarm. The
+   full 4x4 plays only at checkpoints: in mode `all` the cycle check (every `cycle.every` generations) plays every
+   deck of B against every deck of A in equal shares (cross seatings at full weight) and `cycle.json` reports each
+   pair (`by_deck`).
+4. **Weights:** equal. Changed only by hand in `league.json`; nothing adjusts them. A weight of 0 removes a matchup
+   from self-play, the promotion mix and the champion-cell mix (e.g. Yawgmoth's, after its search re-judge, if the
+   user sets it so).
+5. **Generation size:** mode `all` starts at 1,000 games per generation (`selfplay_matchups.games`). The rule that
+   grows it (toward 2,000) is unchanged.
+6. **Threads-mode idle lanes:** one HeadToHead JVM per budget setting takes every matchup through a schedule (above);
+   measured against the 16-unit layout at equal time in `metrics/fourdeck-threads-<date>.md`.
 
-1. Should the holdout gain the other matchups (a dedicated multi-deck holdout run added with `holdout-add`)? Until
-   then, value and policy alarms read Izzet-mirror rows only.
-2. Should promotion stay the Izzet mirror, or play a matchup mix (and with which weights)? A network that gets worse
-   on other decks would still be promoted today.
-3. Should the benchmark add cross-deck cells, and should the champion cells cover other decks?
-4. Should the matchup weights move away from equal (e.g. more weight on matchups the network loses), and who
-   changes them?
-5. Should the self-play game count per generation grow? 500 games give each matchup about 50 games.
-6. Threads mode with 16 small units leaves lanes idle at each unit's end. Should units run two or more at a time,
-   or should HeadToHead take several seated matchups in one JVM?
+The gates' composition is unchanged. Mode `all` is not on in the live league yet; the coordinator turns it on after
+the gen1 re-judge.
 
 ## Generation loop runner
 
