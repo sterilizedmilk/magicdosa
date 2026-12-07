@@ -1,9 +1,7 @@
 package magicdosa.agent.shadow;
 
 import magicdosa.agent.model.Evaluator;
-import magicdosa.protocol.v1.CardCount;
 import magicdosa.protocol.v1.DecisionRequest;
-import magicdosa.protocol.v1.MatchPlayer;
 import magicdosa.protocol.v1.Observation;
 
 import java.util.ArrayList;
@@ -11,7 +9,6 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.SplittableRandom;
-import java.util.TreeMap;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Future;
@@ -30,7 +27,7 @@ import java.util.concurrent.Future;
  * </ul>
  * A MULLIGAN after m mulligans compares the hand's keep value (its best bottom cards, PregameValue) with V(6 - m) (V(6)
  * at seven cards, V(5) at six, V(4) at five; at four the seat keeps). Computed once per seat, match and key ({@link
- * #key}: own 60, the opponent's known deck, play or draw, the model) and reused by the match's later games; a new key
+ * #key}: own 60, play or draw, the model) and reused by the match's later games; a new key
  * (sideboarding, the other starting seat) computes again. The hands come from the first deciding request's seed: the
  * same seed gives the same values. The network calls go in batches of {@link #BATCH} on {@link #THREADS} threads (fixed
  * slices, the means summed in hand order, so the thread timing never changes a value).
@@ -92,36 +89,21 @@ public final class MulliganTable {
     }
 
     /**
-     * The key of a seat's table: the match, the seat, its own current 60, the opponent's deck as the seat knows it (its
-     * registered list, the current 60 where known, the cards seen in earlier games), play or draw, the model.
+     * The key of a seat's table (2026-12-07 brief: own 60, play or draw, model): the match, the seat, its own current
+     * 60, play or draw, the model. The opponent's deck is not in it: what the seat learns of it in a match's earlier
+     * games would recompute the table every game. A sideboarded 60 or the other starting seat is another key.
      */
     static String key(DecisionRequest r, String model) {
         Observation o = r.getObservation();
         int seat = r.getSeat();
-        StringBuilder k = new StringBuilder(o.getMatch().getMatchId()).append('|').append(seat).append('|');
-        k.append(String.join(",", sorted(PregameValue.deck(o, seat)))).append('|');
-        for (MatchPlayer mp : o.getMatch().getPlayersList()) {
-            if (mp.getSeat() != seat) {
-                k.append(mp.getDeckName()).append('@').append(mp.getDeckVersion()).append(':')
-                    .append(counts(mp.getCurrentDeckList())).append(':').append(counts(mp.getSeenInEarlierGamesList()));
-            }
-        }
-        k.append('|').append(o.getMatch().getStartingSeat() == seat ? "play" : "draw").append('|').append(model);
-        return k.toString();
+        return o.getMatch().getMatchId() + '|' + seat + '|' + String.join(",", sorted(PregameValue.deck(o, seat))) + '|'
+            + (o.getMatch().getStartingSeat() == seat ? "play" : "draw") + '|' + model;
     }
 
     private static List<String> sorted(List<String> l) {
         List<String> out = new ArrayList<>(l);
         java.util.Collections.sort(out);
         return out;
-    }
-
-    private static String counts(List<CardCount> l) {
-        Map<String, Integer> m = new TreeMap<>();
-        for (CardCount c : l) {
-            m.merge(c.getOracleId(), c.getCount(), Integer::sum);
-        }
-        return m.toString();
     }
 
     /** The seat's table for {@code r} (a MULLIGAN request): from the cache, or computed now from {@code r}'s seed. */
