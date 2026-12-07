@@ -351,12 +351,8 @@ final class ShadowSearchBridge {
                 + " thread=" + Thread.currentThread().getName() + "\n" + detail);
             shadowGame.sample(shadowGame.result.samples, "decision " + real.getDecisionId() + ": search error " + e);
             shadowGame.live.searched(null, java.util.Map.of("search error: " + e.getClass().getSimpleName(), 1));
-            DecisionResponse.Builder b = shadowGame.live.withoutShadow(real, "search failed").toBuilder();
-            for (int i = 0; i < b.getStepsCount(); i++) {
-                b.setSteps(i, b.getSteps(i).toBuilder().setMethod(b.getSteps(i).getMethod().toBuilder()
-                    .setSkipped(magicdosa.protocol.v1.SearchSkipReason.SEARCH_SKIP_REASON_SEARCH_FAILED)));
-            }
-            return b.build();
+            return skipped(shadowGame.live.withoutShadow(real, "search failed"),
+                magicdosa.protocol.v1.SearchSkipReason.SEARCH_SKIP_REASON_SEARCH_FAILED);
         }
         if (carryOn() && justSearched != null) {
             // the action the seat played (with -Dfollow the recorded one): the next search carries what lies below it.
@@ -454,8 +450,37 @@ final class ShadowSearchBridge {
         return null;
     }
 
+    /**
+     * {@code resp} with every step's method marked skipped for {@code why}. A response without steps (the empty
+     * selection, nothing chosen) gets one step, "done" chosen, so the reason reaches the log and the shard (12-07, G7:
+     * a failed search answered that way left no SEARCH_FAILED row).
+     */
+    static DecisionResponse skipped(DecisionResponse resp, magicdosa.protocol.v1.SearchSkipReason why) {
+        DecisionResponse.Builder b = resp.toBuilder();
+        if (b.getStepsCount() == 0 && b.getChosenCount() == 0) {
+            b.addSteps(magicdosa.protocol.v1.DecisionStep.newBuilder().setDecider(magicdosa.protocol.v1.Decider.DECIDER_MODEL)
+                .addCandidates(magicdosa.protocol.v1.StepCandidate.newBuilder().setDone(true)).setChosen(0));
+        }
+        for (int i = 0; i < b.getStepsCount(); i++) {
+            b.setSteps(i, b.getSteps(i).toBuilder().setMethod(b.getSteps(i).getMethod().toBuilder().setSkipped(why)));
+        }
+        return b.build();
+    }
+
+    /** The empty selection where nothing fits ({@link magicdosa.agent.search.ForgeSearchGame#nothingFits}): no search. */
+    private DecisionResponse nothingFits(DecisionRequest real) {
+        shadowGame.live.searched(null, java.util.Map.of("single candidate: nothing fits", 1));
+        return DecisionResponse.newBuilder().setGameId(real.getGameId()).setDecisionId(real.getDecisionId())
+            .addSteps(magicdosa.protocol.v1.DecisionStep.newBuilder().setDecider(magicdosa.protocol.v1.Decider.DECIDER_MODEL)
+                .addCandidates(magicdosa.protocol.v1.StepCandidate.newBuilder().setDone(true))
+                .setChosen(0).setMethod(SINGLE_CANDIDATE)).build();
+    }
+
     /** P4′: the policy head's answer to an unsearchable root, its steps marked search skipped for {@code why}. */
     DecisionResponse policyWhereUnsearchable(DecisionRequest real, magicdosa.protocol.v1.SearchSkipReason why) {
+        if (magicdosa.agent.search.ForgeSearchGame.nothingFits(real)) {
+            return nothingFits(real);
+        }
         if (magicdosa.agent.search.ForgeSearchGame.forced(real)) {
             shadowGame.live.searched(null, java.util.Map.of("single candidate", 1));
             return DecisionResponse.newBuilder().setGameId(real.getGameId()).setDecisionId(real.getDecisionId()).addChosen(0)
@@ -472,10 +497,7 @@ final class ShadowSearchBridge {
                 magicdosa.agent.policy.NetworkPolicy.TEMPERATURE)
             .decide(real);
         magicdosa.agent.Timing.addHistogram("network.decision", t0);
-        DecisionResponse.Builder b = resp.toBuilder();
-        for (int i = 0; i < b.getStepsCount(); i++) {
-            b.setSteps(i, b.getSteps(i).toBuilder().setMethod(b.getSteps(i).getMethod().toBuilder().setSkipped(why)));
-        }
+        DecisionResponse.Builder b = skipped(resp, why).toBuilder();
         DecisionResponse follow = ShadowGame.FOLLOW;
         if (follow != null && follow.getDecisionId() == real.getDecisionId()) {
             // measurement only (SearchReplay -Dfollow): the policy head answered, the shadow plays the recorded answer
@@ -508,6 +530,9 @@ final class ShadowSearchBridge {
         if (followOnly != null && only != null && followOnly.getDecisionId() == real.getDecisionId()
                 && !only.contains(real.getDecisionId())) {
             return followOnly; // measurement only (SearchReplay): not a selected root, the recorded answer without search
+        }
+        if (magicdosa.agent.search.ForgeSearchGame.nothingFits(real)) {
+            return nothingFits(real);
         }
         if (magicdosa.agent.search.ForgeSearchGame.forced(real)) {
             // one candidate that must be chosen (2026-11-28 user directive: any decision type, no budget spent)
@@ -665,13 +690,8 @@ final class ShadowSearchBridge {
         }
         if (!r.searched()) {
             shadowGame.sample(shadowGame.result.samples, "decision " + real.getDecisionId() + ": " + r);
-            DecisionResponse alone = shadowGame.live.withoutShadow(real, "search failed");
-            DecisionResponse.Builder b = alone.toBuilder();
-            for (int i = 0; i < b.getStepsCount(); i++) {
-                b.setSteps(i, b.getSteps(i).toBuilder().setMethod(b.getSteps(i).getMethod().toBuilder()
-                    .setSkipped(magicdosa.protocol.v1.SearchSkipReason.SEARCH_SKIP_REASON_SEARCH_FAILED)));
-            }
-            return b.build();
+            return skipped(shadowGame.live.withoutShadow(real, "search failed"),
+                magicdosa.protocol.v1.SearchSkipReason.SEARCH_SKIP_REASON_SEARCH_FAILED);
         }
         rootEstimate(r, g, real);
         // one protocol step per pick of the root decision (a multi-select's steps; one for a single pick), each with

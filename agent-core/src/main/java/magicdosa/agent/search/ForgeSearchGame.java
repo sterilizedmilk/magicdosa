@@ -2733,6 +2733,22 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
         return r.getConstraints().getMax() >= 1 && !mayStop(r, List.of()) && fitting(r, List.of(0), List.of()).size() == 1;
     }
 
+    /**
+     * Whether the only legal answer is the empty selection: no candidate fits and stopping is allowed (12-07, G7: one
+     * creature that could block only a menace attacker, which needs two). Nothing to choose, like {@link #forced}: a
+     * search would fail every simulation, since the copy's engine does not ask a decision without a legal choice.
+     */
+    public static boolean nothingFits(DecisionRequest r) {
+        if (r.getType() == DecisionType.DECISION_TYPE_PRIORITY || r.getCandidatesCount() == 0) {
+            return false;
+        }
+        List<Integer> all = new java.util.ArrayList<>();
+        for (int i = 0; i < r.getCandidatesCount(); i++) {
+            all.add(i);
+        }
+        return mayStop(r, List.of()) && fitting(r, all, List.of()).isEmpty();
+    }
+
     /** {@link #doneAllowed}, for the answer's own steps. */
     public static boolean mayStop(DecisionRequest r, List<Integer> chosen) {
         return chosen.size() >= r.getConstraints().getMin() && complete(r, chosen);
