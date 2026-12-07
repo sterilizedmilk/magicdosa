@@ -61,6 +61,26 @@ So a per-generation table (the mean over many dealt hands) could give it, and on
 it (`ForgeSearchGame.MULLIGAN_ARM`) without touching the keep arm's search: the root's mulligan arm then returns the
 table's value at once.
 
-## Verification
+## Verification (2026-12-07, `E:/magicdosa-runs/metrics/pregame-search-1207/README.md`)
 
-See `E:/magicdosa-runs/metrics/pregame-search-1207/` (filled in below).
+- **Tests:** `runner` `PregameSearchTest` plays a real match with a land-light deck and a stand-in value network.
+  - Every MULLIGAN is searched and recorded with horizon PREGAME, a uniform prior and visits.
+  - Landless 7-card hands are mulliganed.
+  - The shadow follows every decision with 0 recoveries.
+- **Fixed hands, gen0 leaf model:** 7-card, no-mulligan hands from the gen0 holdout, replayed with SearchReplay:
+
+  | Hand | Budget | Search mulligans | Value-only module |
+  | --- | --- | ---: | ---: |
+  | 0 lands | 12/candidate | 51% | 26% |
+  | 1 land | 12/candidate | 28% | 13% |
+  | 2-3 lands | 12/candidate | 26-45% | 5-10% |
+  | 0 lands | 48/candidate | 59% | 26% |
+  | 3 lands | 48/candidate | 30% | 10% |
+
+  At 12 per candidate the search mulligans land-light hands about twice as often as the module, but also throws good
+  hands. At 4× the budget the gap narrows. The likely biases:
+  - the mulligan arm's bottom cards are the value head's best of every combination, while the keep arm has no such max;
+  - the gen0 networks' view of the second-turn boundary.
+
+  The switch stays off.
+- **Cost under the perf lock:** 2.9 s mean per MULLIGAN decision at 12 per candidate (median 2.6 s), 7.0 s at 48.
