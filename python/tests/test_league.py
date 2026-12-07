@@ -961,3 +961,65 @@ def test_ratio_plan_randomizes_one_side_and_stays_out_of_promotion(lg, tmp_path)
     assert a["gain_both_seats_est"] == pytest.approx(2.0)  # per game 0.2 -> 0.15 h with one seat: 0.2 / (0.3 - 0.2)
     assert (lg.root / "budget-ratio-AzoriousControl.json").exists()
     assert "| 0.25 | 0.25 | 10 | 40.0%" in league.ratio_table(s)
+
+
+# ---------------------------------------------------------------- multi-deck self-play (2026-12-07)
+
+DECKS4 = ["IzzetProwess.dck", "AzoriousControl.dck", "Yawgmoth.dck", "RakdosMidrange.dck"]
+
+
+def test_all_matchups_are_four_mirrors_and_six_cross_pairs():
+    ms = league.all_matchups(DECKS4)
+    assert len(ms) == 10 and sum(x == y for x, y in ms) == 4
+    assert all(x <= y for x, y in ms) and len({league.matchup_key(*m) for m in ms}) == 10
+    assert league.matchup_key("Yawgmoth.dck", "AzoriousControl.dck") == "AzoriousControl.dck|Yawgmoth.dck"
+
+
+def test_matchup_layout_is_balanced_and_seeded():
+    a = league.matchup_layout(DECKS4, {}, 100, 9_001_000)
+    assert a == league.matchup_layout(DECKS4, {}, 100, 9_001_000)
+    assert a != league.matchup_layout(DECKS4, {}, 100, 9_002_000)  # another seed block, another order
+    assert sum(n for _, _, n in a) == 100 and len(a) == 16
+    per = {}
+    for x, y, n in a:
+        per[league.matchup_key(x, y)] = per.get(league.matchup_key(x, y), 0) + n
+    assert sorted(per.values()) == [10] * 10
+    seated = {(x, y): n for x, y, n in a}
+    assert all(seated[(x, y)] == 5 and seated[(y, x)] == 5 for x, y in league.all_matchups(DECKS4) if x != y)
+    small = league.matchup_layout(DECKS4, {}, 7, 1)  # fewer matches than matchups: seven get one each
+    assert sum(n for *_, n in small) == 7 and all(n == 1 for *_, n in small)
+    with pytest.raises(ValueError):
+        league.matchup_layout(["A.dck"], {"A.dck|A.dck": 0}, 10, 1)
+
+
+def test_draw_matchup_is_seeded_and_honours_weights():
+    w = {league.matchup_key(*m): 0 for m in league.all_matchups(DECKS4)}
+    w["AzoriousControl.dck|Yawgmoth.dck"] = 1
+    seen = {league.draw_matchup(DECKS4, w, 5, k) for k in range(20)}
+    assert seen == {("AzoriousControl.dck", "Yawgmoth.dck"), ("Yawgmoth.dck", "AzoriousControl.dck")}
+    assert league.draw_matchup(DECKS4, {}, 5, 3) == league.draw_matchup(DECKS4, {}, 5, 3)
+
+
+def test_selfplay_matchups_from_unit_summaries(tmp_path):
+    run = tmp_path / "sp"
+    for name, d0, d1, matches, games, won0, won1 in [
+            ("u0-a", "Yawgmoth.dck", "AzoriousControl.dck", 4, 10, 6, 0),
+            ("u1-b", "AzoriousControl.dck", "Yawgmoth.dck", 4, 10, 3, 0),
+            ("u2-c", "Yawgmoth.dck", "Yawgmoth.dck", 2, 5, 2, 1)]:
+        (run / name).mkdir(parents=True)
+        (run / name / "summary.txt").write_text(
+            f"match s-0: x1-A in seat 0; games won x1-A 2, x1-B 1\n"
+            f"seat 0 won {won0} of {games} games with x1-A in it, {won1} of 0 with x1-B in it\n"
+            f"== lane 0: matches 0-1 (2 lanes on threads of one JVM)\n"
+            f"{d0} (agent, random) vs {d1} (Forge AI): matches={matches // 2} games={games // 2} errors=0\n"
+            f"{d0} (agent, random) vs {d1} (Forge AI): matches={matches - matches // 2} games={games - games // 2} "
+            f"errors=0\nRESULT PASS\n")
+    (run / "u3-crashed").mkdir()  # no summary: not counted
+    mu = league.selfplay_matchups([run])
+    cross = mu["AzoriousControl.dck|Yawgmoth.dck"]
+    assert cross["matches"] == 8 and cross["games"] == 20 and cross["seat0_won"] == 9
+    # Azorius (first by name) won 10 - 6 = 4 games as deck1 and 3 as deck0
+    assert cross["first_won"] == 7 and abs(cross["first_rate"] - 0.35) < 1e-9
+    mirror = mu["Yawgmoth.dck|Yawgmoth.dck"]
+    assert mirror["games"] == 5 and mirror["seat0_won"] == 3 and mirror["first_rate"] is None
+    assert league.unit_matchup(run / "u3-crashed" / "summary.txt") is None

@@ -745,6 +745,109 @@ def seat_budget_props(lg: League, side: str, deck: str) -> List[str]:
     return [] if pf is None else randomization_props(side, *pf)
 
 
+# ---------------------------------------------------------------- multi-deck self-play (user decision 2026-12-07)
+
+def matchup_key(x: str, y: str) -> str:
+    """The unordered matchup of two decks: "<deck>|<deck>" in name order (mirrors "<deck>|<deck>" of one deck)."""
+    a, b = sorted((x, y))
+    return f"{a}|{b}"
+
+
+def all_matchups(decks: Sequence[str]) -> List[tuple]:
+    """Every matchup of the decks, mirrors first, then the cross pairs (4 decks: 4 + 6 = 10), each as (x, y) with
+    x <= y by name."""
+    ds = sorted(set(decks))
+    return [(d, d) for d in ds] + [(x, y) for i, x in enumerate(ds) for y in ds[i + 1:]]
+
+
+def matchup_layout(decks: Sequence[str], weights: Dict[str, float], matches: int, seed: int) -> List[tuple]:
+    """The self-play matches of a seed block by matchup: (deck0, deck1, matches) groups in the order they take the
+    block's match keys. Each matchup gets its weight's share of the matches (weights by matchup_key, default 1, 0
+    leaves it out), rounded by largest remainder with ties drawn from the seed; a cross pair's matches are split
+    between its two seatings (each deck in seat 0 for half, the odd one by a seeded coin); the groups' order is a
+    seeded shuffle. Reproducible: the same decks, weights, match count and seed give the same layout."""
+    import random
+    rng = random.Random(f"selfplay-matchups:{seed}")
+    pairs = [(m, float(weights.get(matchup_key(*m), 1.0))) for m in all_matchups(decks)]
+    pairs = [(m, w) for m, w in pairs if w > 0]
+    if not pairs:
+        raise ValueError("no matchup has a positive weight")
+    total = sum(w for _, w in pairs)
+    exact = [matches * w / total for _, w in pairs]
+    quota = [int(math.floor(e)) for e in exact]
+    tie = [rng.random() for _ in pairs]
+    order = sorted(range(len(pairs)), key=lambda i: (-(exact[i] - quota[i]), tie[i]))
+    for i in order[:matches - sum(quota)]:
+        quota[i] += 1
+    groups = []
+    for ((x, y), _w), q in zip(pairs, quota):
+        if x == y:
+            groups.append((x, y, q))
+        else:
+            first = q // 2 + (q % 2 if rng.random() < 0.5 else 0)
+            groups += [(x, y, first), (y, x, q - first)]
+    groups = [g for g in groups if g[2] > 0]
+    rng.shuffle(groups)
+    return groups
+
+
+def draw_matchup(decks: Sequence[str], weights: Dict[str, float], seed: int, key: int) -> tuple:
+    """One seated matchup (deck0, deck1) drawn by weight from the seed and a match key (the extra unit a short
+    self-play run adds)."""
+    import random
+    rng = random.Random(f"selfplay-matchup:{seed}:{key}")
+    pairs = [(m, float(weights.get(matchup_key(*m), 1.0))) for m in all_matchups(decks)]
+    pairs = [(m, w) for m, w in pairs if w > 0]
+    x, y = rng.choices([m for m, _ in pairs], [w for _, w in pairs])[0]
+    return (x, y) if rng.random() < 0.5 else (y, x)
+
+
+_LANE_DECKS = re.compile(r"^(\S+) \(agent, random\) vs (\S+) \(Forge AI\): matches=(\d+) games=(\d+)", re.M)
+_SEAT0 = re.compile(r"^seat 0 won (\d+) of (\d+) games with .+? in it, (\d+) of (\d+) with .+? in it", re.M)
+
+
+def unit_matchup(summary: str | Path) -> Optional[Dict]:
+    """deck0, deck1, matches, games and seat-0 games won of one HeadToHead unit (its summary.txt). Decks belong to
+    seats (deck0 is seat 0's), so seat 0's wins are deck0's. None without a summary."""
+    f = Path(summary)
+    if not f.exists():
+        return None
+    t = f.read_text(encoding="utf-8", errors="replace")
+    lanes = _LANE_DECKS.findall(t)
+    if not lanes:
+        return None
+    s = _SEAT0.search(t)
+    won = (int(s.group(1)) + int(s.group(3))) if s else None
+    return {"deck0": lanes[0][0], "deck1": lanes[0][1], "matches": sum(int(l[2]) for l in lanes),
+            "games": sum(int(l[3]) for l in lanes), "seat0_won": won}
+
+
+def selfplay_matchups(run_dirs: Sequence[str | Path]) -> Dict[str, Dict]:
+    """Per matchup (matchup_key) of self-play runs (their unit folders with a summary.txt): matches, games, the
+    seat-0 game win rate, and in a cross pair the first deck's (by name) game win rate over both seatings."""
+    out: Dict[str, Dict] = {}
+    for run in run_dirs:
+        d = Path(run)
+        for sub in sorted(d.iterdir()) if d.exists() else []:
+            u = unit_matchup(sub / "summary.txt") if sub.is_dir() else None
+            if u is None:
+                continue
+            k = matchup_key(u["deck0"], u["deck1"])
+            m = out.setdefault(k, {"matches": 0, "games": 0, "seat0_won": 0, "first_won": 0})
+            m["matches"] += u["matches"]
+            m["games"] += u["games"]
+            won = u["seat0_won"] or 0
+            m["seat0_won"] += won
+            # games deck0 won are the first deck's when it sits in seat 0, else the second deck's
+            m["first_won"] += won if u["deck0"] == k.split("|")[0] else u["games"] - won
+    for k, m in out.items():
+        g = max(1, m["games"])
+        m["seat0_rate"] = m["seat0_won"] / g
+        x, y = k.split("|")
+        m["first_rate"] = None if x == y else m["first_won"] / g  # draws count against the first deck
+    return out
+
+
 def ratio_plan(lg: League, deck: str, runs: str | Path, model: Optional[str] = None) -> List[Dict]:
     """The ratio measurement of a deck (its own run kind, never part of promotion or the benchmark): search vs search
     in the deck's mirror with one model (the champion by default), side A on the full budget, side B randomized at
@@ -932,7 +1035,7 @@ def holdout_value(checkpoint: str | Path, tables) -> Dict:
     net, _ = finetune.load_net(checkpoint)
     net.eval()
     has_aux = getattr(net.config, "aux_outcome", False)
-    v_all, y_all, own_all, cls_all, aux_all = [], [], [], [], []
+    v_all, y_all, own_all, cls_all, aux_all, mu_all = [], [], [], [], [], []
     gap = value_target.GapAccumulator()
     facts = {}
     with torch.no_grad():
@@ -946,6 +1049,7 @@ def holdout_value(checkpoint: str | Path, tables) -> Dict:
             gap.add(v.numpy(), bk[rows], nk[rows], mine[rows], keep)
             v_all.append(v.numpy()[keep])
             y_all.append(shards.value_targets(t)[rows][keep])
+            mu_all += [finetune.matchup(t)] * int(keep.sum())
             own_all.append(own[rows][keep])
             cls_all.append(cls[rows][keep])
             if has_aux:
@@ -955,6 +1059,11 @@ def holdout_value(checkpoint: str | Path, tables) -> Dict:
     out = {**value_errors(v, y), "auc": finetune.auc(v, y), "by_own_turn": outcome.value_by_bucket(v, y, own),
            "draw_rate": outcome.draw_rate(cls), "time_gap": gap.result(),
            "value_target": value_target.from_checkpoint(torch.load(str(checkpoint), map_location="cpu"))}
+    # per matchup from the deciding seat's side ("<our deck> vs <opponent deck>", the label training balances on;
+    # multi-deck self-play 2026-12-07): one entry while the holdout is a single mirror
+    mu = np.array(mu_all)
+    out["by_matchup"] = {k: {**value_errors(v[mu == k], y[mu == k]), "auc": finetune.auc(v[mu == k], y[mu == k])}
+                         for k in sorted(set(mu_all))}
     if has_aux:
         out["aux"] = outcome.aux_by_bucket(np.concatenate(aux_all), cls, own)
     return out
@@ -1036,6 +1145,18 @@ def write_value_trend(lg: League) -> None:
                      + " / ".join(_f(b.get(k, {}).get("ece")) for k in buckets) + " | "
                      + " / ".join(str(b.get(k, {}).get("rows", 0)) for k in buckets)
                      + f" | {aux_s} | {_f(v.get('draw_rate'))} | {gap_s} |")
+    per, several = [], False
+    for g in lg.state["generations"]:
+        f = lg.gen_dir(g) / "value.json"
+        if f.exists():
+            bm = json.loads(f.read_text(encoding="utf-8")).get("by_matchup") or {}
+            several |= len(bm) > 1
+            for k, m in sorted(bm.items()):
+                per.append(f"| {g} | {k} | {m.get('rows', 0)} | {_f(m.get('auc'))} | {_f(m.get('ece'))} | "
+                           f"{_f(m.get('bce'))} |")
+    if several:  # a single-mirror holdout's one matchup would repeat the table above
+        lines += ["", "## By matchup", "", "The same on each matchup's rows, from the deciding seat's side.", "",
+                  "| generation | matchup | rows | AUC | ECE | BCE |", "| --- | --- | ---: | ---: | ---: | ---: |", *per]
     (lg.root / "value-trend.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 

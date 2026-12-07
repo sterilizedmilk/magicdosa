@@ -144,5 +144,6 @@ def test_holdout_value_and_trend_table(config, table, tmp_path):
     (root / "holdout.txt").write_text(str(SAMPLE) + "\n")
     out = league.value_trend(lg, "gen0")
     assert json.loads((lg.gen_dir("gen0") / "value.json").read_text())["rows"] == out["rows"]
+    assert sum(m["rows"] for m in out["by_matchup"].values()) == out["rows"]  # per matchup (2026-12-07)
     md = (root / "value-trend.md").read_text()
     assert "OWN turns" in md and md.count("| gen0 |") == 1
