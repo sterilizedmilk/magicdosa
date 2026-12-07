@@ -104,7 +104,7 @@ Mulligan rate of 7-card hands, by lands:
 | 3 | 18 | 0% | 0% | 10% | 45% | 0% |
 
 - The table never takes a mulligan: every 7-card hand's keep value is above V(6). With gen0, keep ranges over
-  0.28–0.6 and its mean is 0.42 for landless hands. V(6) has a mean of 0.33 and a maximum of 0.48. With gen1, the
+  0.28–0.71 and its mean is 0.42 for landless hands. V(6) has a mean of 0.33 and a maximum of 0.48. With gen1, the
   landless keep mean is 0.31 and the V(6) mean is 0.25.
 - V(6) ≥ V(5) ≥ V(4) held at every root for both models. Means: gen0 0.331 / 0.302 / 0.266, gen1 0.247 / 0.198 /
   0.154.
