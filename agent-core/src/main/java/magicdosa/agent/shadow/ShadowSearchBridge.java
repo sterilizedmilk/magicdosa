@@ -287,6 +287,42 @@ final class ShadowSearchBridge {
     }
 
     /** Carry-over is on and the search is Gumbel. */
+    /**
+     * Loop diagnosis F1 (2026-12-08, off by default): {@code magicdosa.search.adaptive=activation} multiplies the root
+     * budget by {@code magicdosa.search.adaptiveMultiplier} (default 4) at a PRIORITY root of the seat's own turn that
+     * offers a non-mana activated ability; {@code entropy}: when the policy head's root priors have a normalized entropy
+     * of at least {@code magicdosa.search.adaptiveEntropy} (default 0.85). Deterministic; the budget stays a count.
+     */
+    static final String ADAPTIVE = System.getProperty("magicdosa.search.adaptive", "");
+    static final double ADAPTIVE_MULTIPLIER = Double.parseDouble(System.getProperty("magicdosa.search.adaptiveMultiplier", "4"));
+    static final double ADAPTIVE_ENTROPY = Double.parseDouble(System.getProperty("magicdosa.search.adaptiveEntropy", "0.85"));
+
+    static boolean adaptiveFires(DecisionRequest real) {
+        if (ADAPTIVE.isEmpty() || real.getType() != magicdosa.protocol.v1.DecisionType.DECISION_TYPE_PRIORITY
+            || real.getCandidatesCount() < 2) {
+            return false;
+        }
+        if (ADAPTIVE.equals("activation")) {
+            return real.getObservation().getGame().getActiveSeat() == real.getSeat()
+                && real.getCandidatesList().stream().anyMatch(c -> c.hasActivateAbility() && !c.getActivateAbility().getManaAbility());
+        }
+        if (ADAPTIVE.equals("entropy")) {
+            magicdosa.agent.model.Evaluator net = magicdosa.agent.model.LeafNetwork.get();
+            if (net == null) {
+                return false;
+            }
+            float[] p = net.evaluate(real).priors();
+            double h = 0;
+            for (float x : p) {
+                if (x > 0) {
+                    h -= x * Math.log(x);
+                }
+            }
+            return h / Math.log(p.length) >= ADAPTIVE_ENTROPY;
+        }
+        throw new IllegalArgumentException("magicdosa.search.adaptive: activation or entropy, not " + ADAPTIVE);
+    }
+
     private boolean carryOn() {
         return magicdosa.agent.search.SubtreeCarry.ON && shadowGame.live.search() != null
             && shadowGame.live.search().gumbel() != null;
@@ -675,6 +711,12 @@ final class ShadowSearchBridge {
             g.inheritNodeSignatures(carryPrev.signatures()); // the carried nodes were made by earlier searches
         }
         double multiplier = carry == null || carry.carries() ? 1.0 : magicdosa.agent.search.SubtreeCarry.FIRST_MULTIPLIER;
+        if (adaptiveFires(real)) {
+            multiplier *= ADAPTIVE_MULTIPLIER; // loop diagnosis F1 (off by default)
+            shadowGame.live.searched(null, Map.of("loop diag: adaptive budget fired", 1));
+        } else if (!ADAPTIVE.isEmpty()) {
+            shadowGame.live.searched(null, Map.of("loop diag: adaptive budget not fired", 1));
+        }
         // budget randomization (self-play only, off by default): a confirmed kill on the table always gets the full budget
         boolean forceFull = magicdosa.agent.search.BudgetRandomization.SETTING != null && attackKillPossible(real);
         magicdosa.agent.search.SearchResult r = mcts.search(g, real.getSeed() ^ ShadowGame.SEED_SALT, inherited, forceFull,
