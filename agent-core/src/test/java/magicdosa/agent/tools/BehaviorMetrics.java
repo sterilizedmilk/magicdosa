@@ -98,7 +98,7 @@ public final class BehaviorMetrics {
         public int winconLastLostOther;
         public int winconLastDraw;
         // ⑪–⑬ deck metrics (DeckMetrics, 2026-12-08)
-        public int comboKnownGames, comboTurns, comboNotFinished, comboStarted, comboReturns, comboStopped, comboTutorChances, comboTutorFetched, rakdosKnownGames, moonCasts, moonHarm, moonHarmWon, moonHarmLost, moonHarmDraw, lowLifePayments, lowLifePaid, lowLifeGames, lowLifeGamesLostByDamage;
+        public int comboKnownGames, comboTurns, comboNotFinished, comboStarted, comboReturns, comboStopped, comboBombardment, comboLong, comboMaxReturns, comboTutorChances, comboTutorFetched, rakdosKnownGames, moonCasts, moonHarm, moonHarmWon, moonHarmLost, moonHarmDraw, lowLifePayments, lowLifePaid, lowLifeGames, lowLifeGamesLostByDamage;
         public long turns;
         public int confidentGames;
         public long confidentTurnsToEnd;
@@ -133,6 +133,9 @@ public final class BehaviorMetrics {
             comboStarted += o.comboStarted;
             comboReturns += o.comboReturns;
             comboStopped += o.comboStopped;
+            comboBombardment += o.comboBombardment;
+            comboLong += o.comboLong;
+            comboMaxReturns = Math.max(comboMaxReturns, o.comboMaxReturns);
             comboTutorChances += o.comboTutorChances;
             comboTutorFetched += o.comboTutorFetched;
             rakdosKnownGames += o.rakdosKnownGames;

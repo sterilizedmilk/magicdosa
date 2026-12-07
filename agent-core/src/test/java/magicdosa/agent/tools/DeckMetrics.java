@@ -73,27 +73,65 @@ final class DeckMetrics {
         return "Food".equals(name(o, types)) || o.getCharacteristics().getTypesList().contains("Food");
     }
 
-    /** The pieces of the Samwise loop the seat has in one observation (⑪). */
-    record Pieces(boolean samwise, boolean bombardment, boolean familiar, boolean food) {
+    /**
+     * ⑪ sacrifice outlets for the Samwise loop (oracle text, 2026-12-08): each sacrifices a creature with no mana;
+     * Yawgmoth also costs 1 life (the loop gives it back with Familiar's drain), so it needs 2 life or more.
+     */
+    static final Set<String> FREE_OUTLETS = Set.of("Goblin Bombardment", "Viscera Seer", "Carrion Feeder");
+    static final String YAWGMOTH = "Yawgmoth, Thran Physician";
+    /** ⑪ a turn with this many Familiar returns or more counts as a long loop. */
+    static final int LONG_LOOP = 5;
+
+    /**
+     * The pieces of the Samwise loop the seat has in one observation (⑪): Samwise on its battlefield, Cauldron Familiar
+     * on its battlefield or in its graveyard, a Food it controls, and a sacrifice outlet it controls. Sacrificing
+     * Familiar, then a Food to return it, drains 1 (Familiar) and makes a Food (Samwise): a loop with no mana.
+     */
+    record Pieces(boolean samwise, boolean familiar, boolean food, Set<String> outlets, int life) {
+        boolean outlet() {
+            return outlets.stream().anyMatch(FREE_OUTLETS::contains) || outlets.contains(YAWGMOTH) && life >= 2;
+        }
+
         boolean assembled() {
-            return samwise && bombardment && familiar && food;
+            return samwise && familiar && food && outlet();
+        }
+
+        boolean bombardment() {
+            return outlets.contains(BOMBARDMENT);
         }
     }
 
     static Pieces pieces(Observation obs, int seat, BehaviorMetrics.Types types) {
         boolean samwise = false;
-        boolean bombardment = false;
         boolean familiar = false;
         boolean food = false;
+        Set<String> outlets = new HashSet<>();
         for (GameObject o : obs.getObjectsList()) {
             String n = name(o, types);
             boolean mine = o.getZone() == Zone.ZONE_BATTLEFIELD && o.getControllerSeat() == seat;
             samwise |= mine && SAMWISE.equals(n);
-            bombardment |= mine && BOMBARDMENT.equals(n);
             familiar |= FAMILIAR.equals(n) && (mine || o.getZone() == Zone.ZONE_GRAVEYARD && o.getOwnerSeat() == seat);
             food |= mine && isFood(o, types);
+            if (mine && (FREE_OUTLETS.contains(n) || YAWGMOTH.equals(n))) {
+                outlets.add(n);
+            }
         }
-        return new Pieces(samwise, bombardment, familiar, food);
+        int life = seat < obs.getPlayersCount() ? obs.getPlayers(seat).getLife() : 0;
+        return new Pieces(samwise, familiar, food, outlets, life);
+    }
+
+    /** The seat whose event stream to read for {@code seat}: its own, else the lowest viewer in the log (public events). */
+    static int viewer(List<LogRecord> records, int seat) {
+        int lowest = Integer.MAX_VALUE;
+        for (LogRecord r : records) {
+            if (r.hasEvent()) {
+                if (r.getEvent().getViewerSeat() == seat) {
+                    return seat;
+                }
+                lowest = Math.min(lowest, r.getEvent().getViewerSeat());
+            }
+        }
+        return lowest == Integer.MAX_VALUE ? seat : lowest;
     }
 
     /** Copies of a card the seat has left in its library: its current deck minus its copies seen in other zones. */
@@ -115,24 +153,45 @@ final class DeckMetrics {
         return Math.max(0, deck - out);
     }
 
-    /** ⑪ Yawgmoth: the Samwise loop assembled and not finished, its use, and tutors for a missing piece. */
-    static void yawgmoth(BehaviorMetrics.Tally t, List<LogRecord> records, int seat, GameOver over,
-                         BehaviorMetrics.Types types) {
-        t.comboKnownGames = 1;
-        boolean won = over.hasWinnerSeat() && over.getWinnerSeat() == seat;
-        Set<Integer> assembled = new HashSet<>();
-        Map<Integer, Set<String>> tutorChance = new TreeMap<>();   // turn -> missing creature pieces (tutor at hand)
-        Map<Integer, Set<String>> onBattlefield = new HashMap<>(); // turn -> pieces seen on the battlefield
+    /** ⑪ Cauldron Familiar returns (its graveyard ability activated) by the seat, per turn: one loop iteration each. */
+    static Map<Integer, Integer> returns(List<LogRecord> records, int seat, BehaviorMetrics.Types types) {
+        int viewer = viewer(records, seat);
         Map<Integer, Integer> returns = new TreeMap<>();
         for (LogRecord r : records) {
-            if (r.hasEvent() && r.getEvent().getViewerSeat() == seat && r.getEvent().hasActivateAbility()) {
+            if (r.hasEvent() && r.getEvent().getViewerSeat() == viewer && r.getEvent().hasActivateAbility()) {
                 var a = r.getEvent().getActivateAbility();
                 if (a.getSeat() == seat && a.getAbility().hasPrinted()
                     && FAMILIAR.equals(types.name(a.getAbility().getPrinted().getOracleId()))) {
                     returns.merge(r.getEvent().getTurn(), 1, Integer::sum);
                 }
             }
-            if (!r.hasDecision() || r.getDecision().getRequest().getSeat() != seat) {
+        }
+        return returns;
+    }
+
+    /** ⑪ Yawgmoth for an agent seat: assembled at its own priority decisions. */
+    static void yawgmoth(BehaviorMetrics.Tally t, List<LogRecord> records, int seat, GameOver over,
+                         BehaviorMetrics.Types types) {
+        yawgmoth(t, records, seat, over, types, true);
+    }
+
+    /**
+     * ⑪ Yawgmoth: the Samwise loop assembled and not finished, its use, and tutors for a missing piece. With
+     * {@code ownPriority} the pieces are read at the seat's own priority decisions (an agent seat: it could start the
+     * loop there); without, at every decision in the log (any seat's view of the public zones), for a seat with no
+     * decision records (Forge AI, reference only).
+     */
+    static void yawgmoth(BehaviorMetrics.Tally t, List<LogRecord> records, int seat, GameOver over,
+                         BehaviorMetrics.Types types, boolean ownPriority) {
+        t.comboKnownGames = 1;
+        boolean won = over.hasWinnerSeat() && over.getWinnerSeat() == seat;
+        Set<Integer> assembled = new HashSet<>();
+        Set<Integer> withBombardment = new HashSet<>();
+        Map<Integer, Set<String>> tutorChance = new TreeMap<>();   // turn -> missing creature pieces (tutor at hand)
+        Map<Integer, Set<String>> onBattlefield = new HashMap<>(); // turn -> pieces seen on the battlefield
+        Map<Integer, Integer> returns = returns(records, seat, types);
+        for (LogRecord r : records) {
+            if (!r.hasDecision() || ownPriority && r.getDecision().getRequest().getSeat() != seat) {
                 continue;
             }
             DecisionRequest q = r.getDecision().getRequest();
@@ -144,18 +203,25 @@ final class DeckMetrics {
                     seen.add(name(o, types));
                 }
             }
-            if (q.getType() != DecisionType.DECISION_TYPE_PRIORITY) {
+            if (ownPriority && q.getType() != DecisionType.DECISION_TYPE_PRIORITY) {
                 continue;
             }
             Pieces p = pieces(obs, seat, types);
             if (p.assembled()) {
                 assembled.add(turn);
+                if (p.bombardment()) {
+                    withBombardment.add(turn);
+                }
                 continue;
             }
-            // one creature piece missing (Samwise, or Familiar neither on the battlefield nor in the graveyard), the rest
-            // there, the missing one still in the library, and Chord of Calling in hand or Birthing Ritual out
-            String missing = p.bombardment() && p.familiar() && !p.samwise() ? SAMWISE
-                : p.bombardment() && p.samwise() && !p.familiar() ? FAMILIAR : null;
+            if (!ownPriority) {
+                continue;   // tutor chances need the seat's own view of its hand
+            }
+            // one creature piece missing (Samwise, or Familiar neither on the battlefield nor in the graveyard), an
+            // outlet and the other there, the missing one still in the library, Chord of Calling in hand or Birthing
+            // Ritual out
+            String missing = p.outlet() && p.familiar() && !p.samwise() ? SAMWISE
+                : p.outlet() && p.samwise() && !p.familiar() ? FAMILIAR : null;
             if (missing == null || inLibrary(obs, seat, missing, types) == 0) {
                 continue;
             }
@@ -166,24 +232,42 @@ final class DeckMetrics {
                 tutorChance.computeIfAbsent(turn, k -> new HashSet<>()).add(missing);
             }
         }
+        // a turn the seat returned Familiar twice or more ran the loop (sacrificed it again after a return), so the
+        // pieces were there even when no recorded decision showed them: the engine seat's opponent often gets no
+        // decision during the loop (only-pass priority is not recorded)
+        returns.forEach((turn, n) -> {
+            if (n >= 2) {
+                assembled.add(turn);
+            }
+        });
         for (int turn : assembled) {
             t.comboTurns++;
             boolean closed = won && over.getTurns() == turn;
+            int n = returns.getOrDefault(turn, 0);
             if (CASES) {
                 System.err.println("combo assembled: game " + gameId(records) + " seat " + seat + " turn " + turn
-                    + " returns " + returns.getOrDefault(turn, 0) + (closed ? " won" : " not won that turn"));
+                    + (withBombardment.contains(turn) ? " (bombardment)" : "") + " returns " + n
+                    + (closed ? " won" : " not won that turn"));
+            }
+            if (withBombardment.contains(turn)) {
+                t.comboBombardment++;
             }
             if (!closed) {
                 t.comboNotFinished++;
             }
-            int n = returns.getOrDefault(turn, 0);
             if (n > 0) {
                 t.comboStarted++;
                 t.comboReturns += n;
+                if (n >= LONG_LOOP) {
+                    t.comboLong++;
+                }
                 if (!closed) {
                     t.comboStopped++;
                 }
             }
+        }
+        for (var e : returns.entrySet()) {
+            t.comboMaxReturns = Math.max(t.comboMaxReturns, e.getValue());
         }
         tutorChance.forEach((turn, missing) -> {
             t.comboTutorChances++;
@@ -336,10 +420,77 @@ final class DeckMetrics {
         }
         String cell = BehaviorMetrics.share(t.comboNotFinished, t.comboTurns);
         if (t.comboTurns > 0) {
-            cell += String.format(Locale.ROOT, "; started %d turns (%.1f returns/turn), stopped %d", t.comboStarted,
-                t.comboStarted == 0 ? 0.0 : (double) t.comboReturns / t.comboStarted, t.comboStopped);
+            cell += String.format(Locale.ROOT, " (with Bombardment %d); started %d turns (%.1f returns/turn, %d with >= %d),"
+                    + " stopped %d", t.comboBombardment, t.comboStarted,
+                t.comboStarted == 0 ? 0.0 : (double) t.comboReturns / t.comboStarted, t.comboLong, LONG_LOOP,
+                t.comboStopped);
         }
-        return cell + "; tutor chances " + t.comboTutorChances + ", piece fetched " + t.comboTutorFetched;
+        return cell + "; most returns in a turn " + t.comboMaxReturns + "; tutor chances " + t.comboTutorChances
+            + ", piece fetched " + t.comboTutorFetched;
+    }
+
+    /**
+     * ⑪ for every Yawgmoth seat, agent or not (the non-agent seat read from the public zones, reference only), with
+     * the Familiar returns per turn as a histogram. Usage: DeckMetrics [--cards res/cardsfolder] log dir or file...
+     */
+    public static void main(String[] args) throws java.io.IOException {
+        java.nio.file.Path cards = java.nio.file.Path.of("res/cardsfolder");
+        List<java.nio.file.Path> inputs = new java.util.ArrayList<>();
+        for (int i = 0; i < args.length; i++) {
+            if (args[i].equals("--cards")) {
+                cards = java.nio.file.Path.of(args[++i]);
+            } else {
+                inputs.add(java.nio.file.Path.of(args[i]));
+            }
+        }
+        BehaviorMetrics.Types types = new BehaviorMetrics.CardScripts(cards);
+        Map<String, BehaviorMetrics.Tally> groups = new TreeMap<>();
+        Map<String, int[]> histogram = new TreeMap<>();   // group -> turns with 1, 2-4, 5-9, 10+ returns
+        Map<String, int[]> games = new TreeMap<>();       // group -> games, wins
+        for (java.nio.file.Path in : inputs) {
+            List<java.nio.file.Path> files;
+            try (var s = java.nio.file.Files.isDirectory(in) ? java.nio.file.Files.walk(in) : java.util.stream.Stream.of(in)) {
+                files = s.filter(p -> p.toString().endsWith(".pb.gz")).sorted().toList();
+            }
+            for (java.nio.file.Path f : files) {
+                List<LogRecord> records = LogText.read(f);
+                var h = records.stream().filter(LogRecord::hasHeader).map(LogRecord::getHeader).findFirst().orElse(null);
+                GameOver over = records.stream().filter(LogRecord::hasGameOver).map(LogRecord::getGameOver).findFirst()
+                    .orElse(null);
+                if (h == null || over == null) {
+                    continue;
+                }
+                for (var p : h.getPlayersList()) {
+                    if (!yawgmoth(p.getDeckName())) {
+                        continue;
+                    }
+                    int seat = p.getSeat();
+                    boolean agent = h.getAgentSeatsList().contains(seat);
+                    String opp = h.getPlayersList().stream().filter(o -> o.getSeat() != seat).map(o -> o.getDeckName())
+                        .findFirst().orElse("?");
+                    String g = p.getDeckName() + " vs " + opp + "	" + (agent ? "agent" : "engine");
+                    BehaviorMetrics.Tally t = new BehaviorMetrics.Tally();
+                    yawgmoth(t, records, seat, over, types, agent);
+                    groups.computeIfAbsent(g, k -> new BehaviorMetrics.Tally()).add(t);
+                    int[] gw = games.computeIfAbsent(g, k -> new int[2]);
+                    gw[0]++;
+                    gw[1] += over.hasWinnerSeat() && over.getWinnerSeat() == seat ? 1 : 0;
+                    int[] hist = histogram.computeIfAbsent(g, k -> new int[4]);
+                    for (int n : returns(records, seat, types).values()) {
+                        hist[n >= 10 ? 3 : n >= LONG_LOOP ? 2 : n >= 2 ? 1 : 0]++;
+                    }
+                }
+            }
+        }
+        System.out.println("| matchup | seat | games | wins | ⑪ combo assembled, not finished | turns with 1 / 2-4 / 5-9 / 10+ returns |");
+        System.out.println("| --- | --- | --- | --- | --- | --- |");
+        for (var e : groups.entrySet()) {
+            String[] k = e.getKey().split("	");
+            int[] hist = histogram.get(e.getKey());
+            int[] gw = games.get(e.getKey());
+            System.out.println("| " + k[0] + " | " + k[1] + " | " + gw[0] + " | " + gw[1] + " | " + comboCell(e.getValue())
+                + " | " + hist[0] + " / " + hist[1] + " / " + hist[2] + " / " + hist[3] + " |");
+        }
     }
 
     static String moonCell(BehaviorMetrics.Tally t) {

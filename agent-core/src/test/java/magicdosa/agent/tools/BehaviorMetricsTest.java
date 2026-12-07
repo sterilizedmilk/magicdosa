@@ -254,6 +254,8 @@ class BehaviorMetricsTest {
                 case "gob" -> "Goblin Bombardment";
                 case "fam" -> "Cauldron Familiar";
                 case "chord" -> "Chord of Calling";
+                case "seer" -> "Viscera Seer";
+                case "yawg" -> "Yawgmoth, Thran Physician";
                 case "moon" -> "Blood Moon";
                 case "goyf" -> "Nethergoyf";
                 case "swamp" -> "Swamp";
@@ -329,9 +331,63 @@ class BehaviorMetricsTest {
         Tally t = BehaviorMetrics.game(g, DECK_NAMES).get(0).tally();
         assertEquals(2, t.comboTurns);
         assertEquals(1, t.comboNotFinished);
-        assertEquals("50.0% (1/2); started 1 turns (3.0 returns/turn), stopped 1; tutor chances 1, piece fetched 1",
-            DeckMetrics.comboCell(t));
+        assertEquals("50.0% (1/2) (with Bombardment 2); started 1 turns (3.0 returns/turn, 0 with >= 5), stopped 1;"
+            + " most returns in a turn 3; tutor chances 1, piece fetched 1", DeckMetrics.comboCell(t));
         assertEquals("n/a (not Yawgmoth)", DeckMetrics.comboCell(new Tally()));
+    }
+
+    /**
+     * ⑪ without Goblin Bombardment (coordinator 2026-12-08: Forge AI drains with Viscera Seer or Yawgmoth): Viscera Seer
+     * is an outlet; Yawgmoth is one only at 2 life or more; no Food, no loop. A seat with no decisions (engine) is read
+     * from the other seat's view, its returns from the public events.
+     */
+    @Test
+    void yawgmothLoopWithAnyOutlet() {
+        var m = deck("sam", 4);
+        var seer = List.of(obj(1, "sam", Zone.ZONE_BATTLEFIELD), obj(2, "seer", Zone.ZONE_BATTLEFIELD),
+            obj(3, "fam", Zone.ZONE_BATTLEFIELD), food(4));
+        var yawgNoFood = List.of(obj(1, "sam", Zone.ZONE_BATTLEFIELD), obj(2, "yawg", Zone.ZONE_BATTLEFIELD),
+            obj(3, "fam", Zone.ZONE_GRAVEYARD));
+        var yawg = List.of(obj(1, "sam", Zone.ZONE_BATTLEFIELD), obj(2, "yawg", Zone.ZONE_BATTLEFIELD),
+            obj(3, "fam", Zone.ZONE_GRAVEYARD), food(4));
+        List<LogRecord> g = new ArrayList<>();
+        g.add(header("Yawgmoth (Samwise Gamgee Combo)"));
+        g.add(priority(4, seer, List.of(PASS), List.of(0), m));
+        g.add(priority(5, yawgNoFood, List.of(PASS), List.of(0), m));
+        g.add(withLife(priority(6, yawg, List.of(PASS), List.of(0), m), 1));   // Yawgmoth at 1 life: no loop
+        g.add(withLife(priority(7, yawg, List.of(PASS), List.of(0), m), 5));
+        for (int k = 0; k < 6; k++) {
+            g.add(event(7, Event.newBuilder().setActivateAbility(magicdosa.protocol.v1.ActivateAbility.newBuilder().setSeat(0)
+                .setAbility(magicdosa.protocol.v1.AbilityKey.newBuilder().setPrinted(magicdosa.protocol.v1.PrintedAbility
+                    .newBuilder().setOracleId("fam").setFace(1).setIndex(2))))));
+        }
+        g.add(LogRecord.newBuilder().setGameOver(GameOver.newBuilder().setWinnerSeat(0).setTurns(7)
+            .setReason(GameEndReason.GAME_END_REASON_LIFE)).build());
+        Tally t = BehaviorMetrics.game(g, DECK_NAMES).get(0).tally();
+        assertEquals("50.0% (1/2) (with Bombardment 0); started 1 turns (6.0 returns/turn, 1 with >= 5), stopped 0;"
+            + " most returns in a turn 6; tutor chances 0, piece fetched 0", DeckMetrics.comboCell(t));
+        // the same game read for a seat with no decisions of its own: every decision's view counts, the events of
+        // the lowest viewer (seat 0 here) give the returns
+        // and two returns on turn 3 with no decision there: the loop ran, so the turn counts as assembled
+        for (int k = 0; k < 2; k++) {
+            g.add(event(3, Event.newBuilder().setActivateAbility(magicdosa.protocol.v1.ActivateAbility.newBuilder().setSeat(0)
+                .setAbility(magicdosa.protocol.v1.AbilityKey.newBuilder().setPrinted(magicdosa.protocol.v1.PrintedAbility
+                    .newBuilder().setOracleId("fam").setFace(1).setIndex(2))))));
+        }
+        Tally engine = new Tally();
+        DeckMetrics.yawgmoth(engine, g, 0, g.stream().filter(LogRecord::hasGameOver).findFirst().orElseThrow().getGameOver(),
+            DECK_NAMES, false);
+        assertEquals(3, engine.comboTurns);
+        assertEquals(1, engine.comboLong);
+        assertEquals(0, DeckMetrics.viewer(g, 1));
+    }
+
+    private static LogRecord withLife(LogRecord r, int life) {
+        var q = r.getDecision().getRequest();
+        var obs = q.getObservation().toBuilder().clearPlayers()
+            .addPlayers(magicdosa.protocol.v1.PlayerState.newBuilder().setSeat(0).setLife(life))
+            .addPlayers(magicdosa.protocol.v1.PlayerState.newBuilder().setSeat(1).setLife(20));
+        return r.toBuilder().setDecision(r.getDecision().toBuilder().setRequest(q.toBuilder().setObservation(obs))).build();
     }
 
     /** ⑫: Blood Moon with a {B} spell in hand and no Swamp is self-harm; with a Swamp it is not. */
