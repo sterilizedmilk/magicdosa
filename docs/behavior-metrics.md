@@ -1,9 +1,10 @@
 # Behaviour metrics (monitoring)
 
-User directive 2026-11-28 (①–⑤), 2026-11-30 (⑥–⑧, mana waste), 2026-12-05 (⑨) and 2026-12-08 (⑩). **Observation only: these numbers never feed a
+User directive 2026-11-28 (①–⑤), 2026-11-30 (⑥–⑧, mana waste), 2026-12-05 (⑨) and 2026-12-08 (⑩–⑬, per deck). **Observation only: these numbers never feed a
 training signal, reward, target or network input.** They watch how the agent plays across generations. The code and
-these definitions are the one source: `agent-core/src/test/java/magicdosa/agent/tools/BehaviorMetrics.java` and
-`ManaWaste.java` (tests: `BehaviorMetricsTest`, `ManaWasteTest`).
+these definitions are the one source: `agent-core/src/test/java/magicdosa/agent/tools/BehaviorMetrics.java`,
+`ManaWaste.java` and `DeckMetrics.java` (⑪–⑬) (tests: `BehaviorMetricsTest`, `ManaWasteTest`).
+`-Dmagicdosa.deckMetricsCases=true` prints each counted ⑪ turn and ⑫ cast to stderr, to look them up in the logs.
 
 ```powershell
 mvn -pl agent-core exec:exec "-Djvm.args=-Xmx1g" "-Dexec.mainClass=magicdosa.agent.tools.BehaviorMetrics" "-Dexec.args=--label <run> --out <absolute table.md> [--cases <absolute burns.md> --top 10] <absolute log dir>..."
@@ -110,6 +111,48 @@ records are never read.
   (0/93) and `rejudge-gen1-deck-AzoriousControl-search` (search, 27 games) 0.0% (0/29); the closest case was one
   evoke with exactly one other Solitude left in the library. Observation only, no alarm.
 
+- **⑪ Combo assembled, not finished (Yawgmoth only, 2026-12-08):** the Samwise loop, from the cards' oracle text.
+  Samwise Gamgee: "Whenever another nontoken creature you control enters, create a Food token." Cauldron Familiar:
+  "When Cauldron Familiar enters, each opponent loses 1 life and you gain 1 life. Sacrifice a Food: Return Cauldron
+  Familiar from your graveyard to the battlefield." Goblin Bombardment: "Sacrifice a creature: Goblin Bombardment deals
+  1 damage to any target." With all three, one Food starts a loop that needs no mana: sacrifice the Familiar to
+  Bombardment (1 damage), sacrifice a Food to return it (the opponent loses 1), and its return makes Samwise create a
+  new Food. *Assembled* at one of the seat's PRIORITY requests: it controls Samwise Gamgee and Goblin Bombardment on
+  the battlefield, owns a Cauldron Familiar on the battlefield or in its graveyard, and controls a Food (token name or
+  subtype). The metric covers the game turns with at least one such request and is the share in which the seat did
+  not win that same turn. Then: *started* turns (a Familiar return, its graveyard ability, activated by the seat that
+  turn) with the mean returns per started turn, and how many started turns did not end in a win that turn
+  (*stopped*). *Tutor chances*: turns with a PRIORITY request where exactly one creature piece was missing (Samwise,
+  or the Familiar neither on the battlefield nor in the graveyard), Bombardment and the other creature were there, the
+  missing one was still in the library (current deck minus the copies seen elsewhere) and the seat held Chord of
+  Calling or controlled Birthing Ritual; *piece fetched* when the missing piece was on the seat's battlefield at a
+  later request that turn or the next. Mana for Chord and Ritual's mana-value limit are not checked (a chance is an
+  upper bound). Opponent interaction (removal in response, graveyard hate) is not modelled. Measurement only: no combo
+  shortcut and no loop detection in play (12-07 decision).
+- **⑫ Blood Moon self-harm (Rakdos Midrange only, 2026-12-08):** a PRIORITY answer of the seat that casts Blood Moon
+  ("Nonbasic lands are Mountains"). It is self-harm when a nonland card in the seat's hand (Street Wraith left out:
+  it is cycled for life, not cast) needs more {B} pips than the basic Swamps the seat controls (tapped or not): after
+  the Moon its nonbasic lands (Blood Crypt, Blackcleave Cliffs, fetches) make no black. Pips are plain `B` in the
+  Forge mana cost (hybrid and Phyrexian not counted). The cell is the share of Blood Moon casts, then the outcome of
+  the game after each self-harm cast (won, lost, draw).
+- **⑬ Life paid when low (Rakdos Midrange only, 2026-12-08):** life the seat lost by its own cards' costs or effects
+  — Thoughtseize, Street Wraith cycling, fetch lands, shock lands entering untapped (`DeckMetrics.LIFE_PAYMENT`) —
+  when its life before the loss was at most 8 (`DeckMetrics.LOW_LIFE`). Each loss of life in the seat's own stream
+  goes to the latest cause before it: a spell cast or an ability activated or triggered (its card), a land played, or
+  damage dealt to the seat (never a payment). A shock land fetched by a fetch land is counted under the fetch land.
+  The cell prints the payments and the life paid at low life, the games with any, and the share of those games the
+  seat lost by damage (`GameOver` reason life). The rows are per matchup, so per opponent deck. The 11-30 self-harm
+  study (`metrics/self-burn-life-1130.md`, `SelfTarget.java`) counted targets, not life payments; no code was shared.
+
+First numbers (2026-12-08, existing logs, read only; `E:/magicdosa-runs/checks/last-wincon-1208/`):
+
+| run | seat mode, games | ⑪ | ⑫ | ⑬ |
+| --- | --- | --- | --- | --- |
+| league-gen1-bench-deck-Yawgmoth-net-argmax (vs Forge AI, Yawgmoth mirror) | network, 67 | 100.0% (13/13); started 4 turns (1.8 returns/turn), stopped 4; tutor chances 39, fetched 1 | n/a | n/a |
+| league-gen1-bench-deck-RakdosMidrange-net-argmax (vs Forge AI, Rakdos mirror) | network, 79 | n/a | 0.0% (0/1) | 14 payments (21 life) in 13 games; lost by damage 92.3% (12/13) |
+| rakdos-init-1205 A (Gumbel 1x vs Forge AI, Rakdos mirror; crashed chunks left out) | search, 250 | n/a | 30.8% (4/13); won 1, lost 3 | 91 payments (141 life) in 70 games; lost by damage 47.1% (33/70) |
+| rakdos-init-1205 B (network alone vs Forge AI) | network, 252 | n/a | 18.2% (2/11); lost 2 | 147 payments (253 life) in 103 games; lost by damage 77.7% (80/103) |
+
 Shares print as `percent (count/denominator)`, and `-` means the denominator is 0.
 
 ## Alarms
@@ -117,7 +160,7 @@ Shares print as `percent (count/denominator)`, and `-` means the denominator is 
 `league.py` reads the `all` row of each benchmark cell's mode. ①–③ alarm when worse by 10 points, ④ when it moves 10
 points either way (`behaviour_worse`, `behaviour_either`). ⑥, ⑦ and ⑧ alarm when worse (higher) than the champion's
 same cell by 10% of the champion's value or more, a rise from 0 included (`behaviour_worse_ratio`, 2026-11-30).
-⑨ and ⑩ are reported in each cell's `behaviour` (bench-summary reads every column's leading number), not alarmed.
+⑨–⑬ are reported in each cell's `behaviour` (bench-summary reads every column's leading number), not alarmed.
 
 ## Trend by generation
 
@@ -130,7 +173,7 @@ PRIORITY candidates, so ④'s denominator is almost every priority request with 
 them); ④ values from protocol 29 or earlier use another denominator and are not comparable with these. The search
 rows are small check runs (±3 points on ④; pooled 71.3%, 4295/6025). Report: `E:/magicdosa-runs/metrics/mana-payment-a-prime-1201.md`.
 
-One row for each run and seat mode, over all matchups. ⑨ and ⑩ are not in this table (they came later; the
+One row for each run and seat mode, over all matchups. ⑨–⑬ are not in this table (they came later; the
 per-run tables carry them). The per-matchup tables are in `E:/magicdosa-runs/metrics/<run>.md`.
 
 | run (generation, date) | mode | games | win % | ① kill not closed | ② free damage missed | ③ land not played | ④ pass share | ⑤ mean turns | ⑤ turns from value ≥ 0.9 to end (games, won %) | ⑥ mana burned / turn | ⑦ colour screw | ⑧ mana left (b)+(c) |
