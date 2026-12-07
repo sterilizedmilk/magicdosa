@@ -64,6 +64,10 @@ class ShadowStateCensusTest {
         // the record: what has been read of it does not go back
         rows(On.KEPT, "ShadowGame.opponentRecord", "ShadowGame.ingestedSeq", "ShadowGame.startDecisionIdx",
             "ShadowLibrary.realShuffles");
+        // the event comparison's alignment (diagnostic, ShadowGame.alignedEvent): restore puts lastShadowSeq and
+        // shadowEvents back, so the next shadow event numbers at or below alignedTo's last key; alignedEvent then drops
+        // the matches from that number on and takes realCursor from the last one left. It follows the rewind itself.
+        rows(On.KEPT, "ShadowGame.alignedTo", "ShadowGame.realCursor");
         // recovery bookkeeping (the caller of restore sets the stage)
         rows(On.KEPT, "ShadowRecovery.recorder", "ShadowRecovery.candidate", "ShadowRecovery.turnStart", "ShadowRecovery.stage",
             "ShadowRecovery.stageCause", "ShadowRecovery.stageTurn", "ShadowRecovery.lastComparedTurn", "ShadowRecovery.rebuiltTurn",
