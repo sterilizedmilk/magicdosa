@@ -100,6 +100,14 @@ public final class IsMcts {
         return last;
     }
 
+    /**
+     * Loop diagnosis C (2026-12-08, off by default): set by the game for the request being chosen when it lies on the
+     * root seat's own line ({@code magicdosa.search.ownLine=true}); a missing node there is expanded and the walk stays in
+     * the tree, up to {@link #OWN_LINE_CAP} expansions per simulation ({@code magicdosa.search.ownLineCap}, default 40).
+     */
+    public static final ThreadLocal<Boolean> OWN_LINE_STEP = ThreadLocal.withInitial(() -> false);
+    public static final int OWN_LINE_CAP = Integer.getInteger("magicdosa.search.ownLineCap", 40);
+
     public SearchResult search(SearchGame game, long seed) {
         return search(game, seed, null);
     }
@@ -777,6 +785,8 @@ public final class IsMcts {
         final List<Node> pathNodes = new ArrayList<>();
         private boolean started;
         private boolean outOfTree;
+        /** Loop diagnosis C: nodes this simulation expanded on the own line. */
+        int ownLineExpansions;
         /** Gumbel: the root action sequential halving gave this simulation. */
         private final String forcedRoot;
         /** The node this walk added (at most one), for its network value. */
@@ -842,7 +852,13 @@ public final class IsMcts {
                 Edge last = path.get(path.size() - 1);
                 String key = d.seat() + "|" + d.infoKey();
                 node = last.next.get(key);
-                if (node == null) {
+                if (node == null && OWN_LINE_STEP.get() && ownLineExpansions < OWN_LINE_CAP) {
+                    // loop diagnosis C (off by default): on the root seat's own line the walk expands and stays in the tree
+                    ownLineExpansions++;
+                    node = new Node(d.seat(), d.continuation());
+                    last.next.put(key, node);
+                    nodes[0]++;
+                } else if (node == null) {
                     // expansion: one new node per simulation, then the rollout policy plays on
                     created = new Node(d.seat(), d.continuation());
                     createdActions = d.actions();

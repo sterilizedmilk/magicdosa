@@ -218,6 +218,10 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
 
     /** Null: simulations play on to the horizon; else the network values the node where the walk leaves the tree. */
     private magicdosa.agent.model.Evaluator leafNetwork;
+    /** The settings given ({@link #withSettings}), for the loop diagnosis's inner search (D). */
+    private SearchConfig settings;
+    /** Loop diagnosis D: this game is an inner search (no further nesting). */
+    private boolean nestedInner;
 
     /**
      * Leaf evaluation by a network (an option, off by default; the phase-3 gate is network-free): a simulation stops at
@@ -304,13 +308,23 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
     static final double PLAYOUT_EPSILON = Double.parseDouble(System.getProperty("magicdosa.search.playoutEpsilon", "0"));
     static final boolean PLAYOUT_LOOSEN_OWN = "own".equals(System.getProperty("magicdosa.search.playoutLoosen", "all"));
     static final boolean PATH_TRACE = Boolean.getBoolean("magicdosa.search.pathTrace");
+    /**
+     * Loop diagnosis C: the root seat's own line stays in the tree (requests of the root seat, and any request while the
+     * stack is not empty, in the root's turn: {@link IsMcts#OWN_LINE_STEP}), and requests with nothing to choose (one
+     * action, or a PRIORITY whose only non-pass candidates are mana abilities: pass) are answered without a tree node.
+     */
+    static final boolean OWN_LINE = Boolean.getBoolean("magicdosa.search.ownLine");
+    /** Loop diagnosis D: the turn playout answers the root seat's PRIORITY requests by an inner search of this budget (0: off). */
+    static final int NESTED = Integer.getInteger("magicdosa.search.nested", 0);
     /** Any loop diagnosis switch on (or {@code magicdosa.search.loopDiag=true}): only then are answers noted and counted. */
-    static final boolean LOOP_DIAG = PATH_TRACE || PLAYOUT_TEMPERATURE > 0 || PLAYOUT_EPSILON > 0
+    static final boolean LOOP_DIAG = PATH_TRACE || PLAYOUT_TEMPERATURE > 0 || PLAYOUT_EPSILON > 0 || OWN_LINE || NESTED > 0
         || Boolean.getBoolean("magicdosa.search.loopDiag");
     static String abbreviateAction(String a) {
         return a.length() > 60 ? a.substring(0, 60) : a;
     }
 
+    /** Loop diagnosis D: time spent in inner searches, over the JVM. */
+    public static final java.util.concurrent.atomic.LongAdder NESTED_NANOS = new java.util.concurrent.atomic.LongAdder();
     private static final java.util.concurrent.atomic.AtomicLong SIMULATIONS = new java.util.concurrent.atomic.AtomicLong();
 
     static String turnPlayout(String v) {
@@ -388,6 +402,7 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
 
     /** The search's rollout policy, horizon and leaf evaluation ({@link SearchConfig}). */
     public ForgeSearchGame withSettings(SearchConfig c) {
+        this.settings = c;
         this.reuse = c.gumbel() != null ? TreeReuse.Mode.OFF : TreeReuse.MODE; // Gumbel search starts fresh
         this.rollout = c.rollout();
         this.horizon = c.horizon();
@@ -2412,8 +2427,58 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
          * to Forge AI. Until the policy head is repaired the fast policy is Forge AI or random only (2026-11-28 user
          * directive); "policy" stays for comparison only.
          */
+        /** Loop diagnosis C: the step's only sensible action (index into {@code actions}), or -1 when there is a choice. */
+        private int trivialPick(DecisionRequest r, List<Integer> fit, List<String> actions) {
+            if (actions.size() == 1) {
+                return 0;
+            }
+            if (r.getType() != DecisionType.DECISION_TYPE_PRIORITY || actions.size() != fit.size()) {
+                return -1;
+            }
+            int pass = -1;
+            for (int j = 0; j < fit.size(); j++) {
+                magicdosa.protocol.v1.Candidate c = r.getCandidates(fit.get(j));
+                if (c.hasPass()) {
+                    pass = j;
+                } else if (!(c.hasActivateAbility() && c.getActivateAbility().getManaAbility())) {
+                    return -1;
+                }
+            }
+            return pass;
+        }
+
+        /** Loop diagnosis D: an inner search from this copy's request; the candidate it picks, or -1 when it cannot run. */
+        private int nestedPick(DecisionRequest r) {
+            try {
+                SearchConfig inner = settings.perCandidate(Math.max(1, (int) Math.ceil((double) NESTED / r.getCandidatesCount())), 1);
+                ForgeSearchGame g = new ForgeSearchGame(copyGame, session, r, keys, decks, gamesWon, matchId, gameNumber, null)
+                    .withSettings(inner).withNetworkLeaf(leafNetwork);
+                g.nestedInner = true;
+                long t = System.nanoTime();
+                SearchResult res = new IsMcts(inner).search(g, loosenRng.nextLong());
+                NESTED_NANOS.add(System.nanoTime() - t);
+                if (res.steps.isEmpty()) {
+                    return -1;
+                }
+                SearchResult.Step st = res.steps.get(0);
+                count("loop diag: nested search");
+                return g.rootCandidate(st.actions().get(st.chosen()));
+            } catch (RuntimeException e) {
+                count("loop diag: nested search failed " + e.getClass().getSimpleName());
+                return -1;
+            }
+        }
+
         /** The turn playout's answer: the policy head (argmax), loosened by the loop diagnosis switches when set. */
         private DecisionResponse turnPlayoutAnswer(DecisionRequest r, DecisionResponse.Builder out) {
+            if (NESTED > 0 && !nestedInner && r.getSeat() == rootSeat && r.getType() == DecisionType.DECISION_TYPE_PRIORITY
+                    && r.getCandidatesCount() > 1 && rootWithoutAnchor(r)) {
+                int c = nestedPick(r);
+                if (c >= 0) {
+                    noteAnswer(r, c, false);
+                    return out.addChosen(c).build();
+                }
+            }
             boolean loosen = (PLAYOUT_TEMPERATURE > 0 || PLAYOUT_EPSILON > 0) && r.getConstraints().getMax() == 1
                 && r.getCandidatesCount() > 1 && (!PLAYOUT_LOOSEN_OWN || r.getSeat() == rootSeat);
             DecisionResponse answer;
@@ -2848,8 +2913,20 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
                     if (KEY_TRACE != null) {
                         KEY_TRACE.accept(r.getSeat() + "|" + (chosen.isEmpty() ? info : info + "|" + chosenKey) + " -> " + actions);
                     }
-                    pick = chooser.choose(new Decision(r.getSeat(), chosen.isEmpty() ? info : info + "|" + chosenKey, actions,
-                        !chosen.isEmpty(), priors));
+                    int trivial = OWN_LINE && !isRoot ? trivialPick(r, fit, actions) : -1;
+                    if (trivial >= 0) {
+                        pick = trivial; // loop diagnosis C: nothing to choose, no tree node
+                        count("loop diag: trivial request, no node");
+                    } else {
+                        IsMcts.OWN_LINE_STEP.set(OWN_LINE && !isRoot && copyGame.getPhaseHandler().getTurn() == rootTurnAt
+                            && (r.getSeat() == rootSeat || r.getObservation().getStackCount() > 0));
+                        try {
+                            pick = chooser.choose(new Decision(r.getSeat(), chosen.isEmpty() ? info : info + "|" + chosenKey,
+                                actions, !chosen.isEmpty(), priors));
+                        } finally {
+                            IsMcts.OWN_LINE_STEP.set(false);
+                        }
+                    }
                     treeSteps++;
                     if (pick >= 0 && pick < fit.size()) {
                         noteAnswer(r, fit.get(pick), true);
