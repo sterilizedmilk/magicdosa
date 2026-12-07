@@ -97,6 +97,8 @@ public final class BehaviorMetrics {
         public int winconLastDecked;
         public int winconLastLostOther;
         public int winconLastDraw;
+        // ⑪–⑬ deck metrics (DeckMetrics, 2026-12-08)
+        public int comboKnownGames, comboTurns, comboNotFinished, comboStarted, comboReturns, comboStopped, comboTutorChances, comboTutorFetched, rakdosKnownGames, moonCasts, moonHarm, moonHarmWon, moonHarmLost, moonHarmDraw, lowLifePayments, lowLifePaid, lowLifeGames, lowLifeGamesLostByDamage;
         public long turns;
         public int confidentGames;
         public long confidentTurnsToEnd;
@@ -125,6 +127,24 @@ public final class BehaviorMetrics {
             winconLastDecked += o.winconLastDecked;
             winconLastLostOther += o.winconLastLostOther;
             winconLastDraw += o.winconLastDraw;
+            comboKnownGames += o.comboKnownGames;
+            comboTurns += o.comboTurns;
+            comboNotFinished += o.comboNotFinished;
+            comboStarted += o.comboStarted;
+            comboReturns += o.comboReturns;
+            comboStopped += o.comboStopped;
+            comboTutorChances += o.comboTutorChances;
+            comboTutorFetched += o.comboTutorFetched;
+            rakdosKnownGames += o.rakdosKnownGames;
+            moonCasts += o.moonCasts;
+            moonHarm += o.moonHarm;
+            moonHarmWon += o.moonHarmWon;
+            moonHarmLost += o.moonHarmLost;
+            moonHarmDraw += o.moonHarmDraw;
+            lowLifePayments += o.lowLifePayments;
+            lowLifePaid += o.lowLifePaid;
+            lowLifeGames += o.lowLifeGames;
+            lowLifeGamesLostByDamage += o.lowLifeGamesLostByDamage;
             turns += o.turns;
             confidentGames += o.confidentGames;
             confidentTurnsToEnd += o.confidentTurnsToEnd;
@@ -289,6 +309,13 @@ public final class BehaviorMetrics {
                 t.confidentWins = won ? 1 : 0;
             }
             String own = deck(h, seat);
+            if (DeckMetrics.yawgmoth(own)) {
+                DeckMetrics.yawgmoth(t, records, seat, over, types);
+            }
+            if (DeckMetrics.rakdos(own)) {
+                DeckMetrics.bloodMoon(t, records, seat, over, types);
+                DeckMetrics.lifePaid(t, records, seat, over, types);
+            }
             String opp = h.getPlayersList().stream().filter(p -> p.getSeat() != seat).map(p -> p.getDeckName())
                 .findFirst().orElse("?");
             List<ManaWaste.Burn> burns = new ArrayList<>();
@@ -409,8 +436,9 @@ public final class BehaviorMetrics {
         out.add("| matchup | mode | games | win % | ① kill not closed | ② free damage missed | ③ land not played"
             + " | ④ pass share | ⑤ mean turns | ⑤ turns from value ≥ 0.9 to end (games, won %)"
             + " | ⑥ mana burned / turn | ⑦ colour screw | ⑧ mana left (b)+(c) | ⑨ library search found nothing"
-            + " | ⑩ last win condition pitched |");
-        out.add("| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |");
+            + " | ⑩ last win condition pitched | ⑪ combo assembled, not finished | ⑫ Blood Moon self-harm"
+            + " | ⑬ life paid when low |");
+        out.add("| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |");
         groups.forEach((key, t) -> out.add(row(key.split("\t")[0], key.split("\t")[1], t)));
         return out;
     }
@@ -427,7 +455,8 @@ public final class BehaviorMetrics {
             + String.format(Locale.ROOT, "%.1f", (double) t.turns / Math.max(1, t.games)) + " | " + confident + " | "
             + ManaWaste.burnedCell(t.mana, t.games, t.turns) + " | " + ManaWaste.screwCell(t.mana, t.games) + " | "
             + ManaWaste.leftCell(t.mana) + " | " + share(t.librarySearchNothing, t.librarySearches) + " | "
-            + winconCell(t) + " |";
+            + winconCell(t) + " | " + DeckMetrics.comboCell(t) + " | " + DeckMetrics.moonCell(t) + " | "
+            + DeckMetrics.lifeCell(t) + " |";
     }
 
     /** ⑩: n/a without a win-condition list; else last pitches / pitches, then the games' outcomes after them. */

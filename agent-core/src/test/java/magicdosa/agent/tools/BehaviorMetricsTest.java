@@ -116,7 +116,7 @@ class BehaviorMetricsTest {
         assertEquals(5, t.turns);
         assertEquals(1, t.confidentGames);
         assertEquals(2, t.confidentTurnsToEnd); // first root value >= 0.9 on turn 3, game ends turn 5
-        assertEquals("| A vs B | search | 1 | 100.0 | 50.0% (1/2) | 100.0% (1/1) | 50.0% (1/2) | 75.0% (3/4) | 5.0 | 2.0 (1, 100%) | 0.000 (0.00/game) | n/a (protocol < 25) | - | - | n/a (no win-condition list) |",
+        assertEquals("| A vs B | search | 1 | 100.0 | 50.0% (1/2) | 100.0% (1/1) | 50.0% (1/2) | 75.0% (3/4) | 5.0 | 2.0 (1, 100%) | 0.000 (0.00/game) | n/a (protocol < 25) | - | - | n/a (no win-condition list) | n/a (not Yawgmoth) | n/a (not Rakdos) | n/a (not Rakdos) |",
             BehaviorMetrics.row("A vs B", "search", t));
     }
 
@@ -140,7 +140,7 @@ class BehaviorMetricsTest {
     @Test
     void killCheckNotAvailableBeforeProtocol17() {
         Tally t = BehaviorMetrics.game(game(16), TYPES).get(0).tally();
-        assertEquals("| x | search | 1 | 100.0 | n/a (protocol < 17) | 100.0% (1/1) | 50.0% (1/2) | 75.0% (3/4) | 5.0 | 2.0 (1, 100%) | 0.000 (0.00/game) | n/a (protocol < 25) | - | - | n/a (no win-condition list) |",
+        assertEquals("| x | search | 1 | 100.0 | n/a (protocol < 17) | 100.0% (1/1) | 50.0% (1/2) | 75.0% (3/4) | 5.0 | 2.0 (1, 100%) | 0.000 (0.00/game) | n/a (protocol < 25) | - | - | n/a (no win-condition list) | n/a (not Yawgmoth) | n/a (not Rakdos) | n/a (not Rakdos) |",
             BehaviorMetrics.row("x", "search", t));
     }
 
@@ -237,5 +237,148 @@ class BehaviorMetricsTest {
             KillCheckOutcome.KILL_CHECK_OUTCOME_NONE);
         return r.toBuilder().setDecision(r.getDecision().toBuilder().setRequest(r.getDecision().getRequest().toBuilder()
             .setObservation(r.getDecision().getRequest().getObservation().toBuilder().setMatch(match)))).build();
+    }
+
+    // ---- ⑪–⑬ deck metrics (2026-12-08)
+
+    private static final BehaviorMetrics.Types DECK_NAMES = new BehaviorMetrics.Types() {
+        @Override
+        public boolean isCreature(GameObject o) {
+            return false;
+        }
+
+        @Override
+        public String name(String oracleId) {
+            return switch (oracleId) {
+                case "sam" -> "Samwise Gamgee";
+                case "gob" -> "Goblin Bombardment";
+                case "fam" -> "Cauldron Familiar";
+                case "chord" -> "Chord of Calling";
+                case "moon" -> "Blood Moon";
+                case "goyf" -> "Nethergoyf";
+                case "swamp" -> "Swamp";
+                case "flats" -> "Marsh Flats";
+                case "wraith" -> "Street Wraith";
+                default -> null;
+            };
+        }
+
+        @Override
+        public ManaWaste.Face face(String oracleId, int face) {
+            return switch (oracleId) {
+                case "goyf" -> new ManaWaste.Face("Creature Lhurgoyf", "B", false);
+                case "moon" -> new ManaWaste.Face("Enchantment", "2 R", false);
+                default -> null;
+            };
+        }
+    };
+
+    private static GameObject obj(long id, String oracle, Zone zone) {
+        return GameObject.newBuilder().setId(id).setOracleId(oracle).setZone(zone).setOwnerSeat(0).setControllerSeat(0).build();
+    }
+
+    private static GameObject food(long id) {
+        return GameObject.newBuilder().setId(id).setZone(Zone.ZONE_BATTLEFIELD).setControllerSeat(0)
+            .setCharacteristics(Characteristics.newBuilder().setName("Food").addTypes("Artifact").addTypes("Food")).build();
+    }
+
+    private LogRecord priority(int turn, List<GameObject> objects, List<Candidate> cands, List<Integer> applied,
+                               magicdosa.protocol.v1.MatchContext match) {
+        LogRecord r = decision(turn, 0, DecisionType.DECISION_TYPE_PRIORITY, objects, cands, applied, search(0.5f),
+            KillCheckOutcome.KILL_CHECK_OUTCOME_NONE);
+        return r.toBuilder().setDecision(r.getDecision().toBuilder().setRequest(r.getDecision().getRequest().toBuilder()
+            .setObservation(r.getDecision().getRequest().getObservation().toBuilder().setMatch(match)))).build();
+    }
+
+    private static LogRecord header(String deck) {
+        return LogRecord.newBuilder().setHeader(LogHeader.newBuilder().setProtocolVersion(41).addAgentSeats(0)
+            .addPlayers(MatchPlayer.newBuilder().setSeat(0).setDeckName(deck))
+            .addPlayers(MatchPlayer.newBuilder().setSeat(1).setDeckName("Izzet Prowess"))).build();
+    }
+
+    private static LogRecord event(int turn, Event.Builder e) {
+        return LogRecord.newBuilder().setEvent(e.setViewerSeat(0).setTurn(turn)).build();
+    }
+
+    private static magicdosa.protocol.v1.MatchContext deck(String oracle, int count) {
+        return magicdosa.protocol.v1.MatchContext.newBuilder().addPlayers(MatchPlayer.newBuilder().setSeat(0)
+            .addCurrentDeck(magicdosa.protocol.v1.CardCount.newBuilder().setOracleId(oracle).setCount(count))).build();
+    }
+
+    /** ⑪: assembled on turns 10 and 12; started on 10 (three Familiar returns) and stopped; won on 12; turn 8 a tutor chance. */
+    @Test
+    void yawgmothComboAssembledNotFinished() {
+        var m = deck("sam", 4);
+        var loop = List.of(obj(1, "sam", Zone.ZONE_BATTLEFIELD), obj(2, "gob", Zone.ZONE_BATTLEFIELD),
+            obj(3, "fam", Zone.ZONE_GRAVEYARD), food(4));
+        List<LogRecord> g = new ArrayList<>();
+        g.add(header("Yawgmoth (Samwise Gamgee Combo)"));
+        g.add(priority(8, List.of(obj(2, "gob", Zone.ZONE_BATTLEFIELD), obj(3, "fam", Zone.ZONE_BATTLEFIELD),
+            obj(5, "chord", Zone.ZONE_HAND)), List.of(PASS), List.of(0), m));
+        g.add(priority(9, List.of(obj(1, "sam", Zone.ZONE_BATTLEFIELD), obj(2, "gob", Zone.ZONE_BATTLEFIELD)),
+            List.of(PASS), List.of(0), m));
+        g.add(priority(10, loop, List.of(PASS), List.of(0), m));
+        for (int k = 0; k < 3; k++) {
+            g.add(event(10, Event.newBuilder().setActivateAbility(magicdosa.protocol.v1.ActivateAbility.newBuilder().setSeat(0)
+                .setAbility(magicdosa.protocol.v1.AbilityKey.newBuilder().setPrinted(magicdosa.protocol.v1.PrintedAbility
+                    .newBuilder().setOracleId("fam").setFace(1).setIndex(2))))));
+        }
+        g.add(priority(12, loop, List.of(PASS), List.of(0), m));
+        g.add(LogRecord.newBuilder().setGameOver(GameOver.newBuilder().setWinnerSeat(0).setTurns(12)
+            .setReason(GameEndReason.GAME_END_REASON_LIFE)).build());
+        Tally t = BehaviorMetrics.game(g, DECK_NAMES).get(0).tally();
+        assertEquals(2, t.comboTurns);
+        assertEquals(1, t.comboNotFinished);
+        assertEquals("50.0% (1/2); started 1 turns (3.0 returns/turn), stopped 1; tutor chances 1, piece fetched 1",
+            DeckMetrics.comboCell(t));
+        assertEquals("n/a (not Yawgmoth)", DeckMetrics.comboCell(new Tally()));
+    }
+
+    /** ⑫: Blood Moon with a {B} spell in hand and no Swamp is self-harm; with a Swamp it is not. */
+    @Test
+    void rakdosBloodMoonSelfHarm() {
+        var m = deck("moon", 1);
+        Candidate moon = Candidate.newBuilder().setCastSpell(magicdosa.protocol.v1.CastSpellCandidate.newBuilder().setCardId(9)
+            .setSpell(magicdosa.protocol.v1.SpellKey.newBuilder().setCard(magicdosa.protocol.v1.CardFaceKey.newBuilder()
+                .setOracleId("moon").setFace(1)))).build();
+        List<LogRecord> g = new ArrayList<>();
+        g.add(header("Rakdos Midrange"));
+        g.add(priority(5, List.of(obj(9, "moon", Zone.ZONE_HAND), obj(10, "goyf", Zone.ZONE_HAND)), List.of(PASS, moon),
+            List.of(1), m));
+        g.add(priority(7, List.of(obj(9, "moon", Zone.ZONE_HAND), obj(10, "goyf", Zone.ZONE_HAND),
+            obj(11, "swamp", Zone.ZONE_BATTLEFIELD)), List.of(PASS, moon), List.of(1), m));
+        g.add(LogRecord.newBuilder().setGameOver(GameOver.newBuilder().setWinnerSeat(1).setTurns(9)
+            .setReason(GameEndReason.GAME_END_REASON_LIFE)).build());
+        Tally t = BehaviorMetrics.game(g, DECK_NAMES).get(0).tally();
+        assertEquals("50.0% (1/2); after: won 0, lost 1, draw 0", DeckMetrics.moonCell(t));
+        assertEquals(2, DeckMetrics.blackPips("1 B B"));
+        assertEquals(0, DeckMetrics.blackPips("B/P R"));
+    }
+
+    /** ⑬: a fetch at 8 life and Street Wraith cycling at 4 count; damage and a fetch at 20 do not. */
+    @Test
+    void rakdosLifePaidWhenLow() {
+        List<LogRecord> g = new ArrayList<>();
+        g.add(header("Rakdos Midrange"));
+        var flats = magicdosa.protocol.v1.ActivateAbility.newBuilder().setSeat(0).setAbility(magicdosa.protocol.v1.AbilityKey
+            .newBuilder().setPrinted(magicdosa.protocol.v1.PrintedAbility.newBuilder().setOracleId("flats").setFace(1).setIndex(1)));
+        g.add(event(3, Event.newBuilder().setActivateAbility(flats)));
+        g.add(event(3, Event.newBuilder().setLife(magicdosa.protocol.v1.LifeChanged.newBuilder().setSeat(0).setDelta(-1).setLife(19))));
+        g.add(event(6, Event.newBuilder().setActivateAbility(flats)));
+        g.add(event(6, Event.newBuilder().setLife(magicdosa.protocol.v1.LifeChanged.newBuilder().setSeat(0).setDelta(-1).setLife(7))));
+        g.add(event(6, Event.newBuilder().setDamage(magicdosa.protocol.v1.DamageDealt.newBuilder().setAmount(3)
+            .setTarget(ObjectRef.newBuilder().setPlayerSeat(0)))));
+        g.add(event(6, Event.newBuilder().setLife(magicdosa.protocol.v1.LifeChanged.newBuilder().setSeat(0).setDelta(-3).setLife(4))));
+        g.add(event(7, Event.newBuilder().setZoneMove(magicdosa.protocol.v1.ZoneMove.newBuilder().setId(50).setOracleId("wraith")
+            .setTo(Zone.ZONE_HAND))));
+        g.add(event(7, Event.newBuilder().setActivateAbility(magicdosa.protocol.v1.ActivateAbility.newBuilder().setSeat(0)
+            .setSourceId(50).setAbility(magicdosa.protocol.v1.AbilityKey.newBuilder().setKeyword(
+                magicdosa.protocol.v1.KeywordAbility.newBuilder().setName("cycling").addParams("PayLife<2>"))))));
+        g.add(event(7, Event.newBuilder().setLife(magicdosa.protocol.v1.LifeChanged.newBuilder().setSeat(0).setDelta(-2).setLife(2))));
+        g.add(LogRecord.newBuilder().setGameOver(GameOver.newBuilder().setWinnerSeat(1).setTurns(8)
+            .setReason(GameEndReason.GAME_END_REASON_LIFE)).build());
+        Tally t = BehaviorMetrics.game(g, DECK_NAMES).get(0).tally();
+        assertEquals("2 payments (3 life) at life <= 8 in 1 of 1 games; those lost by damage 100.0% (1/1)",
+            DeckMetrics.lifeCell(t));
     }
 }
