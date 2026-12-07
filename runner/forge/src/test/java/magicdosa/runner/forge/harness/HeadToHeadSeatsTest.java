@@ -35,6 +35,22 @@ class HeadToHeadSeatsTest {
         assertEquals(1, HeadToHead.seatOfA(3));
     }
 
+    /** Four-deck operation (2026-12-07): a schedule gives each match its decks; a missing match or bad line is refused. */
+    @Test
+    void scheduleGivesEachMatchItsDecks(@org.junit.jupiter.api.io.TempDir java.nio.file.Path dir) throws Exception {
+        assertEquals(null, HeadToHead.schedule(null, 0, 4));
+        java.nio.file.Path f = dir.resolve("schedule.txt");
+        java.nio.file.Files.write(f, java.util.List.of("# m deck0 deck1", "4 Yawgmoth.dck AzoriousControl.dck",
+            "5 Yawgmoth.dck AzoriousControl.dck", "6 IzzetProwess.dck IzzetProwess.dck", "", "7 retired/EsperBlink.dck Yawgmoth.dck"));
+        java.util.Map<Integer, String[]> s = HeadToHead.schedule(f.toString(), 4, 4);
+        assertEquals("AzoriousControl.dck", s.get(5)[1]);
+        assertEquals("retired/EsperBlink.dck", s.get(7)[0]);
+        assertEquals(2, HeadToHead.schedule(f.toString(), 6, 2).size() - 2); // the file may hold more matches
+        org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException.class, () -> HeadToHead.schedule(f.toString(), 3, 2));
+        java.nio.file.Files.write(f, java.util.List.of("0 IzzetProwess.dck"));
+        org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException.class, () -> HeadToHead.schedule(f.toString(), 0, 1));
+    }
+
     @Test
     void randomGamesAgentSeats() {
         assertEquals(Set.of(0), RandomGames.agentSeats("0"));

@@ -172,6 +172,14 @@ public final class RandomGames {
 
         default void afterMatch(int match, ForgeMatchRunner.Result result) {
         }
+
+        /**
+         * The decks of a match as {deck0, deck1} file names under the decks directory, or null for the run's own two
+         * (HeadToHead's {@code -Dmagicdosa.h2hSchedule}: several matchups in one run, 2026-12-07).
+         */
+        default String[] decks(int match) {
+            return null;
+        }
     }
 
     static Summary run(String deckDir, String deck0Name, String deck1Name, int matches, Path logDir, Agents agent,
@@ -190,8 +198,11 @@ public final class RandomGames {
                        Agents agent, CardKeys keys, String matchPrefix, Seating seating, long seedBase) throws Exception {
         Seeds.ledger(Seeds.sessionKey(seedBase, firstMatch), Seeds.sessionKey(seedBase, firstMatch + matches - 1),
             matchPrefix + "@" + seedBase, deck0Name + " vs " + deck1Name + (logDir == null ? "" : " " + logDir));
-        Deck deck0 = DeckFiles.load(new File(deckDir, deck0Name));
-        Deck deck1 = DeckFiles.load(new File(deckDir, deck1Name));
+        Map<String, Deck> loaded = new java.util.HashMap<>();
+        loaded.put(deck0Name, DeckFiles.load(new File(deckDir, deck0Name)));
+        loaded.putIfAbsent(deck1Name, DeckFiles.load(new File(deckDir, deck1Name)));
+        // per seated matchup (deck0, deck1): matches, games, errors, in the order first played
+        Map<String, int[]> byMatchup = new java.util.LinkedHashMap<>();
         ForgeMatchRunner runner = new ForgeMatchRunner(agent.client(), keys, Mode.MODE_TRAINING, ForgeMatchRunner.ENGINE,
             Boolean.getBoolean("magicdosa.reproducible")); // debugging: Forge AI without its wall-clock limit
         DecisionStats total = new DecisionStats();
@@ -209,7 +220,14 @@ public final class RandomGames {
         Set<Integer> retried = new java.util.HashSet<>();
         for (int m = firstMatch; m < firstMatch + matches; m++) {
             Seeds.claim(Seeds.sessionKey(seedBase, m), matchPrefix + m); // a collision fails the run, not the match
+            String[] names = seating.decks(m);
+            if (names == null) {
+                names = new String[] {deck0Name, deck1Name};
+            }
+            int[] tally = byMatchup.computeIfAbsent(names[0] + " " + names[1], k -> new int[3]);
             try {
+                Deck deck0 = deck(loaded, deckDir, names[0]);
+                Deck deck1 = deck(loaded, deckDir, names[1]);
                 seating.beforeMatch(m);
                 runner.flatMonteCarloSeats(seating.flatMonteCarloSeats(m));
                 ForgeMatchRunner.Result r = runner.playMatch(matchPrefix + m, deck0, deck1, seating.seats(m),
@@ -222,6 +240,8 @@ public final class RandomGames {
                     matchWins[r.gamesWon()[0] > r.gamesWon()[1] ? 0 : 1]++;
                 }
                 games += r.games();
+                tally[0]++;
+                tally[1] += r.games();
                 for (GameOver o : r.overs()) {
                     turns += o.getTurns();
                     reasons.merge(o.getReason().name().replace("GAME_END_REASON_", "").toLowerCase(), 1, Integer::sum);
@@ -237,6 +257,8 @@ public final class RandomGames {
                     continue;
                 }
                 errors++;
+                tally[0]++;
+                tally[2]++;
                 if (e instanceof ForgeMatchRunner.MatchFailed f) {
                     failedEnded += f.ended().size();
                     failedAborted += f.aborted() == null ? 0 : 1;
@@ -252,8 +274,16 @@ public final class RandomGames {
             out.add("agent-core restarts (a stuck Forge thread it could not end): " + agent.restarts() + ", matches played again "
                 + retried);
         }
-        out.add(String.format("%s (agent, random) vs %s (Forge AI): matches=%d games=%d errors=%d", deck0Name, deck1Name,
-            matches, games, errors));
+        // one line per seated matchup (one line as before for a run of one matchup); league.unit_matchup reads them
+        for (Map.Entry<String, int[]> e : byMatchup.entrySet()) {
+            String[] d = e.getKey().split(" ");
+            out.add(String.format("%s (agent, random) vs %s (Forge AI): matches=%d games=%d errors=%d", d[0], d[1],
+                e.getValue()[0], e.getValue()[1], e.getValue()[2]));
+        }
+        if (byMatchup.isEmpty()) {
+            out.add(String.format("%s (agent, random) vs %s (Forge AI): matches=%d games=%d errors=%d", deck0Name, deck1Name,
+                matches, games, errors));
+        }
         // a failed match has no result: its games are in no total above (logs keep a game-over or aborted record each)
         out.add("Forge AI profile: " + magicdosa.adapter.forge.ForgeAiProfile.NAME + ", "
             + magicdosa.adapter.forge.ForgeAiProfile.describe() + " (every Forge AI of this runner JVM; agent-core gets "
@@ -354,6 +384,10 @@ public final class RandomGames {
             + " cost-computation calls (not decisions), " + s.costOrderRealCalls() + " calls in real payments, "
             + s.costOrderMulti() + " real payments with 2+ reductions, " + s.costOrderDiffered()
             + " where the final cost depended on the order";
+    }
+
+    private static Deck deck(Map<String, Deck> loaded, String deckDir, String name) {
+        return loaded.computeIfAbsent(name, n -> DeckFiles.load(new File(deckDir, n)));
     }
 
     /** Writes {@code runs/<date>-<harness>-<matches>/summary.txt} beside the decks directory. */

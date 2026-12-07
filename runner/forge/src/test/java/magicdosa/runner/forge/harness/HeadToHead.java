@@ -35,6 +35,12 @@ import java.util.Set;
  * sits in seat 0, so A always plays deck0 and B deck1 (decks belong to seats), and a side's own settings (its deck's
  * budget randomization) follow its deck; the caller alternates the decks' seats by swapping deck0 and deck1 itself.
  *
+ * {@code -Dmagicdosa.h2hSchedule=<file>} (four-deck operation, 2026-12-07): the decks of each match come from the file,
+ * one line per match "{@code <match> <deck0> <deck1>}" (match = the absolute match number, as {@code firstMatch} counts
+ * it), so one run plays several matchups (the league's matchup mix for promotion and champion cells, and several
+ * self-play matchups in one JVM). Every match the run plays must have a line; the deck arguments are then unused.
+ * Decks still belong to seats, so side A plays deck0 when it sits in seat 0.
+ *
  * {@code -Dmagicdosa.h2hThreads=N} plays N blocks of matches on threads of this JVM at once, against the same two
  * agent-cores (needs a Forge with per-game ability IDs, forge-patches/; one JVM per game stays the default).
  *
@@ -65,6 +71,36 @@ public final class HeadToHead {
             seats.add(1 - seatOfA);
         }
         return seats;
+    }
+
+    /**
+     * The per-match decks of {@code -Dmagicdosa.h2hSchedule} (match -> {deck0, deck1}), or null without it. Refuses a
+     * schedule that misses a match of {@code first..first+matches-1} or has a malformed line.
+     */
+    static Map<Integer, String[]> schedule(String file, int first, int matches) throws Exception {
+        if (file == null || file.isBlank()) {
+            return null;
+        }
+        Map<Integer, String[]> out = new java.util.HashMap<>();
+        for (String line : Files.readAllLines(Path.of(file))) {
+            String t = line.strip();
+            if (t.isEmpty() || t.startsWith("#")) {
+                continue;
+            }
+            String[] f = t.split("\\s+");
+            if (f.length != 3) {
+                throw new IllegalArgumentException("h2hSchedule " + file + ": expected '<match> <deck0> <deck1>', got: " + line);
+            }
+            if (out.put(Integer.parseInt(f[0]), new String[] {f[1], f[2]}) != null) {
+                throw new IllegalArgumentException("h2hSchedule " + file + ": match " + f[0] + " twice");
+            }
+        }
+        for (int m = first; m < first + matches; m++) {
+            if (!out.containsKey(m)) {
+                throw new IllegalArgumentException("h2hSchedule " + file + " has no line for match " + m);
+            }
+        }
+        return out;
     }
 
     /** Routes each seat's messages to the agent-core playing it. */
@@ -145,6 +181,7 @@ public final class HeadToHead {
         // An agent-core restart would cut every lane's game, so lanes > 1 do not restart (a stuck thread fails the match).
         // With paired seeds, keep blocks even-sized (matches a multiple of 2 x lanes) so a pair stays in one lane.
         int lanes = Math.max(1, Math.min(Integer.getInteger("magicdosa.h2hThreads", 1), matches));
+        Map<Integer, String[]> schedule = schedule(System.getProperty("magicdosa.h2hSchedule"), RandomGames.FIRST_MATCH, matches);
         int[] gamesWon = new int[2]; // A, B
         int[] matchesWon = new int[2];
         int[] gamesAsSeat0 = new int[2];
@@ -207,6 +244,11 @@ public final class HeadToHead {
                 }
 
                 @Override
+                public String[] decks(int match) {
+                    return schedule == null ? null : schedule.get(match);
+                }
+
+                @Override
                 public void beforeMatch(int match) {
                     DecisionClient ca = a == null ? null : a.client();
                     DecisionClient cb = b == null ? null : b.client();
@@ -230,8 +272,9 @@ public final class HeadToHead {
                         }
                         gamesAsSeat0[seatOfA == 0 ? 0 : 1] += r.games();
                         wonAsSeat0[seatOfA == 0 ? 0 : 1] += r.gamesWon()[0];
-                        perMatch.put(match, String.format("match %s%d: %s in seat 0; games won %s %d, %s %d", prefix, match,
-                            seatOfA == 0 ? labelA : labelB, labelA, wa, labelB, wb));
+                        String[] d = schedule == null ? new String[] {args[1], args[2]} : schedule.get(match);
+                        perMatch.put(match, String.format("match %s%d: %s in seat 0 (%s vs %s); games won %s %d, %s %d", prefix,
+                            match, seatOfA == 0 ? labelA : labelB, d[0], d[1], labelA, wa, labelB, wb));
                     }
                 }
             };
