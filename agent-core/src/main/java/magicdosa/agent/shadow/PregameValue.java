@@ -58,10 +58,8 @@ public final class PregameValue {
 
     /** Whether the switch is on, a leaf network is loaded and this is a decision of the module. */
     static boolean applies(DecisionRequest r) {
-        boolean search = magicdosa.agent.search.ForgeSearchGame.pregameSearchOn();
-        // with the pregame search (2026-12-07) the MULLIGAN is searched; the bottom cards and play or draw stay here
-        return (on() || search) && magicdosa.agent.model.LeafNetwork.get() != null
-            && (r.getType() == DecisionType.DECISION_TYPE_MULLIGAN && !search || r.getType() == DecisionType.DECISION_TYPE_BOTTOM_CARDS
+        return on() && magicdosa.agent.model.LeafNetwork.get() != null
+            && (r.getType() == DecisionType.DECISION_TYPE_MULLIGAN || r.getType() == DecisionType.DECISION_TYPE_BOTTOM_CARDS
                 || r.getType() == DecisionType.DECISION_TYPE_PLAY_OR_DRAW);
     }
 
@@ -125,19 +123,6 @@ public final class PregameValue {
             default -> throw new IllegalArgumentException("not a pregame decision: " + r.getType());
         }
         return response(r, chosen, value);
-    }
-
-    /**
-     * The value head's bottom cards for a BOTTOM_CARDS request (the best combination, as {@link #decide} answers it): the
-     * candidate indices. For a pregame search's copy ({@code ForgeSearchGame.pregameRoot}).
-     */
-    public static List<Integer> bottomCards(Evaluator net, DecisionRequest r) {
-        return new PregameValue(net).decide(r).getChosenList();
-    }
-
-    /** The mulligans the seat has taken, as its observation shows them. */
-    public static int mulligansOf(Observation o, int seat) {
-        return mulligans(o, seat);
     }
 
     private void count(String k) {
