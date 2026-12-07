@@ -72,6 +72,38 @@ the hand thrown away. For each level the value network values the decision state
 
   The deeper levels rest on very few rows.
 
+## Exploration mulligans (2026-12-08 user decision, protocol 44)
+
+User: "모험적으로 멀리건 시키긴 해야겠다잉 10%ㄱㄱ". The table alone almost never mulligans, so self-play would never see
+the states after a mulligan.
+
+- **Switch:** `-Dmagicdosa.pregame.exploreMulligan=<p>`, default 0. The league sets 0.10 on self-play runs only
+  (`selfplay.explore_mulligan`, docs/league.md). It is never set on the holdout, gates, promotion, benchmark or
+  acceptance.
+- **The draw:** at each MULLIGAN independently, with probability p, the seat takes the mulligan whatever the values.
+  - The draw comes from the decision seed (`PregameValue.explore`), so the same seed gives the same choice.
+  - Not at four cards.
+  - Both seats in self-play.
+  - The bottom cards after it are chosen by the value head as always.
+- **Record:** `MulliganValues.explored` and shard schema 15 column `mull_explored` (1 on the explored decision's row).
+- **Training:**
+  - The explored row is not a value target (`shards.value_target_rows`, `explored_rows`): its result follows a forced
+    action.
+  - It is not a policy target either; MULLIGAN rows never are.
+  - The rows after it (BOTTOM_CARDS, the next MULLIGAN, the game) are value rows as usual.
+- **Metrics:** `pregame_metrics.play` counts explored mulligans apart (`explored_mulligans`) and leaves them out of the
+  module's mulligan share.
+- **Expected rows per 1,000 self-play games (2,000 seat-games), with the table itself never mulliganing:**
+
+  | Mulligans taken | Seat-games | BOTTOM_CARDS rows (one per bottomed card) | Explored MULLIGAN rows (no value target) |
+  | --- | ---: | ---: | ---: |
+  | 1 | 200 | 200 | 200 (at 7 cards) |
+  | 2 | 20 | 40 | 20 (at 6 cards) |
+  | 3 | 2 | 6 | 2 (at 5 cards) |
+
+  - With the table's own mulligan share q, the one-mulligan count is 2,000 × (q + 0.1 (1 − q)).
+  - gen1 (the old module, 534 games) had 146 such decisions, about 273 per 1,000 games.
+
 ## Records
 
 - Protocol 43 adds `Diagnostics.mulligan` (`MulliganValues`) on the MULLIGAN's steps: keep, v6, v5, v4, hands6, hands5,

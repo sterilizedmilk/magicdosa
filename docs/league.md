@@ -207,6 +207,13 @@ User directive 2026-11-29, item 6.
 - **Exploration:** self-play explores with Gumbel noise only (`-Dmagicdosa.search.gumbelNoise=true`). There is no
   opening randomisation, and every game is pure self-play (the champion against itself). This is recorded in
   `league.json` under `selfplay` for the loop runner.
+- **Exploration mulligans** (user decision 2026-12-08, "모험적으로 멀리건 시키긴 해야겠다잉 10%ㄱㄱ";
+  docs/mulligan-value.md): `selfplay.explore_mulligan` (default 0.10) becomes
+  `-Dmagicdosa.pregame.exploreMulligan=0.1` on self-play runs only, for both seats.
+  - The holdout and every evaluation run (promotion, benchmark, gates, acceptance) never get it. `check_full_budget`
+    refuses it there.
+  - The property is also refused in `search.props` and `selfplay.props`, so it cannot reach the holdout through them.
+  - 0 turns it off.
 - **Cycle check:** every `cycle.every` generations (3, counted in registration order), `plan` adds short matches
   of the new net (B) against the nets `cycle.back` generations earlier (2 and 3, A). Both sides play search, and
   the runs use kind `bench` (100 games).
