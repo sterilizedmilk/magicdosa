@@ -58,6 +58,7 @@ class ShadowStateCensusTest {
         rows(On.KEPT, "ShadowGame.live", "ShadowGame.rec", "ShadowGame.keys", "ShadowGame.forcedRegeneration",
             "ShadowGame.beliefSamples", "ShadowGame.result", "ShadowGame.viewer", "ShadowGame.opponent",
             "ShadowGame.firstTry", "ShadowGame.lastTry", "ShadowGame.stop", "ShadowGame.resumeAfterTurn",
+            "ShadowGame.skipTestFrom", "ShadowGame.skipTestTo",
             "ShadowGame.gamesWon");
         // the game itself (restored in place by the memento, the session's checkpoint and the controllers' copies)
         rows(On.KEPT, "ShadowGame.game", "ShadowGame.session", "ShadowRecovery.controllers");
@@ -67,6 +68,8 @@ class ShadowStateCensusTest {
         // the event comparison's alignment (diagnostic, ShadowGame.alignedEvent): restore puts lastShadowSeq and
         // shadowEvents back, so the next shadow event numbers at or below alignedTo's last key; alignedEvent then drops
         // the matches from that number on and takes realCursor from the last one left. It follows the rewind itself.
+        // A rebuild numbers from the real snapshot instead: ShadowGame.eventsRebuiltAt sets them (and lastShadowSeq,
+        // shadowEvents) to the snapshot.
         rows(On.KEPT, "ShadowGame.alignedTo", "ShadowGame.realCursor");
         // recovery bookkeeping (the caller of restore sets the stage)
         rows(On.KEPT, "ShadowRecovery.recorder", "ShadowRecovery.candidate", "ShadowRecovery.turnStart", "ShadowRecovery.stage",

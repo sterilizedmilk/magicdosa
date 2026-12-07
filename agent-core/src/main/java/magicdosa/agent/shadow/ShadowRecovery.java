@@ -419,6 +419,7 @@ final class ShadowRecovery {
             }
         }
         shadowGame.session.resume(s, built.ids(), built.effectIds(), built.nextId(), seenIds(s));
+        shadowGame.eventsRebuiltAt(s.getSeq(), s.getObservation().getGame().getTurn());
         plotted(s.getSeq());
         shadowGame.pregame = s.getObservation().getGame().getTurn() == 0;
         rebuiltTurn = s.getObservation().getGame().getTurn();
