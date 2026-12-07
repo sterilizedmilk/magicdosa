@@ -26,6 +26,7 @@ import hashlib
 import importlib.util
 import json
 import math
+import os
 import re
 import shutil
 import sys
@@ -365,18 +366,38 @@ def init(root: str | Path, holdout_from: Optional[str] = None, holdout_shards: O
     return lg
 
 
-def holdout_add(lg: League, runs: List[str], seed_range: str, reason: str) -> int:
-    """Adds the shards of new holdout runs (new decks or matchups only); the existing holdout never changes."""
+def holdout_add(lg: League, runs: List[str], seed_range: str, reason: str, label: Optional[str] = None) -> int:
+    """Adds the shards of new holdout runs (new decks or matchups only); the existing holdout never changes. `label`
+    names the part (holdout_parts: the alarms check each part on its own; "multideck" for the 2026-12-07 one)."""
     f = lg.root / "holdout.txt"
     old = set(f.read_text(encoding="utf-8").split()) if f.exists() else set()
     new = [p for p in holdout_paths({"kind": "runs", "runs": runs}) if p not in old]
     check_holdout(lg, new)
     _write_holdout(lg, new, "a")
     lg.state.setdefault("holdout", []).append({"time": _now(), "definition": {"kind": "runs", "runs": list(runs),
-                                               "seed_range": seed_range}, "shards": len(new), "reason": reason})
+                                               "seed_range": seed_range}, "shards": len(new), "reason": reason,
+                                               **({"label": label} if label else {})})
     lg.event("holdout-add", None, seed_range=seed_range, shards=len(new), reason=reason)
     lg.save()
     return len(new)
+
+
+def holdout_parts(lg: League) -> List[tuple]:
+    """(label, shards) of each part of the holdout: the first holdout ("holdout", the Izzet mirror) and every
+    holdout-add after it (its label, else "add<n>"), in order. A shard of holdout.txt under an added part's run folders
+    belongs to that part, every other shard to the first."""
+    shards_all = holdout_shards(lg)
+    adds = [e for e in lg.state.get("holdout", [])[1:] if (e.get("definition") or {}).get("runs")]
+    parts: List[tuple] = []
+    rest = list(shards_all)
+    for i, e in enumerate(adds, 1):
+        roots = [str(Path(r).resolve()).lower() for r in e["definition"]["runs"]]
+        mine = [q for q in rest if any(str(Path(q).resolve()).lower().startswith(r + os.sep.lower()) or
+                                       str(Path(q).resolve()).lower().startswith(r + "/") for r in roots)]
+        if mine:
+            parts.append((e.get("label") or f"add{i}", mine))
+            rest = [q for q in rest if q not in set(mine)]
+    return ([("holdout", rest)] if rest else []) + parts
 
 
 def holdout_shards(lg: League) -> List[str]:
@@ -594,14 +615,18 @@ def plan(lg: League, name: str, runs: str | Path) -> List[Dict]:
     new = str(lg.model(name))
     cfg_p, cfg_b = lg.config["promotion"], lg.config["benchmark"]
     sp = search_props(lg)
+    mix = multi_deck(lg)
+    mix_note = " (matchup mix)" if mix else ""
     if champ is not None and champ != name:
         r = run_name(name, "promote")
         mode = cfg_p["mode"]
-        out.append({"run": r, "dir": str(Path(runs) / r), "seed": lg.seeds_for(r),
+        seed = lg.seeds_for(r)
+        out.append({"run": r, "dir": str(Path(runs) / r), "seed": seed,
                     "kind": str(lg.promotion_settings()[1]),
-                    "prefix": f"lp{name}-", "label": name,
-                    "notes": f"league promotion: A champion {champ} ({mode}), B {name} ({mode})",
-                    "props": COMMON + side_props("A", mode, str(lg.model(champ)), sp) + side_props("B", mode, new, sp)})
+                    "prefix": f"lp{name}-", "label": name, **({"mix": True} if mix else {}),
+                    "notes": f"league promotion{mix_note}: A champion {champ} ({mode}), B {name} ({mode})",
+                    "props": COMMON + side_props("A", mode, str(lg.model(champ)), sp) + side_props("B", mode, new, sp)
+                    + (mix_props(lg, r, seed) if mix else [])})
     length = bench_length(lg, name)
     kind, size = bench_kind(lg, length)
     full_kind, full_size = bench_kind(lg, "full")
@@ -610,32 +635,48 @@ def plan(lg: League, name: str, runs: str | Path) -> List[Dict]:
     for opp in cfg_b["opponents"]:
         if opp == "champion" and (champ is None or champ == name):
             continue
+        # mode "all" (user decision 2026-12-07): the champion cells play the promotion's matchup mix, under a cell
+        # name of their own ("champion-mix/<mode>"), so they are compared only with mixed champion cells; the other
+        # opponents stay the Izzet mirror (Izzet-forgetting alarms)
+        mixed = mix and opp == "champion"
+        oname = "champion-mix" if mixed else opp
         for mode in cfg_b["modes"]:
-            r = run_name(name, f"bench-{opp}-{mode}")
+            r = run_name(name, f"bench-{oname}-{mode}")
             a = side_props("A", mode, str(lg.model(champ)), sp) if opp == "champion" else side_props("A", opp, None)
-            cell = f"{opp}/{mode}"
-            who = f"A {opp}{' ' + champ + ' (' + mode + ')' if opp == 'champion' else ''}, B {name} ({mode})"
-            out.append({"run": r, "dir": str(Path(runs) / r), "seed": lg.seeds_for(r), "kind": kind,
+            cell = f"{oname}/{mode}"
+            who = f"A {opp}{' ' + champ + ' (' + mode + ')' if opp == 'champion' else ''}, B {name} ({mode})" \
+                + (", matchup mix" if mixed else "")
+            seed = lg.seeds_for(r)
+            out.append({"run": r, "dir": str(Path(runs) / r), "seed": seed, "kind": kind,
                         "prefix": f"lb{name}-", "label": name, "cell": cell, "length": length, **size,
+                        **({"mix": True} if mixed else {}),
                         "notes": f"league benchmark ({length}, {_size_text(size)}): {who}",
-                        "props": COMMON + a + side_props("B", mode, new, sp)})
+                        "props": COMMON + a + side_props("B", mode, new, sp) + (mix_props(lg, r, seed) if mixed else [])})
             rr = r + "-recheck"
             if length == "light" and (cell in pending or rr in lg.state.get("seed_blocks", {})):
-                rechecks.append({"run": rr, "dir": str(Path(runs) / rr), "seed": lg.seeds_for(rr), "kind": full_kind,
+                rseed = lg.seeds_for(rr)
+                rechecks.append({"run": rr, "dir": str(Path(runs) / rr), "seed": rseed, "kind": full_kind,
                                  "prefix": f"lr{name}-", "label": name, "recheck_of": cell, **full_size,
+                                 **({"mix": True} if mixed else {}),
                                  "notes": f"league benchmark recheck ({_size_text(full_size)}) of the light cell "
                                           f"{cell}: {who}",
-                                 "props": COMMON + a + side_props("B", mode, new, sp)})
+                                 "props": COMMON + a + side_props("B", mode, new, sp)
+                                 + (mix_props(lg, rr, rseed) if mixed else [])})
     out += rechecks
     out += deck_cells(lg, name, runs)
     cyc = lg.config["cycle"]
     for old, back in cycle_opponents(lg, name):
         r = run_name(name, f"cycle-{old}")
-        out.append({"run": r, "dir": str(Path(runs) / r), "seed": lg.seeds_for(r), "kind": cyc["kind"],
+        seed = lg.seeds_for(r)
+        # mode "all": the checkpoint plays the full 4x4 (every deck of B against every deck of A, equal shares;
+        # cycle.json reports each deck pair), the only place the benchmark side plays every deck pair
+        out.append({"run": r, "dir": str(Path(runs) / r), "seed": seed, "kind": cyc["kind"],
                     "prefix": f"lc{name}-", "label": name, "cycle": {"opponent": old, "back": back},
-                    "notes": f"league cycle check: A {old} ({back} generations back), B {name} ({cyc['mode']})",
+                    **({"mix": True} if mix else {}),
+                    "notes": f"league cycle check{' (4x4 decks)' if mix else ''}: A {old} ({back} generations back), "
+                             f"B {name} ({cyc['mode']})",
                     "props": COMMON + side_props("A", cyc["mode"], str(lg.model(old)), sp)
-                    + side_props("B", cyc["mode"], new, sp)})
+                    + side_props("B", cyc["mode"], new, sp) + (mix_props(lg, r, seed, grid=True) if mix else [])})
     lg.save()
     check_full_budget(out, "promotion and benchmark")
     return out
@@ -765,6 +806,133 @@ def draw_matchup(decks: Sequence[str], weights: Dict[str, float], seed: int, key
     return (x, y) if rng.random() < 0.5 else (y, x)
 
 
+# The matchup settings the loop's self-play reads (league.json loop.selfplay_matchups, docs/league.md "Multi-deck
+# self-play"); promotion, the champion cells and the cycle check read the same ones (user decision 2026-12-07).
+# mode "single": the Izzet mirror everywhere, as before. mode "all": every matchup of `decks` with a weight above 0.
+# `weights` by "<deck>|<deck>" in name order, default 1 (equal); changed by hand only, nothing adjusts them. `games`:
+# self-play games per generation in mode "all" (1,000 to start; generation.games stays the single-mode size).
+MATCHUPS_DEFAULT: Dict = {"mode": "single",
+                          "decks": ["IzzetProwess.dck", "AzoriousControl.dck", "Yawgmoth.dck", "RakdosMidrange.dck"],
+                          "weights": {}, "games": 1000, "holdout_games": 20}
+
+
+def matchup_config(lg: League) -> Dict:
+    """league.json loop.selfplay_matchups over MATCHUPS_DEFAULT, checked: mode, decks and weight keys."""
+    mu = _merge(MATCHUPS_DEFAULT, (lg.config.get("loop") or {}).get("selfplay_matchups") or {})
+    if mu["mode"] not in ("single", "all"):
+        raise ValueError(f"loop.selfplay_matchups.mode {mu['mode']!r}: expected 'single' or 'all'")
+    check_weights(list(mu["decks"]), dict(mu["weights"]))
+    return mu
+
+
+def check_weights(decks: Sequence[str], weights: Dict[str, float]) -> None:
+    bad = [k for k in weights if "|" not in k or k != matchup_key(*k.split("|", 1))]
+    if bad:
+        raise ValueError(f"loop.selfplay_matchups.weights keys are '<deck>|<deck>' in name order: {bad}")
+    unknown = [k for k in weights if any(d not in decks for d in k.split("|"))]
+    if unknown:
+        raise ValueError(f"loop.selfplay_matchups.weights name decks outside selfplay_matchups.decks: {unknown}")
+    neg = [k for k, w in weights.items() if float(w) < 0]
+    if neg:
+        raise ValueError(f"loop.selfplay_matchups.weights below 0: {neg}")
+
+
+def multi_deck(lg: League) -> bool:
+    """Whether promotion, the champion cells and the cycle check play the matchup mix (mode "all")."""
+    return matchup_config(lg)["mode"] == "all"
+
+
+def mix_schedule(decks: Sequence[str], weights: Dict[str, float], matches: int, seed: int,
+                 cross_weight: float = 1.0) -> List[tuple]:
+    """(deck0, deck1) of matches 0..matches-1 of a run whose sides alternate seats by match (A in seat 0 when the
+    match is even): the matchup mix of promotion, the champion cells and the cycle check (user decision 2026-12-07).
+    Matches come in pairs on the same decks, so a pair plays each side once with each deck of a cross matchup (and,
+    with paired seeds, one deal from both seats). Pair slots: a mirror with its weight, each seating of a cross
+    matchup with half its weight times `cross_weight` (both seatings equally: half the cross matches with either deck
+    in seat 0). A weight of 0 leaves a matchup out. Slots are picked by smooth weighted round robin, so every prefix
+    of the run is close to the weights (an SPRT run stops early); ties go by a seeded order. Reproducible."""
+    import random
+    rng = random.Random(f"matchup-mix:{seed}")
+    slots = []
+    for x, y in all_matchups(decks):
+        w = float(weights.get(matchup_key(x, y), 1.0))
+        if w <= 0:
+            continue
+        slots += [((x, x), w)] if x == y else [((x, y), w * cross_weight / 2), ((y, x), w * cross_weight / 2)]
+    if not slots:
+        raise ValueError("no matchup has a positive weight")
+    tie = [rng.random() for _ in slots]
+    total = sum(w for _, w in slots)
+    cur = [0.0] * len(slots)
+    out: List[tuple] = []
+    while len(out) < matches:
+        for i, (_, w) in enumerate(slots):
+            cur[i] += w
+        i = max(range(len(slots)), key=lambda k: (round(cur[k], 9), tie[k]))
+        cur[i] -= total
+        out += [slots[i][0], slots[i][0]]
+    return out[:matches]
+
+
+def write_schedule(path: str | Path, schedule: Sequence[tuple], first: int = 0) -> str:
+    """HeadToHead's -Dmagicdosa.h2hSchedule file: "<match> <deck0> <deck1>" per match, match = first + index."""
+    f = Path(path)
+    f.parent.mkdir(parents=True, exist_ok=True)
+    f.write_text("".join(f"{first + i} {d0} {d1}\n" for i, (d0, d1) in enumerate(schedule)), encoding="utf-8")
+    return str(f)
+
+
+def mix_props(lg: League, run: str, seed: int, grid: bool = False) -> List[str]:
+    """The schedule property of a mixed run (promotion, champion cell, cycle check): its schedule file under
+    <root>/schedules/<run>.txt (written once), a seed block's worth of matches (no run reaches more). grid: the full 4x4 of the
+    cycle check (every deck of B against every deck of A equally: cross seatings at full weight, so each of the
+    16 deck pairs gets the same share)."""
+    mu = matchup_config(lg)
+    n = int(lg.config["seeds"]["block"])
+    weights = {} if grid else dict(mu["weights"])
+    f = lg.root / "schedules" / f"{run}.txt"
+    if not f.exists():  # frozen once written: a run keeps its schedule while it resumes, whatever the config does
+        write_schedule(f, mix_schedule(list(mu["decks"]), weights, n, seed, cross_weight=2.0 if grid else 1.0))
+    return [f"-Dmagicdosa.h2hSchedule={f}"]
+
+
+_MATCH_LINE = re.compile(r"^match \S*?(\d+): (\S+) in seat 0 \((\S+) vs (\S+)\); games won (\S+) (\d+), (\S+) (\d+)\s*$",
+                         re.M)
+
+
+def match_lines(text: str) -> List[Dict]:
+    """HeadToHead's per-match lines with decks (since 2026-12-07): match number, the label in seat 0, deck0, deck1,
+    and games won by side A's and side B's labels (A's label first)."""
+    return [{"match": int(m[0]), "seat0": m[1], "deck0": m[2], "deck1": m[3], "a": m[4], "won_a": int(m[5]),
+             "b": m[6], "won_b": int(m[7])} for m in _MATCH_LINE.findall(text)]
+
+
+def run_by_deck(run_dir: str | Path) -> Dict[str, Dict]:
+    """Side B's results by its deck and A's deck ("<B deck> vs <A deck>") over a run's summaries (chunks, retries,
+    units): matches, games, games won by B, match score of B (draws half). For the mixed promotion, champion cells
+    and the 4x4 cycle check; reported, never judged."""
+    out: Dict[str, Dict] = {}
+    seen = set()
+    d = Path(run_dir)
+    for f in sorted(d.rglob("summary.txt")) if d.exists() else []:
+        if ".crashed" in str(f) or ".unfinished" in str(f):
+            continue
+        for m in match_lines(f.read_text(encoding="utf-8", errors="replace")):
+            if m["match"] in seen:
+                continue
+            seen.add(m["match"])
+            b_seat0 = m["seat0"] == m["b"]
+            kb, ka = (m["deck0"], m["deck1"]) if b_seat0 else (m["deck1"], m["deck0"])
+            r = out.setdefault(f"{kb} vs {ka}", {"matches": 0, "games": 0, "won_b": 0, "points_b": 0.0})
+            r["matches"] += 1
+            r["games"] += m["won_a"] + m["won_b"]
+            r["won_b"] += m["won_b"]
+            r["points_b"] += 1.0 if m["won_b"] > m["won_a"] else 0.5 if m["won_b"] == m["won_a"] else 0.0
+    for r in out.values():
+        r["score"] = r["points_b"] / max(1, r["matches"])
+    return out
+
+
 _LANE_DECKS = re.compile(r"^(\S+) \(agent, random\) vs (\S+) \(Forge AI\): matches=(\d+) games=(\d+)", re.M)
 _SEAT0 = re.compile(r"^seat 0 won (\d+) of (\d+) games with .+? in it, (\d+) of (\d+) with .+? in it", re.M)
 
@@ -789,20 +957,31 @@ def selfplay_matchups(run_dirs: Sequence[str | Path]) -> Dict[str, Dict]:
     """Per matchup (matchup_key) of self-play runs (their unit folders with a summary.txt): matches, games, the
     seat-0 game win rate, and in a cross pair the first deck's (by name) game win rate over both seatings."""
     out: Dict[str, Dict] = {}
+
+    def add(deck0: str, deck1: str, matches: int, games: int, won: int) -> None:
+        k = matchup_key(deck0, deck1)
+        m = out.setdefault(k, {"matches": 0, "games": 0, "seat0_won": 0, "first_won": 0})
+        m["matches"] += matches
+        m["games"] += games
+        m["seat0_won"] += won
+        # games deck0 won are the first deck's when it sits in seat 0, else the second deck's
+        m["first_won"] += won if deck0 == k.split("|")[0] else games - won
+
     for run in run_dirs:
         d = Path(run)
         for sub in sorted(d.iterdir()) if d.exists() else []:
-            u = unit_matchup(sub / "summary.txt") if sub.is_dir() else None
-            if u is None:
+            f = sub / "summary.txt"
+            if not sub.is_dir() or not f.exists():
                 continue
-            k = matchup_key(u["deck0"], u["deck1"])
-            m = out.setdefault(k, {"matches": 0, "games": 0, "seat0_won": 0, "first_won": 0})
-            m["matches"] += u["matches"]
-            m["games"] += u["games"]
-            won = u["seat0_won"] or 0
-            m["seat0_won"] += won
-            # games deck0 won are the first deck's when it sits in seat 0, else the second deck's
-            m["first_won"] += won if u["deck0"] == k.split("|")[0] else u["games"] - won
+            per = match_lines(f.read_text(encoding="utf-8", errors="replace"))
+            if per:  # per-match decks (2026-12-07 summaries; a one-JVM unit plays several matchups)
+                for m in per:
+                    w0 = m["won_a"] if m["seat0"] == m["a"] else m["won_b"]
+                    add(m["deck0"], m["deck1"], 1, m["won_a"] + m["won_b"], w0)
+                continue
+            u = unit_matchup(f)
+            if u is not None:
+                add(u["deck0"], u["deck1"], u["matches"], u["games"], u["seat0_won"] or 0)
     for k, m in out.items():
         g = max(1, m["games"])
         m["seat0_rate"] = m["seat0_won"] / g
@@ -1047,6 +1226,13 @@ def value_trend(lg: League, name: str, value_fn=holdout_value) -> Optional[Dict]
     tables = [shards.read_shard(q, holdout_protocols(lg)) for q in holdout]
     value = {"generation": name, "time": _now(), "holdout_shards": len(holdout),
              **value_fn(lg.model(name, "pt"), tables)}
+    parts = holdout_parts(lg)
+    if len(parts) > 1:  # each holdout part on its own too (2026-12-07: the Izzet and the multi-deck holdout)
+        index = {q: t for q, t in zip(holdout, tables)}
+        value["by_holdout"] = {}
+        for label, paths in parts:
+            v = value_fn(lg.model(name, "pt"), [index[q] for q in paths])
+            value["by_holdout"][label] = {k: v.get(k) for k in ("rows", "auc", "ece", "bce")}
     (lg.gen_dir(name) / "value.json").write_text(json.dumps(value, indent=1), encoding="utf-8")
     write_value_trend(lg)
     lg.event("value-trend", name, auc=value.get("auc"), ece=value.get("ece"))
@@ -1117,6 +1303,16 @@ def write_value_trend(lg: League) -> None:
             for k, m in sorted(bm.items()):
                 per.append(f"| {g} | {k} | {m.get('rows', 0)} | {_f(m.get('auc'))} | {_f(m.get('ece'))} | "
                            f"{_f(m.get('bce'))} |")
+    hp = []
+    for g in lg.state["generations"]:
+        f = lg.gen_dir(g) / "value.json"
+        if f.exists():
+            for k, m in (json.loads(f.read_text(encoding="utf-8")).get("by_holdout") or {}).items():
+                hp.append(f"| {g} | {k} | {m.get('rows', 0)} | {_f(m.get('auc'))} | {_f(m.get('ece'))} | "
+                          f"{_f(m.get('bce'))} |")
+    if hp:
+        lines += ["", "## By holdout part", "", "The Izzet holdout (holdout) and each holdout-add part on its own.", "",
+                  "| generation | part | rows | AUC | ECE | BCE |", "| --- | --- | ---: | ---: | ---: | ---: |", *hp]
     if several:  # a single-mirror holdout's one matchup would repeat the table above
         lines += ["", "## By matchup", "", "The same on each matchup's rows, from the deciding seat's side.", "",
                   "| generation | matchup | rows | AUC | ECE | BCE |", "| --- | --- | ---: | ---: | ---: | ---: |", *per]
@@ -1370,7 +1566,10 @@ def cycle_summary(lg: League, name: str, runs: str | Path) -> List[Dict]:
         if "cycle" not in p:
             continue
         results, _ = run_results(lg, p["dir"]) if Path(p["dir"]).exists() else ([], {})
-        rows.append({"generation": name, **p["cycle"], **cell_score(results), "health": run_health(p["dir"])})
+        row = {"generation": name, **p["cycle"], **cell_score(results), "health": run_health(p["dir"])}
+        if p.get("mix"):
+            row["by_deck"] = run_by_deck(p["dir"])
+        rows.append(row)
     (lg.gen_dir(name) / "cycle.json").write_text(json.dumps(rows, indent=1), encoding="utf-8")
     lines = ["# Cycle check trend", "",
              "New net (B) against the net 2-3 generations back (A); a match score at or below 50% hints at a cycle.", "",
@@ -1515,10 +1714,15 @@ def bench_summary(lg: League, name: str, runs: str | Path, metrics: str | Path) 
             continue
         c = _cell_stats(lg, p, metrics, p["cell"].split("/")[1])
         c["length"] = p.get("length", "full")
+        if p.get("mix"):
+            c["by_deck"] = run_by_deck(p["dir"])  # reported, never judged
         out["cells"][p["cell"]] = c
     for p in ps:
         if "recheck_of" in p:
-            out["cells"][p["recheck_of"]]["recheck"] = _cell_stats(lg, p, metrics, p["recheck_of"].split("/")[1])
+            r = _cell_stats(lg, p, metrics, p["recheck_of"].split("/")[1])
+            if p.get("mix"):
+                r["by_deck"] = run_by_deck(p["dir"])
+            out["cells"][p["recheck_of"]]["recheck"] = r
     # per-deck reference cells: kept apart from "cells" (no alarms, no rechecks, no judgement)
     out["deck_cells"] = {p["deck_cell"]: _cell_stats(lg, p, metrics, "net-argmax") for p in ps if "deck_cell" in p}
     (lg.gen_dir(name) / "benchmark.json").write_text(json.dumps(out, indent=1, ensure_ascii=False), encoding="utf-8")
@@ -1675,24 +1879,28 @@ def alarms(lg: League, name: str, use_policy: bool = True, policy_fn=policy_outp
     ref = lg.gen(name).get("parent") or lg.state["champion"]
     notes = []
     policy = None
-    holdout = lg.root / "holdout.txt"
+    by_part: Dict[str, Dict] = {}
+    parts = holdout_parts(lg)
     if not use_policy:
         notes.append("policy entropy/KL skipped (--no-policy)")
-    elif not holdout.exists() or not holdout.read_text(encoding="utf-8").split():
+    elif not parts:
         notes.append("policy entropy/KL skipped: no holdout shards (holdout.txt missing or empty)")
     else:
+        # each holdout part on its own (2026-12-07: the Izzet holdout and the multi-deck one both raise alarms)
         from . import shards
-        tables = [shards.read_shard(p, holdout_protocols(lg)) for p in holdout.read_text(encoding="utf-8").split()]
-        p_new, mask, dtype, *rest = policy_fn(lg.model(name, "pt"), tables)
-        trained = rest[0] if rest else None
-        p_ref = None
-        if ref and ref != name:
-            p_ref, mask_ref, *_ = policy_fn(lg.model(ref, "pt"), tables)
-            w = min(p_new.shape[1], p_ref.shape[1])
-            p_new, p_ref, mask = p_new[:, :w], p_ref[:, :w], mask[:, :w]
-        else:
+        if not (ref and ref != name):
             notes.append("no reference generation: entropy reported, KL and entropy ratio not checked")
-        policy = policy_stats(p_new, p_ref, mask, dtype, trained)
+        for label, paths in parts:
+            tables = [shards.read_shard(p, holdout_protocols(lg)) for p in paths]
+            p_new, mask, dtype, *rest = policy_fn(lg.model(name, "pt"), tables)
+            trained = rest[0] if rest else None
+            p_ref = None
+            if ref and ref != name:
+                p_ref, mask_ref, *_ = policy_fn(lg.model(ref, "pt"), tables)
+                w = min(p_new.shape[1], p_ref.shape[1])
+                p_new, p_ref, mask = p_new[:, :w], p_ref[:, :w], mask[:, :w]
+            by_part[label] = policy_stats(p_new, p_ref, mask, dtype, trained)
+        policy = by_part[parts[0][0]]
     bf = lg.gen_dir(name) / "benchmark.json"
     bench = json.loads(bf.read_text(encoding="utf-8")) if bf.exists() else None
     champ = lg.state["champion"]
@@ -1703,12 +1911,18 @@ def alarms(lg: League, name: str, use_policy: bool = True, policy_fn=policy_outp
     elif champ_bench is None:
         notes.append("champion has no benchmark.json: win-rate and behaviour alarms not checked")
     rechecks: List[Dict] = []
-    triggered = check_alarms(lg.config, policy, bench, champ_bench, rechecks)
+    if len(by_part) > 1:
+        triggered = [f"holdout {label}: {t}" for label, pol in by_part.items()
+                     for t in check_alarms(lg.config, pol, None, None)]
+        triggered += check_alarms(lg.config, None, bench, champ_bench, rechecks)
+    else:
+        triggered = check_alarms(lg.config, policy, bench, champ_bench, rechecks)
     if rechecks:
         notes.append("light benchmark cells with alarms wait for a full-length recheck (league-at.sh recheck, then "
                      "bench-summary and alarms again): " + ", ".join(r["cell"] for r in rechecks))
     out = {"generation": name, "time": _now(), "reference": ref, "champion": champ,
-           "triggered": triggered, "rechecks": rechecks, "notes": notes, "policy": policy}
+           "triggered": triggered, "rechecks": rechecks, "notes": notes, "policy": policy,
+           **({"policy_by_holdout": by_part} if len(by_part) > 1 else {})}
     (lg.gen_dir(name) / "alarms.json").write_text(json.dumps(out, indent=1, ensure_ascii=False), encoding="utf-8")
     lg.event("alarms", name, triggered=len(out["triggered"]), rechecks=len(rechecks))
     lg.save()
@@ -1719,7 +1933,8 @@ def alarms(lg: League, name: str, use_policy: bool = True, policy_fn=policy_outp
 
 def promote(lg: League, name: str, results: list, accept_alarms: Optional[str] = None,
             excluded: Optional[Dict] = None, health: Optional[Dict] = None,
-            accept_health: Optional[str] = None, accept_value_target: Optional[str] = None) -> Dict:
+            accept_health: Optional[str] = None, accept_value_target: Optional[str] = None,
+            by_deck: Optional[Dict] = None) -> Dict:
     """SPRT verdict + alarms + run health (direction A5) -> promoted, rejected or held. `excluded` (matches given up
     on) and `health` (run_health of the promotion run) are recorded in promotion.json; an unhealthy run holds the
     verdict, whichever way it went, unless `accept_health` gives a reason."""
@@ -1733,6 +1948,8 @@ def promote(lg: League, name: str, results: list, accept_alarms: Optional[str] =
                 "score": v.score(), "decided_by": v.reason, "settings": {"p0": s.p0, "p1": s.p1, "alpha": s.alpha,
                 "beta": s.beta, "cap_games": s.cap_games, "cap_score": s.cap_score},
                 "excluded_matches": {str(k): r for k, r in sorted((excluded or {}).items())}, "health": health}
+    if by_deck is not None:  # mixed promotion (mode "all"): reported per deck pair, judged on the one mixed score
+        decision["by_deck"] = by_deck
     vt_problem = check_value_target(lg, name, champ, accept_value_target)
     if vt_problem:
         g["status"] = "held"
@@ -1852,6 +2069,7 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
     s.add_argument("--holdout-shards", type=int)
     s = sub.add_parser("holdout-add"); s.add_argument("root"); s.add_argument("runs", nargs="+")
     s.add_argument("--seed-range", required=True); s.add_argument("--reason", required=True)
+    s.add_argument("--label", help="name of this holdout part (the alarms check each part on its own)")
     s = sub.add_parser("add-selfplay"); s.add_argument("root"); s.add_argument("generation")
     s.add_argument("runs", nargs="+")
     s = sub.add_parser("buffer"); s.add_argument("root")
@@ -1903,7 +2121,7 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
         return
     lg = League(a.root)
     if a.cmd == "holdout-add":
-        print(f"{holdout_add(lg, a.runs, a.seed_range, a.reason)} shards added to the holdout")
+        print(f"{holdout_add(lg, a.runs, a.seed_range, a.reason, a.label)} shards added to the holdout")
     elif a.cmd == "add-selfplay":
         add_selfplay(lg, a.generation, a.runs)
     elif a.cmd == "buffer":
@@ -1973,7 +2191,8 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
             raise SystemExit("no champion to play against (register with --bootstrap)")
         results, excluded = run_results(lg, p[0]["dir"])
         d = promote(lg, a.name, results, a.accept_alarms, excluded=excluded, health=run_health(p[0]["dir"]),
-                    accept_health=a.accept_health, accept_value_target=a.accept_value_target)
+                    accept_health=a.accept_health, accept_value_target=a.accept_value_target,
+                    by_deck=run_by_deck(p[0]["dir"]) if p[0].get("mix") else None)
         print(f"{d['outcome']}: {d['reason']}\n{d['verdict']}")
     elif a.cmd == "rollback":
         print(f"champion is now {rollback(lg, a.to, a.reason)}")

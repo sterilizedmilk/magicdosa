@@ -1013,3 +1013,153 @@ def test_h2h_label_follows_headtohead():
     assert league.h2h_label(["-Dmagicdosa.agentPolicyA=search", "-Dmagicdosa.agentPolicyB=search",
                              "-Dmagicdosa.agentBudgetMultiplierA=1", "-Dmagicdosa.agentBudgetMultiplierB=1"], "B") == "x1-B"
     assert league.h2h_label(["-Dmagicdosa.agentPolicyB=search"], "B") == "x4"
+
+
+# ---------------------------------------------------------------- four-deck operation (user decisions 2026-12-07)
+
+def _mode_all(lg, **mu):
+    lg.config.setdefault("loop", {})["selfplay_matchups"] = {"mode": "all", "decks": DECKS, **mu}
+
+
+def _schedule(p):
+    f = [x for x in p["props"] if x.startswith("-Dmagicdosa.h2hSchedule=")]
+    return [tuple(ln.split()[1:]) for ln in Path(f[0].split("=", 1)[1]).read_text().splitlines()] if f else None
+
+
+def test_mix_schedule_pairs_matches_and_follows_the_weights_in_every_prefix():
+    s = league.mix_schedule(DECKS, {}, 1000, 7)
+    assert all(s[2 * k] == s[2 * k + 1] for k in range(500))  # pairs: each side once with each deck of the pair
+    first = s[:40]  # one round: 4 mirrors x 2 pairs + 12 seatings x 1 pair
+    count = {}
+    for d in first[::2]:
+        count[d] = count.get(d, 0) + 1
+    assert len(count) == 16 and all(count[(d, d)] == 2 for d in DECKS)
+    assert all(n == 1 for (x, y), n in count.items() if x != y)  # each cross matchup half with either deck in seat 0
+    for n in (40, 200, 800):  # every prefix close to equal by unordered matchup
+        per = {}
+        for x, y in s[:n:2]:
+            per[league.matchup_key(x, y)] = per.get(league.matchup_key(x, y), 0) + 1
+        assert len(per) == 10 and max(per.values()) - min(per.values()) <= 1
+    assert league.mix_schedule(DECKS, {}, 1000, 7) == s  # reproducible
+    w0 = league.mix_schedule(DECKS, {"Yawgmoth.dck|Yawgmoth.dck": 0, "IzzetProwess.dck|Yawgmoth.dck": 0}, 400, 7)
+    assert ("Yawgmoth.dck", "Yawgmoth.dck") not in w0 and ("Yawgmoth.dck", "IzzetProwess.dck") not in w0
+    assert ("IzzetProwess.dck", "Yawgmoth.dck") not in w0 and ("Yawgmoth.dck", "RakdosMidrange.dck") in w0
+    grid = league.mix_schedule(DECKS, {}, 64, 1, cross_weight=2.0)  # 4x4: every seated pair once per 16 pairs
+    assert len(set(grid[:32])) == 16
+    with pytest.raises(ValueError):
+        league.mix_schedule(DECKS, {league.matchup_key(x, y): 0 for x, y in league.all_matchups(DECKS)}, 10, 1)
+
+
+def test_single_mode_plans_stay_the_izzet_mirror(lg, tmp_path):
+    p = league.plan(lg, "gen4", tmp_path / "runs")
+    assert all(_schedule(x) is None and not x.get("mix") for x in p)
+    assert any(x.get("cell") == "champion/search" for x in p)
+
+
+def test_all_mode_promotion_and_champion_cells_play_the_mix_other_cells_stay_izzet(lg, tmp_path):
+    _mode_all(lg, weights={"Yawgmoth.dck|Yawgmoth.dck": 0})
+    p = league.plan(lg, "gen4", tmp_path / "runs")
+    promo = [x for x in p if league.is_promotion_run(x)][0]
+    s = _schedule(promo)
+    assert promo["mix"] and len(s) == lg.config["seeds"]["block"] and ("Yawgmoth.dck", "Yawgmoth.dck") not in s
+    assert s == league.mix_schedule(DECKS, {"Yawgmoth.dck|Yawgmoth.dck": 0}, len(s), promo["seed"])
+    assert promo["kind"].endswith("promotion-sprt.json")  # SPRT 45/55, cap 800: the same kind
+    cells = {x["cell"]: x for x in p if "cell" in x}
+    assert "champion/search" not in cells and cells["champion-mix/search"]["mix"]
+    assert _schedule(cells["champion-mix/search"])[:40] == league.mix_schedule(
+        DECKS, {"Yawgmoth.dck|Yawgmoth.dck": 0}, 40, cells["champion-mix/search"]["seed"])
+    for c, x in cells.items():  # Forge AI etc. stay the Izzet mirror (Izzet-forgetting alarms)
+        if not c.startswith("champion"):
+            assert _schedule(x) is None and not any("mirrorDeck" in q for q in x["props"])
+    assert len([x for x in p if "deck_cell" in x]) == 4  # per-deck vs Forge AI cells stay (reference)
+    # a schedule is written once: a weight changed by hand later does not move a run already planned
+    lg.config["loop"]["selfplay_matchups"]["weights"] = {}
+    again = [x for x in league.plan(lg, "gen4", tmp_path / "runs") if league.is_promotion_run(x)][0]
+    assert _schedule(again) == s
+
+
+def test_all_mode_cycle_check_plays_the_4x4_and_reports_each_deck_pair(lg, tmp_path):
+    for k in range(5, 7):
+        pt, onnx = _files(tmp_path, f"gen{k}")
+        league.register(lg, f"gen{k}", pt, onnx, "b")
+    _mode_all(lg)
+    runs = tmp_path / "runs"
+    cyc = [p for p in league.plan(lg, "gen6", runs) if "cycle" in p][0]
+    s = _schedule(cyc)
+    assert len(set(s[:32])) == 16
+    d = Path(cyc["dir"]) / "c0"
+    d.mkdir(parents=True)
+    (Path(cyc["dir"]) / "c0.range").write_text("0 4\n")
+    lines = []
+    for m in range(4):
+        x, y = s[m]
+        seat0 = "a" if m % 2 == 0 else "b"
+        lines.append(f"match lc-{m}: {seat0} in seat 0 ({x} vs {y}); games won a 0, b 2")
+    d.joinpath("summary.txt").write_text("\n".join(lines) + "\nunintended fallbacks: 0 {}\nRESULT PASS\n")
+    rows = league.cycle_summary(lg, "gen6", runs)
+    bd = rows[0]["by_deck"]
+    assert sum(r["matches"] for r in bd.values()) == 4 and all(r["score"] == 1.0 for r in bd.values())
+    x, y = s[0]
+    assert f"{y} vs {x}" in bd and f"{x} vs {y}" in bd  # match 0: A in seat 0 (x), B y; match 1: B in seat 0 (x)
+
+
+def test_run_by_deck_reads_side_b_by_its_deck(tmp_path):
+    d = tmp_path / "run" / "c0"
+    d.mkdir(parents=True)
+    d.joinpath("summary.txt").write_text(
+        "match lp-0: x1 in seat 0 (Yawgmoth.dck vs AzoriousControl.dck); games won x1 0, x1-new 2\n"
+        "match lp-1: x1-new in seat 0 (Yawgmoth.dck vs AzoriousControl.dck); games won x1 1, x1-new 1\n"
+        "match lp-2: x1 in seat 0; games won x1 2, x1-new 0\n")  # an old line without decks: not counted
+    r = league.run_by_deck(tmp_path / "run")
+    assert r["AzoriousControl.dck vs Yawgmoth.dck"] == {"matches": 1, "games": 2, "won_b": 2, "points_b": 1.0,
+                                                         "score": 1.0}
+    assert r["Yawgmoth.dck vs AzoriousControl.dck"]["score"] == 0.5
+
+
+def test_holdout_parts_and_alarms_read_both_holdouts(lg, tmp_path):
+    sample = Path(__file__).parent / "data" / "sample-shard.arrow"
+    izz, md = tmp_path / "hold-izz", tmp_path / "hold-md" / "u0-mix" / "shards-x1-A"
+    izz.mkdir()
+    md.mkdir(parents=True)
+    a, b = izz / "a.arrow", md / "b.arrow"
+    shutil.copy(sample, a)
+    shutil.copy(sample, b)
+    (lg.root / "holdout.txt").write_text(f"{a}\n")
+    assert [(k, len(v)) for k, v in league.holdout_parts(lg)] == [("holdout", 1)]
+    league.holdout_add(lg, [str(tmp_path / "hold-md")], "1-2", "test", label="multideck")
+    assert [(k, v) for k, v in league.holdout_parts(lg)] == [("holdout", [str(a)]), ("multideck", [str(b)])]
+    calls = []
+
+    def fake(ck, tables):
+        calls.append(Path(ck).parent.name)
+        n = sum(t.num_rows for t in tables)
+        p = np.tile([0.6, 0.3, 0.1], (n, 1)) if "gen3" in str(ck) else np.tile([0.98, 0.01, 0.01], (n, 1))
+        return p, np.ones((n, 3), bool), np.ones(n, int)
+
+    lg.config["alarms"]["min_rows"] = 1
+    out = league.alarms(lg, "gen4", policy_fn=fake)
+    assert calls == ["gen4", "gen3", "gen4", "gen3"]  # each part on its own
+    assert set(out["policy_by_holdout"]) == {"holdout", "multideck"}
+    assert sum(t.startswith("holdout holdout:") for t in out["triggered"]) == 2
+    assert sum(t.startswith("holdout multideck:") for t in out["triggered"]) == 2
+
+
+def test_value_trend_reports_each_holdout_part(lg, tmp_path):
+    sample = Path(__file__).parent / "data" / "sample-shard.arrow"
+    a = tmp_path / "h1" / "a.arrow"
+    b = tmp_path / "h2" / "b.arrow"
+    a.parent.mkdir()
+    b.parent.mkdir()
+    shutil.copy(sample, a)
+    shutil.copy(sample, b)
+    (lg.root / "holdout.txt").write_text(f"{a}\n")
+    league.holdout_add(lg, [str(b.parent)], "1-2", "test", label="multideck")
+    seen = []
+
+    def fake(ck, tables):
+        seen.append(len(tables))
+        return {"rows": 10 * len(tables), "auc": 0.7, "ece": 0.05, "bce": 0.6}
+
+    v = league.value_trend(lg, "gen4", value_fn=fake)
+    assert seen == [2, 1, 1] and v["by_holdout"]["multideck"]["rows"] == 10
+    assert "## By holdout part" in (lg.root / "value-trend.md").read_text(encoding="utf-8")
