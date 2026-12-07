@@ -529,3 +529,22 @@ Root-cause analysis of every entry (Forge file:line, minimal repro, scope, fix o
 - **Fix upstream:** in `DestroyAllAi.willPayUnlessCost`, when the ability's `UnlessSwitched` is true, judge the
   payment as the caster's choice to destroy (weigh the opponent's matching permanents against the payer's), as the
   other AI classes do.
+
+## 29. TokenDb loads tokens lazily into an unsynchronized map; preloadTokens stops at a broken entry (2026-12-07)
+
+- **What:** `TokenDb.loadTokenFromSet` fills `allTokenByName` (a `HashMultimap`) the first time a token of an edition
+  is asked for, with no synchronization. `getToken` calls it on every token creation. `extraTokensByName` (a
+  `TreeMap`) is filled the same way for tokens without an edition. `TokenDb.preloadTokens` would fill the map up
+  front, but it throws on the first edition entry that has no token script (`wrong token name:
+  w_3_3_angel_flying_vigilance`). Only the deck editor's token viewer calls it.
+- **Effect:** two games in one JVM that make a token at the same time can corrupt the map. The league gen1 benchmark
+  (2026-12-07, threads mode, 12 games per JVM) hit an NPE in `CompactHashMap.requireEntries` under
+  `TokenDb.loadTokenFromSet`. It happened in a shadow game making a token, gave one shadow error, and failed the
+  cell's health check.
+- **Our side:** `GameCreation` loads every (edition, token) pair through `loadTokenFromSet` once, before the first
+  game, under its lock. It skips the broken entries, which fail the same way without the load. After that, token
+  lookups only read the map. The load draws no random numbers. Test: `TokenPreloadTest`, 16 threads of lookups
+  leave the map's size unchanged. Still open: `extraTokensByName` for tokens that are in no edition. None of our
+  decks makes one.
+- **Fix upstream:** make the token maps concurrent, or load under a lock. Make `preloadTokens` skip, or report,
+  entries without a script.
