@@ -3,6 +3,7 @@
     python -m magicdosa.loop run <league root> [--gen <name>] [--dry-run] [--until <step>]
     python -m magicdosa.loop status <league root>
     python -m magicdosa.loop holdout <league root> [--dry-run]     # once, before the first generation
+    python -m magicdosa.loop holdout-decks <league root> [--dry-run]  # once, at the switch to mode all (or automatic)
 
 Steps, in order (STEPS). Each writes its completion to <root>/loop/<gen>/state.json, so a rerun after a crash or a
 stop skips the finished ones and redoes the interrupted one (game runs resume chunk by chunk / unit by unit, since
@@ -67,15 +68,17 @@ DEFAULT_LOOP: Dict = {
     "decks": "E:/workspace/magicdosa/decks",
     "deck": "IzzetProwess.dck",
     # Self-play matchups (user decision 2026-12-07: the four decks enter self-play together, one shared network;
-    # design 학습·평가: matchups tracked apart and sampled in balance). mode "single": the mirror of `deck` (the
-    # behaviour before; the default until the coordinator turns "all" on after the vs-Forge-AI check and gen0's
-    # acceptance). mode "all": every matchup of `decks` (4 mirrors + 6 cross pairs), each getting its weight's share
-    # of the generation's matches (weights by "<deck>|<deck>" in name order, default 1 = equal), each cross pair half
-    # with either deck in seat 0; league.matchup_layout lays them out on the seed block reproducibly. The holdout stays
-    # the mirror of `deck` (it is frozen; new matchups would join by `league holdout-add`).
-    "selfplay_matchups": {"mode": "single",
-                          "decks": ["IzzetProwess.dck", "AzoriousControl.dck", "Yawgmoth.dck", "RakdosMidrange.dck"],
-                          "weights": {}},
+    # design 학습·평가: matchups tracked apart and sampled in balance). Defaults and checks: league.MATCHUPS_DEFAULT /
+    # league.matchup_config (promotion, champion cells and the cycle check read the same settings). mode "single": the
+    # mirror of `deck` (the default until the coordinator turns "all" on). mode "all": every matchup of `decks` with a
+    # weight above 0 (weights by "<deck>|<deck>" in name order, default 1 = equal, changed by hand only), each getting
+    # its weight's share of `games` (1,000) self-play games, each cross pair half with either deck in seat 0;
+    # league.matchup_layout lays them out on the seed block reproducibly. Switching to "all" first plays the
+    # multi-deck holdout (make_multideck_holdout: every matchup, `holdout_games` games each, full budget) and adds it
+    # with holdout-add; the Izzet holdout stays. `one_jvm` (threads mode): one HeadToHead JVM plays all matchups of a
+    # budget setting through -Dmagicdosa.h2hSchedule, its lanes busy until the end, instead of one small unit per
+    # seated matchup.
+    "selfplay_matchups": {**league.MATCHUPS_DEFAULT, "one_jvm": True},
     "selfplay_dir": "E:/magicdosa-runs/league-selfplay",
     "train_dir": "E:/magicdosa-runs/league-train",
     "runs": "E:/magicdosa-runs/league-runs",
@@ -263,32 +266,37 @@ class Loop:
             raise StepFailed(f"{what}: exit codes {codes}; logs {bad}")
 
     # ---------------- self-play
-    def selfplay_plan(self) -> Dict:
-        plan = self.play_plan(self.lg.config["generation"]["games"], f"selfplay-{self.gen}", self.selfplay_dir(),
-                              f"s{self.gen}-")
-        mu = self.cfg.get("selfplay_matchups") or {}
-        mode = mu.get("mode", "single")
-        if mode == "single":
-            return plan
-        if mode != "all":
-            raise StepFailed(f"loop.selfplay_matchups.mode {mode!r}: expected 'single' or 'all'")
-        return self.multi_deck(plan, list(mu.get("decks") or []), dict(mu.get("weights") or {}))
+    def matchups(self) -> Dict:
+        try:
+            return {**league.matchup_config(self.lg), "one_jvm": self.cfg["selfplay_matchups"].get("one_jvm", True)}
+        except ValueError as e:
+            raise StepFailed(str(e))
 
-    def multi_deck(self, plan: Dict, decks: List[str], weights: Dict[str, float]) -> Dict:
-        """The self-play plan over every matchup of `decks` (2026-12-07): one unit per seated matchup on its own
-        contiguous match keys of the seed block (league.matchup_layout). Each unit sits side A in seat 0 for good
-        (-Dmagicdosa.h2hFixedSeats=true), so side A always plays deck0 and side B deck1, and each side's own budget
-        randomization follows its deck (league.seat_budget_props). Units run `parallel.workers` at a time in
-        processes mode, one at a time (with its lanes) in threads mode."""
+    def selfplay_plan(self) -> Dict:
+        mu = self.matchups()
+        games = self.lg.config["generation"]["games"] if mu["mode"] == "single" else int(mu["games"])
+        plan = self.play_plan(games, f"selfplay-{self.gen}", self.selfplay_dir(), f"s{self.gen}-")
+        if mu["mode"] == "single":
+            return plan
+        return self.multi_deck(plan, list(mu["decks"]), dict(mu["weights"]), one_jvm=bool(mu["one_jvm"]))
+
+    def multi_deck(self, plan: Dict, decks: List[str], weights: Dict[str, float], one_jvm: bool = True,
+                   holdout: bool = False, matches: Optional[int] = None) -> Dict:
+        """The self-play plan over every matchup of `decks` (2026-12-07), laid out on contiguous match keys of the
+        seed block (league.matchup_layout). Side A sits in seat 0 for good (-Dmagicdosa.h2hFixedSeats=true), so side
+        A always plays deck0 and side B deck1, and each side's own budget randomization follows its deck
+        (league.seat_budget_props; none for the holdout). Processes mode: one unit per seated matchup, `workers` at a
+        time. Threads mode with one_jvm: one unit per budget setting (both decks' sides alike: one unit while every
+        deck is off) playing its matchups through a schedule file (-Dmagicdosa.h2hSchedule) on `threads` lanes;
+        without one_jvm, the seated-matchup units one at a time, each with min(threads, its matches) lanes."""
         if len(decks) < 2:
             raise StepFailed("loop.selfplay_matchups.decks: mode 'all' needs two decks or more")
-        bad = [k for k in weights if "|" not in k or k != league.matchup_key(*k.split("|", 1))]
-        if bad:
-            raise StepFailed(f"loop.selfplay_matchups.weights keys are '<deck>|<deck>' in name order: {bad}")
-        unknown = [k for k in weights if any(d not in decks for d in k.split("|"))]
-        if unknown:
-            raise StepFailed(f"loop.selfplay_matchups.weights name decks outside selfplay_matchups.decks: {unknown}")
-        matches = math.ceil(plan["games"] / self.cfg["games_per_match"])  # the units of play_plan round up per unit
+        try:
+            league.check_weights(decks, weights)
+        except ValueError as e:
+            raise StepFailed(str(e))
+        if matches is None:
+            matches = math.ceil(plan["games"] / self.cfg["games_per_match"])  # play_plan's units round up per unit
         try:
             groups = league.matchup_layout(decks, weights, matches, plan["seed"])
         except ValueError as e:
@@ -296,21 +304,48 @@ class Loop:
         par = self.cfg["parallel"]
         shared = [p for p in plan["props"] if not league.budget_random_props([p])
                   and not p.startswith("-Dmagicdosa.h2hThreads=")]
+        out = Path(plan["out"])
         units, decks_of, unit_props, first = [], {}, {}, 0
-        for i, (d0, d1, n) in enumerate(groups):
-            name = f"u{i}-{league.deck_stem(d0)}-{league.deck_stem(d1)}"
-            units.append((name, first, n))
-            decks_of[name] = (d0, d1)
-            unit_props[name] = self.matchup_props(d0, d1, n)
-            first += n
+        if par["mode"] == "threads" and one_jvm:
+            sig = {}
+            for d0, d1, _n in groups:
+                sig.setdefault(self.side_budget(d0, d1, holdout), len(sig))
+            groups = sorted(groups, key=lambda g: sig[self.side_budget(g[0], g[1], holdout)])  # stable: seeded order kept
+            for k, budget in enumerate(sig):
+                part = [g for g in groups if self.side_budget(g[0], g[1], holdout) == budget]
+                n = sum(g[2] for g in part)
+                name = f"u{k}-mix"
+                sched = [(d0, d1) for d0, d1, c in part for _ in range(c)]
+                f = league.write_schedule(out / f"{name}.schedule.txt", sched, first) if not self.dry \
+                    else str(out / f"{name}.schedule.txt")
+                units.append((name, first, n))
+                decks_of[name] = part[0][:2]
+                unit_props[name] = list(budget) + [f"-Dmagicdosa.h2hThreads={max(1, min(par['threads'], n))}",
+                                                   f"-Dmagicdosa.h2hSchedule={f}"]
+                first += n
+            jobs = 1
+        else:
+            for i, (d0, d1, n) in enumerate(groups):
+                name = f"u{i}-{league.deck_stem(d0)}-{league.deck_stem(d1)}"
+                units.append((name, first, n))
+                decks_of[name] = (d0, d1)
+                unit_props[name] = self.matchup_props(d0, d1, n, holdout)
+                first += n
+            jobs = 1 if par["mode"] == "threads" else max(1, par["workers"])
         return {**plan, "units": units, "props": shared + ["-Dmagicdosa.h2hFixedSeats=true"], "decks": decks_of,
-                "unit_props": unit_props, "matchups": {"decks": decks, "weights": weights},
-                "jobs": 1 if par["mode"] == "threads" else max(1, par["workers"])}
+                "unit_props": unit_props, "matchups": {"decks": decks, "weights": weights, "holdout": holdout},
+                "jobs": jobs}
 
-    def matchup_props(self, d0: str, d1: str, matches: int) -> List[str]:
-        """A seated matchup unit's own properties: each side's budget randomization by its deck, and its lanes in
-        threads mode."""
-        props = league.seat_budget_props(self.lg, "A", d0) + league.seat_budget_props(self.lg, "B", d1)
+    def side_budget(self, d0: str, d1: str, holdout: bool = False) -> tuple:
+        """Both sides' budget-randomization properties of a seated matchup (none for the holdout)."""
+        if holdout:
+            return ()
+        return tuple(league.seat_budget_props(self.lg, "A", d0) + league.seat_budget_props(self.lg, "B", d1))
+
+    def matchup_props(self, d0: str, d1: str, matches: int, holdout: bool = False) -> List[str]:
+        """A seated matchup unit's own properties: each side's budget randomization by its deck (none for the
+        holdout), and its lanes in threads mode."""
+        props = list(self.side_budget(d0, d1, holdout))
         par = self.cfg["parallel"]
         if par["mode"] == "threads":
             props.append(f"-Dmagicdosa.h2hThreads={max(1, min(par['threads'], matches))}")
@@ -327,9 +362,10 @@ class Loop:
             return d
         return self.cfg["deck"], self.cfg["deck"]
 
-    def play_plan(self, games: int, seed_run: str, out: Path, prefix: str, reserved: Optional[str] = None) -> Dict:
+    def play_plan(self, games: int, seed_run: str, out: Path, prefix: str, reserved: Optional[str] = None,
+                  evaluation: bool = False) -> Dict:
         """Champion-vs-itself HeadToHead units for `games` games on the seed block of `seed_run` (the reserved block
-        `reserved` names, for the holdout run)."""
+        `reserved` names, for the holdout run). The holdouts (reserved, or `evaluation`) search on the full budget."""
         sp = self.lg.config["selfplay"]
         par = self.cfg["parallel"]
         matches = math.ceil(games / self.cfg["games_per_match"])
@@ -352,7 +388,7 @@ class Loop:
                              + " ".join(shared))
         props = league.COMMON + league.side_props("A", "search", model, search) \
             + league.side_props("B", "search", model, search) + list(sp.get("props", []))
-        if reserved is None:
+        if reserved is None and not evaluation:
             # each side is its own agent-core: a side randomizes when its deck is on and has its p / f (self-play is
             # the mirror of loop.deck, so both sides play that deck)
             for side in ("A", "B"):
@@ -385,7 +421,8 @@ class Loop:
         d0, d1 = self.unit_decks(name, first, plan)
         own = plan.get("unit_props", {}).get(name)
         if own is None and "matchups" in plan:
-            own = plan.setdefault("unit_props", {})[name] = self.matchup_props(d0, d1, matches)
+            own = plan.setdefault("unit_props", {})[name] = self.matchup_props(
+                d0, d1, matches, plan["matchups"].get("holdout", False))
         java = [self.cfg["java"], f"-Xmx{self.cfg['runner_xmx']}", "-XX:ParallelGCThreads=2", "-Dfile.encoding=UTF-8",
                 f"-Dmagicdosa.agentJvmArgs={self.agent_gc_args()}",
                 f"-Dmagicdosa.agentXmx={self.cfg['agent_xmx']}", "-Dmagicdosa.timing=true",
@@ -424,6 +461,8 @@ class Loop:
         return dest
 
     def step_selfplay(self) -> None:
+        if self.matchups()["mode"] == "all" and self.multideck_holdout() is None:
+            self.make_multideck_holdout()  # the switch to mode "all": the multi-deck holdout first (2026-12-07)
         plan = self.selfplay_plan()
         units, games = self.play(plan, "self-play")
         detail = {}
@@ -513,6 +552,42 @@ class Loop:
             return None
         return league.set_holdout(self.lg, [str(self.holdout_dir())], seed_range,
                                   f"dedicated holdout run of {champ}, {played} games")
+
+    def multideck_holdout(self) -> Optional[Dict]:
+        """The league's multi-deck holdout entry (holdout-add with label "multideck"), None before it is added."""
+        for e in self.lg.state.get("holdout", []):
+            if e.get("label") == "multideck":
+                return e
+        return None
+
+    def make_multideck_holdout(self) -> Optional[int]:
+        """The multi-deck holdout (user decision 2026-12-07): when self-play switches to mode "all", the champion of
+        that moment plays every matchup of selfplay_matchups.decks (4 mirrors + 6 cross pairs, whatever their
+        weights) for `holdout_games` (20) games each, cross pairs half with either deck in seat 0, full budget, on a
+        seed block of its own, into <selfplay_dir>/holdout-multideck-<champion>; holdout-add appends its shards with
+        the label "multideck". The Izzet holdout stays; the alarms read both. Played once; never in the buffer."""
+        if self.lg.state["champion"] is None:
+            raise StepFailed("the league has no champion: register the first generation with --bootstrap")
+        if self.multideck_holdout() is not None:
+            raise StepFailed("the multi-deck holdout is already in holdout.txt; it never changes")
+        mu = self.matchups()
+        decks = list(mu["decks"])
+        champ = self.champion
+        per = math.ceil(int(mu["holdout_games"]) / self.cfg["games_per_match"])
+        n = len(league.all_matchups(decks))
+        out = Path(self.cfg["selfplay_dir"]) / f"holdout-multideck-{champ}"
+        base = self.play_plan(per * n, f"holdout-multideck-{champ}", out, f"hm{champ}-", evaluation=True)
+        # exactly `per` matches per matchup, no top-up unit (a match has at least one game: `games` is the match count)
+        plan = self.multi_deck(base, decks, {}, one_jvm=bool(mu["one_jvm"]), holdout=True, matches=per * n)
+        units, played = self.play(plan, "multi-deck holdout")
+        matches = sum(u[2] for u in units)
+        seed_range = f"{plan['seed']}-{plan['seed'] + matches - 1} (match m: base + m)"
+        if self.dry:
+            print(f"  league holdout-add {out} (seeds {seed_range}, multideck)", file=getattr(self.ex, "out", sys.stdout))
+            return None
+        return league.holdout_add(self.lg, [str(out)], seed_range,
+                                  f"multi-deck holdout of {champ} at the switch to mode all: {len(league.all_matchups(decks))}"
+                                  f" matchups x {per} matches, {played} games, full budget", label="multideck")
 
     # ---------------- training
     def step_collect(self) -> None:
@@ -738,15 +813,19 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     h = sub.add_parser("holdout", help="dedicated holdout run of the champion on its own seed block (once)")
     h.add_argument("root")
     h.add_argument("--dry-run", action="store_true")
+    hm = sub.add_parser("holdout-decks", help="the multi-deck holdout (every matchup, full budget; once). The first "
+                                              "self-play step in mode all plays it by itself when it is missing")
+    hm.add_argument("root")
+    hm.add_argument("--dry-run", action="store_true")
     a = ap.parse_args(argv)
-    if a.cmd == "holdout":
+    if a.cmd in ("holdout", "holdout-decks"):
         lp = Loop(a.root, dry_run=a.dry_run)
         try:
-            n = lp.make_holdout()
+            n = lp.make_holdout() if a.cmd == "holdout" else lp.make_multideck_holdout()
         except (StepFailed, Stopped) as e:
-            print(f"holdout: {e}", file=sys.stderr)
+            print(f"{a.cmd}: {e}", file=sys.stderr)
             return 1
-        print(f"holdout: {n} shards" if n is not None else "holdout: dry run")
+        print(f"{a.cmd}: {n} shards" if n is not None else f"{a.cmd}: dry run")
         return 0
     if a.cmd == "status":
         base = Path(a.root) / "loop"

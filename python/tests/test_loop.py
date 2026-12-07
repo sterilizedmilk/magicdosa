@@ -445,10 +445,32 @@ class SeatedFake(Fake):
         out.mkdir(parents=True, exist_ok=True)
         games = 3 * matches
         won = self.seat0 * matches
+        sched = [x.split("=", 1)[1] for x in a if x.startswith("-Dmagicdosa.h2hSchedule=")]
+        if sched:  # a one-JVM unit: per-match lines with their decks, one lane line per seated matchup
+            first = int([x for x in a if x.startswith("-Dmagicdosa.firstMatch=")][0].split("=")[1])
+            rows = [ln.split() for ln in Path(sched[0]).read_text().splitlines()]
+            rows = [r for r in rows if first <= int(r[0]) < first + matches]
+            assert len(rows) == matches
+            per, lanes = [], {}
+            for m, x, y in rows:
+                per.append(f"match s{m}: x1-A in seat 0 ({x} vs {y}); games won x1-A {self.seat0}, x1-B "
+                           f"{3 - self.seat0}\n")
+                lanes[(x, y)] = lanes.get((x, y), 0) + 1
+            (out / "summary.txt").write_text("".join(per)
+                + f"seat 0 won {won} of {games} games with x1-A in it, 0 of 0 with x1-B in it\n"
+                + "".join(f"{x} (agent, random) vs {y} (Forge AI): matches={n} games={3 * n} errors=0\n"
+                          for (x, y), n in lanes.items()) + self.unit_tail)
+            return 0
         (out / "summary.txt").write_text(
             f"seat 0 won {won} of {games} games with x1-A in it, 0 of 0 with x1-B in it\n"
             f"{d0} (agent, random) vs {d1} (Forge AI): matches={matches} games={games} errors=0\n" + self.unit_tail)
         return 0
+
+
+def _has_multideck_holdout(root):
+    lg = league.League(root)
+    lg.state.setdefault("holdout", []).append({"label": "multideck", "definition": {"kind": "runs", "runs": []}})
+    lg.save()
 
 
 def test_single_mode_is_the_izzet_mirror_as_before(root):
@@ -460,7 +482,7 @@ def test_single_mode_is_the_izzet_mirror_as_before(root):
 
 
 def test_all_decks_lay_out_ten_matchups_with_both_seatings(root):
-    _all_decks(root)
+    _all_decks(root, games=500)
     plan = loop.Loop(root, executor=Fake()).selfplay_plan()
     units = plan["units"]
     assert len(units) == 16  # 4 mirrors + 6 cross pairs in both seatings
@@ -486,7 +508,7 @@ def test_all_decks_lay_out_ten_matchups_with_both_seatings(root):
 
 
 def test_matchup_weights_and_refusals(root):
-    _all_decks(root, weights={"Yawgmoth.dck|Yawgmoth.dck": 0, "IzzetProwess.dck|IzzetProwess.dck": 3})
+    _all_decks(root, games=500, weights={"Yawgmoth.dck|Yawgmoth.dck": 0, "IzzetProwess.dck|IzzetProwess.dck": 3})
     plan = loop.Loop(root, executor=Fake()).selfplay_plan()
     per = {}
     for name, _f, n in plan["units"]:
@@ -504,6 +526,9 @@ def test_matchup_weights_and_refusals(root):
     cfg["loop"]["selfplay_matchups"] = {"mode": "both"}
     (root / "league.json").write_text(json.dumps(cfg))
     with pytest.raises(loop.StepFailed, match="'single' or 'all'"):
+        loop.Loop(root, executor=Fake()).selfplay_plan()
+    _all_decks(root, weights={"IzzetProwess.dck|Yawgmoth.dck": -1})
+    with pytest.raises(loop.StepFailed, match="below 0"):
         loop.Loop(root, executor=Fake()).selfplay_plan()
 
 
@@ -532,8 +557,49 @@ def test_cross_deck_units_randomize_only_the_side_whose_deck_is_on(root):
     assert not league.budget_random_props(holdout["props"])  # the holdout stays full budget
 
 
-def test_threads_mode_runs_one_matchup_unit_at_a_time_with_its_lanes(root):
+def test_all_mode_plays_1000_games_and_single_mode_keeps_the_generation_size(root):
+    plan = loop.Loop(root, executor=Fake()).selfplay_plan()
+    assert plan["games"] == 500  # generation.games
     _all_decks(root)
+    plan = loop.Loop(root, executor=Fake()).selfplay_plan()
+    assert plan["games"] == 1000 and sum(u[2] for u in plan["units"]) == 417  # ceil(1000 / 2.4)
+
+
+def test_threads_mode_one_jvm_plays_every_matchup_of_a_budget_setting_on_its_lanes(root):
+    # 2026-12-07 item 6: one HeadToHead JVM per budget setting, its decks per match from a schedule file
+    _all_decks(root)
+    cfg = json.loads((root / "league.json").read_text())
+    cfg["loop"]["parallel"] = {"mode": "threads", "workers": 5, "threads": 8}
+    (root / "league.json").write_text(json.dumps(cfg))
+    lp = loop.Loop(root, executor=Fake())
+    plan = lp.selfplay_plan()
+    assert [u[0] for u in plan["units"]] == ["u0-mix"] and plan["units"][0][1:] == (0, 417)  # every deck off: one unit
+    job = lp.unit_job(*plan["units"][0], plan)
+    assert "-Dmagicdosa.h2hThreads=8" in job["argv"] and "-Dmagicdosa.h2hFixedSeats=true" in job["argv"]
+    f = Path([x for x in job["argv"] if x.startswith("-Dmagicdosa.h2hSchedule=")][0].split("=", 1)[1])
+    rows = [ln.split() for ln in f.read_text().splitlines()]
+    assert [int(r[0]) for r in rows] == list(range(417))
+    same = league.matchup_layout(FOUR, {}, 417, plan["seed"])  # the processes-mode layout, in one file
+    assert [tuple(r[1:]) for r in rows] == [(d0, d1) for d0, d1, n in same for _ in range(n)]
+    # a deck on with its ratio: its matchups split by both sides' budget settings, one unit each, keys contiguous
+    cfg["budget_random"] = {"on": ["RakdosMidrange.dck"],
+                            "settings": {"RakdosMidrange.dck": {"full_budget_p": 0.5, "reduced_budget_fraction": 0.25}}}
+    (root / "league.json").write_text(json.dumps(cfg))
+    lp = loop.Loop(root, executor=Fake())
+    plan = lp.selfplay_plan()
+    assert len(plan["units"]) == 4 and sum(u[2] for u in plan["units"]) == 417
+    assert [u[1] for u in plan["units"]] == [0] + [sum(u[2] for u in plan["units"][:k]) for k in range(1, 4)]
+    for name, first, n in plan["units"]:
+        job = lp.unit_job(name, first, n, plan)
+        f = Path([x for x in job["argv"] if x.startswith("-Dmagicdosa.h2hSchedule=")][0].split("=", 1)[1])
+        sides = {p.split(".")[1] for p in league.budget_random_props(job["argv"])}
+        for _m, d0, d1 in (ln.split() for ln in f.read_text().splitlines()):
+            assert sides == ({"sideA"} if d0 == "RakdosMidrange.dck" else set()) | (
+                {"sideB"} if d1 == "RakdosMidrange.dck" else set())
+
+
+def test_threads_mode_without_one_jvm_runs_one_matchup_unit_at_a_time_with_its_lanes(root):
+    _all_decks(root, one_jvm=False)
     cfg = json.loads((root / "league.json").read_text())
     cfg["loop"]["parallel"] = {"mode": "threads", "workers": 5, "threads": 8}
     (root / "league.json").write_text(json.dumps(cfg))
@@ -545,7 +611,8 @@ def test_threads_mode_runs_one_matchup_unit_at_a_time_with_its_lanes(root):
 
 
 def test_multi_deck_selfplay_records_matchups_in_state_and_progress(root):
-    _all_decks(root)
+    _all_decks(root, games=500)
+    _has_multideck_holdout(root)
     f = SeatedFake(seat0=2, games_per_unit=0)
     lp = loop.Loop(root, executor=f)
     lp.step_selfplay()
@@ -560,3 +627,42 @@ def test_multi_deck_selfplay_records_matchups_in_state_and_progress(root):
     league.add_selfplay(lg, "gen0", [str(lp.selfplay_dir())])
     md = league_report.matchup_markdown(lg)
     assert md.count("| gen0 |") == 10 and "AzoriousControl.dck vs IzzetProwess.dck" in md and "66.7%" in md
+
+
+def test_one_jvm_selfplay_records_each_matchup_from_the_match_lines(root):
+    _all_decks(root)
+    _has_multideck_holdout(root)
+    cfg = json.loads((root / "league.json").read_text())
+    cfg["loop"]["parallel"] = {"mode": "threads", "workers": 5, "threads": 8}
+    (root / "league.json").write_text(json.dumps(cfg))
+    lp = loop.Loop(root, executor=SeatedFake(seat0=2))
+    lp.step_selfplay()
+    mu = json.loads((root / "loop" / "gen1" / "state.json").read_text())["steps"]["selfplay"]["matchups"]
+    assert len(mu) == 10 and sum(m["matches"] for m in mu.values()) == 417
+    assert all(abs(m["seat0_rate"] - 2 / 3) < 1e-9 for m in mu.values())
+
+
+def test_switch_to_all_plays_the_multideck_holdout_once_with_the_full_budget(root, monkeypatch):
+    # 2026-12-07 item 1: the champion of the switch plays every matchup (weights ignored, 20 games each), full budget,
+    # added with holdout-add as "multideck"; the Izzet holdout stays
+    monkeypatch.setattr(league, "check_holdout", lambda lg, paths: None)
+    _all_decks(root, weights={"Yawgmoth.dck|Yawgmoth.dck": 0})
+    cfg = json.loads((root / "league.json").read_text())
+    cfg["budget_random"] = {"on": ["IzzetProwess.dck"],
+                            "settings": {"IzzetProwess.dck": {"full_budget_p": 0.25, "reduced_budget_fraction": 0.25}}}
+    (root / "league.json").write_text(json.dumps(cfg))
+    f = SeatedFake(seat0=2)
+    lp = loop.Loop(root, executor=f)
+    n = lp.make_multideck_holdout()
+    hold = [j for k, j in f.calls if k == "selfplay"]
+    assert all(not league.budget_random_props(j["argv"]) for j in hold)  # full budget
+    out = Path(lp.cfg["selfplay_dir"]) / "holdout-multideck-gen0"
+    per = league.selfplay_matchups([out])
+    assert len(per) == 10 and all(m["matches"] == 9 for m in per.values())  # ceil(20 / 2.4), Yawgmoth mirror too
+    lg = league.League(root)
+    e = lg.state["holdout"][-1]
+    assert e["label"] == "multideck" and e["definition"]["runs"] == [str(out)] and n == e["shards"]
+    with pytest.raises(loop.StepFailed, match="already"):
+        loop.Loop(root, executor=f).make_multideck_holdout()
+    seed = lg.state["seed_blocks"]["holdout-multideck-gen0"]
+    assert seed != lg.state["seed_blocks"].get("holdout-gen0")
