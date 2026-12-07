@@ -61,6 +61,23 @@ So a per-generation table (the mean over many dealt hands) could give it, and on
 it (`ForgeSearchGame.MULLIGAN_ARM`) without touching the keep arm's search: the root's mulligan arm then returns the
 table's value at once.
 
+Status (2026-12-07, user):
+- "다만 멀리건 탐색 말고 킵 했을 경우 진행하는 1~2턴은 남기자": the mulligan arm is not searched, while the keep arm's
+  turn-2 simulation stays.
+- "장기적으로는 평균표지만 지금은 일단 멀리건 개선은 여기까지 하는걸로": the table is the chosen long-term way to value
+  the mulligan arm, but nothing more is built on mulligans for now. `magicdosa.pregame.search` stays off and the network
+  decides mulligans.
+- "평균표는 나중에 만들거니까 적어둬 매치업 별로 만들어야해 / 사이드 보드 때문에 좀 어렵겠는걸": the table will be built
+  later, **one per matchup** (our deck, the opponent's deck, play or draw, the mulligans taken, per generation).
+
+Open problem, to settle when the table is built: sideboarding. In games 2 and 3 of a Bo3, both decks change with the
+sideboard plan, so the matchup key is no longer just the two deck names. Candidate keys:
+- game 1 (main decks) vs games 2–3 per sideboard plan;
+- the actual 60-card lists, as a hash, computed lazily and cached when a new list first appears;
+- a key over the cards swapped in and out.
+
+Each choice trades table count and build cost against how well the mean fits the deck actually being played.
+
 ## Verification (2026-12-07, `E:/magicdosa-runs/metrics/pregame-search-1207/README.md`)
 
 - **Tests:** `runner` `PregameSearchTest` plays a real match with a land-light deck and a stand-in value network.
