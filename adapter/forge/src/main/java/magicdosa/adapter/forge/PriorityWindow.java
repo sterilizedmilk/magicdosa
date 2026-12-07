@@ -2,7 +2,6 @@ package magicdosa.adapter.forge;
 
 import forge.LobbyPlayer;
 import forge.ai.ComputerUtilAbility;
-import forge.ai.ComputerUtilCost;
 import forge.ai.ComputerUtilMana;
 import forge.card.ColorSet;
 import forge.card.ICardFace;
@@ -51,7 +50,6 @@ import forge.game.GameType;
 import forge.item.PaperCard;
 import forge.util.ITriggerEvent;
 import forge.util.collect.FCollectionView;
-import magicdosa.protocol.v1.AbilityKey;
 import magicdosa.protocol.v1.ActivateAbilityCandidate;
 import magicdosa.protocol.v1.Attack;
 import magicdosa.protocol.v1.Block;
@@ -69,7 +67,6 @@ import magicdosa.protocol.v1.PairLimit;
 import magicdosa.protocol.v1.PassCandidate;
 import magicdosa.protocol.v1.PassPriority;
 import magicdosa.protocol.v1.PlayLandCandidate;
-import magicdosa.protocol.v1.PotentialCast;
 import magicdosa.protocol.v1.Rejection;
 import magicdosa.protocol.v1.SelectionConstraints;
 import magicdosa.protocol.v1.SideboardSwap;
@@ -294,56 +291,6 @@ final class PriorityWindow {
             out.add(sa);
         }
         return out;
-    }
-
-    /**
-     * Whether more mana could pay for {@code sa} (a potential cast). Forge AI's cost check counts the X and the targets
-     * already on the ability (a target's ward), and Forge AI leaves the X and targets it weighed a spell with there;
-     * only a seat whose answers come from Forge AI (the shadow) has them, so the check runs without them (as the real
-     * game's ability has none) and puts them back.
-     */
-    private boolean payableWithMoreMana(SpellAbility sa) {
-        SpellAbility root = sa.getRootAbility();
-        Integer x = root.getXManaCostPaid();
-        Map<SpellAbility, forge.game.spellability.TargetChoices> targets = new java.util.IdentityHashMap<>();
-        for (SpellAbility part = root; part != null; part = part.getSubAbility()) {
-            if (part.getTargets() != null && !part.getTargets().isEmpty()) {
-                targets.put(part, part.getTargets());
-                part.resetTargets();
-            }
-        }
-        root.setXManaCostPaid(null);
-        // and with no mana source held back for a later spell (ComputerUtilMana.isManaSourceReserved: Forge AI's own
-        // memory, which only a seat whose answers come from Forge AI fills)
-        forge.ai.AiCardMemory memory = owner.getAi().getCardMemory();
-        Map<forge.ai.AiCardMemory.MemorySet, List<Card>> held = new java.util.EnumMap<>(forge.ai.AiCardMemory.MemorySet.class);
-        for (forge.ai.AiCardMemory.MemorySet m : CastPlan.HELD_MANA) {
-            java.util.Set<Card> cards = forge.ai.AiCardMemory.getMemorySet(owner.getPlayer(), m);
-            if (cards != null && !cards.isEmpty()) {
-                held.put(m, new ArrayList<>(cards));
-                memory.clearMemorySet(m);
-            }
-        }
-        try {
-            return ComputerUtilCost.canPayCost(sa, owner.getPlayer(), false);
-        } finally {
-            root.setXManaCostPaid(x);
-            targets.forEach(SpellAbility::setTargets);
-            held.forEach((m, cards) -> cards.forEach(c -> memory.rememberCard(c, m)));
-        }
-    }
-
-    private PotentialCast potentialCast(SpellAbility sa) {
-        PotentialCast.Builder p = PotentialCast.newBuilder().setSourceId(owner.session.ids().idOf(sa.getHostCard()));
-        if (sa.isSpell()) {
-            p.setSpell(owner.session.keys().spellKey(sa));
-        } else {
-            AbilityKey k = owner.session.keys().abilityKey(sa);
-            if (k != null) {
-                p.setAbility(k);
-            }
-        }
-        return p.build();
     }
 
     Candidate candidate(SpellAbility sa) {
