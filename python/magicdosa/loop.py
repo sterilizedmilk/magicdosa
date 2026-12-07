@@ -56,6 +56,10 @@ STEPS = ["selfplay", "collect", "input-coverage", "train", "export", "register",
 DEFAULT_LOOP: Dict = {
     "build": None,  # frozen build hash under <chain_dir>/builds (freeze-build.sh); required for game steps
     "chain_dir": "E:/magicdosa-runs/chain",
+    # folder of the league-at.sh the league runs use, with its sprt-gate.sh and helper scripts beside it (a frozen copy of
+    # scripts/chain, so a run keeps its scripts while the shared chain_dir moves on); None: chain_dir. Builds and
+    # cp-template.txt stay in chain_dir.
+    "chain_scripts": None,
     "forge_gui": "E:/workspace/magicdosa/forge/forge-gui",
     "java": "E:/jdk/jdk17/bin/java",
     "bash": "bash",
@@ -517,6 +521,9 @@ class Loop:
         else:
             print(f"  league add-selfplay {self.root} {self.champion} {self.selfplay_dir()}",
                   file=getattr(self.ex, "out", sys.stdout))
+        # the champion's own mulligans in this self-play (pregame.json "play"; observation only, 2026-12-07)
+        self._observe([self.league_cmd("pregame-metrics", str(self.root), self.champion, "--play",
+                                       str(self.selfplay_dir()), log="pregame-play")], "pregame metrics (play)")
         self.mark("collect")
 
     def step_input_coverage(self) -> None:
@@ -582,15 +589,48 @@ class Loop:
         self._run([self.league_cmd("alarms", str(self.root), self.gen, log="alarms-policy")], "alarms (policy)")
         # holdout value accuracy per own-turn bucket into value.json / value-trend.md (observation only)
         self._run([self.league_cmd("value-trend", str(self.root), self.gen, log="value-trend")], "value trend")
+        self.pregame_metrics(self.gen)
         self.mark("alarms-policy")
+
+    def _observe(self, jobs: List[Dict], what: str) -> None:
+        """An observation-only step part: a failure is recorded in the generation's state and printed, never a stop."""
+        try:
+            self._run(jobs, what)
+        except StepFailed as e:
+            self.state.setdefault("observation_failures", []).append({"time": _now(), "what": what, "error": str(e)})
+            self.save()
+            print(f"{self.gen}: {what} failed (observation only, the loop goes on): {e}",
+                  file=getattr(self.ex, "out", sys.stdout))
+
+    def pregame_metrics(self, name: str) -> None:
+        """Mulligan metrics of a generation's model (user decision 2026-12-07, observation only): the value head on the
+        holdout's start positions, and, when league.json pregame.calibration names held-out Forge AI games
+        ({"games": list file, "logs": [log roots], "threads": N}), agent-core PregameCalibration with its ONNX (the
+        module's answers next to Forge AI's on the same hands) into <gen dir>/pregame-rows.tsv."""
+        args = ["pregame-metrics", str(self.root), name, "--start-values"]
+        cal = (self.lg.config.get("pregame") or {}).get("calibration")
+        if cal:
+            tsv = self.lg.gen_dir(name) / "pregame-rows.tsv"
+            if not tsv.exists() or self.dry:
+                onnx = self.lg.model(name)  # registered (register runs before alarms-policy)
+                java = [self.cfg["java"], "-Xmx4g", "-XX:ParallelGCThreads=2", "-Dfile.encoding=UTF-8",
+                        "--add-opens=java.base/java.nio=ALL-UNNAMED", f"-Dmagicdosa.search.leafModel={onnx}",
+                        "-cp", self.classpath(), "magicdosa.agent.shadow.PregameCalibration", str(tsv),
+                        "--threads", str(cal.get("threads", 4)), "--games", str(cal["games"]), *map(str, cal["logs"])]
+                self._observe([{"argv": java, "cwd": self.cfg["forge_gui"], "log": self.log("pregame-calibration")}],
+                              "pregame calibration")
+            if tsv.exists() or self.dry:
+                args += ["--calibration", str(tsv)]
+        self._observe([self.league_cmd(*args, log="pregame-metrics")], "pregame metrics")
 
     def league_at(self, only: str) -> Dict:
         env = {"NO_DECIDE": "1"}
         if self.cfg["parallel"]["mode"] == "threads":
             env["LEAGUE_THREADS"] = str(self.cfg["parallel"]["threads"])
+            env["LEAGUE_AGENT_XMX"] = self.cfg["agent_xmx"]  # one agent-core per side plays all the lanes' games
         else:
             env["SPRT_WORKERS"] = str(self.cfg["parallel"]["workers"])
-        script = str(Path(self.cfg["chain_dir"]) / "league-at.sh")
+        script = str(Path(self.cfg.get("chain_scripts") or self.cfg["chain_dir"]) / "league-at.sh")
         return {"argv": [self.cfg["bash"], script, str(self.root), self.gen, str(self.cfg["build"]), only],
                 "env": env, "log": self.log(f"league-at-{only}")}
 

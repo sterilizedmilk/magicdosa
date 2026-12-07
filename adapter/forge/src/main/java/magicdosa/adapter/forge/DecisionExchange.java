@@ -94,7 +94,7 @@ final class DecisionExchange {
             .setContext(context == null ? DecisionContext.getDefaultInstance()
                 : context.toBuilder().setEnginePrompt(ForgeGameSession.withoutCardNumbers(context.getEnginePrompt())).build())
             .addAllRejections(rejections);
-        if (!session.stream.quiet) {
+        if (!session.isQuiet()) {
             requestBuilder.setObservation(session.observation(seat));
         } else {
             session.zoneSync.withinLibrary.clear(); // kept for the observation only
@@ -109,7 +109,7 @@ final class DecisionExchange {
             requestBuilder.setBundle(StepBundle.newBuilder().setId(bundle.id).setStep(++bundle.steps));
         }
         DecisionRequest request = requestBuilder.build();
-        if (!session.stream.quiet && !session.copyOnly) {
+        if (!session.isQuiet() && !session.copyOnly) {
             recordPrivileged(decisionId, seat);
         }
         if (type == DecisionType.DECISION_TYPE_PRIORITY) {

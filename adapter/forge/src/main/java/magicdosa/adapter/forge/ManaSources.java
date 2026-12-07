@@ -85,7 +85,73 @@ public final class ManaSources {
                 }
             }
         }
+        return sharedSacrifices(p, paidFor, ownUsed ? own : null, out);
+    }
+
+    /**
+     * Sources that sacrifice another permanent (Gilded Goose: {T}, Sacrifice a Food) share the permanents they may
+     * sacrifice: as many cards keep such a use as there are permanents left to sacrifice, after the ones the paid-for
+     * action itself sacrifices (a Food's own "{2}, {T}, Sacrifice this"). Counting each Goose on its own offered payments
+     * Forge refused (convoke-1207 M: two Geese, one Food; cvm-0-g3 D531, cvm-4-g1 D1147 Food Token, cvm-0-g1 D253
+     * Birthing Ritual). Kept: the first cards in battlefield order; the others' uses of that cost are left out.
+     */
+    static List<Use> sharedSacrifices(Player p, SpellAbility paidFor, Card ownSacrificed, List<Use> uses) {
+        Map<String, Integer> left = new LinkedHashMap<>();
+        Map<String, java.util.Set<Integer>> cards = new LinkedHashMap<>();
+        List<Use> out = new ArrayList<>();
+        for (Use u : uses) {
+            forge.game.cost.CostSacrifice sac = sacrificeOther(u.ability);
+            if (sac == null) {
+                out.add(u);
+                continue;
+            }
+            String key = sac.getType() + "/" + sac.getAbilityAmount(u.ability);
+            int amount = Math.max(1, sac.getAbilityAmount(u.ability));
+            left.computeIfAbsent(key, k -> available(p, sac, u, paidFor, ownSacrificed) / amount);
+            java.util.Set<Integer> admitted = cards.computeIfAbsent(key, k -> new java.util.HashSet<>());
+            if (admitted.contains(u.card.getId()) || admitted.size() < left.get(key)) {
+                admitted.add(u.card.getId());
+                out.add(u);
+            }
+        }
         return out;
+    }
+
+    /** The sacrifice of another permanent among {@code ma}'s costs, or null. */
+    private static forge.game.cost.CostSacrifice sacrificeOther(SpellAbility ma) {
+        if (ma.getPayCosts() == null) {
+            return null;
+        }
+        for (CostPart part : ma.getPayCosts().getCostParts()) {
+            if (part instanceof forge.game.cost.CostSacrifice s && !s.payCostFromSource()) {
+                return s;
+            }
+        }
+        return null;
+    }
+
+    /** Permanents {@code u}'s sacrifice may take, less those the paid-for action sacrifices itself. */
+    private static int available(Player p, forge.game.cost.CostSacrifice sac, Use u, SpellAbility paidFor, Card ownSacrificed) {
+        forge.game.card.CardCollection valid = forge.game.card.CardLists.getValidCards(p.getCardsIn(ZoneType.Battlefield),
+            sac.getType().split(";"), p, u.card, u.ability);
+        if (ownSacrificed != null && paidFor.getPayCosts().getCostParts().stream()
+                .anyMatch(c -> c instanceof forge.game.cost.CostSacrifice s && s.payCostFromSource())) {
+            valid.remove(ownSacrificed);
+        }
+        int n = valid.size();
+        if (paidFor != null && paidFor.getPayCosts() != null) {
+            for (CostPart part : paidFor.getPayCosts().getCostParts()) {
+                if (part instanceof forge.game.cost.CostSacrifice s && !s.payCostFromSource()) {
+                    // the action's own sacrifice may take the same permanents (Cauldron Familiar's Food)
+                    forge.game.card.CardCollection theirs = forge.game.card.CardLists.getValidCards(valid,
+                        s.getType().split(";"), p, paidFor.getHostCard(), paidFor);
+                    if (!theirs.isEmpty()) {
+                        n -= Math.max(1, s.getAbilityAmount(paidFor));
+                    }
+                }
+            }
+        }
+        return Math.max(0, n);
     }
 
     /** Whether {@code ma} has a mana cost of its own (a filter: Mystic Gate). */

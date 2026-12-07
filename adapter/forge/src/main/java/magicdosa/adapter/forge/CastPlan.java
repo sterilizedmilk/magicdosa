@@ -99,11 +99,6 @@ final class CastPlan {
         this.owner = owner;
     }
 
-    static final forge.ai.AiCardMemory.MemorySet[] HELD_MANA = {
-        forge.ai.AiCardMemory.MemorySet.HELD_MANA_SOURCES_FOR_MAIN2, forge.ai.AiCardMemory.MemorySet.HELD_MANA_SOURCES_FOR_DECLBLK,
-        forge.ai.AiCardMemory.MemorySet.HELD_MANA_SOURCES_FOR_ENEMY_DECLBLK,
-        forge.ai.AiCardMemory.MemorySet.HELD_MANA_SOURCES_FOR_NEXT_SPELL};
-
     /**
      * Runs Forge AI's logic for a part of a cast in progress with the X the cast announced kept: Forge AI sets X on
      * the ability while it weighs it (ComputerUtilCost.setMaxXValue), which would change the announced X of the shadow's

@@ -713,14 +713,15 @@ def test_prior_health_combines_the_sampling_run_and_the_entropy_check(lg, tmp_pa
     assert ph["passed"] is None and any("policy entropy not measured" in n for n in ph["notes"])
     shutil.rmtree(by["sample-vs-random"])
     for key in ("search-vs-random", "search-vs-forge-ai"):
-        own = by[key] / "c0" / "shards-gen3"
+        own = by[key] / "c0" / "shards-x1"  # HeadToHead names the searching side by its multiplier
         own.mkdir(parents=True, exist_ok=True)
         shutil.copy(SAMPLE_SHARD, own / "x.arrow")
-    crashed = by["search-vs-random"] / "c2.crashed.1" / "shards-gen3"
+    crashed = by["search-vs-random"] / "c2.crashed.1" / "shards-x1"
     crashed.mkdir(parents=True)
     shutil.copy(SAMPLE_SHARD, crashed / "x.arrow")
     plan_ = league.gen0_runs(lg, "gen3", runs)
     assert len(league.entropy_shards(lg, "gen3", plan_)) == 2
+    assert {league.h2h_label(p["props"], "B") for p in plan_ if p["accept"].startswith("search")} == {"x1"}
     # sampling run still short of its 200 games: not decided, whatever the entropy says
     _chunk(by["sample-vs-random"], 0, [(0, 2)] * 40)
     _chunk(by["argmax-vs-random"], 0, [(0, 2)] * 30)
@@ -1003,3 +1004,12 @@ def test_selfplay_matchups_from_unit_summaries(tmp_path):
     mirror = mu["Yawgmoth.dck|Yawgmoth.dck"]
     assert mirror["games"] == 5 and mirror["seat0_won"] == 3 and mirror["first_rate"] is None
     assert league.unit_matchup(run / "u3-crashed" / "summary.txt") is None
+
+
+def test_h2h_label_follows_headtohead():
+    assert league.h2h_label(["-Dmagicdosa.agentPolicyA=random", "-Dmagicdosa.agentPolicyB=search",
+                             "-Dmagicdosa.agentBudgetMultiplierB=1"], "B") == "x1"
+    assert league.h2h_label(["-Dmagicdosa.agentPolicyA=forge-ai", "-Dmagicdosa.agentPolicyB=network"], "A") == "forge-ai"
+    assert league.h2h_label(["-Dmagicdosa.agentPolicyA=search", "-Dmagicdosa.agentPolicyB=search",
+                             "-Dmagicdosa.agentBudgetMultiplierA=1", "-Dmagicdosa.agentBudgetMultiplierB=1"], "B") == "x1-B"
+    assert league.h2h_label(["-Dmagicdosa.agentPolicyB=search"], "B") == "x4"

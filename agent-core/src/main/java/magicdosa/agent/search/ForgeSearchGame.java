@@ -132,10 +132,49 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
             && r.getContext().getSourceId() == 0 && r.getObservation().getStackCount() == 0 && r.getSeat() == g.getActiveSeat();
     }
 
-    /** A root searched without an anchor: {@link #ROOTS} and the {@link #cleanupDiscard}. */
+    /** A root searched without an anchor: {@link #ROOTS}, the {@link #cleanupDiscard} and the {@link #pregameRoot}. */
     public static boolean rootWithoutAnchor(DecisionRequest r) {
-        return ROOTS.contains(r.getType()) || cleanupDiscard(r);
+        return ROOTS.contains(r.getType()) || cleanupDiscard(r) || pregameRoot(r);
     }
+
+    /**
+     * Search at the mulligan (2026-12-07 user decision "멀리건 탐색은 만들자 ... 2턴 시뮬돌릴 가치가 있어"; switch
+     * {@code -Dmagicdosa.pregame.search=true}, default off until verified; read at each decision). The MULLIGAN request is
+     * a search root: each simulation copies the shadow at the mulligan, asks the root (keep / mulligan) in the copy, takes
+     * the London mulligan there itself for a mulligan arm (a fresh 7 from the copy's sampled library, the bottom cards by
+     * the value head, then the next MULLIGAN as a tree node), finishes the game start as Forge does and plays on with the
+     * tree and the turn playout (policy head) to the end of the root seat's second own turn, where the value network
+     * values the next turn's boundary ({@link #PREGAME_OWN_TURNS}). BOTTOM_CARDS and PLAY_OR_DRAW stay with the value
+     * head ({@code magicdosa.agent.shadow.PregameValue}).
+     */
+    public static boolean pregameSearchOn() {
+        return Boolean.getBoolean("magicdosa.pregame.search");
+    }
+
+    /** A MULLIGAN request searched at the root ({@link #pregameSearchOn}). */
+    public static boolean pregameRoot(DecisionRequest r) {
+        return r.getType() == DecisionType.DECISION_TYPE_MULLIGAN && pregameSearchOn();
+    }
+
+    /**
+     * How the mulligan arm of a pregame search is valued (2026-12-07 user note "충분히 똑똑해지면 멀리건 평균 기대값을
+     * 따로 뽑는 것도 괜찮을지도"): the mulligan's value does not depend on the hand kept or thrown, only on the deck,
+     * the matchup, play or draw and the mulligans taken, so a per-generation table (the mean over many dealt hands)
+     * could give it, and only the keep arm would need simulations. Empty: the arm is simulated (the default, the only
+     * one built). A table lookup plugs in here without touching the keep arm's search.
+     */
+    public interface MulliganArmValue {
+        /** The root seat's value of taking a mulligan at {@code root} (a MULLIGAN request), or empty to simulate it. */
+        java.util.OptionalDouble value(DecisionRequest root);
+
+        MulliganArmValue SIMULATED = root -> java.util.OptionalDouble.empty();
+    }
+
+    /** The mulligan arm's valuation ({@link MulliganArmValue}); simulated unless something else is set. */
+    public static volatile MulliganArmValue MULLIGAN_ARM = MulliganArmValue.SIMULATED;
+
+    /** The pregame search's horizon: the end of the root seat's own turn this many (the user's "2턴"). */
+    public static final int PREGAME_OWN_TURNS = Integer.getInteger("magicdosa.pregame.searchTurns", 2);
 
     /**
      * The root seat's last priority point: a copy of the shadow made there and the root seat's decisions answered
@@ -574,6 +613,8 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
     private final ForgeGameSession shadowSession;
     private final DecisionRequest root;
     private final int rootSeat;
+    /** A pregame search ({@link #pregameRoot}): the root is a MULLIGAN request, the copy starts the game itself. */
+    private final boolean pregame;
     private final CardKeys keys;
     private final List<Deck> decks;
     private final int[] gamesWon;
@@ -721,6 +762,11 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
     public String rootCanonAction(String rootAction) {
         ensureRootCanon();
         return DONE.equals(rootAction) ? rootAction : rootCanonByAction.get(rootAction);
+    }
+
+    /** Whether this is a pregame search ({@link #pregameRoot}). */
+    public boolean pregame() {
+        return pregame;
     }
 
     /** The searched request. */
@@ -898,6 +944,7 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
         this.shadowSession = shadowSession;
         this.root = root;
         this.rootSeat = root.getSeat();
+        this.pregame = pregameRoot(root);
         this.keys = keys;
         this.decks = decks;
         this.gamesWon = gamesWon;
@@ -966,6 +1013,13 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
     /** The leaf network's policy over the root's first step (the same evaluation as {@link #rootValue()}). */
     @Override
     public float[] rootPriors() {
+        if (pregame && leafNetwork != null) {
+            // a pregame root's prior is uniform: the policy head has never learned MULLIGAN (shards before this left
+            // those rows out of the policy targets)
+            float[] u = new float[rootActions.size()];
+            java.util.Arrays.fill(u, 1f / u.length);
+            return u;
+        }
         return leafNetwork == null ? null : rootEvaluation().priors();
     }
 
@@ -1038,7 +1092,9 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
                 + waitingModes(added) + " removed " + waitingModes(removed));
         }
         copy.AI_TIMEOUT = 600; // Forge AI's wall-clock limit as a safeguard only (as in the shadow), never a budget
-        PhaseState.copy(source, copy, copier);
+        if (!pregame) {
+            PhaseState.copy(source, copy, copier); // a pregame copy has no turn yet: the copy starts the first one itself
+        }
         if (copy.getStack().size() != source.getStack().size()) {
             throw new IllegalStateException("stack not copied: " + copy.getStack().size() + " of " + source.getStack().size());
         }
@@ -1323,6 +1379,86 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
         };
     }
 
+    /** Forge's opening-hand actions after the mulligans (private in Forge; read-only use, as ShadowGame.pregame). */
+    private static final java.lang.reflect.Method OPENING_HAND_ACTIONS;
+
+    static {
+        try {
+            OPENING_HAND_ACTIONS = forge.game.GameAction.class.getDeclaredMethod("runOpeningHandActions", Player.class);
+            OPENING_HAND_ACTIONS.setAccessible(true);
+        } catch (NoSuchMethodException e) {
+            throw new ExceptionInInitializerError(e);
+        }
+    }
+
+    /**
+     * A pregame search's copy from the root on ({@link #pregameRoot}): the root seat is asked keep or mulligan through
+     * its controller (the root, then further MULLIGAN requests as tree nodes); a mulligan is the London mulligan as
+     * Forge takes it (the hand into the library, a shuffle, 7 drawn, as many cards on the bottom as mulligans taken,
+     * asked as BOTTOM_CARDS), without Forge's 100 ms pause in {@code AbstractMulligan.mulligan}. The other seat keeps
+     * its hand (dealt from what the root seat cannot see). Then the rest of Forge's game start, as ShadowGame.pregame.
+     */
+    private void pregameStart(Game copy, Player me, Client client) {
+        Player goesFirst = copy.getRegisteredPlayers().get(root.getObservation().getMatch().getStartingSeat());
+        copy.setAge(forge.game.GameStage.Mulligan);
+        int handSize = 7;
+        int taken = magicdosa.agent.shadow.PregameValue.mulligansOf(root.getObservation(), rootSeat);
+        boolean first = true;
+        while (taken < handSize && !me.getController().mulliganKeepHand(goesFirst, 0)) {
+            if (first) {
+                java.util.OptionalDouble v = MULLIGAN_ARM.value(root);
+                if (v.isPresent()) {
+                    // the root's mulligan arm valued without a simulation (MulliganArmValue)
+                    client.leafValue = v.getAsDouble();
+                    count("pregame: mulligan arm valued by " + MULLIGAN_ARM.getClass().getSimpleName());
+                    return;
+                }
+            }
+            first = false;
+            for (Card c : new forge.game.card.CardCollection(me.getCardsIn(ZoneType.Hand))) {
+                copy.getAction().moveToLibrary(c, null);
+            }
+            me.shuffle(null);
+            taken++;
+            me.drawCards(handSize);
+            forge.game.card.CardCollection hand = new forge.game.card.CardCollection(me.getCardsIn(ZoneType.Hand));
+            for (Card c : me.getController().tuckCardsViaMulligan(hand, taken)) {
+                copy.getAction().moveToLibrary(c, -1, null);
+            }
+            me.onMulliganned();
+            count("pregame: mulligan to " + (handSize - taken));
+        }
+        copy.setAge(forge.game.GameStage.Play);
+        try {
+            goesFirst = (Player) OPENING_HAND_ACTIONS.invoke(copy.getAction(), goesFirst);
+        } catch (ReflectiveOperationException e) {
+            throw new IllegalStateException(e);
+        }
+        copy.getAction().checkStateEffects(true);
+        copy.getTriggerHandler().runTrigger(forge.game.trigger.TriggerType.NewGame, forge.game.ability.AbilityKey.newMap(), true);
+        copy.setStartingPlayer(goesFirst);
+        copy.getPhaseHandler().setupFirstTurn(goesFirst, null);
+    }
+
+    /** Without a leaf network (tests): the first cards asked for. */
+    private static List<Integer> firstCards(DecisionRequest r) {
+        List<Integer> out = new ArrayList<>();
+        for (int i = 0; i < r.getConstraints().getMin(); i++) {
+            out.add(i);
+        }
+        return out;
+    }
+
+    /** The keep candidate of a MULLIGAN request. */
+    static int keepIndex(DecisionRequest r) {
+        for (int i = 0; i < r.getCandidatesCount(); i++) {
+            if (r.getCandidates(i).hasKeep() && r.getCandidates(i).getKeep()) {
+                return i;
+            }
+        }
+        throw new IllegalStateException("MULLIGAN without a keep candidate");
+    }
+
     private double play(Game copy, Chooser chooser, SplittableRandom rng) {
         Client client = new Client(chooser, rng.split());
         ForgeGameSession s = new ForgeGameSession(copy, matchId, gameNumber, decks, gamesWon.clone(), Set.of(0, 1), client,
@@ -1352,6 +1488,15 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
             int steps = 0;
             boolean plain = false;
             boolean opponentTurnBegan = false;
+            int lastTurn = ph.getTurn();
+            int ownTurns = 0;
+            if (pregame) {
+                try {
+                    pregameStart(copy, me, client);
+                } catch (LeafReached e) {
+                    // valued before the game started (no tree request reached the horizon): kept as the client holds it
+                }
+            }
             while (!copy.isGameOver() && client.leafValue == null) {
                 if (!plain && !playout() && !client.combatPlayout && !client.turnPlayout
                         && rollout == magicdosa.protocol.v1.RolloutPolicy.ROLLOUT_POLICY_PLAIN_FORGE_AI && chooser.outOfTree()) {
@@ -1370,7 +1515,23 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
                 if (client.leafValue != null) {
                     break; // Forge's own code caught the exception
                 }
-                if (playout()) {
+                if (pregame) {
+                    // the end of the root seat's own turn PREGAME_OWN_TURNS: the next turn's boundary is the leaf
+                    if (ph.getTurn() != lastTurn) {
+                        lastTurn = ph.getTurn();
+                        if (ph.getPlayerTurn() == me) {
+                            ownTurns++;
+                        } else if (ownTurns >= PREGAME_OWN_TURNS) {
+                            if (leafNetwork == null) {
+                                count("pregame horizon");
+                                break;
+                            }
+                            client.leafValue = boundaryValue(s, copy);
+                            count("pregame horizon: boundary value");
+                            break;
+                        }
+                    }
+                } else if (playout()) {
                     opponentTurnBegan |= ph.getTurn() > rootTurn && ph.getPlayerTurn() != me;
                     if (opponentTurnBegan && ph.getPlayerTurn() == me && !client.valueNext) {
                         client.valueNext = true; // the boundary: the network values the next request
@@ -2333,6 +2494,18 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
                 throw new LeafReached(); // asked again after Forge caught it: keep stopping
             }
             DecisionResponse.Builder out = DecisionResponse.newBuilder().setGameId(r.getGameId()).setDecisionId(r.getDecisionId());
+            if (pregame && r.getType() == DecisionType.DECISION_TYPE_BOTTOM_CARDS) {
+                // a mulligan arm's bottom cards: the value head's best combination, as the real game's are chosen
+                // (PregameValue); 7 / 21 / 35 combinations are too many arms for the search's budget
+                count("pregame: bottom cards by the value head");
+                return out.addAllChosen(leafNetwork == null ? firstCards(r)
+                    : magicdosa.agent.shadow.PregameValue.bottomCards(net("pregame bottom"), r)).build();
+            }
+            if (pregame && askedRoot && r.getType() == DecisionType.DECISION_TYPE_MULLIGAN && (chooser.outOfTree() || turnPlayout)) {
+                // a further mulligan outside the tree: kept (the policy head has never learned MULLIGAN)
+                count("pregame: a further mulligan outside the tree kept");
+                return out.addChosen(keepIndex(r)).build();
+            }
             if (combatPlayout && !valueNext && !inCombat(copyGame.getPhaseHandler())) {
                 valueNext = true; // combat damage is over: the network values this request
             }
@@ -2559,7 +2732,7 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
                         chosenKey = chosenNames.toString();
                     }
                     java.util.function.Supplier<float[]> priors = null;
-                    if (policyPrior && leafNetwork != null) {
+                    if (policyPrior && leafNetwork != null && !(pregame && r.getType() == DecisionType.DECISION_TYPE_MULLIGAN)) {
                         // the policy prior of a tree node (the root's later steps too; the root itself uses rootPriors), evaluated
                         // only when the search asks (a node without one yet)
                         List<Integer> stepCandidates = new ArrayList<>(fit);
@@ -2591,7 +2764,7 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
                         path.add(actions.get(pick));
                     }
                     rootChosen |= isRoot;
-                    if (turnPlayoutOn() && chooser.outOfTree() && copyGame.getPhaseHandler().getTurn() == rootTurnAt) {
+                    if (turnPlayoutOn() && chooser.outOfTree() && (pregame || copyGame.getPhaseHandler().getTurn() == rootTurnAt)) {
                         // the walk left the tree inside the root seat's turn: the policy head plays on to the turn
                         // boundary, valued there as the horizon is (TURN_PLAYOUT)
                         turnPlayout = true;
@@ -2731,6 +2904,22 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
             return true;
         }
         return r.getConstraints().getMax() >= 1 && !mayStop(r, List.of()) && fitting(r, List.of(0), List.of()).size() == 1;
+    }
+
+    /**
+     * Whether the only legal answer is the empty selection: no candidate fits and stopping is allowed (12-07, G7: one
+     * creature that could block only a menace attacker, which needs two). Nothing to choose, like {@link #forced}: a
+     * search would fail every simulation, since the copy's engine does not ask a decision without a legal choice.
+     */
+    public static boolean nothingFits(DecisionRequest r) {
+        if (r.getType() == DecisionType.DECISION_TYPE_PRIORITY || r.getCandidatesCount() == 0) {
+            return false;
+        }
+        List<Integer> all = new java.util.ArrayList<>();
+        for (int i = 0; i < r.getCandidatesCount(); i++) {
+            all.add(i);
+        }
+        return mayStop(r, List.of()) && fitting(r, all, List.of()).isEmpty();
     }
 
     /** {@link #doneAllowed}, for the answer's own steps. */

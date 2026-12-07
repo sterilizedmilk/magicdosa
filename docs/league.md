@@ -218,6 +218,17 @@ User directive 2026-11-29, item 6.
   the deciding seat's **own** turns (1-3, 4-6, 7+; not game turns; rows before its first turn count in 1-3), the
   draw rate, and the auxiliary outcome head's three-class log loss at k = 2, 4, 8 game turns when the checkpoint has
   it (`magicdosa/outcome.py`, docs/python-training.md). No alarm rule reads it yet.
+- **Mulligan trend** (user decision 2026-12-07, observation only; the value network decides mulligans, bottom cards and
+  play or draw, `-Dmagicdosa.pregame.valueNetwork`, docs/pregame-value.md): `league pregame-metrics <root> <gen>`
+  (`magicdosa/pregame_metrics.py`) merges into `generations/<gen>/pregame.json` and rebuilds `<root>/pregame-trend.md`
+  (also a "Mulligan" section of progress.md). Parts: `--start-values`, the generation's value head on the holdout's
+  start positions against the results (ECE, gap per on the play / draw x hand 7 / 6 / <=5; the loop runs it in
+  `alarms-policy`); `--calibration <tsv>`, agent-core `PregameCalibration` with the generation's ONNX on held-out
+  Forge AI games (module vs Forge AI mulligan share per hand size, agreement; the loop runs it when league.json
+  `pregame.calibration` is `{"games": <shard list>, "logs": [<log roots>], "threads": N}`); `--play <runs>`, the
+  generation's own games (mulligan share per hand size and of 7-card hands by lands 0-1 / 2-5 / 6-7, win rate after
+  keeping 7 vs after a mulligan; the loop runs it in `collect` on the champion's self-play). A failure of these parts
+  is recorded in the generation's loop state (`observation_failures`) and never stops the loop.
 
 ## Budget randomization per deck and seat (self-play only)
 

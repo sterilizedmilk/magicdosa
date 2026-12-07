@@ -178,7 +178,7 @@ def test_completed_q_targets_only_on_completed_searches(table):
     tgt = finetune.completed_q_target()
     b = finetune.batch(t, rows, target=tgt)
     y = b["targets"]
-    play = ~np.isin(t.column("decision_type").to_numpy(), shards.NOT_PLAY_POLICY)
+    play = ~np.isin(t.column("decision_type").to_numpy(), shards.NOT_SEARCH_POLICY)  # a searched MULLIGAN too (protocol 42)
     assert (y["policy_mask"] == (play & (status == shards.STATUS_COMPLETED))).all()
     assert (y["value_mask"] == shards.value_target_rows(t)).all()          # skipped rows stay value samples
     mask = b["inputs"]["cand_mask"]
@@ -336,7 +336,7 @@ def test_reduced_budget_rows_train_the_value_only(table):
     status = np.where(np.arange(table.num_rows) % 2 == 0, shards.STATUS_REDUCED_BUDGET, shards.STATUS_COMPLETED)
     t, _, _ = _searched(table, status)
     rows = np.arange(t.num_rows)
-    play = ~np.isin(t.column("decision_type").to_numpy(), shards.NOT_PLAY_POLICY)
+    play = ~np.isin(t.column("decision_type").to_numpy(), shards.NOT_SEARCH_POLICY)  # a searched MULLIGAN too (protocol 42)
     reduced = status == shards.STATUS_REDUCED_BUDGET
     assert (shards.reduced_budget_rows(t) == reduced).all()
     assert (shards.policy_target_rows(t) == (play & ~reduced)).all()

@@ -943,4 +943,69 @@ class ShadowScenarioTest {
         assertEquals(0, s.stats.shadowErrors, "shadow errors");
         clean(r);
     }
+
+    /**
+     * G5 (error-sweep-1205, efyawgmoth-0-g2 D39 and efyawgmoth-2-g1 D27): the other seat's Endurance puts seat 0's
+     * graveyard on the bottom of its library in a random order. The real moves name each new ID's card; the shadow's own
+     * random order gave the IDs to other cards of the group, all shown and so locked, and the identities stayed swapped
+     * (L2 oracle_id at the next decision, recovery 1 and 2 did not hold). The shown library cards now trade identities
+     * among themselves.
+     */
+    @Test
+    void randomOrderToLibraryBottomKeepsShownIdentities() throws Exception {
+        int moved = 0;
+        int swaps = 0;
+        for (String name : new String[] {"endurance-a", "endurance-b", "endurance-c", "endurance-d"}) {
+            Scenario s = new Scenario(name, 5, 1);
+            s.seat(0).deck("Mountain", 20).deck("Lava Dart", 4).deck("Cori-Steel Cutter", 4).deck("Bloodstained Mire", 4)
+                .deck("Arid Mesa", 4).deck("Lightning Bolt", 4).deck("Mishra's Bauble", 4)
+                .library("Mountain", "Mountain", "Mountain", "Mountain").hand("Mountain")
+                .graveyard("Lava Dart", "Bloodstained Mire", "Arid Mesa", "Lightning Bolt", "Cori-Steel Cutter", "Mishra's Bauble")
+                .battlefield("Mountain");
+            s.seat(1).deck("Forest", 30).deck("Endurance", 4)
+                .library("Forest", "Forest", "Forest", "Forest").hand("Endurance")
+                .battlefield("Forest", "Forest", "Forest");
+            s.script = r -> {
+                for (int i = 0; i < r.getCandidatesCount(); i++) {
+                    if (r.getType() == magicdosa.protocol.v1.DecisionType.DECISION_TYPE_PRIORITY && r.getCandidates(i).hasPass()) {
+                        return magicdosa.protocol.v1.DecisionResponse.newBuilder().setGameId(r.getGameId())
+                            .setDecisionId(r.getDecisionId()).addChosen(i).build();
+                    }
+                }
+                return null;
+            };
+            boolean[] cast = {false};
+            s.seat1Script = r -> {
+                int pick = -1;
+                if (r.getType() == magicdosa.protocol.v1.DecisionType.DECISION_TYPE_PRIORITY && !cast[0]) {
+                    for (int i = 0; i < r.getCandidatesCount() && pick < 0; i++) {
+                        if (r.getCandidates(i).hasCastSpell()) {
+                            pick = i;
+                            cast[0] = true;
+                        }
+                    }
+                } else if (r.getType() == magicdosa.protocol.v1.DecisionType.DECISION_TYPE_TARGET) {
+                    for (int i = 0; i < r.getCandidatesCount() && pick < 0; i++) {
+                        if (r.getCandidates(i).hasTarget() && r.getCandidates(i).getTarget().hasPlayerSeat()
+                                && r.getCandidates(i).getTarget().getPlayerSeat() == 0) {
+                            pick = i;
+                        }
+                    }
+                }
+                return pick < 0 ? null : magicdosa.protocol.v1.DecisionResponse.newBuilder().setGameId(r.getGameId())
+                    .setDecisionId(r.getDecisionId()).addChosen(pick).build();
+            };
+            ShadowGame.Result r = s.play(2);
+            assertTrue(cast[0], s.name + ": seat 1 did not cast Endurance");
+            long n = s.events.stream().filter(e -> e.hasZoneMove() && e.getZoneMove().getOwnerSeat() == 0
+                && e.getZoneMove().getFrom() == magicdosa.protocol.v1.Zone.ZONE_GRAVEYARD
+                && e.getZoneMove().getTo() == magicdosa.protocol.v1.Zone.ZONE_LIBRARY).count();
+            assertEquals(6, n, s.name + ": seat 0's graveyard did not go to its library");
+            moved += n;
+            swaps += r.identitySwaps;
+            clean(r);
+        }
+        assertTrue(moved > 0);
+        assertTrue(swaps > 0, "the shadow's random order always matched: the scenario did not test the class");
+    }
 }

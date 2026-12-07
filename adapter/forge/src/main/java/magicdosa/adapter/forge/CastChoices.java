@@ -195,6 +195,13 @@ final class CastChoices {
         if (!forge.game.cost.CostPayment.canPayAdditionalCosts(adjusted, ability, false)) {
             return false;
         }
+        for (forge.game.cost.CostPart p : adjusted.getCostParts()) {
+            // Forge checks "N or more card types among them" over all the cards, not the number to exile (escape's X)
+            if (p instanceof forge.game.cost.CostExile ex
+                    && !ExileWithTypes.payable(ex, ability, ability.getActivatingPlayer(), ex.getAbilityAmount(ability))) {
+                return false;
+            }
+        }
         CostPartMana part = adjusted.getCostMana();
         if (part == null) {
             return true;

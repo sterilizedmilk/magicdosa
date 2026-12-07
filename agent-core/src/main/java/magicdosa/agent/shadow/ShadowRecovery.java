@@ -52,8 +52,6 @@ final class ShadowRecovery {
         this.shadowGame = shadowGame;
     }
 
-    private final List<StateCopy> controllers = new ArrayList<>();
-
     /** Everything a recovery ① needs to go back to the start of the turn. */
     private record TurnPoint(int turn, GameMemento memento, Runnable gaps, Runnable session, List<StateCopy> controllers, int decisionIdx,
                              int opponentIdx, Set<Integer> opponentUsed, Map<Integer, Integer> shuffles, long lastShadowSeq,
@@ -262,7 +260,6 @@ final class ShadowRecovery {
         reapplyStart = magicdosa.agent.Timing.start();
     }
 
-    /** A new shadow game from a real turn-start snapshot and the hidden state recorded with it. */
     /**
      * A rebuilt game: the cards plotted before the snapshot are plotted again (the snapshot's game state has no such
      * flag; Forge lets a plotted card be cast from exile only on a later turn than the one it was exiled on). The
@@ -285,6 +282,7 @@ final class ShadowRecovery {
         }
     }
 
+    /** A new shadow game from a real turn-start snapshot and the hidden state recorded with it. */
     void rebuild(GameRecord.Snapshot snap) {
         long t0 = magicdosa.agent.Timing.start();
         try {
@@ -387,6 +385,7 @@ final class ShadowRecovery {
         lastRebuildGaps = new java.util.TreeSet<>();
         built.gaps().forEach(g -> lastRebuildGaps.add(g.replaceAll("\\d+", "#")));
         shadowGame.game = built.game();
+        shadowGame.searchBridge.rebuilt();
         // Forge AI decides under a wall-clock limit; under load that changes its choices. Like the runner's
         // reproducible runs, the shadow gives it a long limit (a safeguard, never a decision budget)
         shadowGame.game.AI_TIMEOUT = 600;
@@ -419,6 +418,7 @@ final class ShadowRecovery {
             }
         }
         shadowGame.session.resume(s, built.ids(), built.effectIds(), built.nextId(), seenIds(s));
+        shadowGame.eventsRebuiltAt(s.getSeq(), s.getObservation().getGame().getTurn());
         plotted(s.getSeq());
         shadowGame.pregame = s.getObservation().getGame().getTurn() == 0;
         rebuiltTurn = s.getObservation().getGame().getTurn();

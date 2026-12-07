@@ -136,8 +136,9 @@ def test_full_generation_and_rerun_is_a_no_op(root):
     assert lp.run() == "finished"
     kinds = [k for k, _ in f.calls]
     assert kinds.count("selfplay") == 5
-    assert kinds[5:] == ["input-coverage", "magicdosa.finetune", "magicdosa.export", "magicdosa.league", "magicdosa.league",
-                         "magicdosa.league",  # register, alarms (policy), value-trend
+    assert kinds[5:] == ["magicdosa.league",  # pregame metrics of the champion's self-play (collect)
+                         "input-coverage", "magicdosa.finetune", "magicdosa.export", "magicdosa.league", "magicdosa.league",
+                         "magicdosa.league", "magicdosa.league",  # register, alarms (policy), value-trend, pregame metrics
                          "league-at-promote", "league-at-bench", "magicdosa.league", "magicdosa.league",
                          "magicdosa.league", "magicdosa.league_report"]
     st = json.loads((root / "loop" / "gen1" / "state.json").read_text())
@@ -147,6 +148,8 @@ def test_full_generation_and_rerun_is_a_no_op(root):
     lg = league.League(root)
     assert lg.state["champion"] == "gen1" and league.buffer_runs(lg) == [st["steps"]["selfplay"]["run"]]
     assert (root / "progress.md").exists()
+    assert json.loads((lg.gen_dir("gen0") / "pregame.json").read_text())["play"]["games"] == 0  # empty fake shards
+    assert "observation_failures" not in st
     # a new run starts the next generation; the finished one is not touched
     f2 = Fake()
     assert loop.Loop(root, executor=f2).gen == "gen2"
@@ -258,7 +261,18 @@ def test_threads_mode(root):
     lp = loop.Loop(root, executor=Fake())
     plan = lp.selfplay_plan()
     assert plan["units"] == [("u0", 0, 209)] and "-Dmagicdosa.h2hThreads=8" in plan["props"]
-    assert lp.league_at("promote")["env"] == {"NO_DECIDE": "1", "LEAGUE_THREADS": "8"}
+    assert lp.league_at("promote")["env"] == {"NO_DECIDE": "1", "LEAGUE_THREADS": "8", "LEAGUE_AGENT_XMX": "2g"}
+
+
+def test_chain_scripts_override(root, tmp_path):
+    lp = loop.Loop(root, executor=Fake())
+    assert Path(lp.league_at("bench")["argv"][1]).parent == Path(lp.cfg["chain_dir"])
+    cfg = json.loads((root / "league.json").read_text())
+    cfg["loop"]["chain_scripts"] = str(tmp_path / "chain-frozen")
+    (root / "league.json").write_text(json.dumps(cfg))
+    lp = loop.Loop(root, executor=Fake())
+    assert Path(lp.league_at("bench")["argv"][1]) == tmp_path / "chain-frozen" / "league-at.sh"
+    assert "chain-frozen" not in lp.classpath()  # builds and cp-template.txt stay in chain_dir
 
 
 def test_dry_run_prints_every_command_and_writes_nothing(root):

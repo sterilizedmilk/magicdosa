@@ -38,7 +38,8 @@ def test_policy_targets_follow_decider_and_decision_type(table):
     t = with_search(table)
     mask = shards.policy_target_rows(t)
     dtype = t.column("decision_type").to_numpy()
-    assert (mask == ~np.isin(dtype, shards.NOT_PLAY_POLICY)).all()   # the mulligan row (9) is not a policy sample
+    # the mulligan row (9) with search visits is a policy sample since protocol 42 (the pregame search)
+    assert (mask == ~np.isin(dtype, shards.NOT_SEARCH_POLICY)).all()
     assert mask.any()
     i = t.schema.get_field_index("decider")
     delegated = t.set_column(i, t.schema.field(i), pa.array(np.full(t.num_rows, 2, dtype=np.int32)))

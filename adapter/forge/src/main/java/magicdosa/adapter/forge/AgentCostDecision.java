@@ -106,6 +106,9 @@ final class AgentCostDecision extends AiCostDecision {
                 || (cost.from.size() == 1 && cost.from.get(0) == ZoneType.Library)) {
             return super.visit(cost); // no choice
         }
+        if (ExileWithTypes.typesNeeded(cost) >= 0) {
+            return delegated(cost, () -> exileWithTypes(cost));
+        }
         if (!plainOrOther(type) || type.contains("FromTopGrave")) {
             return delegated(cost, () -> super.visit(cost));
         }
@@ -114,6 +117,21 @@ final class AgentCostDecision extends AiCostDecision {
         list = CardLists.getValidCards(list, type.split(";"), player, source, ability);
         list = CardLists.filter(list, CardPredicates.canExiledBy(ability, isEffect()));
         return choose(cost, list, cost.getAbilityAmount(ability), () -> super.visit(cost));
+    }
+
+    /**
+     * The delegated answer to an exile cost with N or more card types among the cards (Nethergoyf's escape). Forge AI
+     * cannot pay it ({@link ExileWithTypes}), so this takes the cards in Forge AI's order of preference for exiling
+     * ({@code ComputerUtil.chooseExileFromList}) and keeps the ones that leave the types reachable. Still Forge AI's
+     * choice in kind, recorded as the intended delegation it was; moving it to agent-core is audit-adapter D2.
+     */
+    private PaymentDecision exileWithTypes(CostExile cost) {
+        int amount = cost.getAbilityAmount(ability);
+        CardCollection list = ExileWithTypes.candidates(cost, ability, player, isEffect());
+        CardCollection preferred = forge.ai.ComputerUtil.chooseExileFromList(player, new CardCollection(list), source,
+            list.size(), ability, isEffect());
+        List<Card> chosen = ExileWithTypes.choose(preferred == null ? list : preferred, ExileWithTypes.typesNeeded(cost), amount);
+        return chosen == null ? null : PaymentDecision.card(new CardCollection(chosen));
     }
 
     @Override
