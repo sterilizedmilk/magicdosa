@@ -387,6 +387,7 @@ final class ShadowRecovery {
         lastRebuildGaps = new java.util.TreeSet<>();
         built.gaps().forEach(g -> lastRebuildGaps.add(g.replaceAll("\\d+", "#")));
         shadowGame.game = built.game();
+        shadowGame.searchBridge.rebuilt();
         // Forge AI decides under a wall-clock limit; under load that changes its choices. Like the runner's
         // reproducible runs, the shadow gives it a long limit (a safeguard, never a decision budget)
         shadowGame.game.AI_TIMEOUT = 600;

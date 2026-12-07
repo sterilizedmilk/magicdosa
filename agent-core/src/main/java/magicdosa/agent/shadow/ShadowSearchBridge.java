@@ -273,6 +273,19 @@ final class ShadowSearchBridge {
     private long justSearchedSeq = -1;
     private boolean justSearchedFailed;
 
+    /**
+     * A rebuild made a new shadow game: the anchor copy and the previous search (its tree and its copy) belong to the
+     * old one. The turn and the recovery counters already make them unusable; letting them go here frees the old Forge
+     * game now rather than at the next search (audit 12-07 M4).
+     */
+    void rebuilt() {
+        anchorGame = null;
+        reusePrev = null;
+        carryPrev = null;
+        justSearched = null;
+        justSearchedGame = null;
+    }
+
     /** Carry-over is on and the search is Gumbel. */
     private boolean carryOn() {
         return magicdosa.agent.search.SubtreeCarry.ON && shadowGame.live.search() != null

@@ -124,14 +124,17 @@ class ShadowStateCensusTest {
             "ShadowRecovery.lastComparedTurn", "ShadowRecovery.rebuiltTurn", "ShadowRecovery.lastRebuildGaps", "ShadowGame.pregame");
         rows(On.KEPT, Rebuilt.KEPT, "ShadowRecovery.stageCause", "ShadowRecovery.stageTurn", "ShadowRecovery.startSnapshot",
             "ShadowRecovery.skipCause");
-        // search: invalidated by the turn and the recovery counters they are compared with
-        rows(On.KEPT, Rebuilt.KEPT, "ShadowSearchBridge.anchorGame", "ShadowSearchBridge.anchorAt", "ShadowSearchBridge.anchorRecoveries", "ShadowSearchBridge.anchorSeq",
-            "ShadowSearchBridge.reusePrev", "ShadowSearchBridge.reusePrevTurn", "ShadowSearchBridge.reusePrevRecoveries", "ShadowSearchBridge.justSearched",
-            "ShadowSearchBridge.justSearchedGame", "ShadowLibrary.searchLooks", "ShadowLibrary.searchSeqs");
+        // search: invalidated by the turn and the recovery counters they are compared with; a rebuild lets go of the
+        // ones that hold the old game (ShadowSearchBridge.rebuilt: the anchor copy, the previous search's tree and copy)
+        rows(On.KEPT, Rebuilt.KEPT, "ShadowSearchBridge.anchorAt", "ShadowSearchBridge.anchorRecoveries", "ShadowSearchBridge.anchorSeq",
+            "ShadowSearchBridge.reusePrevTurn", "ShadowSearchBridge.reusePrevRecoveries", "ShadowLibrary.searchLooks", "ShadowLibrary.searchSeqs");
+        rows(On.KEPT, Rebuilt.SET, "ShadowSearchBridge.anchorGame", "ShadowSearchBridge.reusePrev", "ShadowSearchBridge.justSearched",
+            "ShadowSearchBridge.justSearchedGame");
         // subtree carry-over: the previous search, invalidated by the turn and the recovery counters it is compared
-        // with; the just searched root's sequence number and failure, read right after the search
-        rows(On.KEPT, Rebuilt.KEPT, "ShadowSearchBridge.carryPrev", "ShadowSearchBridge.carryPrevTurn", "ShadowSearchBridge.carryPrevRecoveries",
+        // with (let go at a rebuild); the just searched root's sequence number and failure, read right after the search
+        rows(On.KEPT, Rebuilt.KEPT, "ShadowSearchBridge.carryPrevTurn", "ShadowSearchBridge.carryPrevRecoveries",
             "ShadowSearchBridge.carryPrevSeq", "ShadowSearchBridge.justSearchedSeq", "ShadowSearchBridge.justSearchedFailed");
+        rows(On.KEPT, Rebuilt.SET, "ShadowSearchBridge.carryPrev");
         rows(On.KEPT, Rebuilt.KEPT, "ShadowGame.searchBridge", "ShadowSearchBridge.shadowGame"); // the collaborator and its back-reference
         rows(On.KEPT, Rebuilt.KEPT, "ShadowGame.shadowLibrary", "ShadowLibrary.shadowGame"); // the collaborator and its back-reference
         rows(On.KEPT, Rebuilt.KEPT, "ShadowGame.shadowIdentity", "ShadowIdentity.shadowGame"); // the collaborator and its back-reference
