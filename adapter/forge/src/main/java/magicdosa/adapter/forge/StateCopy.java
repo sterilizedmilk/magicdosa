@@ -93,7 +93,7 @@ public final class StateCopy {
     }
 
     /**
-     * A copy of a collection or map, one level deep into nested collections; anything else as it is. A modifiable
+     * A copy of a collection, map or array, one level deep into nested ones; anything else as it is. A modifiable
      * collection or map of a kind not handled here throws (audit 12-07 R1): kept as it is, the checkpoint would share
      * it with the live object, and a final field's refill would clear it and refill it from itself, empty.
      */
@@ -146,6 +146,21 @@ public final class StateCopy {
             List out = new ArrayList();
             for (Object x : l) {
                 out.add(x instanceof com.google.protobuf.Message.Builder b ? b.clone() : x);
+            }
+            return out;
+        }
+        // arrays held as values (SeatKnowledge's entered, controlSince, pendingTurns, audit 12-07 R2): a write in
+        // place must not reach the checkpoint
+        if (v instanceof int[] a) {
+            return a.clone();
+        }
+        if (v instanceof long[] a) {
+            return a.clone();
+        }
+        if (v instanceof Object[] a) {
+            Object[] out = a.clone();
+            for (int i = 0; i < out.length; i++) {
+                out[i] = copy(out[i]);
             }
             return out;
         }

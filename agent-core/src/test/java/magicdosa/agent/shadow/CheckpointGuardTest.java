@@ -157,7 +157,9 @@ class CheckpointGuardTest {
             for (int i = 0; i < Array.getLength(v); i++) {
                 out.add(Array.get(v, i));
             }
-            return List.of(System.identityHashCode(v), out);
+            // a field's own array is restored in place (its identity counts); an array held in a collection is
+            // copied by the checkpoint (StateCopy, audit 12-07 R2): its contents count
+            return depth == 0 ? List.of(System.identityHashCode(v), out) : out;
         }
         return v;
     }

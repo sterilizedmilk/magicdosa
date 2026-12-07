@@ -326,7 +326,8 @@ public final class ForgeGameSession {
             ZoneType zone = c.getZone().getZoneType();
             int[] in = from.knowledge.entered.get(id);
             long[] ctl = from.knowledge.controlSince.get(id);
-            knowledge.pendingTurns.put(mine, new Object[] {zone, in, ctl}); // unknown there: unknown here too
+            // unknown there: unknown here too; the arrays copied, not shared with the session copied from (R2)
+            knowledge.pendingTurns.put(mine, new Object[] {zone, in == null ? null : in.clone(), ctl == null ? null : ctl.clone()});
             for (int s : agentSeats) {
                 Set<Long> v = from.knowledge.visibleIds.get(s);
                 if (v != null && v.contains(id)) {

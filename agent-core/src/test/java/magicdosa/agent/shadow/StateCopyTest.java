@@ -60,4 +60,28 @@ class StateCopyTest {
         org.junit.jupiter.api.Assertions.assertThrows(IllegalStateException.class,
             () -> StateCopy.of(new ConcurrentContainer(), Object.class));
     }
+
+    static final class ArrayValues {
+        final java.util.Map<Long, int[]> entered = new java.util.HashMap<>();
+        final java.util.Map<Long, Object[]> pending = new java.util.HashMap<>();
+    }
+
+    /** Array values are copied (audit 12-07 R2): a write in place after the checkpoint does not reach it. */
+    @Test
+    void anArrayWrittenInPlaceIsRestored() {
+        ArrayValues h = new ArrayValues();
+        h.entered.put(1L, new int[] {3, 0});
+        h.pending.put(2L, new Object[] {"zone", new int[] {4, 1}, new long[] {0, 4}});
+        StateCopy s = StateCopy.of(h, Object.class);
+        h.entered.get(1L)[1] = 7;
+        ((int[]) h.pending.get(2L)[1])[0] = 9;
+        ((long[]) h.pending.get(2L)[2])[1] = 9;
+        s.restore();
+        org.junit.jupiter.api.Assertions.assertArrayEquals(new int[] {3, 0}, h.entered.get(1L));
+        org.junit.jupiter.api.Assertions.assertArrayEquals(new int[] {4, 1}, (int[]) h.pending.get(2L)[1]);
+        org.junit.jupiter.api.Assertions.assertArrayEquals(new long[] {0, 4}, (long[]) h.pending.get(2L)[2]);
+        h.entered.get(1L)[1] = 8; // the restored values are copies too: a second restore still has the checkpoint's
+        s.restore();
+        org.junit.jupiter.api.Assertions.assertArrayEquals(new int[] {3, 0}, h.entered.get(1L));
+    }
 }
