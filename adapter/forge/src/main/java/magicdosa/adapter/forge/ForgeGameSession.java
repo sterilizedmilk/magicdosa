@@ -228,6 +228,11 @@ public final class ForgeGameSession {
         stream.quiet();
     }
 
+    /** Whether {@link #quiet()} was called: the session's collaborators ask here, not the stream's field. */
+    boolean isQuiet() {
+        return stream.quiet;
+    }
+
     /** {@link EventStream#stopListening}. */
     public void stopListening() {
         stream.stopListening();
