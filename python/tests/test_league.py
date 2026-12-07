@@ -1163,3 +1163,15 @@ def test_value_trend_reports_each_holdout_part(lg, tmp_path):
     v = league.value_trend(lg, "gen4", value_fn=fake)
     assert seen == [2, 1, 1] and v["by_holdout"]["multideck"]["rows"] == 10
     assert "## By holdout part" in (lg.root / "value-trend.md").read_text(encoding="utf-8")
+
+
+def test_behaviour_rows_carry_the_last_win_condition_metric():
+    # ⑩ (2026-12-08): the leading number of a deck with a win-condition list; n/a (no list) is left out
+    head = ("| matchup | mode | games | ⑨ library search found nothing | ⑩ last win condition pitched |\n"
+            "| --- | --- | ---: | ---: | ---: |\n")
+    md = head + ("| Azorius Control (Kaheera) vs Izzet | search | 30 | - | 25.0% (1/4); after: won 0, lost decked 1, "
+                 "lost otherwise 0, draw 0 |\n"
+                 "| Izzet vs Izzet | search | 30 | 10.0% (1/10) | n/a (no win-condition list) |\n")
+    rows = league.behaviour_rows(md)
+    assert rows["Azorius Control (Kaheera) vs Izzet|search"]["⑩ last win condition pitched"] == 25.0
+    assert "⑩ last win condition pitched" not in rows["Izzet vs Izzet|search"]
