@@ -111,24 +111,38 @@ records are never read.
   (0/93) and `rejudge-gen1-deck-AzoriousControl-search` (search, 27 games) 0.0% (0/29); the closest case was one
   evoke with exactly one other Solitude left in the library. Observation only, no alarm.
 
-- **⑪ Combo assembled, not finished (Yawgmoth only, 2026-12-08):** the Samwise loop, from the cards' oracle text.
-  Samwise Gamgee: "Whenever another nontoken creature you control enters, create a Food token." Cauldron Familiar:
-  "When Cauldron Familiar enters, each opponent loses 1 life and you gain 1 life. Sacrifice a Food: Return Cauldron
-  Familiar from your graveyard to the battlefield." Goblin Bombardment: "Sacrifice a creature: Goblin Bombardment deals
-  1 damage to any target." With all three, one Food starts a loop that needs no mana: sacrifice the Familiar to
-  Bombardment (1 damage), sacrifice a Food to return it (the opponent loses 1), and its return makes Samwise create a
-  new Food. *Assembled* at one of the seat's PRIORITY requests: it controls Samwise Gamgee and Goblin Bombardment on
-  the battlefield, owns a Cauldron Familiar on the battlefield or in its graveyard, and controls a Food (token name or
-  subtype). The metric covers the game turns with at least one such request and is the share in which the seat did
-  not win that same turn. Then: *started* turns (a Familiar return, its graveyard ability, activated by the seat that
-  turn) with the mean returns per started turn, and how many started turns did not end in a win that turn
-  (*stopped*). *Tutor chances*: turns with a PRIORITY request where exactly one creature piece was missing (Samwise,
-  or the Familiar neither on the battlefield nor in the graveyard), Bombardment and the other creature were there, the
-  missing one was still in the library (current deck minus the copies seen elsewhere) and the seat held Chord of
-  Calling or controlled Birthing Ritual; *piece fetched* when the missing piece was on the seat's battlefield at a
-  later request that turn or the next. Mana for Chord and Ritual's mana-value limit are not checked (a chance is an
-  upper bound). Opponent interaction (removal in response, graveyard hate) is not modelled. Measurement only: no combo
-  shortcut and no loop detection in play (12-07 decision).
+- **⑪ Combo assembled, not finished (Yawgmoth only, 2026-12-08; widened the same day to any outlet):** the Samwise
+  loop, from the cards' oracle text. Samwise Gamgee: "Whenever another nontoken creature you control enters, create a
+  Food token." Cauldron Familiar: "When Cauldron Familiar enters, each opponent loses 1 life and you gain 1 life.
+  Sacrifice a Food: Return Cauldron Familiar from your graveyard to the battlefield." With a sacrifice outlet, one Food
+  starts a loop that needs no mana: sacrifice the Familiar to the outlet, sacrifice a Food to return it (the opponent
+  loses 1, the seat gains 1), and its return makes Samwise create a new Food. Outlets (`DeckMetrics.FREE_OUTLETS`):
+  Goblin Bombardment ("Sacrifice a creature: ... deals 1 damage to any target", so 2 per iteration), Viscera Seer
+  ("Sacrifice a creature: Scry 1"), Carrion Feeder ("Sacrifice a creature: Put a +1/+1 counter"), and Yawgmoth, Thran
+  Physician ("Pay 1 life, Sacrifice another creature: ...") at 2 life or more (the drain gives the life back). The
+  first version required Goblin Bombardment and missed the drain-only loop Forge AI wins with (coordinator, 81
+  re-judge games: 23 Forge AI wins by 10–19 drains in a turn with Viscera Seer, Carrion Feeder or Yawgmoth).
+  *Assembled* at one of the seat's PRIORITY requests: it controls Samwise Gamgee and an outlet on the battlefield, owns
+  a Cauldron Familiar on the battlefield or in its graveyard, and controls a Food (token name or subtype); also any
+  turn in which the seat returned the Familiar twice or more (it sacrificed it again after a return, so the loop ran).
+  The metric covers those turns and is the share in which the seat did not win that same turn; *with Bombardment*
+  counts the assembled turns seen with Bombardment among the outlets. Then: *started* turns (a Familiar return, its
+  graveyard ability, activated by the seat that turn) with the mean returns per started turn and how many had 5 or
+  more (`LONG_LOOP`), how many started turns did not end in a win that turn (*stopped*), and the most returns in one
+  turn. *Tutor chances*: turns with a PRIORITY request where exactly one creature piece was missing (Samwise, or the
+  Familiar neither on the battlefield nor in the graveyard), an outlet and the other creature were there, the missing
+  one was still in the library (current deck minus the copies seen elsewhere) and the seat held Chord of Calling or
+  controlled Birthing Ritual; *piece fetched* when the missing piece was on the seat's battlefield at a later request
+  that turn or the next. Mana for Chord and Ritual's mana-value limit are not checked (a chance is an upper bound).
+  Opponent interaction (removal in response, graveyard hate) is not modelled. Measurement only: no combo shortcut and
+  no loop detection in play (12-07 decision).
+
+  `DeckMetrics` has its own `main` (same classpath as `BehaviorMetrics`, run from `forge/forge-gui`) that prints ⑪ for
+  every Yawgmoth seat, agent or engine, with the turns by Familiar returns (1, 2–4, 5–9, 10+). An engine seat has no
+  decision records: its pieces are read from every recorded decision's view of the public zones and its returns from
+  the lowest viewer's public events; the opponent often gets no recorded decision during the loop (only-pass priority
+  is not recorded), so the 2-returns rule finds most of its loop turns, and *with Bombardment* undercounts there.
+  Reference only, never compared with the agent's rows as a metric.
 - **⑫ Blood Moon self-harm (Rakdos Midrange only, 2026-12-08):** a PRIORITY answer of the seat that casts Blood Moon
   ("Nonbasic lands are Mountains"). It is self-harm when a nonland card in the seat's hand (Street Wraith left out:
   it is cycled for life, not cast) needs more {B} pips than the basic Swamps the seat controls (tapped or not): after
@@ -148,10 +162,20 @@ First numbers (2026-12-08, existing logs, read only; `E:/magicdosa-runs/checks/l
 
 | run | seat mode, games | ⑪ | ⑫ | ⑬ |
 | --- | --- | --- | --- | --- |
-| league-gen1-bench-deck-Yawgmoth-net-argmax (vs Forge AI, Yawgmoth mirror) | network, 67 | 100.0% (13/13); started 4 turns (1.8 returns/turn), stopped 4; tutor chances 39, fetched 1 | n/a | n/a |
+| league-gen1-bench-deck-Yawgmoth-net-argmax (vs Forge AI, Yawgmoth mirror) | network, 67 | first version (Bombardment only): 100.0% (13/13); started 4 turns (1.8 returns/turn), stopped 4; tutor chances 39, fetched 1 | n/a | n/a |
 | league-gen1-bench-deck-RakdosMidrange-net-argmax (vs Forge AI, Rakdos mirror) | network, 79 | n/a | 0.0% (0/1) | 14 payments (21 life) in 13 games; lost by damage 92.3% (12/13) |
 | rakdos-init-1205 A (Gumbel 1x vs Forge AI, Rakdos mirror; crashed chunks left out) | search, 250 | n/a | 30.8% (4/13); won 1, lost 3 | 91 payments (141 life) in 70 games; lost by damage 47.1% (33/70) |
 | rakdos-init-1205 B (network alone vs Forge AI) | network, 252 | n/a | 18.2% (2/11); lost 2 | 147 payments (253 life) in 103 games; lost by damage 77.7% (80/103) |
+
+⑪ with any outlet (2026-12-08, `E:/magicdosa-runs/checks/combo-drain-1208/`), both seats (engine = Forge AI,
+reference):
+
+| run | seat, games (wins) | ⑪ | turns with 1 / 2–4 / 5–9 / 10+ returns |
+| --- | --- | --- | --- |
+| rejudge-gen1-deck-Yawgmoth-search (Gumbel 1x vs Forge AI, mirror) | agent, 81 (23) | 89.7% (35/39), Bombardment 5; started 31 (1.9 returns/turn, 0 with >= 5), stopped 29; most 3; tutor chances 76, fetched 14 | 75 / 23 / 0 / 0 |
+| same | engine, 81 (58) | 54.8% (34/62); started 60 (6.0 returns/turn, 24 with >= 5), stopped 32; most 27 | 92 / 28 / 6 / 18 |
+| league-gen1-bench-deck-Yawgmoth-net-argmax (network alone vs Forge AI) | agent, 67 (1) | 100.0% (31/31), Bombardment 13; started 10 (2.2 returns/turn, 0 with >= 5), stopped 10; most 4; tutor chances 69, fetched 6 | 19 / 6 / 0 / 0 |
+| same | engine, 67 (66) | 55.0% (22/40); started 35 (4.4 returns/turn, 10 with >= 5), stopped 20; most 20 | 65 / 20 / 6 / 4 |
 
 Shares print as `percent (count/denominator)`, and `-` means the denominator is 0.
 
