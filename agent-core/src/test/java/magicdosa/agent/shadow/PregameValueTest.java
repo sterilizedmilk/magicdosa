@@ -32,7 +32,8 @@ class PregameValueTest {
         @Override
         public Evaluation evaluate(DecisionRequest r, List<Integer> candidates, List<Integer> chosen) {
             calls.incrementAndGet();
-            assertEquals(DecisionType.DECISION_TYPE_MULLIGAN, r.getType(), "every start position is valued alike");
+            // every start position is valued alike; the mulligan table values the states after a mulligan (BOTTOM_CARDS)
+            assertTrue(r.getType() == DecisionType.DECISION_TYPE_MULLIGAN || r.getType() == DecisionType.DECISION_TYPE_BOTTOM_CARDS);
             int lands = 0;
             for (GameObject g : r.getObservation().getObjectsList()) {
                 if (g.getOwnerSeat() == 0 && g.getZone() == Zone.ZONE_HAND && g.getOracleId().equals("land")) {
@@ -102,8 +103,8 @@ class PregameValueTest {
         assertEquals(3 / 7.0, resp.getSteps(0).getDiagnostics().getValue(), 1e-6);
     }
 
-    /** Evaluations of a seat's mulligan table (MulliganTable): V(4), V(5), V(6). */
-    private static final long TABLE = MulliganTable.HANDS4 * 35L + MulliganTable.HANDS5 * 21L + MulliganTable.HANDS6 * 7L;
+    /** Evaluations of a seat's mulligan table (MulliganTable): one per hand of V(6), V(5), V(4). */
+    private static final long TABLE = 3L * MulliganTable.HANDS;
 
     @Test
     void aHandWithoutLandsIsMulliganedAndAGoodOneKept() {

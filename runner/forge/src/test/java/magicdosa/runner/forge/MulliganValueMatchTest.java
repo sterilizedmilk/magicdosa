@@ -35,7 +35,7 @@ import java.util.zip.GZIPInputStream;
 
 /**
  * The per-match mulligan values in a real match (2026-12-07 user decision): every MULLIGAN of the agent seat records
- * its values (keep, V(6), V(5), V(4), hands per level); the match's later games reuse the seat's table; the shadow
+ * its values (keep, V(6), V(5), V(4), 2,000 hands per level); the match's later games reuse the seat's table; the shadow
  * follows every decision; and the same seed played twice in one JVM gives the same decisions, values and flags.
  * A stand-in value network values a start position by the lands in the seat's hand (best with three).
  */
@@ -138,9 +138,9 @@ class MulliganValueMatchTest {
                 }
                 var mv = r.getDecision().getResponse().getSteps(0).getDiagnostics().getMulligan();
                 assertEquals(2000, mv.getHands6(), mv.toString());
-                assertEquals(500, mv.getHands5());
-                assertEquals(500, mv.getHands4());
-                assertTrue(mv.getV6() >= mv.getV5() && mv.getV5() >= mv.getV4(), mv.toString());
+                assertEquals(2000, mv.getHands5());
+                assertEquals(2000, mv.getHands4());
+                assertEquals(6000, mv.getEvaluations());
                 mulligans++;
                 computed += mv.getCached() ? 0 : 1;
             }

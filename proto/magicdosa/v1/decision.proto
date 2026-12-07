@@ -618,12 +618,13 @@ message Diagnostics {
 }
 
 // The mulligan decision's values (protocol 43): the hand's keep value (best bottom cards) and the per-match mean values
-// of taking a mulligan at each level, computed backwards from hands dealt from the seat's own 60.
+// of taking a mulligan at each level: the value network on the decision state right after the mulligan (seven cards
+// dealt from the seat's own 60, the mulligans taken, before the bottom cards), one evaluation per hand.
 message MulliganValues {
   float keep = 1;
-  float v6 = 2;                     // a mulligan from 7 cards: the mean over 6-card starts of max(keep, v5)
-  float v5 = 3;                     // from 6 cards: the mean over 5-card starts of max(keep, v4)
-  float v4 = 4;                     // from 5 cards: the mean over 4-card starts (kept)
+  float v6 = 2;                     // a mulligan from 7 cards: the mean state value with one mulligan taken
+  float v5 = 3;                     // from 6 cards: two mulligans taken
+  float v4 = 4;                     // from 5 cards: three mulligans taken
   uint32 hands6 = 5;                // hands dealt for each level
   uint32 hands5 = 6;
   uint32 hands4 = 7;

@@ -195,16 +195,25 @@ public final class PregameValue {
         for (Observation o : positions) {
             headers.add(header(r, o));
         }
+        return values(headers);
+    }
+
+    /** The values of several requests at once (all candidates of each, nothing chosen). */
+    List<Double> values(List<DecisionRequest> headers) {
         List<magicdosa.agent.model.NetworkInput> inputs = new ArrayList<>(headers.size());
         for (DecisionRequest h : headers) {
-            magicdosa.agent.model.NetworkInput x = net.input(h, List.of(0, 1), List.of());
+            List<Integer> all = new ArrayList<>();
+            for (int i = 0; i < h.getCandidatesCount(); i++) {
+                all.add(i);
+            }
+            magicdosa.agent.model.NetworkInput x = net.input(h, all, List.of());
             if (x == null) {
                 inputs = null;
                 break;
             }
             inputs.add(x);
         }
-        List<Double> out = new ArrayList<>(positions.size());
+        List<Double> out = new ArrayList<>(headers.size());
         if (inputs != null) {
             for (Evaluator.Evaluation e : net.evaluateBatch(inputs)) {
                 out.add(e.value());
@@ -224,6 +233,22 @@ public final class PregameValue {
             .addCandidates(Candidate.newBuilder().setKeep(false))
             .setConstraints(magicdosa.protocol.v1.SelectionConstraints.newBuilder().setMin(1).setMax(1))
             .setObservation(o).build();
+    }
+
+    /**
+     * The decision state right after a mulligan, before its bottom cards (the 2026-12-07 user decision "그냥 2멀도 7장으로
+     * 평가하면 안되나"): Forge's BOTTOM_CARDS request on {@code o} (seven cards in hand, {@code m} mulligans taken, the hand's
+     * cards the candidates, m of them to pick). Its value includes the bottom, keep and further mulligan choices as the
+     * network learned them from the request's outcome.
+     */
+    static DecisionRequest bottomState(DecisionRequest r, Observation o, int seat, int m) {
+        DecisionRequest.Builder b = DecisionRequest.newBuilder(r).setType(DecisionType.DECISION_TYPE_BOTTOM_CARDS)
+            .clearCandidates().setObservation(o)
+            .setConstraints(magicdosa.protocol.v1.SelectionConstraints.newBuilder().setMin(m).setMax(m).setOrdered(true));
+        for (long id : handIds(o, seat)) {
+            b.addCandidates(Candidate.newBuilder().setCardId(id));
+        }
+        return b.build();
     }
 
     record Best(List<Long> bottom, double value, int tried) {
