@@ -1175,3 +1175,18 @@ def test_behaviour_rows_carry_the_last_win_condition_metric():
     rows = league.behaviour_rows(md)
     assert rows["Azorius Control (Kaheera) vs Izzet|search"]["⑩ last win condition pitched"] == 25.0
     assert "⑩ last win condition pitched" not in rows["Izzet vs Izzet|search"]
+
+
+def test_behaviour_rows_carry_the_deck_metrics():
+    # ⑪–⑬ (2026-12-08): the leading number where the deck applies, n/a left out elsewhere
+    md = ("| matchup | mode | games | ⑪ combo assembled, not finished | ⑫ Blood Moon self-harm | ⑬ life paid when low |\n"
+          "| --- | --- | ---: | ---: | ---: | ---: |\n"
+          "| Yawgmoth vs Yawgmoth | network | 67 | 100.0% (13/13); started 4 turns (1.8 returns/turn), stopped 4; "
+          "tutor chances 39, piece fetched 1 | n/a (not Rakdos) | n/a (not Rakdos) |\n"
+          "| Rakdos Midrange vs Izzet | search | 250 | n/a (not Yawgmoth) | 30.8% (4/13); after: won 1, lost 3, draw 0 "
+          "| 91 payments (141 life) at life <= 8 in 70 of 250 games; those lost by damage 47.1% (33/70) |\n")
+    rows = league.behaviour_rows(md)
+    y, r = rows["Yawgmoth vs Yawgmoth|network"], rows["Rakdos Midrange vs Izzet|search"]
+    assert y["⑪ combo assembled, not finished"] == 100.0 and "⑫ Blood Moon self-harm" not in y
+    assert r["⑫ Blood Moon self-harm"] == 30.8 and r["⑬ life paid when low"] == 91
+    assert "⑪ combo assembled, not finished" not in r
