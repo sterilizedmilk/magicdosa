@@ -337,6 +337,9 @@ final class ShadowSearchBridge {
                 throw new StackOverflowError("test search error at decision " + ShadowGame.SEARCH_ERROR_TEST_AT); // tests only
             }
             resp = searchedOnce(real);
+            if (magicdosa.agent.search.ForgeSearchGame.pregameRoot(real)) {
+                resp = pregameRecord(resp);
+            }
         } catch (ShadowGame.Unwind | ThreadDeath u) {
             throw u; // the shadow's own unwinds, the hang safeguard ending this thread
         } catch (Throwable e) {
@@ -474,6 +477,22 @@ final class ShadowSearchBridge {
             .addSteps(magicdosa.protocol.v1.DecisionStep.newBuilder().setDecider(magicdosa.protocol.v1.Decider.DECIDER_MODEL)
                 .addCandidates(magicdosa.protocol.v1.StepCandidate.newBuilder().setDone(true))
                 .setChosen(0).setMethod(SINGLE_CANDIDATE)).build();
+    }
+
+    /**
+     * A pregame search's steps (protocol 42): the horizon is the pregame one (the end of the seat's second own turn from
+     * the game start) and the prior uniform (the policy head has not learned MULLIGAN; ForgeSearchGame.rootPriors).
+     */
+    static DecisionResponse pregameRecord(DecisionResponse resp) {
+        DecisionResponse.Builder b = resp.toBuilder();
+        for (int i = 0; i < b.getStepsCount(); i++) {
+            magicdosa.protocol.v1.Method m = b.getSteps(i).getMethod();
+            if (m.hasRan()) {
+                b.setSteps(i, b.getSteps(i).toBuilder().setMethod(m.toBuilder().setPrior(magicdosa.protocol.v1.Prior.PRIOR_UNIFORM)
+                    .setRan(m.getRan().toBuilder().setHorizon(magicdosa.protocol.v1.SearchHorizon.SEARCH_HORIZON_PREGAME))));
+            }
+        }
+        return b.build();
     }
 
     /** P4′: the policy head's answer to an unsearchable root, its steps marked search skipped for {@code why}. */
