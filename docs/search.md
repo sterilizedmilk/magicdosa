@@ -598,7 +598,7 @@ the game a reasonable move. `BudgetRandomization` (agent-core `magicdosa.agent.s
   (`BudgetRandomizationTest.offByDefault`; the sequential determinism harness, randomization off, unchanged).
   The league loop refuses both properties on promotion, benchmark, gate and acceptance runs and the holdout run.
   Since 2026-12-07 it turns on per deck and seat (docs/league.md, "Budget randomization per deck and seat"): a deck
-  turns on after its network alone reached 50% against Forge AI in its mirror two generations in a row, and only the
+  is turned on by hand (league.json `budget_random.on`, empty by default; no automatic rule), and only the
   side playing it gets the properties (`-Dmagicdosa.side<X>.magicdosa.search.*`, its own agent-core).
 - **Assignment:** per searched decision, full with probability p, else reduced. The draw is
   `SplittableRandom(seed ^ salt).nextDouble() < p`, with `seed` the decision's search seed (request seed ^

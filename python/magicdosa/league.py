@@ -113,19 +113,19 @@ DEFAULT_CONFIG: Dict = {
     "search": {"props": []},
     "selfplay": {"exploration": "gumbel-noise", "opening_randomisation": False, "opponents": "self",
                  "props": ["-Dmagicdosa.search.gumbelNoise=true"]},
-    # Budget randomization (playout cap randomization) per deck and seat (user decision 2026-12-07, replaces the
-    # 11-30 start rule). A deck turns on once its network alone (argmax, no search) scored a match score >= on_score
-    # against plain Forge AI with the same deck (the deck's mirror cell of the generation benchmark, light size, full
-    # budget) in on_generations consecutive generations (registration order); no game-count minimum. The switch is
-    # automatic (bench-summary), recorded in state.json "budget_random" and shown in progress.md; every deck starts
-    # off. In self-play only the seat whose deck is on mixes in reduced budgets, and only once `settings` has that
-    # deck's p / f (no default: the ratio is chosen after the deck's ratio measurement, `league ratio-plan`).
-    # Promotion, benchmark, gates, acceptance and the holdout always search on the full budget.
+    # Budget randomization (playout cap randomization) per deck and seat (user decisions 2026-12-07; replaces the
+    # 11-30 start rule). Every deck starts off and stays off until it is turned on by hand: `on` lists the decks that
+    # are on (the automatic Forge AI-based rule was dropped the same day; when to turn a deck on is decided later by a
+    # criterion that is not Forge AI). The per-deck "network alone vs Forge AI" benchmark cells stay, as a reference
+    # only: no alarm, no judgement, no state change. In self-play only the seat whose deck is on mixes in reduced
+    # budgets, and only once `settings` has that deck's p / f (no default: the ratio is chosen after the deck's ratio
+    # measurement, `league ratio-plan`). Promotion, benchmark, gates, acceptance and the holdout always search on
+    # the full budget.
     "budget_random": {
         "decks": ["IzzetProwess.dck", "AzoriousControl.dck", "Yawgmoth.dck", "RakdosMidrange.dck"],
-        "on_score": 0.50, "on_generations": 2,
+        "on": [],  # decks turned on by hand, none by default
         "settings": {},  # deck -> {"full_budget_p": p, "reduced_budget_fraction": f}
-        # ratio measurement (once per deck, when it first turns on): search vs search, the deck's mirror, the same
+        # ratio measurement (once per deck, before its p / f are chosen): search vs search, the deck's mirror, the same
         # model; side B randomized at each candidate (p, f), side A full; plus a full-vs-full run for games/h.
         # `matches` Bo3 matches per run (a starting value, not decided by the user).
         "ratio": {"candidates": [[0.25, 0.25], [0.5, 0.25]], "matches": 100, "kind": "bench"},
@@ -658,8 +658,9 @@ def mirror_deck_prop(deck: str) -> str:
 
 
 def deck_cells(lg: League, name: str, runs: str | Path) -> List[Dict]:
-    """The budget-randomization on-condition cells of a generation: per deck, the network alone (argmax) as side B
-    against plain Forge AI as side A, both playing that deck; light size every generation, full budget."""
+    """The per-deck reference cells of a generation: per deck, the network alone (argmax) as side B against plain
+    Forge AI as side A, both playing that deck; light size every generation, full budget. Reference only (2026-12-07):
+    no alarm, no judgement, nothing turns on from them."""
     kind, size = bench_kind(lg, "light")
     new = str(lg.model(name))
     out = []
@@ -667,60 +668,22 @@ def deck_cells(lg: League, name: str, runs: str | Path) -> List[Dict]:
         r = run_name(name, f"bench-deck-{deck_stem(deck)}-net-argmax")
         out.append({"run": r, "dir": str(Path(runs) / r), "seed": lg.seeds_for(r), "kind": kind,
                     "prefix": f"ld{name}-", "label": name, "deck_cell": deck, "length": "light", **size,
-                    "notes": f"league deck cell ({_size_text(size)}): {deck} mirror, A plain Forge AI, B {name} "
+                    "notes": f"league deck reference cell ({_size_text(size)}): {deck} mirror, A plain Forge AI, B {name} "
                              f"(net-argmax)",
                     "props": COMMON + side_props("A", "forge-ai", None) + side_props("B", "net-argmax", new)
                     + [mirror_deck_prop(deck)]})
     return out
 
 
-def budget_state(lg: League) -> Dict[str, Dict]:
-    """Decks whose budget randomization is on (state.json "budget_random"): deck -> evidence. Absent = off."""
-    return lg.state.setdefault("budget_random", {})
-
-
-def _counted(c: Optional[Dict]) -> Optional[float]:
-    """The match score a deck cell counts with: a finished cell with matches and an accepted run, else None."""
-    if not c or not c.get("finished") or not c.get("matches") or not c.get("health", {}).get("ok"):
-        return None
-    return float(c["score"])
-
-
-def deck_turns_on(scores: Sequence[Optional[float]], need: int, threshold: float) -> bool:
-    """Whether the last `need` generations' scores (registration order, None = not counted) are all >= threshold."""
-    last = list(scores)[-need:]
-    return len(last) == need and all(s is not None and s >= threshold for s in last)
-
-
-def budget_judge(lg: League, name: str) -> List[Dict]:
-    """Turns on the decks whose mirror cell passed in this generation and the ones before it (on_generations in a row,
-    registration order, every generation counts whatever its promotion outcome). A generation in between without a
-    counted cell breaks the run. Returns the decks turned on now, with the evidence."""
+def budget_on(lg: League) -> List[str]:
+    """Decks whose budget randomization is on: league.json budget_random.on, set by hand (2026-12-07; nothing turns a
+    deck on by itself). A deck not in budget_random.decks is refused."""
     cfg = lg.config["budget_random"]
-    need, thr = int(cfg["on_generations"]), float(cfg["on_score"])
-    order = list(lg.state["generations"])
-    if name not in order:
-        return []
-    gens = order[max(0, order.index(name) - need + 1): order.index(name) + 1]
-    cells = {}
-    for g in gens:
-        f = lg.gen_dir(g) / "benchmark.json"
-        cells[g] = json.loads(f.read_text(encoding="utf-8")).get("deck_cells", {}) if f.exists() else {}
-    state = budget_state(lg)
-    out = []
-    for deck in cfg["decks"]:
-        if deck in state:
-            continue
-        scores = [_counted(cells[g].get(deck)) for g in gens]
-        if deck_turns_on(scores, need, thr):
-            ev = {"deck": deck, "generation": name, "time": _now(), "threshold": thr,
-                  "scores": [{"generation": g, "score": s, "matches": cells[g][deck]["matches"]}
-                             for g, s in zip(gens, scores)]}
-            state[deck] = ev
-            lg.event("budget-random-on", name, deck=deck, scores=ev["scores"])
-            out.append(ev)
-    lg.save()
-    return out
+    on = list(cfg.get("on", []))
+    bad = [d for d in on if d not in cfg["decks"]]
+    if bad:
+        raise ValueError(f"budget_random.on names decks that are not in budget_random.decks: {bad}")
+    return on
 
 
 def deck_settings(lg: League, deck: str) -> Optional[tuple]:
@@ -739,7 +702,7 @@ def randomization_props(side: str, p: float, f: float) -> List[str]:
 def seat_budget_props(lg: League, side: str, deck: str) -> List[str]:
     """Self-play properties of one side (its own agent-core): budget randomization when that side's deck is on and
     its p / f are set, else none (the full budget)."""
-    if deck not in budget_state(lg):
+    if deck not in budget_on(lg):
         return []
     pf = deck_settings(lg, deck)
     return [] if pf is None else randomization_props(side, *pf)
@@ -1507,12 +1470,11 @@ def bench_summary(lg: League, name: str, runs: str | Path, metrics: str | Path) 
     for p in ps:
         if "recheck_of" in p:
             out["cells"][p["recheck_of"]]["recheck"] = _cell_stats(lg, p, metrics, p["recheck_of"].split("/")[1])
-    # budget-randomization on-condition cells: kept apart from "cells" (no alarms, no rechecks)
+    # per-deck reference cells: kept apart from "cells" (no alarms, no rechecks, no judgement)
     out["deck_cells"] = {p["deck_cell"]: _cell_stats(lg, p, metrics, "net-argmax") for p in ps if "deck_cell" in p}
     (lg.gen_dir(name) / "benchmark.json").write_text(json.dumps(out, indent=1, ensure_ascii=False), encoding="utf-8")
     lg.event("benchmark", name, cells=len(out["cells"]))
     lg.save()
-    out["budget_random_on"] = budget_judge(lg, name)
     return out
 
 
@@ -1915,10 +1877,10 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
     elif a.cmd == "ratio-summary":
         print(ratio_table(ratio_summary(lg, a.deck, a.runs, a.model)))
     elif a.cmd == "budget-status":
-        on = budget_state(lg)
+        on = budget_on(lg)
         for deck in lg.config["budget_random"]["decks"]:
             pf = deck_settings(lg, deck)
-            print(f"{deck}: {'on since ' + on[deck]['generation'] if deck in on else 'off'}"
+            print(f"{deck}: {'on' if deck in on else 'off'}"
                   f"{'' if pf is None else f', p {pf[0]:g} f {pf[1]:g}'}")
     elif a.cmd == "gate-summary":
         print(json.dumps(gate_summary(lg, a.name, a.runs), indent=1, ensure_ascii=False))

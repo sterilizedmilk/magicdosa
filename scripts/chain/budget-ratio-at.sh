@@ -1,6 +1,6 @@
 #!/bin/bash
 # Budget-randomization ratio measurement of one deck (user decision 2026-12-07, docs/league.md "Budget randomization
-# per deck"): run once per deck when it first turns on, to choose its p / f. Search vs search in the deck's mirror with
+# per deck"): run once per deck before its p / f are chosen, to choose its p / f. Search vs search in the deck's mirror with
 # one model (the champion, or MODEL=<generation>), side A on the full budget, side B randomized at each candidate of
 # league.json budget_random.ratio.candidates, plus a full-vs-full run for the games-per-core-hour baseline. Each run is
 # fixed length (budget_random.ratio.matches Bo3 matches, paired seeds, fresh league seed blocks recorded in the seed

@@ -849,14 +849,6 @@ def test_deck_cells_are_four_mirrors_of_net_argmax_vs_forge_ai_every_generation(
     assert len([x for x in league.plan(lg, "gen3", tmp_path / "runs") if "deck_cell" in x]) == 4
 
 
-def test_deck_turns_on_after_two_consecutive_generations_at_or_above_half():
-    on = league.deck_turns_on
-    assert on([0.5, 0.5], 2, 0.5) and on([0.3, 0.55, 0.6], 2, 0.5)
-    assert not on([0.6, 0.49], 2, 0.5) and not on([0.49, 0.6], 2, 0.5)
-    assert not on([None, 0.7], 2, 0.5)  # a generation without a counted cell breaks the run
-    assert not on([0.9], 2, 0.5)        # one generation is not two
-
-
 def _deck_bench(lg, gen, scores, ok=True):
     d = lg.gen_dir(gen)
     cells = {deck: {"matches": 30, "score": s, "finished": True, "health": {"ok": ok}}
@@ -864,42 +856,28 @@ def _deck_bench(lg, gen, scores, ok=True):
     (d / "benchmark.json").write_text(json.dumps({"generation": gen, "cells": {}, "deck_cells": cells}))
 
 
-def _more_gens(lg, tmp_path, *names):
-    for n in names:
-        pt, onnx = _files(tmp_path, n)
-        league.register(lg, n, pt, onnx, "x")
-
-
-def test_budget_judge_per_deck_state_and_a_gap_resets(lg, tmp_path):
+def test_budget_randomization_turns_on_only_by_hand(lg):
+    """2026-12-07: the automatic Forge AI-based turn-on rule is dropped. A deck is on only when league.json
+    budget_random.on names it; the deck cells, an old state.json entry or a good score turn nothing on."""
     izz, azo, yaw, rak = DECKS
-    _more_gens(lg, tmp_path, "gen5", "gen6", "gen7")
-    _deck_bench(lg, "gen3", {izz: 0.55, azo: 0.6, yaw: 0.7, rak: 0.2})
-    assert league.budget_judge(lg, "gen3") == []  # one generation only
-    lg.gen_dir("gen4").joinpath("benchmark.json").write_text(json.dumps({"deck_cells": {
-        izz: {"matches": 30, "score": 0.5, "finished": True, "health": {"ok": True}},
-        azo: {"matches": 30, "score": 0.45, "finished": True, "health": {"ok": True}},
-        yaw: {"matches": 30, "score": 0.7, "finished": True, "health": {"ok": False}},  # unaccepted run: not counted
-        rak: {"matches": 12, "score": 0.6, "finished": False, "health": {"ok": True}}}}))
-    on = league.budget_judge(lg, "gen4")
-    assert [e["deck"] for e in on] == [izz]
-    assert on[0]["generation"] == "gen4" and [(s["generation"], s["score"]) for s in on[0]["scores"]] == \
-        [("gen3", 0.55), ("gen4", 0.5)]
-    again = league.League(lg.root)
-    assert list(league.budget_state(again)) == [izz]  # state.json, per deck
-    assert [e["deck"] for e in again.state["events"] if e["event"] == "budget-random-on"] == [izz]
-    # Azorius: 0.45 at gen4 (below), 0.6 at gen5, no cell at gen6 (a gap), 0.6 at gen7: still off
-    _deck_bench(lg, "gen5", {azo: 0.6, yaw: 0.4, rak: 0.6})
-    _deck_bench(lg, "gen6", {yaw: 0.6, rak: 0.6})
-    _deck_bench(lg, "gen7", {azo: 0.6, yaw: 0.65, rak: 0.4})
-    assert [e["deck"] for e in league.budget_judge(lg, "gen5")] == []
-    assert [e["deck"] for e in league.budget_judge(lg, "gen6")] == [rak]  # gen5 0.6, gen6 0.6
-    assert [e["deck"] for e in league.budget_judge(lg, "gen7")] == [yaw]  # gen6 0.6, gen7 0.65
-    assert azo not in league.budget_state(lg)
-    assert league.budget_judge(lg, "gen7") == []  # a deck turns on once; it stays on (rak 0.4 at gen7)
-    assert set(league.budget_state(league.League(lg.root))) == {izz, rak, yaw}
+    assert league.DEFAULT_CONFIG["budget_random"]["on"] == [] and league.budget_on(lg) == []
+    assert not hasattr(league, "budget_judge") and "on_score" not in league.DEFAULT_CONFIG["budget_random"]
+    _deck_bench(lg, "gen3", {d: 0.9 for d in DECKS})
+    _deck_bench(lg, "gen4", {d: 0.9 for d in DECKS})
+    lg.state["budget_random"] = {izz: {"generation": "gen4", "scores": []}}  # the old automatic state: ignored
+    lg.config["budget_random"]["settings"] = {izz: {"full_budget_p": 0.25, "reduced_budget_fraction": 0.25}}
+    assert league.budget_on(lg) == [] and league.seat_budget_props(lg, "A", izz) == []
+    lg.config["budget_random"]["on"] = [izz, yaw]
+    assert league.budget_on(lg) == [izz, yaw]
+    assert league.seat_budget_props(lg, "A", izz) == ["-Dmagicdosa.sideA.magicdosa.search.fullBudgetP=0.25",
+                                                      "-Dmagicdosa.sideA.magicdosa.search.reducedBudgetFraction=0.25"]
+    assert league.seat_budget_props(lg, "B", yaw) == []  # on, but no p / f yet: full budget
+    lg.config["budget_random"]["on"] = [izz, "Unknown.dck"]
+    with pytest.raises(ValueError):
+        league.budget_on(lg)
 
 
-def test_bench_summary_turns_a_deck_on_from_its_mirror_cells(lg, tmp_path):
+def test_bench_summary_keeps_deck_cells_as_reference_and_turns_nothing_on(lg, tmp_path):
     runs, metrics = tmp_path / "runs", tmp_path / "metrics"
     metrics.mkdir()
     for gen in ("gen3", "gen4"):
@@ -911,14 +889,16 @@ def test_bench_summary_turns_a_deck_on_from_its_mirror_cells(lg, tmp_path):
         assert b["deck_cells"]["IzzetProwess.dck"]["score"] == 1.0
         assert b["deck_cells"]["Yawgmoth.dck"]["score"] == 0.5 and b["deck_cells"]["Yawgmoth.dck"]["finished"]
         assert "IzzetProwess.dck" not in b["cells"]
-    # gen3 and gen4 all at >= 50%: every deck on at gen4
-    assert [e["deck"] for e in b["budget_random_on"]] == DECKS
+    # gen3 and gen4 all at >= 50%: reference only, nothing turns on (2026-12-07)
+    assert "budget_random_on" not in b
+    assert league.budget_on(lg) == [] and "budget_random" not in lg.state
+    assert not [e for e in lg.state["events"] if e["event"] == "budget-random-on"]
 
 
 def test_seat_props_only_for_a_deck_that_is_on_with_its_ratio(lg):
     izz = "IzzetProwess.dck"
     assert league.seat_budget_props(lg, "A", izz) == []  # every deck starts off
-    league.budget_state(lg)[izz] = {"generation": "gen4", "scores": []}
+    lg.config["budget_random"]["on"] = [izz]
     assert league.seat_budget_props(lg, "A", izz) == []  # on, but p / f not chosen yet: full budget
     lg.config["budget_random"]["settings"] = {izz: {"full_budget_p": 0.25, "reduced_budget_fraction": 0.25}}
     assert league.seat_budget_props(lg, "B", izz) == ["-Dmagicdosa.sideB.magicdosa.search.fullBudgetP=0.25",

@@ -352,17 +352,14 @@ def test_selfplay_randomizes_only_the_seats_whose_deck_is_on(root):
     # seat (its side's own agent-core) the properties; the holdout never; shared props for both seats are refused.
     lp = loop.Loop(root, executor=Fake())
     assert not league.budget_random_props(lp.selfplay_plan()["props"])  # all off: nothing changes
-    lg = league.League(root)
-    league.budget_state(lg)["RakdosMidrange.dck"] = {"generation": "gen0", "scores": []}
-    lg.save()
     cfg = json.loads((root / "league.json").read_text())
-    cfg["budget_random"] = {"settings": {"RakdosMidrange.dck": {"full_budget_p": 0.5, "reduced_budget_fraction": 0.25}}}
+    cfg["budget_random"] = {"on": ["RakdosMidrange.dck"],  # turned on by hand (league.json), never automatically
+                            "settings": {"RakdosMidrange.dck": {"full_budget_p": 0.5, "reduced_budget_fraction": 0.25}}}
     (root / "league.json").write_text(json.dumps(cfg))
     lp = loop.Loop(root, executor=Fake())
     assert not league.budget_random_props(lp.selfplay_plan()["props"])  # Rakdos on, self-play is the Izzet mirror
-    lg = league.League(root)
-    league.budget_state(lg)["IzzetProwess.dck"] = {"generation": "gen0", "scores": []}
-    lg.save()
+    cfg["budget_random"]["on"].append("IzzetProwess.dck")
+    (root / "league.json").write_text(json.dumps(cfg))
     lp = loop.Loop(root, executor=Fake())
     assert not league.budget_random_props(lp.selfplay_plan()["props"])  # Izzet on, but no p / f yet
     cfg["budget_random"]["settings"]["IzzetProwess.dck"] = {"full_budget_p": 0.25, "reduced_budget_fraction": 0.25}
@@ -499,11 +496,9 @@ def test_matchup_weights_and_refusals(root):
 def test_cross_deck_units_randomize_only_the_side_whose_deck_is_on(root):
     # side A always plays deck0 and side B deck1 (h2hFixedSeats), so a side's own properties follow its deck
     _all_decks(root)
-    lg = league.League(root)
-    league.budget_state(lg)["RakdosMidrange.dck"] = {"generation": "gen0", "scores": []}
-    lg.save()
     cfg = json.loads((root / "league.json").read_text())
-    cfg["budget_random"] = {"settings": {"RakdosMidrange.dck": {"full_budget_p": 0.5, "reduced_budget_fraction": 0.25}}}
+    cfg["budget_random"] = {"on": ["RakdosMidrange.dck"],
+                            "settings": {"RakdosMidrange.dck": {"full_budget_p": 0.5, "reduced_budget_fraction": 0.25}}}
     (root / "league.json").write_text(json.dumps(cfg))
     lp = loop.Loop(root, executor=Fake())
     plan = lp.selfplay_plan()
