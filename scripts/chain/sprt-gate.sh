@@ -24,11 +24,14 @@
 # <dir>.unfinished/failed-<match>/ first; if the chunk log shows an OutOfMemoryError, both agent-cores of the retry get
 # SPRT_RETRY_XMX (default 4g). If the retry also ends without a result (or 3 retry JVMs crash), the match goes to
 # <dir>/excluded.txt with the cause, the SPRT prefix skips it, and sprt.txt and the eval summary's A3 line count it.
+# Helper scripts (sprt_status.py, eval_summary.py, gate_stats.py, samples.py) come from SPRT_SCRIPTS, the folder the sourcing
+# script sets for its own copy of the chain scripts (league-at.sh: its own folder); C by default.
+SPRT_SCRIPTS=${SPRT_SCRIPTS:-$C}
 SPRT_WORKERS=${SPRT_WORKERS:-5}
 SPRT_CHUNK=${SPRT_CHUNK:-2}
 SPRT_RETRY_XMX=${SPRT_RETRY_XMX:-4g}
 
-sprt_py() { python "$(cygpath -w $C/sprt_status.py)" "$@"; }
+sprt_py() { python "$(cygpath -w $SPRT_SCRIPTS/sprt_status.py)" "$@"; }
 
 # $1 chunk dir, $2 seed base, $3 first match, $4 matches, $5 prefix; rest: -D props
 sprt_chunk() {
@@ -182,15 +185,15 @@ sprt_reports() {
   local dir=$1 label=$2 name other
   name=$(basename $dir)
   { cat $dir/sprt.txt
-    python "$(cygpath -w $C/eval_summary.py)" "$(cygpath -w $dir)" | sed "s/trained (B)/$label (B)/; s/trained won/$label won/"
-    python "$(cygpath -w $C/gate_stats.py)" "$(cygpath -w $dir)" $label
+    python "$(cygpath -w $SPRT_SCRIPTS/eval_summary.py)" "$(cygpath -w $dir)" | sed "s/trained (B)/$label (B)/; s/trained won/$label won/"
+    python "$(cygpath -w $SPRT_SCRIPTS/gate_stats.py)" "$(cygpath -w $dir)" $label
     other=$(ls -d $dir/[cr][0-9]*/shards-* 2>/dev/null | xargs -n1 basename | sed 's/^shards-//' | sort -u | grep -v "^$label$" | head -1)
-    [ -n "$other" ] && python "$(cygpath -w $C/gate_stats.py)" "$(cygpath -w $dir)" $other
+    [ -n "$other" ] && python "$(cygpath -w $SPRT_SCRIPTS/gate_stats.py)" "$(cygpath -w $dir)" $other
   } > $dir/gate-summary.txt 2>&1
   mkdir -p $RUNS/metrics $RUNS/log-samples/$name
   ( cd $FORGE_GUI && $JAVA -Xmx1g -Dfile.encoding=UTF-8 -cp "$CP" magicdosa.agent.tools.BehaviorMetrics \
       --label $name --out "$(cygpath -w $RUNS/metrics/$name.md)" "$(cygpath -w $dir)" > $dir/metrics.log 2>&1 )
-  python "$(cygpath -w $C/samples.py)" "$(cygpath -w $dir)" $label 3 | tr -d '\r' | while IFS="$(printf '\t')" read -r lg out; do
+  python "$(cygpath -w $SPRT_SCRIPTS/samples.py)" "$(cygpath -w $dir)" $label 3 | tr -d '\r' | while IFS="$(printf '\t')" read -r lg out; do
     ( cd $FORGE_GUI && $JAVA -Xmx1g -Dfile.encoding=UTF-8 -cp "$CP" magicdosa.agent.tools.LogText "$lg" \
         "$(cygpath -w $RUNS/log-samples/$name/$out)" >> $dir/metrics.log 2>&1 )
   done

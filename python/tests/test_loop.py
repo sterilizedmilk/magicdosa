@@ -261,7 +261,18 @@ def test_threads_mode(root):
     lp = loop.Loop(root, executor=Fake())
     plan = lp.selfplay_plan()
     assert plan["units"] == [("u0", 0, 209)] and "-Dmagicdosa.h2hThreads=8" in plan["props"]
-    assert lp.league_at("promote")["env"] == {"NO_DECIDE": "1", "LEAGUE_THREADS": "8"}
+    assert lp.league_at("promote")["env"] == {"NO_DECIDE": "1", "LEAGUE_THREADS": "8", "LEAGUE_AGENT_XMX": "2g"}
+
+
+def test_chain_scripts_override(root, tmp_path):
+    lp = loop.Loop(root, executor=Fake())
+    assert Path(lp.league_at("bench")["argv"][1]).parent == Path(lp.cfg["chain_dir"])
+    cfg = json.loads((root / "league.json").read_text())
+    cfg["loop"]["chain_scripts"] = str(tmp_path / "chain-frozen")
+    (root / "league.json").write_text(json.dumps(cfg))
+    lp = loop.Loop(root, executor=Fake())
+    assert Path(lp.league_at("bench")["argv"][1]) == tmp_path / "chain-frozen" / "league-at.sh"
+    assert "chain-frozen" not in lp.classpath()  # builds and cp-template.txt stay in chain_dir
 
 
 def test_dry_run_prints_every_command_and_writes_nothing(root):
