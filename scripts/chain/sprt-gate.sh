@@ -1,6 +1,7 @@
 #!/bin/bash
 # SPRT gate runs (user decision 2026-11-29). Source this from a gate script that sets C, RUNS, DECKS, FORGE_GUI, JAVA,
-# CP (classpath), B (build hash), G3 (leaf model path) and defines log() and stop(), then call
+# CP (classpath), B (build hash, required), G3 (leaf model path, optional; seeds.txt records both) and defines log()
+# and stop(), then call
 #   sprt_gate_run <dir> <seed base> <gate kind> <match prefix ending in -> <side-B label> <notes> [-D props...]
 # Matches come from one shared queue in chunks of SPRT_CHUNK (default 2) matches, at most SPRT_WORKERS (default 5) chunks
 # at a time, one HeadToHead runner JVM per chunk (its agent-core JVMs beside it; one game per JVM, as before). Match j
@@ -100,9 +101,16 @@ sprt_gate_run() {
   shift 6
   name=$(basename $dir)
   case $prefix in *-) ;; *) log "$name: refused, match prefix '$prefix' must end in -"; return 1 ;; esac
+  # seeds.txt records the build and the leaf model (12-07: a gate script that set neither wrote "leaf  ; build ")
+  [ -n "${B:-}" ] || { log "$name: refused, B (build hash) is not set"; return 1; }
+  local leaf="not set (the models each side uses are in the run props)"
+  if [ -n "${G3:-}" ]; then
+    [ -f "$(cygpath -u "$G3")" ] || { log "$name: refused, G3 (leaf model) '$G3' is not a file"; return 1; }
+    leaf="$G3 $(sha256sum "$(cygpath -u "$G3")" | cut -c1-16)"
+  fi
   max=$(sprt_py --max-matches $kind | tr -d '\r') || { log "$name: unknown gate kind $kind"; return 1; }
   mkdir -p $dir
-  [ -f $dir/seeds.txt ] || echo "seeds $seed-$((seed+max-1)) (match j: seed $seed+j, ID $prefix""j, A in seat 0 when j is even); SPRT gate kind $kind, chunks of $SPRT_CHUNK matches, $SPRT_WORKERS workers; $notes; leaf $G3 $(sha256sum "$(cygpath -u $G3)" | cut -c1-16); build $B" > $dir/seeds.txt
+  [ -f $dir/seeds.txt ] || echo "seeds $seed-$((seed+max-1)) (match j: seed $seed+j, ID $prefix""j, A in seat 0 when j is even); SPRT gate kind $kind, chunks of $SPRT_CHUNK matches, $SPRT_WORKERS workers; $notes; leaf $leaf; build $B" > $dir/seeds.txt
   declare -A pid tries rdir
   local next=0 decided=0 stopped=0
   log "$name: SPRT gate $kind, matches 0-$((max-1)) in chunks of $SPRT_CHUNK, $SPRT_WORKERS workers"
