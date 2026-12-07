@@ -107,10 +107,9 @@ class ShadowStateCensusTest {
             "ShadowGame.firstTry", "ShadowGame.lastTry", "ShadowGame.stop", "ShadowGame.resumeAfterTurn",
             "ShadowGame.skipTestFrom", "ShadowGame.skipTestTo");
         rows(On.KEPT, Rebuilt.SET, "ShadowGame.gamesWon"); // the snapshot's match context
-        // the game itself (restored in place by the memento, the session's checkpoint and the controllers' copies; a
-        // rebuild makes a new game, session and controllers)
+        // the game itself (restored in place by the memento, the session's checkpoint and the controllers' copies, all
+        // three in TurnPoint; a rebuild makes a new game, session and controllers)
         rows(On.KEPT, Rebuilt.SET, "ShadowGame.game", "ShadowGame.session");
-        rows(On.KEPT, Rebuilt.KEPT, "ShadowRecovery.controllers");
         // the record: what has been read of it does not go back; a rebuild reads it again from the snapshot on
         rows(On.KEPT, Rebuilt.SET, "ShadowGame.opponentRecord", "ShadowGame.ingestedSeq", "ShadowLibrary.realShuffles");
         rows(On.KEPT, Rebuilt.KEPT, "ShadowGame.startDecisionIdx");
@@ -127,7 +126,7 @@ class ShadowStateCensusTest {
         // search: invalidated by the turn and the recovery counters they are compared with; a rebuild lets go of the
         // ones that hold the old game (ShadowSearchBridge.rebuilt: the anchor copy, the previous search's tree and copy)
         rows(On.KEPT, Rebuilt.KEPT, "ShadowSearchBridge.anchorAt", "ShadowSearchBridge.anchorRecoveries", "ShadowSearchBridge.anchorSeq",
-            "ShadowSearchBridge.reusePrevTurn", "ShadowSearchBridge.reusePrevRecoveries", "ShadowLibrary.searchLooks", "ShadowLibrary.searchSeqs");
+            "ShadowSearchBridge.reusePrevTurn", "ShadowSearchBridge.reusePrevRecoveries");
         rows(On.KEPT, Rebuilt.SET, "ShadowSearchBridge.anchorGame", "ShadowSearchBridge.reusePrev", "ShadowSearchBridge.justSearched",
             "ShadowSearchBridge.justSearchedGame");
         // subtree carry-over: the previous search, invalidated by the turn and the recovery counters it is compared
@@ -143,6 +142,9 @@ class ShadowStateCensusTest {
         // identities and libraries (a new belief sample: nothing pending, nothing held)
         rows(On.KEPT, Rebuilt.SET, "ShadowIdentity.pendingReveals", "ShadowIdentity.heldByEffect", "ShadowIdentity.revealsAheadAfterRebuild");
         rows(On.KEPT, Rebuilt.KEPT, "ShadowLibrary.libraryCorrections"); // a count (result)
+        // the searches' looks: facts of the record, keyed by its decision IDs and applied sequence numbers; not
+        // compared with the recovery counters
+        rows(On.KEPT, Rebuilt.KEPT, "ShadowLibrary.searchLooks", "ShadowLibrary.searchSeqs");
         // the session's client (inner class): the delegation of the decision just answered, taken by the decision
         // layer right after decide (DecisionExchange: delegateLast); a rebuild makes a new client
         rows(On.KEPT, Rebuilt.SET, "Client.delegateNext", "Client.pendingReal");
