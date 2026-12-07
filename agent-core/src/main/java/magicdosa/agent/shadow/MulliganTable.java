@@ -45,9 +45,13 @@ public final class MulliganTable {
     /** Matches kept per JVM (each seat of a match one or two entries: play and draw). */
     static final int CACHE_SIZE = 256;
 
-    /** The three levels and how they were got. */
+    /**
+     * The three levels and how they were got. {@code cached}: another request computed them, the first of this key
+     * ({@code firstGame}, {@code firstDecision}; told by the request, not by the cache's state, so a same-seed rerun in a
+     * JVM that still holds the table records the same flags).
+     */
     public record Values(double v6, double v5, double v4, int hands6, int hands5, int hands4, boolean cached,
-                         long evaluations) {
+                         long evaluations, String firstGame, long firstDecision) {
         /** The mulligan's value after {@code m} mulligans taken (the next level), or NaN where the seat must keep. */
         public double mulligan(int m) {
             return switch (m) {
@@ -58,8 +62,9 @@ public final class MulliganTable {
             };
         }
 
-        Values fromCache() {
-            return new Values(v6, v5, v4, hands6, hands5, hands4, true, evaluations);
+        Values asSeenBy(DecisionRequest r) {
+            boolean first = r.getGameId().equals(firstGame) && r.getDecisionId() == firstDecision;
+            return new Values(v6, v5, v4, hands6, hands5, hands4, !first, evaluations, firstGame, firstDecision);
         }
     }
 
@@ -127,7 +132,7 @@ public final class MulliganTable {
         synchronized (MulliganTable.class) {
             Values v = CACHE.get(key);
             if (v != null) {
-                return v.fromCache();
+                return v.asSeenBy(r);
             }
         }
         long t = magicdosa.agent.Timing.start(); // measurement only
@@ -165,7 +170,7 @@ public final class MulliganTable {
         double v4 = mean(best(pv, r, seat, h4, evaluations), Double.NEGATIVE_INFINITY);
         double v5 = mean(best(pv, r, seat, h5, evaluations), v4);
         double v6 = mean(best(pv, r, seat, h6, evaluations), v5);
-        return new Values(v6, v5, v4, h6.size(), h5.size(), h4.size(), false, evaluations[0]);
+        return new Values(v6, v5, v4, h6.size(), h5.size(), h4.size(), false, evaluations[0], r.getGameId(), r.getDecisionId());
     }
 
     private static List<Hand> hands(SplittableRandom rng, int mulligans, int n) {

@@ -52,7 +52,7 @@ class MulliganTableTest {
         for (int i = 0; i < 53 + m; i++) {
             o.addObjects(GameObject.newBuilder().setId(id++).setZone(Zone.ZONE_LIBRARY).setOwnerSeat(0));
         }
-        return DecisionRequest.newBuilder().setGameId(match + "-g1").setDecisionId(1).setSeat(0).setSeed(seed)
+        return DecisionRequest.newBuilder().setGameId(match + "-g1").setDecisionId(seed).setSeat(0).setSeed(seed)
             .setType(DecisionType.DECISION_TYPE_MULLIGAN)
             .addCandidates(Candidate.newBuilder().setKeep(true)).addCandidates(Candidate.newBuilder().setKeep(false))
             .setConstraints(SelectionConstraints.newBuilder().setMin(1).setMax(1)).setObservation(o).build();
@@ -130,6 +130,8 @@ class MulliganTableTest {
         assertFalse(MulliganTable.values(net, "model", request(3, 0, 7, "match-a", 1)).cached());
         assertFalse(MulliganTable.values(net, "model2", request(3, 0, 7, "match-a", 0)).cached());
         assertFalse(MulliganTable.values(net, "model", request(3, 0, 7, "match-b", 0)).cached());
+        // the first request asked again (a same-seed rerun in this JVM): the table it computed, recorded as computed
+        assertFalse(MulliganTable.values(net, "model", request(0, 0, 7, "match-a", 0)).cached());
         // a sideboarded 60 is another key
         DecisionRequest r = request(3, 0, 7, "match-a", 0);
         DecisionRequest boarded = r.toBuilder().setObservation(r.getObservation().toBuilder().setMatch(
