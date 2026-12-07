@@ -11,10 +11,9 @@ decisions; from generation 1 on). Needs a leaf model (`-Dmagicdosa.search.leafMo
   The policy head is not read and no search runs.
 - **Bottom cards:** every combination of the size asked (7, 21, 35 for 1, 2, 3); the best.
 - **Mulligan:** keep is the hand as it is (Forge asks for the bottom cards right after each mulligan, before asking keep
-  again; cards still owed when keeping would be bottomed the best way). Mulligan is the mean over
-  `-Dmagicdosa.pregame.samples` (16) hands of 7 dealt from the seat's current 60, each after its best bottom cards for
-  one more mulligan. Keep when keep >= mulligan. One level only: the design's recursive max(keep, mulligan) and the
-  precomputed per-pairing table are not done.
+  again; cards still owed when keeping would be bottomed the best way). Since 2026-12-07 (protocol 43) mulligan is the
+  next level's per-match mean value (V(6), V(5), V(4), computed backwards over 2,000 / 500 / 500 hands, reused by the
+  match's games): docs/mulligan-value.md. Before, it was the mean over 16 dealt hands, one level.
 - **Play or draw:** the mean over 16 dealt hands (both seats 7, the other seat's hidden) with each seat starting.
 - **Records:** decider MODEL, prior uniform, search skipped with the new cause `SEARCH_SKIP_REASON_VALUE_NETWORK`, the
   chosen option's value in `Diagnostics.value`, one step per card for bottom cards. No visits and a uniform prior, so
