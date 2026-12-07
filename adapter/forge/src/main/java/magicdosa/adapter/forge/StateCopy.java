@@ -86,6 +86,9 @@ public final class StateCopy {
         if (v == null) {
             return false;
         }
+        if (v instanceof com.google.protobuf.Internal.ProtobufList<?> p && !p.isModifiable()) {
+            return true; // a built message's repeated field (a controller keeps getChosenList() and the like)
+        }
         String n = v.getClass().getName();
         return n.startsWith("java.util.ImmutableCollections") || n.startsWith("java.util.Collections$Unmodifiable")
             || n.startsWith("java.util.Collections$Empty") || n.startsWith("java.util.Collections$Singleton")

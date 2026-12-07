@@ -59,6 +59,14 @@ class StateCopyTest {
         org.junit.jupiter.api.Assertions.assertTrue(e.getMessage().contains("EnumMap"), e.getMessage());
         org.junit.jupiter.api.Assertions.assertThrows(IllegalStateException.class,
             () -> StateCopy.of(new ConcurrentContainer(), Object.class));
+        // a built message's repeated field is unmodifiable: kept as it is
+        ProtoList built = new ProtoList();
+        StateCopy.of(built, Object.class).restore();
+        assertEquals(List.of(1, 2), built.chosen);
+    }
+
+    static final class ProtoList {
+        final List<Integer> chosen = magicdosa.protocol.v1.DecisionResponse.newBuilder().addChosen(1).addChosen(2).build().getChosenList();
     }
 
     static final class ArrayValues {
