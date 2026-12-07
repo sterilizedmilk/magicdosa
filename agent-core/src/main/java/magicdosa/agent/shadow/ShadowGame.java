@@ -908,7 +908,12 @@ public final class ShadowGame {
                 //카드가 공개되면 손패·라이브러리 사이에서 카드 정체를 교환), before the next request is built
                 if (real.getBodyCase() == Event.BodyCase.ZONE_MOVE && e.getBodyCase() == Event.BodyCase.ZONE_MOVE
                         && real.getZoneMove().getId() == e.getZoneMove().getId()) {
-                    shadowIdentity.identity(real.getZoneMove().getId(), real.getZoneMove().getOracleId(), false);
+                    // a shown card put into a library (Endurance's random order: G5) takes its identity from the
+                    // shown library cards only, once the whole group is there (ShadowIdentity.libraryGroup, at the next
+                    // decision or turn start): a trade now would take a hidden library card's sampled identity
+                    if (!ShadowIdentity.shownIntoLibrary(real.getZoneMove())) {
+                        shadowIdentity.identity(real.getZoneMove().getId(), real.getZoneMove().getOracleId(), false);
+                    }
                 } else if (real.getBodyCase() == Event.BodyCase.CARD_REVEALED) {
                     // also when the shadow revealed another card at this point (a search shows the searcher the
                     // library: the real cards get their identities before the choice is asked); the whole run of
@@ -965,6 +970,7 @@ public final class ShadowGame {
                     int swaps = result.identitySwaps;
                     GameRecord.Snapshot before = shadowRecovery.snapshotOfTurn(turn - 1);
                     shadowIdentity.revealsBetween(before == null ? -1 : before.snapshot().getSeq(), real.snapshot().getSeq());
+                    shadowIdentity.libraryGroup(real.snapshot().getObservation());
                     if (result.identitySwaps != swaps) {
                         s = s.toBuilder().setObservation(session.reask(magicdosa.protocol.v1.DecisionRequest.newBuilder()
                             .setSeat(viewer).build()).getObservation()).build();
@@ -1083,6 +1089,9 @@ public final class ShadowGame {
             // card put into a library in an order the stream does not show is placed as it really is)
             if (!beliefSamples) {
                 shadowLibrary.libraryCorrections += shadowLibrary.syncLibraries(id);
+                if (shadowIdentity.libraryGroup(real.getObservation())) {
+                    request = session.reask(request);
+                }
             } else {
                 // the cards the real stream takes from each library from here on go on top (robust to a different
                 // number of shuffles in the shadow, e.g. during mulligans)

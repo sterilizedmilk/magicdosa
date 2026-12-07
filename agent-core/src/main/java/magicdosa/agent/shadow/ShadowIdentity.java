@@ -167,6 +167,14 @@ final class ShadowIdentity {
     }
 
     boolean identity(long id, String oracle, boolean sync, boolean sameZoneOnly) {
+        return identity(id, oracle, sync, sameZoneOnly, Set.of(), Set.of());
+    }
+
+    /**
+     * {@code unlocked}: shown IDs that may still trade identities here; {@code alsoLocked}: other IDs that may not (see
+     * {@link #libraryGroup}).
+     */
+    boolean identity(long id, String oracle, boolean sync, boolean sameZoneOnly, Set<Long> unlocked, Set<Long> alsoLocked) {
         if (oracle.isEmpty()) {
             return false;
         }
@@ -178,9 +186,13 @@ final class ShadowIdentity {
         // ID to the card it trades with, and the effect would then move the card it holds under the other's ID (seen
         // live: Geier Reach Sanitarium discarding the card a later cast needs)
         Set<Long> locked = shownIds;
-        if (!heldByEffect.isEmpty() && shadowGame.game.getStack().isResolving()) {
+        if (!heldByEffect.isEmpty() && shadowGame.game.getStack().isResolving() || !unlocked.isEmpty() || !alsoLocked.isEmpty()) {
             locked = new java.util.HashSet<>(shownIds);
-            locked.addAll(heldByEffect);
+            locked.removeAll(unlocked);
+            locked.addAll(alsoLocked);
+            if (shadowGame.game.getStack().isResolving()) {
+                locked.addAll(heldByEffect);
+            }
         }
         int r = shadowGame.session.swapIdentity(id, oracle, locked, sync, sampledSixty, sameZoneOnly);
         if (r == 2) {
@@ -379,6 +391,40 @@ final class ShadowIdentity {
         return r;
     }
 
+    /**
+     * The library cards the viewer's observation names trade identities among themselves only: shown cards put into a
+     * library in a random order (Endurance: "puts all the cards from their graveyard on the bottom of their library in
+     * a random order") are named by the real moves, but the shadow's own random order gave the new IDs to other cards
+     * of the group, all of them shown and so locked (G5, error-sweep-1205: efyawgmoth-0-g2 D39, efyawgmoth-2-g1 D27).
+     * The hidden library cards stay out of it (a trade with one would show it). Both verifications; true when a card
+     * was swapped.
+     */
+    /** A card that moves face up from a public zone into a library (its identity is shown by the move). */
+    static boolean shownIntoLibrary(magicdosa.protocol.v1.ZoneMove m) {
+        return m.getTo() == magicdosa.protocol.v1.Zone.ZONE_LIBRARY && !m.getOracleId().isEmpty()
+            && m.getFrom() != magicdosa.protocol.v1.Zone.ZONE_LIBRARY && m.getFrom() != magicdosa.protocol.v1.Zone.ZONE_HAND;
+    }
+
+    boolean libraryGroup(magicdosa.protocol.v1.Observation o) {
+        Set<Long> group = new java.util.HashSet<>();
+        Set<Long> hidden = new java.util.HashSet<>();
+        for (var g : o.getObjectsList()) {
+            if (g.getZone() == magicdosa.protocol.v1.Zone.ZONE_LIBRARY && !g.getToken()) {
+                (g.getOracleId().isEmpty() ? hidden : group).add(g.getId());
+            }
+        }
+        boolean changed = false;
+        for (var g : o.getObjectsList()) {
+            if (group.contains(g.getId())) {
+                Card c = shadowGame.session.cardOf(g.getId());
+                if (c != null && !g.getOracleId().equals(shadowGame.keys.oracleId(c))) {
+                    changed |= identity(g.getId(), g.getOracleId(), true, true, group, hidden);
+                }
+            }
+        }
+        return changed;
+    }
+
     /** Verification ②: every identity the viewer's observation shows is taken; true when a card was swapped. */
     boolean reconcile(magicdosa.protocol.v1.Observation o) {
         for (var g : o.getObjectsList()) {
@@ -386,7 +432,7 @@ final class ShadowIdentity {
                 shownIds.add(g.getId());
             }
         }
-        boolean changed = false;
+        boolean changed = libraryGroup(o);
         for (var g : o.getObjectsList()) {
             if (!g.getOracleId().isEmpty() && !g.getToken()) {
                 changed |= identity(g.getId(), g.getOracleId());
