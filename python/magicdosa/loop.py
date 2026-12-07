@@ -56,6 +56,10 @@ STEPS = ["selfplay", "collect", "input-coverage", "train", "export", "register",
 DEFAULT_LOOP: Dict = {
     "build": None,  # frozen build hash under <chain_dir>/builds (freeze-build.sh); required for game steps
     "chain_dir": "E:/magicdosa-runs/chain",
+    # folder of the league-at.sh the league runs use, with its sprt-gate.sh and helper scripts beside it (a frozen copy of
+    # scripts/chain, so a run keeps its scripts while the shared chain_dir moves on); None: chain_dir. Builds and
+    # cp-template.txt stay in chain_dir.
+    "chain_scripts": None,
     "forge_gui": "E:/workspace/magicdosa/forge/forge-gui",
     "java": "E:/jdk/jdk17/bin/java",
     "bash": "bash",
@@ -623,9 +627,10 @@ class Loop:
         env = {"NO_DECIDE": "1"}
         if self.cfg["parallel"]["mode"] == "threads":
             env["LEAGUE_THREADS"] = str(self.cfg["parallel"]["threads"])
+            env["LEAGUE_AGENT_XMX"] = self.cfg["agent_xmx"]  # one agent-core per side plays all the lanes' games
         else:
             env["SPRT_WORKERS"] = str(self.cfg["parallel"]["workers"])
-        script = str(Path(self.cfg["chain_dir"]) / "league-at.sh")
+        script = str(Path(self.cfg.get("chain_scripts") or self.cfg["chain_dir"]) / "league-at.sh")
         return {"argv": [self.cfg["bash"], script, str(self.root), self.gen, str(self.cfg["build"]), only],
                 "env": env, "log": self.log(f"league-at-{only}")}
 

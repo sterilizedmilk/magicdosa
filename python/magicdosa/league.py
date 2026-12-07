@@ -1245,12 +1245,37 @@ def check_prior_props(lg: League, name: str, props: Sequence[str]) -> None:
             raise SystemExit(f"-Dmagicdosa.search.prior=policy refused: {why}")
 
 
+def h2h_label(props: Sequence[str], side: str) -> str:
+    """The name HeadToHead gives side A or B of a run with these properties (HeadToHead.label): its shards folder is
+    shards-<name>. forge-ai / forge-ai-flatmc, random, network, or x<budget multiplier> for a searching side; when both
+    sides get the same name, -A / -B follow it."""
+    def one(s: str, multiplier: str) -> str:
+        val = {}
+        for p in props:
+            if p.startswith("-D") and "=" in p:
+                k, v = p[2:].split("=", 1)
+                val[k] = v
+        policy = val.get(f"magicdosa.agentPolicy{s}", val.get("magicdosa.agentPolicy", "random"))
+        if policy == "forge-ai":
+            return "forge-ai-flatmc" if val.get(f"magicdosa.flatMonteCarlo{s}") == "true" else "forge-ai"
+        if policy in ("random", "network"):
+            return policy
+        return "x" + val.get(f"magicdosa.agentBudgetMultiplier{s}", multiplier)
+    a, b = one("A", "1"), one("B", "4")
+    return (a if side == "A" else b) + (f"-{side}" if a == b else "")
+
+
 def entropy_shards(lg: League, name: str, plan: Sequence[Dict]) -> List[str]:
-    """Shards of generation `name` (its shards-<name> folders) in the prior-health entropy runs of a gen0_runs plan.
-    Crashed, unfinished and repro folders never count (finetune.not_training_data)."""
+    """Shards of generation `name` (side B, HeadToHead's shards-<h2h_label> folder of that side) in the prior-health
+    entropy runs of a gen0_runs plan. Crashed, unfinished and repro folders never count (finetune.not_training_data).
+    (Until 12-07 this looked for shards-<name>, a folder HeadToHead never writes: the search side's is shards-x1.)"""
     want = set(lg.config["gen0_acceptance"]["prior_health"].get("entropy_runs", []))
-    dirs = [p["dir"] for p in plan if p["accept"] in want and Path(p["dir"]).exists()]
-    return [q for q in holdout_paths({"kind": "runs", "runs": dirs}) if f"shards-{name}" in Path(q).parts]
+    out = []
+    for p in plan:
+        if p["accept"] in want and Path(p["dir"]).exists():
+            own = "shards-" + h2h_label(p["props"], "B")
+            out += [q for q in holdout_paths({"kind": "runs", "runs": [p["dir"]]}) if own in Path(q).parts]
+    return out
 
 
 def gen0_acceptance(lg: League, name: str, runs: str | Path, value_fn=holdout_value,

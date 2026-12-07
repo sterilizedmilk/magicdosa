@@ -14,8 +14,13 @@
 # chunks finish). Environment: NO_DECIDE=1 plays the runs only (the generation loop, magicdosa.loop, runs the summaries,
 # alarms and the decision itself); LEAGUE_THREADS=N plays each chunk's N matches on N threads of one runner JVM
 # (-Dmagicdosa.h2hThreads=N, needs the Forge 2.0.17 branch) instead of one JVM per chunk of 2 (SPRT_WORKERS processes).
+# Scripts: sprt-gate.sh and its helpers come from this script's own folder (SPRT_SCRIPTS), so a frozen copy of scripts/chain
+# (loop.chain_scripts) runs with its own versions; builds, cp-template.txt, diag.log and GATE-STOP stay in C.
+# LEAGUE_AGENT_XMX=<size> sets each agent-core's heap in threads mode (default 2g from sprt-gate.sh; 12 games per
+# agent-core need about 4g, metrics/search-copy-perf-1201.md).
 # Runs go to $RUNS/league-runs/league-<generation>-<promote|bench-<opponent>-<mode>>/.
 C=/e/magicdosa-runs/chain
+SPRT_SCRIPTS=$(cd "$(dirname "$0")" && pwd)
 RUNS=/e/magicdosa-runs
 DECKS=${DECKS:-E:/workspace/magicdosa/decks}
 FORGE_GUI=E:/workspace/magicdosa/forge/forge-gui
@@ -28,10 +33,11 @@ CP=$(cat $C/cp-template.txt); CP=${CP//__CLASSES__/$(cygpath -w $BUILD)}
 G3=$ROOT/generations/$GEN/model.onnx  # seeds.txt records it; the models each side uses are in the run props
 log() { echo "$(date '+%F %T') $*" >> $C/diag.log; }
 stop() { [ -f $C/GATE-STOP ] || [ -f "$(cygpath -u "$ROOT")/STOP" ]; }
-. $C/sprt-gate.sh
+. $SPRT_SCRIPTS/sprt-gate.sh
 THREAD_PROPS=""
 if [ -n "${LEAGUE_THREADS:-}" ]; then
   SPRT_WORKERS=1 SPRT_CHUNK=$LEAGUE_THREADS THREAD_PROPS="-Dmagicdosa.h2hThreads=$LEAGUE_THREADS"
+  [ -n "${LEAGUE_AGENT_XMX:-}" ] && THREAD_PROPS="$THREAD_PROPS -Dmagicdosa.agentXmx=$LEAGUE_AGENT_XMX"
 fi
 OUT=$RUNS/league-runs
 mkdir -p $OUT
