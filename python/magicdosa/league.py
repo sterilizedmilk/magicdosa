@@ -64,9 +64,17 @@ DEFAULT_CONFIG: Dict = {
     # Alarms (user directive 2026-11-29 item 3). Any triggered alarm holds the promotion.
     "alarms": {
         # policy entropy per decision type on the holdout: alarm if the mean is above flat_ratio x the uniform entropy
-        # (a flattened policy), or differs from the reference generation's by more than change_ratio (either way)
+        # (a flattened policy)
         "entropy_flat_ratio": 0.95,
-        "entropy_change_ratio": 0.5,
+        # fit to the generation's own training target (user decision 2026-12-08, metrics/diag-1208b section 1): on the
+        # holdout rows the policy trains on, the completed-Q target per row; excess = CE(target, policy) - H(target),
+        # excess share = excess / (log n - H(target)) (0: the policy is the target, 1: as far as the uniform policy).
+        # Alarm if a decision type's excess share is above excess_share_max, or if its excess rose over the parent's
+        # by more than excess_change_ratio x the parent's excess and excess_change_min nats; the parent comparison
+        # only when both trained on the same kind of policy target (not imitation -> completed-Q)
+        "excess_share_max": 0.9,
+        "excess_change_ratio": 0.5,
+        "excess_change_min": 0.05,
         # KL(reference || new) on the holdout, the unweighted mean over decision types (nats)
         "kl_max": 0.5,
         "min_rows": 50,  # decision types with fewer holdout rows are reported, not alarmed nor averaged
@@ -1770,12 +1778,23 @@ def kl(p: np.ndarray, q: np.ndarray, mask: np.ndarray, eps: float = 1e-9) -> np.
     return np.where(mask & (pp > 0), pp * np.log(np.where(pp > 0, pp, 1.0) / qq), 0.0).sum(-1)
 
 
+def cross_entropy(t: np.ndarray, p: np.ndarray, mask: np.ndarray, eps: float = 1e-12) -> np.ndarray:
+    """CE(t, p) per row over the masked candidates."""
+    return -np.where(mask & (t > 0), t * np.log(np.maximum(np.where(mask, p, 1.0), eps)), 0.0).sum(-1)
+
+
 def policy_stats(new: np.ndarray, ref: Optional[np.ndarray], mask: np.ndarray, dtype: np.ndarray,
-                 trained: Optional[np.ndarray] = None) -> Dict:
+                 trained: Optional[np.ndarray] = None, target: Optional[np.ndarray] = None,
+                 has_target: Optional[np.ndarray] = None, ref_excess: bool = False) -> Dict:
     """Per decision type over rows with 2+ candidates: mean policy entropy of new and reference, mean KL(ref || new).
     Only decision types the play policy learns count (not shards.NOT_PLAY_POLICY: mulligan, bottom cards, play/draw
     and sideboard get no policy loss, so their output is whatever the shared head gives), and, when `trained` is
-    given, only the rows the policy trains on (policy_trained_rows)."""
+    given, only the rows the policy trains on (policy_trained_rows).
+
+    With `target` (the training-target distribution per row, holdout_targets) and `has_target`: on those of the rows
+    with a target, the target entropy, CE(target, new), excess = CE - H(target), the uniform policy's excess
+    (log n - H(target)) and excess_share = excess / uniform excess; with `ref_excess` also the reference's CE and
+    excess on the same rows (only when both generations trained on the same kind of target)."""
     from . import shards
     multi = (mask.sum(-1) >= 2) & ~np.isin(dtype, shards.NOT_PLAY_POLICY)
     if trained is not None:
@@ -1788,6 +1807,19 @@ def policy_stats(new: np.ndarray, ref: Optional[np.ndarray], mask: np.ndarray, d
         if ref is not None:
             r["entropy_ref"] = float(entropy(ref[s], mask[s]).mean())
             r["kl_ref_new"] = float(kl(ref[s], new[s], mask[s]).mean())
+        if target is not None:
+            st = s & np.asarray(has_target, bool)
+            r["target_rows"] = int(st.sum())
+            if st.any():
+                t, m = target[st], mask[st]
+                h_t = float(entropy(t, m).mean())
+                ce = float(cross_entropy(t, new[st], m).mean())
+                uni = float(np.log(m.sum(-1)).mean()) - h_t
+                r.update(target_entropy=h_t, ce=ce, excess=ce - h_t, uniform_excess=uni,
+                         excess_share=(ce - h_t) / uni if uni > 0 else float("nan"))
+                if ref is not None and ref_excess:
+                    ce_ref = float(cross_entropy(t, ref[st], m).mean())
+                    r.update(ce_ref=ce_ref, excess_ref=ce_ref - h_t)
         out[str(int(d))] = r
     return out
 
@@ -1825,6 +1857,50 @@ def policy_outputs(checkpoint: str | Path, tables) -> tuple:
             dtypes.append(np.asarray(x["decision_type"]))
             trained.append(policy_trained_rows(_t)[_rows])
     return np.concatenate(probs), np.concatenate(masks), np.concatenate(dtypes), np.concatenate(trained)
+
+
+def holdout_targets(tables, target: Dict) -> tuple:
+    """The training target per holdout row, in policy_outputs' row order and width: the target distribution and
+    whether the row has one (finetune.batch under `target`, e.g. finetune.completed_q_target)."""
+    from . import finetune
+    from .diag import _batches
+    width = max((int(t.column("cand_kind").combine_chunks().value_lengths().to_numpy().max()) for t in tables
+                 if t.num_rows), default=1)
+    dists, has = [], []
+    for t, rows, _x in _batches(tables):
+        y = finetune.batch(t, rows, target=target)["targets"]
+        pt = y["policy_target"]
+        pad = width - pt.shape[1]
+        if pad > 0:
+            pt = np.pad(pt, ((0, 0), (0, pad)))
+        dists.append(pt[:, :width].astype(np.float64))
+        has.append(np.asarray(y["policy_mask"], bool))
+    return np.concatenate(dists), np.concatenate(has)
+
+
+def policy_target_of(checkpoint: str | Path) -> str:
+    """The kind of policy target a checkpoint learned: its recorded `policy_target` (finetune, 2026-12-08); else a
+    finetune checkpoint (it has `epoch` and `init`) took finetune's default, completed-q, as every league generation
+    does; else "imitation" (pretrain on imitation shards: one Forge AI move per decision)."""
+    import torch
+    ck = torch.load(str(checkpoint), map_location="cpu", weights_only=False)
+    pt = ck.get("policy_target")
+    if pt:
+        return pt["kind"] if isinstance(pt, dict) else str(pt)
+    return "completed-q" if "epoch" in ck and "init" in ck else "imitation"
+
+
+def generation_policy_target(lg: "League", name: str) -> str:
+    """meta.json `policy_target` if a person or register recorded one, else the checkpoint's (policy_target_of)."""
+    f = lg.gen_dir(name) / "meta.json"
+    meta = json.loads(f.read_text(encoding="utf-8")) if f.exists() else {}
+    return meta.get("policy_target") or policy_target_of(lg.model(name, "pt"))
+
+
+def holdout_target_spec(lg: "League") -> Dict:
+    """The completed-Q target the league's generations train on (finetune defaults and league generation q_floor)."""
+    from . import finetune
+    return finetune.completed_q_target(q_floor=lg.config.get("generation", {}).get("q_floor"))
 
 
 def score_drop_significant(new: Dict, old: Dict, z: float = 1.96) -> bool:
@@ -1874,9 +1950,18 @@ def check_alarms(cfg: Dict, policy: Optional[Dict], bench: Optional[Dict], champ
         if r["entropy"] > a["entropy_flat_ratio"] * r["uniform"]:
             out.append(f"policy entropy, decision type {d}: {r['entropy']:.3f} > {a['entropy_flat_ratio']} x uniform "
                        f"{r['uniform']:.3f} (flattened, {r['rows']} rows)")
-        if r.get("entropy_ref", 0) > 0 and abs(r["entropy"] / r["entropy_ref"] - 1) > a["entropy_change_ratio"]:
-            out.append(f"policy entropy, decision type {d}: {r['entropy']:.3f} vs reference {r['entropy_ref']:.3f} "
-                       f"(change over {100 * a['entropy_change_ratio']:.0f}%, {r['rows']} rows)")
+        if r.get("target_rows", 0) >= a["min_rows"] and "excess_share" in r:
+            if r["excess_share"] > a["excess_share_max"]:
+                out.append(f"policy fit, decision type {d}: excess over the training target {r['excess']:.3f} is "
+                           f"{r['excess_share']:.2f} of the uniform policy's {r['uniform_excess']:.3f} "
+                           f"(> {a['excess_share_max']}, target entropy {r['target_entropy']:.3f}, "
+                           f"{r['target_rows']} rows)")
+            if "excess_ref" in r:
+                rise = r["excess"] - r["excess_ref"]
+                if rise > a["excess_change_min"] and rise > a["excess_change_ratio"] * max(r["excess_ref"], 0.0):
+                    out.append(f"policy fit, decision type {d}: excess over the training target {r['excess']:.3f} vs "
+                               f"reference {r['excess_ref']:.3f} (up over {100 * a['excess_change_ratio']:.0f}% and "
+                               f"{a['excess_change_min']} nats, {r['target_rows']} rows)")
         if "kl_ref_new" in r:
             kls.append(r["kl_ref_new"])
     if kls and sum(kls) / len(kls) > a["kl_max"]:
@@ -1900,12 +1985,15 @@ def check_alarms(cfg: Dict, policy: Optional[Dict], bench: Optional[Dict], champ
     return out
 
 
-def alarms(lg: League, name: str, use_policy: bool = True, policy_fn=policy_outputs) -> Dict:
+def alarms(lg: League, name: str, use_policy: bool = True, policy_fn=policy_outputs, target_fn=holdout_targets,
+           kind_fn=generation_policy_target) -> Dict:
     ref = lg.gen(name).get("parent") or lg.state["champion"]
     notes = []
     policy = None
     by_part: Dict[str, Dict] = {}
     parts = holdout_parts(lg)
+    has_ref = bool(ref and ref != name)
+    kinds = {}
     if not use_policy:
         notes.append("policy entropy/KL skipped (--no-policy)")
     elif not parts:
@@ -1913,18 +2001,36 @@ def alarms(lg: League, name: str, use_policy: bool = True, policy_fn=policy_outp
     else:
         # each holdout part on its own (2026-12-07: the Izzet holdout and the multi-deck one both raise alarms)
         from . import shards
-        if not (ref and ref != name):
-            notes.append("no reference generation: entropy reported, KL and entropy ratio not checked")
+        if not has_ref:
+            notes.append("no reference generation: entropy reported, KL and excess against a reference not checked")
+        # fit to the training target (2026-12-08): only for a generation trained on the completed-Q target the
+        # holdout rows give; against the reference only if it trained on the same kind of target
+        kinds = {g: kind_fn(lg, g) for g in ([name, ref] if has_ref else [name])}
+        spec = holdout_target_spec(lg)
+        fit = kinds[name] == spec["kind"]
+        ref_fit = fit and has_ref and kinds[ref] == kinds[name]
+        if not fit:
+            notes.append(f"policy fit to the training target not checked: {name} trained on {kinds[name]}, the "
+                         f"holdout target is {spec['kind']}")
+        elif has_ref and not ref_fit:
+            notes.append(f"excess against {ref} not compared: {ref} trained on {kinds[ref]}, {name} on {kinds[name]}")
         for label, paths in parts:
             tables = [shards.read_shard(p, holdout_protocols(lg)) for p in paths]
             p_new, mask, dtype, *rest = policy_fn(lg.model(name, "pt"), tables)
             trained = rest[0] if rest else None
             p_ref = None
-            if ref and ref != name:
+            w = p_new.shape[1]
+            if has_ref:
                 p_ref, mask_ref, *_ = policy_fn(lg.model(ref, "pt"), tables)
-                w = min(p_new.shape[1], p_ref.shape[1])
-                p_new, p_ref, mask = p_new[:, :w], p_ref[:, :w], mask[:, :w]
-            by_part[label] = policy_stats(p_new, p_ref, mask, dtype, trained)
+                w = min(w, p_ref.shape[1])
+                p_ref = p_ref[:, :w]
+            tgt, has_t = target_fn(tables, spec) if fit else (None, None)
+            if tgt is not None:
+                w = min(w, tgt.shape[1])
+                tgt = tgt[:, :w]
+                p_ref = p_ref[:, :w] if p_ref is not None else None
+            p_new, mask = p_new[:, :w], mask[:, :w]
+            by_part[label] = policy_stats(p_new, p_ref, mask, dtype, trained, tgt, has_t, ref_fit)
         policy = by_part[parts[0][0]]
     bf = lg.gen_dir(name) / "benchmark.json"
     bench = json.loads(bf.read_text(encoding="utf-8")) if bf.exists() else None
@@ -1945,7 +2051,7 @@ def alarms(lg: League, name: str, use_policy: bool = True, policy_fn=policy_outp
     if rechecks:
         notes.append("light benchmark cells with alarms wait for a full-length recheck (league-at.sh recheck, then "
                      "bench-summary and alarms again): " + ", ".join(r["cell"] for r in rechecks))
-    out = {"generation": name, "time": _now(), "reference": ref, "champion": champ,
+    out = {"generation": name, "time": _now(), "reference": ref, "champion": champ, "policy_targets": kinds,
            "triggered": triggered, "rechecks": rechecks, "notes": notes, "policy": policy,
            **({"policy_by_holdout": by_part} if len(by_part) > 1 else {})}
     (lg.gen_dir(name) / "alarms.json").write_text(json.dumps(out, indent=1, ensure_ascii=False), encoding="utf-8")
