@@ -1113,4 +1113,53 @@ class ShadowScenarioTest {
             clean(r);
         }
     }
+
+    /**
+     * 2026-12-08 (found building the scenario below): the other seat is an agent and its Endurance's "up to one target
+     * player" targets seat 0. The shadow's Forge AI chose no target there (seat 0's graveyard holds only basic lands), and
+     * the recorded targets replaced only as many targets as Forge AI had chosen: the trigger stayed without one and moved
+     * no graveyard. A trigger with one targeting part now takes as many recorded targets as it allows.
+     */
+    @Test
+    void theOtherSeatsUpToOneTriggerTakesItsRecordedTarget() throws Exception {
+        String endurance = Scenario.keys().oracleIdByName("Endurance");
+        for (String name : new String[] {"upto-0", "upto-1", "upto-2"}) { // names seed the games
+            Scenario s = new Scenario(name, 5, 1);
+            s.seat(0).deck("Island", 30).deck("Plains", 30)
+                .library("Island", "Plains", "Island", "Plains").hand("Island")
+                .battlefield("Island", "Plains")
+                .graveyard("Island", "Plains", "Island");
+            s.seat(1).deck("Forest", 30).deck("Endurance", 4)
+                .library("Forest", "Forest", "Forest", "Forest").hand("Endurance")
+                .battlefield("Forest", "Forest", "Forest");
+            boolean[] cast = {false};
+            s.seat1Script = r -> {
+                int pick = -1;
+                if (r.getType() == magicdosa.protocol.v1.DecisionType.DECISION_TYPE_PRIORITY && !cast[0]) {
+                    for (int i = 0; i < r.getCandidatesCount() && pick < 0; i++) {
+                        if (r.getCandidates(i).hasCastSpell()
+                                && r.getCandidates(i).getCastSpell().getSpell().getCard().getOracleId().equals(endurance)) {
+                            pick = i;
+                            cast[0] = true;
+                        }
+                    }
+                } else if (r.getType() == magicdosa.protocol.v1.DecisionType.DECISION_TYPE_TARGET) {
+                    for (int i = 0; i < r.getCandidatesCount() && pick < 0; i++) {
+                        if (r.getCandidates(i).hasTarget() && r.getCandidates(i).getTarget().hasPlayerSeat()
+                                && r.getCandidates(i).getTarget().getPlayerSeat() == 0) {
+                            pick = i;
+                        }
+                    }
+                }
+                return pick < 0 ? null : magicdosa.protocol.v1.DecisionResponse.newBuilder().setGameId(r.getGameId())
+                    .setDecisionId(r.getDecisionId()).addChosen(pick).build();
+            };
+            ShadowGame.Result r = s.play(2);
+            assertTrue(cast[0], name + ": seat 1 did not cast Endurance");
+            assertEquals(3, s.events.stream().filter(e -> e.hasZoneMove() && e.getZoneMove().getOwnerSeat() == 0
+                && e.getZoneMove().getFrom() == magicdosa.protocol.v1.Zone.ZONE_GRAVEYARD
+                && e.getZoneMove().getTo() == magicdosa.protocol.v1.Zone.ZONE_LIBRARY).count(), name + ": seat 0's graveyard did not go to its library");
+            clean(r);
+        }
+    }
 }

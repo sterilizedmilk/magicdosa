@@ -123,12 +123,21 @@ final class EventTranslator {
         }
         List<List<GameObject>> plan = new ArrayList<>();
         int k = 0;
+        int targeting = 0;
+        for (SpellAbility s = sa; s != null; s = s.getSubAbility()) {
+            targeting += s.usesTargeting() ? 1 : 0;
+        }
         for (SpellAbility s = sa; s != null; s = s.getSubAbility()) {
             if (!s.usesTargeting()) {
                 continue;
             }
             List<GameObject> objects = new ArrayList<>();
-            for (int i = 0; i < s.getTargets().size(); i++) {
+            // as many as Forge AI chose; with one targeting part, as many as the record names: "up to one target
+            // player" where Forge AI chose none (2026-12-08: the other seat's Endurance targeted seat 0 in the real
+            // game, the shadow's had no target and moved no graveyard)
+            int n = targeting == 1 ? Math.min(recorded.size(), Math.max(s.getTargets().size(), s.getMaxTargets()))
+                : s.getTargets().size();
+            for (int i = 0; i < n; i++) {
                 if (k >= recorded.size()) {
                     return;
                 }
