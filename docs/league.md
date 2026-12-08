@@ -132,7 +132,8 @@ thresholds are in `league.json` under `alarms`.
 | alarm | condition (default) |
 | --- | --- |
 | Flattened policy | Mean policy entropy of a decision type on the holdout is above `entropy_flat_ratio` (0.95) × its uniform entropy. |
-| Entropy change | Mean entropy of a decision type differs from the reference generation's by more than `entropy_change_ratio` (±50%), in either direction. |
+| Policy fit to the training target (2026-12-08) | A decision type's excess share is above `excess_share_max` (0.9): the policy's cross-entropy to its own training target is nearly as far above the target's entropy as the uniform policy's is (below). |
+| Policy fit against the reference (2026-12-08) | A decision type's excess rose over the reference generation's by more than `excess_change_ratio` (50%) of the reference's excess and by more than `excess_change_min` (0.05 nats). A fall is no alarm. Only when both generations trained on the same kind of policy target. |
 | KL | KL(reference ‖ new) on the holdout, as the unweighted mean over decision types, exceeds `kl_max` (0.5 nats). |
 | Behaviour, worse direction only | `① kill not closed`, `② free damage missed` or `③ land not played` rises by `behaviour_worse` (10 points) or more against the champion's same benchmark cell. |
 | Behaviour, either direction | `④ pass share` moves by `behaviour_either` (10 points) or more. |
@@ -144,6 +145,44 @@ Only decision types the play policy learns count: mulligan, bottom cards, play/d
 (`shards.NOT_PLAY_POLICY`), so their output is left out. Only rows the policy trains on count: model-decided rows
 with a completed search (`league.policy_trained_rows`).
 Mean turns is reported only and never raises an alarm.
+
+**Policy fit (user decision 2026-12-08, `metrics/diag-1208b` section 1).** The entropy alarm used to compare a
+generation's policy entropy with its parent's (±50%). gen1-b raised it on all six decision types only because gen0
+was trained by imitation (one Forge AI move per decision) and so was sharp: a change of training target, not a
+fault. The policy is now judged against its own training target instead. On the holdout rows the policy trains on
+that have a target, `league.holdout_targets` computes the completed-Q target (`finetune.completed_q_target`, the
+league's `generation.q_floor`), the same target finetune trains on. Per decision type:
+
+- `target_entropy` = mean H(target), `ce` = mean CE(target, policy), `excess` = `ce` − `target_entropy`;
+- `uniform_excess` = mean log n − `target_entropy` (the uniform policy's excess: its CE is log n);
+- `excess_share` = `excess` / `uniform_excess`: 0 when the policy is its target, 1 when it is as far from it as
+  the uniform policy.
+
+The share is checked only for a generation trained on the completed-Q target (`league.generation_policy_target`:
+meta.json `policy_target`, else the checkpoint's: finetune records `policy_target` since 2026-12-08, an older
+finetune checkpoint took its default completed-q, anything else is `imitation`). The excess is compared with the
+reference only when the reference trained on the same kind of target, so gen0 (imitation) → gen1 is not compared;
+`alarms.json` records both kinds in `policy_targets` and says in `notes` what was not checked. The parent's policy
+entropy is reported (`entropy_ref`) but no longer alarmed; the flat check (0.95 × uniform entropy) stays.
+
+Thresholds, from the league-e11 holdout (diag-1208b `entropy.json`):
+
+| type | rows | H(target) | uniform excess | gen1-b excess | share | gen1 share |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 PRIORITY | 9,111 | .227 | .759 | .257 | .34 | .36 |
+| 2 TARGET | 897 | .225 | .900 | .218 | .24 | .24 |
+| 3 DECLARE_ATTACKERS | 997 | .169 | .673 | .155 | .23 | .25 |
+| 4 DECLARE_BLOCKERS | 153 | .392 | .660 | .426 | .64 | .65 |
+| 5 CHOOSE_OPTION | 465 | .156 | .537 | .277 | .52 | .52 |
+| 6 CHOOSE_CARDS | 1,485 | .529 | .553 | .393 | .71 | .78 |
+
+gen1-b's largest share is 0.71 (gen1's 0.78) and a policy as flat as uniform has 1.0 on every type, so
+`excess_share_max` 0.9 does not fire on gen1-b and does fire on a uniform policy. Part of every excess is search noise
+that no network can fit (diag-1208b: 0.02–0.13 nats by type), so a share near 0 is not expected. gen1-b's parent is gen0
+(imitation), so its excess is not compared; against gen1, as the scale of a same-target comparison, gen1-b's excess
+differs by under 10% per type (largest rise .003 nats, type 2), far under the 50% and 0.05-nat rise that
+`excess_change_ratio` and `excess_change_min` need. The absolute floor keeps a tiny excess that doubles
+(say .02 → .06) from firing.
 
 How entropy and KL are computed: the PyTorch checkpoints of the new generation and of the reference (its parent,
 the champion when it was registered) run over the same fixed holdout. This is cheaper than reading logged outputs,
@@ -549,7 +588,7 @@ These settle the six open questions the first version listed.
    `selfplay` step in mode `all` plays it by itself when it is missing (`Loop.make_multideck_holdout`; or
    `python -m magicdosa.loop holdout-decks <root>`). The Izzet holdout stays.
    Both are read: `league.holdout_parts` splits `holdout.txt` into the first holdout (`holdout`) and each labelled
-   addition; once there are two parts, the policy alarms (flattened entropy, entropy change, KL) run on each part on
+   addition; once there are two parts, the policy alarms (flattened entropy, fit to the training target, KL) run on each part on
    its own and fire per part (`holdout <part>: ...`, `alarms.json` `policy_by_holdout`), and `value.json` /
    `value-trend.md` report the value head per part (`by_holdout`, "By holdout part").
 2. **Promotion:** a matchup mix weighted like `selfplay_matchups.weights` (equal now). `plan` gives the promotion run a
@@ -604,7 +643,7 @@ The steps run in this order:
    `--exclude holdout.txt`, over `league buffer` (the last 4 generations), starting from the champion's `model.pt`.
 4. `export`: ONNX of `best.pt`.
 5. `register`.
-6. `alarms-policy`: entropy and KL on the holdout.
+6. `alarms-policy`: entropy, fit to the training target and KL on the holdout.
 7. `promotion-run`: `league-at.sh promote` with `NO_DECIDE=1`.
 8. `benchmark-runs`: `league-at.sh bench`.
 9. `bench-summary`.

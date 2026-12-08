@@ -218,13 +218,59 @@ def test_policy_stats_leave_out_types_and_rows_the_policy_does_not_learn():
     assert league.policy_stats(new, sharp, mask, dtype, trained)["1"]["rows"] == 10
 
 
-def test_entropy_alarms_flat_and_change_either_way():
+def test_entropy_alarm_flat_only_and_parent_entropy_not_compared():
     assert league.check_alarms(CFG, {"1": _policy(entropy=0.5, ref=0.6)}, None, None) == []
     al = league.check_alarms(CFG, {"1": _policy(entropy=0.86, uniform=0.9, ref=0.8)}, None, None)
     assert len(al) == 1 and "flattened" in al[0]  # 0.86 > 0.95 x 0.9
-    assert "change over 50%" in league.check_alarms(CFG, {"1": _policy(entropy=0.2, ref=0.6)}, None, None)[0]
-    assert "change over 50%" in league.check_alarms(CFG, {"1": _policy(entropy=0.8, ref=0.5)}, None, None)[0]
-    assert league.check_alarms(CFG, {"1": _policy(rows=10, entropy=0.89, ref=0.1)}, None, None) == []  # few rows
+    # an imitation parent's sharp policy is no reference for the entropy (user decision 2026-12-08)
+    assert league.check_alarms(CFG, {"1": _policy(entropy=0.5, ref=0.07)}, None, None) == []
+    assert league.check_alarms(CFG, {"1": _policy(rows=10, entropy=0.89)}, None, None) == []  # few rows
+
+
+def _fit(excess, uniform_excess=0.76, target_entropy=0.23, rows=80, excess_ref=None):
+    r = {**_policy(rows=rows), "target_rows": rows, "target_entropy": target_entropy, "excess": excess,
+         "ce": excess + target_entropy, "uniform_excess": uniform_excess, "excess_share": excess / uniform_excess}
+    if excess_ref is not None:
+        r["excess_ref"] = excess_ref
+    return r
+
+
+def test_fit_alarm_on_the_excess_share_of_the_uniform_policy():
+    # gen1-b on the league-e11 holdout (diag-1208b): largest share 0.71 (type 6), no alarm
+    gen1b = {"1": _fit(0.257, 0.759), "2": _fit(0.218, 0.900), "3": _fit(0.155, 0.673), "4": _fit(0.426, 0.660),
+             "5": _fit(0.277, 0.537), "6": _fit(0.393, 0.553)}
+    assert league.check_alarms(CFG, gen1b, None, None) == []
+    # a policy as flat as uniform has CE = log n, excess share 1
+    uniform = {d: _fit(r["uniform_excess"], r["uniform_excess"]) for d, r in gen1b.items()}
+    al = league.check_alarms(CFG, uniform, None, None)
+    assert len(al) == 6 and all("policy fit" in a and "> 0.9" in a for a in al)
+    assert league.check_alarms(CFG, {"1": _fit(0.75, 0.76, rows=10)}, None, None) == []  # few rows
+
+
+def test_fit_alarm_against_the_parent_excess_rises_only():
+    assert league.check_alarms(CFG, {"1": _fit(0.26, excess_ref=0.27)}, None, None) == []  # gen1-b vs gen1
+    al = league.check_alarms(CFG, {"1": _fit(0.45, excess_ref=0.26)}, None, None)
+    assert len(al) == 1 and "vs reference 0.260" in al[0]
+    assert league.check_alarms(CFG, {"1": _fit(0.05, excess_ref=0.45)}, None, None) == []  # a fall is no alarm
+    # a tiny excess doubling stays under the absolute floor (0.05 nats)
+    assert league.check_alarms(CFG, {"1": _fit(0.06, excess_ref=0.02)}, None, None) == []
+
+
+def test_policy_stats_fit_to_the_target():
+    n = 60
+    mask = np.ones((n, 2), bool)
+    dtype = np.ones(n, int)
+    target = np.tile([0.9, 0.1], (n, 1))
+    has = np.ones(n, bool)
+    has[:10] = False
+    uniform = np.full((n, 2), 0.5)
+    st = league.policy_stats(target.copy(), uniform, mask, dtype, None, target, has, ref_excess=True)["1"]
+    h = -(0.9 * np.log(0.9) + 0.1 * np.log(0.1))
+    assert st["target_rows"] == 50 and st["target_entropy"] == pytest.approx(h)
+    assert st["excess"] == pytest.approx(0) and st["excess_share"] == pytest.approx(0, abs=1e-9)
+    assert st["excess_ref"] == pytest.approx(np.log(2) - h) and st["uniform_excess"] == pytest.approx(np.log(2) - h)
+    st = league.policy_stats(uniform, target, mask, dtype, None, target, has)["1"]
+    assert st["excess_share"] == pytest.approx(1) and "excess_ref" not in st
 
 
 def test_kl_alarm_is_the_mean_over_decision_types():
@@ -348,7 +394,7 @@ def test_bench_summary_and_alarms_end_to_end(lg, tmp_path):
     assert results == [(0, 2), (1, 2), (2, 0)]
 
 
-def test_alarms_with_policy_fn_on_holdout(lg, tmp_path, table):
+def _holdout_fakes(lg, kinds):
     (lg.root / "holdout.txt").write_text(str(Path(__file__).parent / "data" / "sample-shard.arrow") + "\n")
     calls = []
 
@@ -359,9 +405,46 @@ def test_alarms_with_policy_fn_on_holdout(lg, tmp_path, table):
         p = np.tile([0.6, 0.3, 0.1], (n, 1)) if "gen3" in str(ck) else np.tile([0.98, 0.01, 0.01], (n, 1))
         return p, mask, np.ones(n, int)
 
+    def target(tables, spec):
+        assert spec["kind"] == "completed-q"
+        n = sum(t.num_rows for t in tables)
+        return np.tile([0.1, 0.2, 0.7], (n, 1)), np.ones(n, bool)
+
     lg.config["alarms"]["min_rows"] = 1  # the sample shard has few rows
-    out = league.alarms(lg, "gen4", policy_fn=fake)
-    assert calls == ["gen4", "gen3"] and len(out["triggered"]) == 2
+    return calls, dict(policy_fn=fake, target_fn=target, kind_fn=lambda lg_, g: kinds[g])
+
+
+def test_alarms_with_policy_fn_on_holdout(lg, tmp_path, table):
+    calls, fns = _holdout_fakes(lg, {"gen4": "completed-q", "gen3": "completed-q"})
+    out = league.alarms(lg, "gen4", **fns)
+    assert calls == ["gen4", "gen3"]
+    # gen4 puts 0.98 on the candidate the target gives 0.1: far from its target, worse than gen3, and KL
+    assert [t.split(":")[0] for t in out["triggered"]] == ["policy fit, decision type 1"] * 2 + ["policy KL vs reference"]
+    assert out["policy"]["1"]["excess_share"] > 0.9 and out["policy_targets"]["gen3"] == "completed-q"
+
+
+def test_alarms_do_not_compare_the_excess_with_an_imitation_parent(lg, tmp_path, table):
+    _, fns = _holdout_fakes(lg, {"gen4": "completed-q", "gen3": "imitation"})
+    out = league.alarms(lg, "gen4", **fns)
+    assert len(out["triggered"]) == 2 and "excess_ref" not in out["policy"]["1"]  # the fit itself, and KL
+    assert any("not compared: gen3 trained on imitation" in n for n in out["notes"])
+
+
+def test_alarms_skip_the_fit_for_a_generation_not_trained_on_the_holdout_target(lg, tmp_path, table):
+    _, fns = _holdout_fakes(lg, {"gen4": "imitation", "gen3": "imitation"})
+    fns["target_fn"] = lambda *a: pytest.fail("no target for an imitation generation")
+    out = league.alarms(lg, "gen4", **fns)
+    assert [t.split(":")[0] for t in out["triggered"]] == ["policy KL vs reference"]
+    assert any("fit to the training target not checked" in n for n in out["notes"])
+
+
+def test_policy_target_of_a_checkpoint(tmp_path):
+    torch = pytest.importorskip("torch")
+    cases = {"imitation": {"step": 3}, "completed-q": {"epoch": 1.0, "init": "x"},
+             "visits": {"epoch": 1.0, "init": "x", "policy_target": {"kind": "visits"}}}
+    for kind, ck in cases.items():
+        torch.save(ck, tmp_path / f"{kind}.pt")
+        assert league.policy_target_of(tmp_path / f"{kind}.pt") == kind
 
 
 def test_policy_outputs_runs_a_checkpoint(tmp_path, table, config):
@@ -1136,12 +1219,16 @@ def test_holdout_parts_and_alarms_read_both_holdouts(lg, tmp_path):
         p = np.tile([0.6, 0.3, 0.1], (n, 1)) if "gen3" in str(ck) else np.tile([0.98, 0.01, 0.01], (n, 1))
         return p, np.ones((n, 3), bool), np.ones(n, int)
 
+    def target(tables, spec):
+        n = sum(t.num_rows for t in tables)
+        return np.tile([0.1, 0.2, 0.7], (n, 1)), np.ones(n, bool)
+
     lg.config["alarms"]["min_rows"] = 1
-    out = league.alarms(lg, "gen4", policy_fn=fake)
+    out = league.alarms(lg, "gen4", policy_fn=fake, target_fn=target, kind_fn=lambda lg_, g: "completed-q")
     assert calls == ["gen4", "gen3", "gen4", "gen3"]  # each part on its own
     assert set(out["policy_by_holdout"]) == {"holdout", "multideck"}
-    assert sum(t.startswith("holdout holdout:") for t in out["triggered"]) == 2
-    assert sum(t.startswith("holdout multideck:") for t in out["triggered"]) == 2
+    assert sum(t.startswith("holdout holdout:") for t in out["triggered"]) == 3  # fit, fit vs gen3, KL
+    assert sum(t.startswith("holdout multideck:") for t in out["triggered"]) == 3
 
 
 def test_value_trend_reports_each_holdout_part(lg, tmp_path):

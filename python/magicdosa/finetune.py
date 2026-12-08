@@ -594,7 +594,7 @@ def main(argv: Iterable[str] | None = None) -> None:
         torch.save({"config": ck["config"], "state": net.state_dict(), "epoch": epoch, "init": a.init,
                     "model_version": versions.MODEL_VERSION, "encoder_version": versions.ENCODER_VERSION,
                     "vocab_version": versions.VOCAB_VERSION, "features": features,
-                    "value_target": spec.to_json()}, out / name)
+                    "value_target": spec.to_json(), "policy_target": target}, out / name)
 
     # a fixed sample of training games, evaluated like validation (train curves without running averages)
     n_tr = len(split["val"]) if a.train_eval_games < 0 else a.train_eval_games
