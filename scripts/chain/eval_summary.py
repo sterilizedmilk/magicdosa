@@ -25,6 +25,7 @@ a = b = matches_a = matches_b = 0
 seat0_a = [0, 0]  # seat 0 wins / games with A in seat 0
 seat0_b = [0, 0]
 problems = {}
+longest_run = 0  # the longest run of consecutive turns with decisions without search, in one game
 units = sorted(glob.glob(os.path.join(root, "[ncr][0-9]*", "summary.txt")))
 for f in units:
     t = open(f, encoding="utf-8", errors="replace").read()
@@ -41,12 +42,22 @@ for f in units:
                            ("protocol errors", r"protocol errors seen by agent-core \S+: (\d+)"),
                            ("shadow errors", r"shadow errors seen by agent-core \S+: (\d+)"),
                            ("shard errors", r"training shards \S+: \d+ written, (\d+) errors"),
+                           # search skipped (network alone) in a live shadow: recovery 3 or a stopped shadow (2026-12-08)
+                           ("decisions without search", r"shadow-forge-ai games=\d+ .*?searchSkipped=(\d+)"),
+                           ("whole turns without search", r"shadow-forge-ai games=\d+ .*?wholeTurnsSkipped=(\d+)"),
+                           ("games without search past one turn", r"shadow-forge-ai games=\d+ .*?gamesWholeTurnsSkipped=(\d+)"),
                            ("failed matches", r"matches=\d+ games=\d+ errors=(\d+)"),
                            ("failed-match games ended", r"their games left out of the totals: (\d+) ended"),
                            ("failed-match games aborted", r"their games left out of the totals: \d+ ended, (\d+) aborted"),
                            ("RESULT FAIL", r"RESULT (FAIL)")]:
         for v in re.findall(pattern, t, re.M):
             problems[label] = problems.get(label, 0) + (1 if v == "FAIL" else int(v))
+    for v in re.findall(r"shadow-forge-ai games=\d+ .*?longestSkippedRun=(\d+)", t, re.M):
+        longest_run = max(longest_run, int(v))
+    if "searchSkipped=" not in t:
+        # a summary from before 2026-12-08: only the total answered without the shadow (search skipped among them)
+        for v in re.findall(r"shadow-forge-ai games=\d+ .*?withoutShadow=(\d+)", t, re.M):
+            problems["decisions without shadow (old summary)"] = problems.get("decisions without shadow (old summary)", 0) + int(v)
 sprt_txt = os.path.join(root, "sprt.txt")  # SPRT runs: matches given up on after a retry
 if os.path.exists(sprt_txt):
     m = re.search(r"^excluded matches: (\d+)", open(sprt_txt, encoding="utf-8").read(), re.M)
@@ -61,3 +72,13 @@ b_seat1 = (seat0_a[1] - seat0_a[0])
 print(f"by seat: trained won {b_seat0} of {seat0_b[1]} as seat 0, {b_seat1} of {seat0_a[1]} as seat 1; "
       f"seat 0 won {seat0_a[0] + seat0_b[0]} of {seat0_a[1] + seat0_b[1]}")
 print("A3: " + ", ".join(f"{k} {v}" for k, v in sorted(problems.items())))
+if "decisions without search" in problems:
+    print(f"search skipped: {problems['decisions without search']} decisions, {problems['whole turns without search']} whole turns "
+          f"(from the agent's first decision on, after a turn with decisions without search), in {problems['games without search past one turn']} games; "
+          f"longest run of turns in one game {longest_run}")
+if problems.get("games without search past one turn", 0) > 0:
+    # recovery 3 is allowed for the rest of one turn (design); a turn skipped from its start right after one with
+    # skipped decisions means the rebuild at that turn start did not hold either (2026-12-08: rdgen1-24-g3 lost search
+    # for turns 66-84 unnoticed)
+    print(f"A3 ALARM: {problems['games without search past one turn']} games lost search past the rest of one turn "
+          f"({problems['whole turns without search']} whole turns; longest run {longest_run} turns)")

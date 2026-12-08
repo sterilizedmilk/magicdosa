@@ -1,6 +1,8 @@
 """Versions checked against agent-core. Keep in step with magicdosa.protocol.Versions and AgentCore.ENCODER_VERSION."""
 
-PROTOCOL_VERSION = 44
+PROTOCOL_VERSION = 45
+# 45 (2026-12-08, gen1 re-judge shadow recovery): a dig (Narset, Monumental Henge, Consult the Star Charts) tells the
+# agent seat every card it looked at, not only the takeable ones. More LOOKED_AT reveals, no message or shard change.
 # 44 (2026-12-08, user decision "모험적으로 멀리건 시키긴 해야겠다"): MulliganValues.explored, a self-play exploration
 # mulligan (magicdosa.pregame.exploreMulligan, drawn from the decision seed). Shard schema 15 (mull_explored).
 # 43 (2026-12-07, user decision, docs/mulligan-value.md): Diagnostics.mulligan, the values a value-network MULLIGAN
@@ -50,7 +52,7 @@ PROTOCOL_VERSION = 44
 # Older protocols whose shards have the same tensors, read without being asked for: 15 (protocol 16 only added
 # LEAF_EVALUATION_NETWORK, a new value of the search_leaf_evaluation column, 2026-11-28) and 16 (protocol 17 added the
 # per-candidate search statistics; read_shard fills their columns for older shards).
-COMPATIBLE_PROTOCOLS = (15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43)
+COMPATIBLE_PROTOCOLS = (15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44)
 # Shard layout (schema metadata shard_schema_version; agent-core ShardWriter.SHARD_SCHEMA_VERSION). A shard without it
 # is 1. 2 (protocol 17): search_status, search_root_value, cand_visits, cand_q, cand_prior, search_tree_reuse,
 # search_inherited_visits, kill_check (0 not checked, 1 none, 2 confirmed kill, 3 confirmed death), kill_check_approximate.

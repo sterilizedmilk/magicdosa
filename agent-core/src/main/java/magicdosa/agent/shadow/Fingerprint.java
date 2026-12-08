@@ -77,12 +77,41 @@ public final class Fingerprint {
     public static Observation normalise(Observation o) {
         List<GameObject> objects = new ArrayList<>(o.getObjectsList());
         objects.sort(Comparator.comparingLong(GameObject::getId));
+        relabelBottomGroups(objects);
         List<Effect> effects = new ArrayList<>();
         for (Effect e : o.getEffectsList()) {
             effects.add(e.toBuilder().clearDescription().build()); // engine text for debugging (names Forge's card numbers)
         }
         effects.sort(Comparator.comparingLong(Effect::getId));
         return o.toBuilder().clearObjects().addAllObjects(objects).clearEffects().addAllEffects(effects).build();
+    }
+
+    /**
+     * A bottom group's number is a label: which cards share a group and the group's size are the state (the encoder
+     * reads the size only). The number counts every group the seat made this game, also the ones that have left the
+     * library since, which a turn-start rebuild cannot know: a rebuilt shadow numbered its next group 1 where the real
+     * game said 2 (rdgen1-24-g3 turn 21, Consult the Star Charts after a Narset; turn 46: 9 against 12), and recovery
+     * failed on it. The groups in the library are numbered 1, 2, ... per seat in the order of their numbers.
+     */
+    private static void relabelBottomGroups(List<GameObject> objects) {
+        Map<Integer, java.util.TreeSet<Integer>> groups = new java.util.TreeMap<>();
+        for (GameObject g : objects) {
+            if (g.hasLibraryPosition() && g.getLibraryPosition().hasBottomGroup()) {
+                groups.computeIfAbsent(g.getOwnerSeat(), k -> new java.util.TreeSet<>()).add(g.getLibraryPosition().getBottomGroup().getGroup());
+            }
+        }
+        if (groups.isEmpty()) {
+            return;
+        }
+        for (int i = 0; i < objects.size(); i++) {
+            GameObject g = objects.get(i);
+            if (g.hasLibraryPosition() && g.getLibraryPosition().hasBottomGroup()) {
+                int label = groups.get(g.getOwnerSeat()).headSet(g.getLibraryPosition().getBottomGroup().getGroup(), true).size();
+                GameObject.Builder b = g.toBuilder();
+                b.getLibraryPositionBuilder().getBottomGroupBuilder().setGroup(label);
+                objects.set(i, b.build());
+            }
+        }
     }
 
     /** The protocol whose observations carry encoder 11's facts (plotted, extra combats, library tops, ...). */

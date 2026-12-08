@@ -1068,6 +1068,7 @@ public class AgentPlayerController extends ObservedAiController {
                                                                Player relatedPlayer, Map<String, Object> params) {
         List<T> options = new ArrayList<>();
         optionList.forEach(options::add);
+        showDug(delayedReveal, options);
         if (options.isEmpty()) {
             return null;
         }
@@ -1089,6 +1090,7 @@ public class AgentPlayerController extends ObservedAiController {
                                                                  Player relatedPlayer, Map<String, Object> params) {
         List<T> options = new ArrayList<>();
         optionList.forEach(options::add);
+        showDug(delayedReveal, options);
         int lo = Math.min(min, options.size());
         int hi = Math.min(max, options.size());
         if (hi == 0 || (lo == hi && hi == options.size())) {
@@ -1099,6 +1101,34 @@ public class AgentPlayerController extends ObservedAiController {
         return chosen == null
             ? forgeAi(() -> super.answerChooseEntitiesForEffect(optionList, min, max, delayedReveal, sa, title, relatedPlayer, params))
             : chosen;
+    }
+
+    /**
+     * A dig's looked-at cards (Narset's -2, Monumental Henge, Consult the Star Charts: "look at the top N, you may put
+     * one of a kind into your hand"): the digger sees them all, the ones it cannot take too (Forge's human controller
+     * shows them; its AI controller has no screen). Before protocol 45 only the takeable ones were told, so the seat did
+     * not know what went to the bottom, and its shadow filled those places from a belief sample: a sampled card that
+     * could be taken was a candidate the real request did not have, and the recovery failed (2026-12-08 gen1 re-judge,
+     * Azorius: 1,428 decisions without search, most turns starting at such a choice). The candidates are shown by the
+     * choice itself.
+     */
+    private void showDug(DelayedReveal dug, java.util.Collection<?> options) {
+        if (dug == null || !session.showsDugCards() || !dug.getZone().contains(ZoneType.Library)) {
+            return;
+        }
+        Set<Integer> ids = new java.util.HashSet<>();
+        dug.getCards().forEach(v -> ids.add(v.getId()));
+        List<Card> others = new ArrayList<>();
+        for (Player p : getGame().getPlayers()) {
+            for (Card c : p.getCardsIn(ZoneType.Library)) {
+                if (ids.contains(c.getId()) && !options.contains(c)) {
+                    others.add(c);
+                }
+            }
+        }
+        if (!others.isEmpty()) {
+            session.showTo(decider, others);
+        }
     }
 
     @Override

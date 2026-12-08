@@ -1213,6 +1213,10 @@ public final class ShadowGame {
                     for (int i = 0; i < Math.min(4, diffs.size()); i++) {
                         sample(result.samples, where + ": " + diffs.get(i));
                     }
+                    if (Boolean.getBoolean("magicdosa.search.debug")) {
+                        diffs.stream().filter(Fingerprint.Diff::critical).limit(6)
+                            .forEach(d -> System.out.println("shadow debug: " + where + " differs: " + d)); // diagnosis only
+                    }
                 }
                 if (critical && !forcedRegeneration) {
                     shadowRecovery.escalate(real, where + ": " + diffs.get(0));

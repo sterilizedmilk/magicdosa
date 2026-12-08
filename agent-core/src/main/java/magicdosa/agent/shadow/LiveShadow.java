@@ -60,6 +60,13 @@ public final class LiveShadow implements ShadowGame.Live {
         /** Hang safeguard: fired, the shadow started again, a Forge thread could not be ended. */
         public int hangs, hangRestarts, hangTainted;
         public int decisions, games, shadowErrors;
+        /**
+         * Search skipped (the network alone, recovery 3 or a stopped shadow; 2026-12-08 gen1 re-judge): decisions, the
+         * turns they fell in, the turns skipped from the viewer's first decision on right after a turn with skipped
+         * decisions (recovery 3 went on past a turn start: more than the rest of one turn), the games with such a turn,
+         * and the longest run of consecutive turns with skipped decisions in one game.
+         */
+        public int searchSkipped, skippedTurns, wholeTurnsSkipped, gamesWholeTurnsSkipped, longestSkippedRun;
 
         synchronized void add(Stats o) {
             o.delegated.forEach((k, v) -> delegated.merge(k, v, Integer::sum));
@@ -77,6 +84,11 @@ public final class LiveShadow implements ShadowGame.Live {
             decisions += o.decisions;
             games += o.games;
             shadowErrors += o.shadowErrors;
+            searchSkipped += o.searchSkipped;
+            skippedTurns += o.skippedTurns;
+            wholeTurnsSkipped += o.wholeTurnsSkipped;
+            gamesWholeTurnsSkipped += o.gamesWholeTurnsSkipped;
+            longestSkippedRun = Math.max(longestSkippedRun, o.longestSkippedRun);
         }
 
         synchronized String line() {
@@ -85,6 +97,8 @@ public final class LiveShadow implements ShadowGame.Live {
             int u = unmapped.values().stream().mapToInt(Integer::intValue).sum();
             return "shadow-forge-ai games=" + games + " decisions=" + decisions + " delegated=" + d + " withoutShadow=" + w
                 + " unmapped=" + u + " shadowErrors=" + shadowErrors
+                + " searchSkipped=" + searchSkipped + " skippedTurns=" + skippedTurns + " wholeTurnsSkipped=" + wholeTurnsSkipped
+                + " gamesWholeTurnsSkipped=" + gamesWholeTurnsSkipped + " longestSkippedRun=" + longestSkippedRun
                 + (hangs == 0 ? "" : " hangs=" + hangs + " hangRestarts=" + hangRestarts + " hangTainted=" + hangTainted) + " unmappedByType=" + unmapped
                 + " withoutShadowBy=" + withoutShadow
                 + (searches == 0 && search.isEmpty() ? "" : " searches=" + searches + " simulations=" + simulations
@@ -199,6 +213,9 @@ public final class LiveShadow implements ShadowGame.Live {
             if (r.getSeat() != viewer) {
                 return withoutShadowLocked(r, "not the shadow's seat");
             }
+            int turn = r.getObservation().getGame().getTurn();
+            firstOfTurn = turn != lastTurn;
+            lastTurn = turn;
             if (shadow == null) {
                 // the shadow starts with the game itself (the first mulligan, or a turn under way): requests before it
                 // (sideboarding, play or draw, the companion) come before the game-start snapshot
@@ -410,6 +427,7 @@ public final class LiveShadow implements ShadowGame.Live {
             }
         }
         stats.games++;
+        stats.gamesWholeTurnsSkipped = stats.wholeTurnsSkipped > 0 ? 1 : 0;
         TOTAL.add(stats);
         report();
     }
@@ -590,9 +608,30 @@ public final class LiveShadow implements ShadowGame.Live {
      * An answer without steps (the empty selection) gets one carrying the reason, as a failed search's does (G7).
      */
     DecisionResponse skippedLocked(DecisionRequest r, String cause, magicdosa.protocol.v1.SearchSkipReason reason) {
+        countSkipped(r.getObservation().getGame().getTurn());
         String key = "search skipped: " + cause;
         stats.withoutShadow.merge(key.length() > 70 ? key.substring(0, 70) : key, 1, Integer::sum);
         return ShadowSearchBridge.skipped(alone.decide(r), reason);
+    }
+
+    /** The viewer's last request's turn, and whether that request was the viewer's first of its turn. */
+    private int lastTurn = -1;
+    private boolean firstOfTurn;
+    private int lastSkippedTurn = -1, skippedRun;
+
+    private void countSkipped(int turn) {
+        stats.searchSkipped++;
+        if (turn != lastSkippedTurn) {
+            stats.skippedTurns++;
+            if (firstOfTurn && turn == lastTurn && lastSkippedTurn == turn - 1) {
+                // skipped from the viewer's first decision of the turn on, right after a turn with skipped decisions:
+                // recovery 3 went on past the turn start (one failure in a turn is the design's "rest of that turn")
+                stats.wholeTurnsSkipped++;
+            }
+            skippedRun = turn == lastSkippedTurn + 1 ? skippedRun + 1 : 1;
+            stats.longestSkippedRun = Math.max(stats.longestSkippedRun, skippedRun);
+            lastSkippedTurn = turn;
+        }
     }
 
     private static DecisionRecord record(DecisionRequest r, DecisionResponse resp) {
@@ -764,6 +803,8 @@ public final class LiveShadow implements ShadowGame.Live {
         out.add("delegated=" + stats.delegated);
         out.add("delegatedByMethod=" + stats.delegatedByMethod);
         out.add("withoutShadow=" + stats.withoutShadow);
+        out.add("searchSkipped=" + stats.searchSkipped + " skippedTurns=" + stats.skippedTurns + " wholeTurnsSkipped="
+            + stats.wholeTurnsSkipped + " longestSkippedRun=" + stats.longestSkippedRun);
         out.add("unmapped=" + stats.unmapped);
         out.add("reproducible=" + !outsideReproducibility);
         // derived inputs left out because reading them failed, over the JVM so far (audit 2026-12-03, finding 7)
