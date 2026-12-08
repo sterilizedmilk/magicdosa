@@ -1063,4 +1063,179 @@ class ShadowScenarioTest {
             clean(r);
         }
     }
+
+    /**
+     * 2026-12-08 Yawgmoth mirror (m0-g2 turn 10, m1-g3 turn 14): the other seat casts Chord of Calling, which the shadow's
+     * Forge AI also chooses and prepares its own way; it sized X itself while weighing the cast, and the real game's X
+     * could differ (real X=4 paid with a Gilded Goose's Food mana, the shadow's X=3 with that mana left floating). The
+     * recorded X is now the X of the prepared cast. Here the other seat is an agent that announces X=1, where Forge AI
+     * would fetch the Endurance (X=3).
+     */
+    @Test
+    void theOtherSeatsChordOfCallingHasTheRecordedX() throws Exception {
+        String chord = Scenario.keys().oracleIdByName("Chord of Calling");
+        for (String name : new String[] {"chord-0", "chord-1", "chord-2"}) { // names seed the games
+            Scenario s = new Scenario(name, 5, 1);
+            s.seat(0).deck("Mountain", 56).deck("Lightning Bolt", 4)
+                .library("Mountain", "Mountain", "Mountain").hand("Lightning Bolt")
+                .battlefield("Mountain");
+            s.seat(1).deck("Forest", 20).deck("Chord of Calling", 4).deck("Young Wolf", 16).deck("Endurance", 16).deck("Delighted Halfling", 4)
+                .library("Forest", "Endurance", "Young Wolf", "Endurance")
+                .hand("Chord of Calling")
+                .battlefield("Forest", "Forest", "Forest", "Forest", "Delighted Halfling", "Delighted Halfling");
+            boolean[] cast = {false};
+            s.seat1Script = r -> {
+                int pick = -1;
+                if (r.getType() == magicdosa.protocol.v1.DecisionType.DECISION_TYPE_PRIORITY && !cast[0]
+                        && r.getObservation().getGame().getStep() == magicdosa.protocol.v1.Step.STEP_MAIN1) {
+                    for (int i = 0; i < r.getCandidatesCount() && pick < 0; i++) {
+                        if (r.getCandidates(i).hasCastSpell()
+                                && r.getCandidates(i).getCastSpell().getSpell().getCard().getOracleId().equals(chord)) {
+                            pick = i;
+                            cast[0] = true;
+                        }
+                    }
+                } else if (r.getType() == magicdosa.protocol.v1.DecisionType.DECISION_TYPE_CHOOSE_OPTION
+                        && r.getContext().getEnginePrompt().equals("X")) {
+                    for (int i = 0; i < r.getCandidatesCount() && pick < 0; i++) {
+                        if (r.getCandidates(i).getOption().getX() == 1) {
+                            pick = i;
+                        }
+                    }
+                }
+                return pick < 0 ? null : magicdosa.protocol.v1.DecisionResponse.newBuilder().setGameId(r.getGameId())
+                    .setDecisionId(r.getDecisionId()).addChosen(pick).build();
+            };
+            ShadowGame.Result r = s.play(2);
+            assertTrue(cast[0], name + ": seat 1 did not cast Chord of Calling");
+            assertTrue(s.events.stream().anyMatch(e -> e.hasCastSpell() && e.getCastSpell().getSeat() == 1
+                && e.getCastSpell().getX() == 1), name + ": Chord of Calling not cast with X=1");
+            clean(r);
+        }
+    }
+
+    /**
+     * 2026-12-08 (found building the scenario below): the other seat is an agent and its Endurance's "up to one target
+     * player" targets seat 0. The shadow's Forge AI chose no target there (seat 0's graveyard holds only basic lands), and
+     * the recorded targets replaced only as many targets as Forge AI had chosen: the trigger stayed without one and moved
+     * no graveyard. A trigger with one targeting part now takes as many recorded targets as it allows.
+     */
+    @Test
+    void theOtherSeatsUpToOneTriggerTakesItsRecordedTarget() throws Exception {
+        String endurance = Scenario.keys().oracleIdByName("Endurance");
+        for (String name : new String[] {"upto-0", "upto-1", "upto-2"}) { // names seed the games
+            Scenario s = new Scenario(name, 5, 1);
+            s.seat(0).deck("Island", 30).deck("Plains", 30)
+                .library("Island", "Plains", "Island", "Plains").hand("Island")
+                .battlefield("Island", "Plains")
+                .graveyard("Island", "Plains", "Island");
+            s.seat(1).deck("Forest", 30).deck("Endurance", 4)
+                .library("Forest", "Forest", "Forest", "Forest").hand("Endurance")
+                .battlefield("Forest", "Forest", "Forest");
+            boolean[] cast = {false};
+            s.seat1Script = r -> {
+                int pick = -1;
+                if (r.getType() == magicdosa.protocol.v1.DecisionType.DECISION_TYPE_PRIORITY && !cast[0]) {
+                    for (int i = 0; i < r.getCandidatesCount() && pick < 0; i++) {
+                        if (r.getCandidates(i).hasCastSpell()
+                                && r.getCandidates(i).getCastSpell().getSpell().getCard().getOracleId().equals(endurance)) {
+                            pick = i;
+                            cast[0] = true;
+                        }
+                    }
+                } else if (r.getType() == magicdosa.protocol.v1.DecisionType.DECISION_TYPE_TARGET) {
+                    for (int i = 0; i < r.getCandidatesCount() && pick < 0; i++) {
+                        if (r.getCandidates(i).hasTarget() && r.getCandidates(i).getTarget().hasPlayerSeat()
+                                && r.getCandidates(i).getTarget().getPlayerSeat() == 0) {
+                            pick = i;
+                        }
+                    }
+                }
+                return pick < 0 ? null : magicdosa.protocol.v1.DecisionResponse.newBuilder().setGameId(r.getGameId())
+                    .setDecisionId(r.getDecisionId()).addChosen(pick).build();
+            };
+            ShadowGame.Result r = s.play(2);
+            assertTrue(cast[0], name + ": seat 1 did not cast Endurance");
+            assertEquals(3, s.events.stream().filter(e -> e.hasZoneMove() && e.getZoneMove().getOwnerSeat() == 0
+                && e.getZoneMove().getFrom() == magicdosa.protocol.v1.Zone.ZONE_GRAVEYARD
+                && e.getZoneMove().getTo() == magicdosa.protocol.v1.Zone.ZONE_LIBRARY).count(), name + ": seat 0's graveyard did not go to its library");
+            clean(r);
+        }
+    }
+
+    /**
+     * 2026-12-08 Yawgmoth mirror (m0-g2 turn 14, m1-g3 turns 12-15, a whole turn without search): Endurance put the
+     * seat's graveyard on the bottom of its library, under a dig's bottom group holding a card of the same name. The
+     * shadow's identity swap traded the two cards' IDs and places but left what the seat knew of each place (exact from
+     * the bottom, or one of a group) on the objects, so each showed the other's; no rebuild held. The knowledge now goes
+     * with the swap.
+     */
+    @Test
+    void anIdentitySwapCarriesWhatTheSeatKnowsOfEachPlace() throws Exception {
+        String consult = Scenario.keys().oracleIdByName("Consult the Star Charts");
+        String endurance = Scenario.keys().oracleIdByName("Endurance");
+        int swaps = 0;
+        for (String name : new String[] {"endurance-0", "endurance-1", "endurance-2"}) { // names seed the games
+            Scenario s = new Scenario(name, 5, 1);
+            // seat 0 answers seat 1's Endurance with Consult the Star Charts: it takes one card and puts the rest on the
+            // bottom in a random order (a group) before Endurance resolves; its graveyard holds cards of the same names
+            s.seat(0).deck("Island", 24).deck("Plains", 24).deck("Consult the Star Charts", 4).deck("Silence", 8)
+                .library("Island", "Plains", "Island", "Plains", "Island", "Plains")
+                .hand("Consult the Star Charts")
+                .battlefield("Island", "Island", "Island", "Plains")
+                .graveyard("Island", "Plains", "Island", "Plains");
+            s.seat(1).deck("Forest", 30).deck("Endurance", 4)
+                .library("Forest", "Forest", "Forest", "Forest").hand("Endurance")
+                .battlefield("Forest", "Forest", "Forest");
+            boolean[] consulted = {false};
+            s.script = r -> {
+                if (r.getType() != magicdosa.protocol.v1.DecisionType.DECISION_TYPE_PRIORITY) {
+                    return null;
+                }
+                int pick = -1;
+                for (int i = 0; i < r.getCandidatesCount() && pick < 0 && !consulted[0] && r.getObservation().getStackCount() > 0; i++) {
+                    if (r.getCandidates(i).hasCastSpell()
+                            && r.getCandidates(i).getCastSpell().getSpell().getCard().getOracleId().equals(consult)) {
+                        pick = i;
+                        consulted[0] = true;
+                    }
+                }
+                for (int i = 0; i < r.getCandidatesCount() && pick < 0; i++) {
+                    if (r.getCandidates(i).hasPass()) {
+                        pick = i;
+                    }
+                }
+                return pick < 0 ? null : magicdosa.protocol.v1.DecisionResponse.newBuilder().setGameId(r.getGameId())
+                    .setDecisionId(r.getDecisionId()).addChosen(pick).build();
+            };
+            boolean[] cast = {false};
+            s.seat1Script = r -> { // seat 1 casts Endurance at its first priority, and targets seat 0
+                int pick = -1;
+                if (r.getType() == magicdosa.protocol.v1.DecisionType.DECISION_TYPE_PRIORITY && !cast[0]) {
+                    for (int i = 0; i < r.getCandidatesCount() && pick < 0; i++) {
+                        if (r.getCandidates(i).hasCastSpell()
+                                && r.getCandidates(i).getCastSpell().getSpell().getCard().getOracleId().equals(endurance)) {
+                            pick = i;
+                            cast[0] = true;
+                        }
+                    }
+                } else if (r.getType() == magicdosa.protocol.v1.DecisionType.DECISION_TYPE_TARGET) {
+                    for (int i = 0; i < r.getCandidatesCount() && pick < 0; i++) {
+                        if (r.getCandidates(i).hasTarget() && r.getCandidates(i).getTarget().hasPlayerSeat()
+                                && r.getCandidates(i).getTarget().getPlayerSeat() == 0) {
+                            pick = i;
+                        }
+                    }
+                }
+                return pick < 0 ? null : magicdosa.protocol.v1.DecisionResponse.newBuilder().setGameId(r.getGameId())
+                    .setDecisionId(r.getDecisionId()).addChosen(pick).build();
+            };
+            ShadowGame.Result r = s.play(2);
+            assertTrue(consulted[0], name + ": seat 0 did not cast Consult the Star Charts");
+            assertTrue(cast[0], name + ": seat 1 did not cast Endurance");
+            swaps += r.identitySwaps;
+            clean(r);
+        }
+        assertTrue(swaps > 0, "no identity swap: the scenario did not test the class");
+    }
 }

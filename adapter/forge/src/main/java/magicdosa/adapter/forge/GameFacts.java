@@ -287,6 +287,51 @@ final class GameFacts {
         return library.computeIfAbsent(seat, k -> new IdentityHashMap<>());
     }
 
+    /**
+     * Shadow identity swap ({@link LibraryIdentity}): {@code a} and {@code b} traded entity IDs and places, so what each
+     * seat knew of the place goes with the object now there. Kept on the objects, two cards of one name traded where
+     * they are known (2026-12-08 Yawgmoth mirror: Endurance put a Chord of Calling under a dig's bottom group, a swap
+     * with the group's Chord of Calling left the group's anchor on the bottom card and the other way round, and the
+     * rebuilt turn starts never matched again).
+     */
+    void swapped(Card a, Card b) {
+        for (Map<Card, Known> m : library.values()) {
+            Known ka = m.remove(a);
+            Known kb = m.remove(b);
+            if (kb != null) {
+                m.put(a, kb);
+            }
+            if (ka != null) {
+                m.put(b, ka);
+            }
+        }
+        for (Set<Card> s : orderedBySeat.values()) {
+            boolean oa = s.remove(a);
+            boolean ob = s.remove(b);
+            if (ob) {
+                s.add(a);
+            }
+            if (oa) {
+                s.add(b);
+            }
+        }
+    }
+
+    /** Shadow identity swap from the sideboard: {@code b} took {@code a}'s entity ID and place. */
+    void replaced(Card a, Card b) {
+        for (Map<Card, Known> m : library.values()) {
+            Known ka = m.remove(a);
+            if (ka != null) {
+                m.put(b, ka);
+            }
+        }
+        for (Set<Card> s : orderedBySeat.values()) {
+            if (s.remove(a)) {
+                s.add(b);
+            }
+        }
+    }
+
     /** The seat put {@code top} back on top and {@code bottom} on the bottom, in those orders (scry, surveil). */
     void arranged(int seat, List<Card> top, List<Card> bottom) {
         top.forEach(c -> known(seat).put(c, new Known(Anchor.TOP, 0, 0)));

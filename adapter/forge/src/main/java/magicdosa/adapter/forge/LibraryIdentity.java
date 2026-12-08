@@ -95,6 +95,7 @@ final class LibraryIdentity {
                     forge.game.zone.Zone za = a.getZone();
                     forge.game.zone.Zone sb = c.getZone();
                     session.ids.replace(a, c);
+                    session.facts.replaced(a, c); // what seats knew of the place goes with the card now there
                     List<Card> ca = new ArrayList<>(za.getCards());
                     ca.set(ca.indexOf(a), c);
                     List<Card> cs = new ArrayList<>(sb.getCards());
@@ -114,6 +115,7 @@ final class LibraryIdentity {
         // IDs first (with the zones they go to): Zone.setCards fires a zone event, and the session's sync must then
         // find every card where its ID says it is
         session.ids.swap(a, b);
+        session.facts.swapped(a, b); // what seats knew of each place goes with the card now there
         if (za == zb) {
             List<Card> cs = new ArrayList<>(za.getCards());
             int ia = cs.indexOf(a);
