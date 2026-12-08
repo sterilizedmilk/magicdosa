@@ -1063,4 +1063,54 @@ class ShadowScenarioTest {
             clean(r);
         }
     }
+
+    /**
+     * 2026-12-08 Yawgmoth mirror (m0-g2 turn 10, m1-g3 turn 14): the other seat casts Chord of Calling, which the shadow's
+     * Forge AI also chooses and prepares its own way; it sized X itself while weighing the cast, and the real game's X
+     * could differ (real X=4 paid with a Gilded Goose's Food mana, the shadow's X=3 with that mana left floating). The
+     * recorded X is now the X of the prepared cast. Here the other seat is an agent that announces X=1, where Forge AI
+     * would fetch the Endurance (X=3).
+     */
+    @Test
+    void theOtherSeatsChordOfCallingHasTheRecordedX() throws Exception {
+        String chord = Scenario.keys().oracleIdByName("Chord of Calling");
+        for (String name : new String[] {"chord-0", "chord-1", "chord-2"}) { // names seed the games
+            Scenario s = new Scenario(name, 5, 1);
+            s.seat(0).deck("Mountain", 56).deck("Lightning Bolt", 4)
+                .library("Mountain", "Mountain", "Mountain").hand("Lightning Bolt")
+                .battlefield("Mountain");
+            s.seat(1).deck("Forest", 20).deck("Chord of Calling", 4).deck("Young Wolf", 16).deck("Endurance", 16).deck("Delighted Halfling", 4)
+                .library("Forest", "Endurance", "Young Wolf", "Endurance")
+                .hand("Chord of Calling")
+                .battlefield("Forest", "Forest", "Forest", "Forest", "Delighted Halfling", "Delighted Halfling");
+            boolean[] cast = {false};
+            s.seat1Script = r -> {
+                int pick = -1;
+                if (r.getType() == magicdosa.protocol.v1.DecisionType.DECISION_TYPE_PRIORITY && !cast[0]
+                        && r.getObservation().getGame().getStep() == magicdosa.protocol.v1.Step.STEP_MAIN1) {
+                    for (int i = 0; i < r.getCandidatesCount() && pick < 0; i++) {
+                        if (r.getCandidates(i).hasCastSpell()
+                                && r.getCandidates(i).getCastSpell().getSpell().getCard().getOracleId().equals(chord)) {
+                            pick = i;
+                            cast[0] = true;
+                        }
+                    }
+                } else if (r.getType() == magicdosa.protocol.v1.DecisionType.DECISION_TYPE_CHOOSE_OPTION
+                        && r.getContext().getEnginePrompt().equals("X")) {
+                    for (int i = 0; i < r.getCandidatesCount() && pick < 0; i++) {
+                        if (r.getCandidates(i).getOption().getX() == 1) {
+                            pick = i;
+                        }
+                    }
+                }
+                return pick < 0 ? null : magicdosa.protocol.v1.DecisionResponse.newBuilder().setGameId(r.getGameId())
+                    .setDecisionId(r.getDecisionId()).addChosen(pick).build();
+            };
+            ShadowGame.Result r = s.play(2);
+            assertTrue(cast[0], name + ": seat 1 did not cast Chord of Calling");
+            assertTrue(s.events.stream().anyMatch(e -> e.hasCastSpell() && e.getCastSpell().getSeat() == 1
+                && e.getCastSpell().getX() == 1), name + ": Chord of Calling not cast with X=1");
+            clean(r);
+        }
+    }
 }

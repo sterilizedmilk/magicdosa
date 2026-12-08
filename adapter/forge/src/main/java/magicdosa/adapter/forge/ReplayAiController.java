@@ -161,6 +161,17 @@ public class ReplayAiController extends ObservedAiController {
                                 return out;
                             }
                             aiPrepared = own.get(0);
+                            // the recorded X: Forge AI sizes X by the mana it counts while weighing, which can differ
+                            // from the real game's count (gen1 re-judge Yawgmoth mirror, Chord of Calling: real X=4 with a
+                            // Gilded Goose's Food mana, the shadow's X=3 and that mana left floating; 2026-12-08)
+                            boolean castX = e.getBodyCase() == Event.BodyCase.CAST_SPELL && e.getCastSpell().hasX();
+                            boolean activateX = e.getBodyCase() == Event.BodyCase.ACTIVATE_ABILITY && e.getActivateAbility().hasX();
+                            if (castX || activateX) {
+                                aiPrepared.setXManaCostPaid((int) (castX ? e.getCastSpell().getX() : e.getActivateAbility().getX()));
+                                // an agent seat also recorded its X announcement (Forge AI is not asked): it belongs
+                                // to this cast, as on the scripted path (answerAnnounceRequirements)
+                                source.takeChoice(seat, "announceRequirements");
+                            }
                             preparedPayment = e.getBodyCase() == Event.BodyCase.CAST_SPELL ? e.getCastSpell().getPaymentList()
                                 : e.getActivateAbility().getPaymentList();
                             return own;
