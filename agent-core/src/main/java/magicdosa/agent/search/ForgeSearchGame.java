@@ -1629,11 +1629,10 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
                     : "horizon"));
                 COMBAT_PLAYOUT_STEPS.add(client.combatRequests);
             }
-            if (PATH_TRACE) {
-                System.out.println("path trace: root " + (client.path.isEmpty() ? "?" : abbreviateAction(client.path.get(0)))
-                    + " graveyard " + client.graveyardActivations + " playout " + client.turnPlayoutRequests
-                    + (copy.isGameOver() ? " gameover" : "") + " :" + client.trace);
-            }
+            String traceLine = !PATH_TRACE ? null : "path trace: root "
+                + (client.path.isEmpty() ? "?" : abbreviateAction(client.path.get(0)))
+                + " graveyard " + client.graveyardActivations + " playout " + client.turnPlayoutRequests
+                + (copy.isGameOver() ? " gameover" : "") + " :" + client.trace;
             if (client.turnPlayout) {
                 count("turn playout: " + (copy.isGameOver() ? "game over" : client.valueNext ? "cut, valued at a request"
                     : "valued at the turn boundary"));
@@ -1646,11 +1645,17 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
                     BOUNDARY_DIFF.add(Math.abs(client.boundaryValue - client.leafValue));
                     BOUNDARY_N.increment();
                 }
+                if (traceLine != null) {
+                    System.out.println(traceLine + " =value " + client.leafValue);
+                }
                 return client.leafValue;
             }
             long tv = magicdosa.agent.Timing.start();
             double v = value(copy, me);
             magicdosa.agent.Timing.add("search.leafValue", tv);
+            if (traceLine != null) {
+                System.out.println(traceLine + " =value " + v);
+            }
             return v;
         } finally {
             ForgeRandom.restore(saved);
@@ -2545,7 +2550,9 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
                     .append('/').append(r.getCandidatesCount()).append('=')
                     .append(cand.hasPass() ? "pass" : cand.hasActivateAbility() ? (cand.getActivateAbility().getManaAbility()
                         ? "mana" : "act" + cand.getActivateAbility().getSourceId())
-                        : cand.hasCastSpell() ? "cast" : cand.hasCardId() ? "card" + cand.getCardId()
+                        : cand.hasCastSpell() ? "cast" : cand.hasCardId() ? "card:" + r.getObservation().getObjectsList().stream()
+                            .filter(o -> o.getId() == cand.getCardId()).map(o -> o.getCharacteristics().getName().replace(' ', '_'))
+                            .findFirst().orElse(String.valueOf(cand.getCardId()))
                         : cand.getActionCase().name().toLowerCase(java.util.Locale.ROOT));
             }
         }
