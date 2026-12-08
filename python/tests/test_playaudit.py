@@ -26,6 +26,9 @@ def card(names, name: str) -> int:
     return next(i for i, n in names.card.items() if n == name)
 
 
+PASS = dict(kind=pa_.K_PASS)
+
+
 def players(me_life=20, opp_life=20) -> List[dict]:
     return [dict(kind=1, f=dict(mine=1, life=me_life / 20)), dict(kind=1, f=dict(mine=0, life=opp_life / 20))]
 
@@ -34,21 +37,27 @@ def row(seat, dec, dtype, turn, my_turn, step, tokens, cands, chosen, winner=0, 
     gl = dict(turn=turn / 40, my_turn=1.0 if my_turn else 0.0, **{f"step_{step}": 1.0})
     gl.update(g or {})
     return dict(seat=seat, dec=dec, dtype=dtype, g=gl, tokens=tokens, cands=cands, chosen=chosen,
-                result=1.0 if seat == winner else 0.0)
+                result=1.0 if seat == winner else 0.0, row_kind=0)
+
+
+def boundary(seat, turn, winner=0) -> dict:
+    """A turn-boundary header row (shard schema 12): written after the decisions, turn feature from 1 again."""
+    return dict(row(seat, 0, 1, turn, turn % 2 == 1, 3, players(), [PASS], 0, winner=winner), row_kind=1)
 
 
 def build(rows: List[dict], names) -> pa_.Game:
     cols: Dict[str, list] = {k: [] for k in ("game_id", "decision_id", "seat", "decision_type", "step", "decider",
                                               "chosen", "result", "is_draw", "global", "token_feat", "token_kind",
                                               "token_card", "cand_feat", "cand_kind", "cand_card", "cand_key",
-                                              "cand_ref0", "attr_token", "attr_string")}
+                                              "cand_ref0", "attr_token", "attr_string", "row_kind")}
     for r in rows:
         cols["game_id"].append("t-0-g1")
         cols["decision_id"].append(r["dec"])
         cols["seat"].append(r["seat"])
         cols["decision_type"].append(r["dtype"])
         cols["step"].append(0)
-        cols["decider"].append(2)
+        cols["decider"].append(0 if r["row_kind"] else 2)
+        cols["row_kind"].append(r["row_kind"])
         cols["chosen"].append(r["chosen"])
         cols["result"].append(r["result"])
         cols["is_draw"].append(False)
@@ -86,7 +95,6 @@ def build(rows: List[dict], names) -> pa_.Game:
     return pa_.Game(pa.table(arrays).replace_schema_metadata(meta))
 
 
-PASS = dict(kind=pa_.K_PASS)
 
 
 def audit(game, names) -> dict:
@@ -188,3 +196,24 @@ def test_declared_lethal_not_attacked(names):
     c = audit(build(rows, names), names)["combat"]
     assert c["decl_lethal"] == {"all": 0, "partial": 0, "none": 1}
     assert c["decl_lethal_missed"]["none"] == 1
+
+
+def test_kill_closed_with_turn_boundary_rows(names):
+    """Azorius rdgen1-0-g1 (gen1 vs Forge AI, 2026-12-08) D591: the agent (seat 1, life 31) has a confirmed combat
+    kill against 3 life with the opponent's mana open, attacks the opponent with Solitude and wins that turn. The
+    shard's turn-boundary header rows follow the decisions with the turn feature restarting at 1; they used to push
+    the turn index past the kill turn, so the kill read as "won later" and the attack as a missed declared kill."""
+    sol = dict(kind=2, card=card(names, "Solitude"), f=dict(mine=1, power=0.3, zone_3=1), attrs=["type:Creature"])
+    lethal = dict(combat_known=1, my_atk_this_turn=1, my_atk_lethal=1, opp_mana_known=1, opp_mana_total=0.2)
+    rows = [row(1, 589, 1, 39, False, 5, players(31, 3), [PASS], 0, winner=1),
+            row(1, 591, 1, 40, True, 5, players(31, 3) + [sol], [PASS], 0, winner=1, g=lethal),
+            row(1, 612, pa_.D_ATTACK, 40, True, 7, players(31, 3) + [sol],
+                [dict(kind=pa_.K_ATTACK, ref0=2), dict(kind=pa_.K_DONE)], 0, winner=1, g=lethal)]
+    rows += [boundary(1, t, winner=1) for t in (1, 2, 3, 4)]
+    game = build(rows, names)
+    assert game.n == 3 and game.last_turn == 2
+    s = audit(game, names)
+    d = s["lethal"]["combat.exact_open"]
+    assert d["turns"] == 1 and d["closed"] == 1 and d["won_later"] == 0
+    assert s["combat"]["decl_lethal"]["all"] == 1
+    assert "lethal_missed_combat" not in s["examples"]
