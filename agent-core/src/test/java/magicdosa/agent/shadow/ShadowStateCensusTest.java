@@ -105,7 +105,8 @@ class ShadowStateCensusTest {
         rows(On.KEPT, Rebuilt.KEPT, "ShadowGame.live", "ShadowGame.rec", "ShadowGame.keys", "ShadowGame.forcedRegeneration",
             "ShadowGame.beliefSamples", "ShadowGame.result", "ShadowGame.viewer", "ShadowGame.opponent",
             "ShadowGame.firstTry", "ShadowGame.lastTry", "ShadowGame.stop", "ShadowGame.resumeAfterTurn",
-            "ShadowGame.skipTestFrom", "ShadowGame.skipTestTo");
+            "ShadowGame.skipTestFrom", "ShadowGame.skipTestTo",
+            "ShadowGame.progress"); // the offline hang check counts every event emitted, recovered or not
         rows(On.KEPT, Rebuilt.SET, "ShadowGame.gamesWon"); // the snapshot's match context
         // the game itself (restored in place by the memento, the session's checkpoint and the controllers' copies, all
         // three in TurnPoint; a rebuild makes a new game, session and controllers)

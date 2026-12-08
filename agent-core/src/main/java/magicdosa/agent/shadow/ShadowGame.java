@@ -357,8 +357,17 @@ public final class ShadowGame {
     }
 
     private static int threads;
-    /** Wall-clock limit for one shadow run: a harness safeguard against a hang, never part of a decision. */
+    /**
+     * Offline runs: how long the shadow may go without emitting an event before it counts as hung (a harness safeguard,
+     * never part of a decision). Until 2026-12-08 this limited the whole game: long games (1,000+ decisions) that take
+     * 20-90 s alone took 110-220 s with six workers beside other jobs on a full machine, and failed as "timeouts" that
+     * moved from game to game between runs.
+     */
     private static final long TIMEOUT_MS = Long.getLong("magicdosa.shadowTimeoutMs", 120_000);
+    /** Offline runs: the whole game's wall-clock cap, far above any game's time (a loop that keeps emitting events). */
+    private static final long TOTAL_TIMEOUT_MS = Long.getLong("magicdosa.shadowTotalTimeoutMs", 1_800_000);
+    /** Events the shadow has emitted (offline hang check). */
+    private volatile long progress;
     private volatile boolean stop;
     /** Recovery test (-Dmagicdosa.shadowFaultAt=N): corrupt the shadow at its N-th decision of each game. */
     private static final int FAULT_AT = Integer.getInteger("magicdosa.shadowFaultAt", 0);
@@ -508,14 +517,10 @@ public final class ShadowGame {
         Thread t = new Thread(this::body, "Game-shadow-" + (++threads));
         t.setDaemon(true);
         t.start();
-        try {
-            t.join(TIMEOUT_MS);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-        }
-        if (t.isAlive()) {
+        String why = awaitProgress(t, () -> progress, TIMEOUT_MS, TOTAL_TIMEOUT_MS);
+        if (why != null) {
             // a shadow that does not reach the end of its record is a failure; where it hangs is the diagnosis
-            StringBuilder where = new StringBuilder("timeout after " + TIMEOUT_MS + " ms at");
+            StringBuilder where = new StringBuilder("timeout: " + why + " at");
             StackTraceElement[] st = t.getStackTrace();
             for (int i = 0; i < Math.min(12, st.length); i++) {
                 where.append("\n    at ").append(st[i]);
@@ -533,6 +538,40 @@ public final class ShadowGame {
         }
         result.millis = (System.nanoTime() - start) / 1_000_000;
         return result;
+    }
+
+    /**
+     * Waits for {@code t} to end. Returns null when it ended, else why it is taken as hung: {@code progress} did not move
+     * for {@code stallMs}, or it ran {@code capMs} in all.
+     */
+    static String awaitProgress(Thread t, java.util.function.LongSupplier progress, long stallMs, long capMs) {
+        long start = System.nanoTime();
+        long last = progress.getAsLong();
+        long lastMove = start;
+        while (t.isAlive()) {
+            try {
+                t.join(Math.max(1, Math.min(1_000, stallMs / 4)));
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return "interrupted";
+            }
+            long now = System.nanoTime();
+            long p = progress.getAsLong();
+            if (p != last) {
+                last = p;
+                lastMove = now;
+            }
+            if (!t.isAlive()) {
+                break;
+            }
+            if ((now - lastMove) / 1_000_000 >= stallMs) {
+                return "no event for " + stallMs + " ms";
+            }
+            if ((now - start) / 1_000_000 >= capMs) {
+                return "still running after " + capMs + " ms in all";
+            }
+        }
+        return null;
     }
 
     private void body() {
@@ -907,6 +946,7 @@ public final class ShadowGame {
 
         private void event(Event e) {
             result.events++;
+            progress++; // single writer: the shadow thread
             lastShadowSeq = e.getSeq();
             // a recorded action of the other seat that the shadow produced by itself (Forge declared no attackers
             // without asking, ...) is used up

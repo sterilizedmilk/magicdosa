@@ -275,6 +275,12 @@ public final class ShadowCheck {
                 s.println("rebuilds: " + rebuilds + "; streams with builder gaps: " + withGaps);
                 s.println("ends: " + ends);
                 s.println("run errors: " + errors + "; time " + millis + " ms (sum over streams)");
+                // the shadow's time limit (magicdosa.shadowTimeoutMs) is per stream, the whole game: how close the
+                // longest come to it (2026-12-08: Azorius re-judge timeouts were long games near 120 s, which a loaded
+                // machine pushed over)
+                s.println("slowest streams (ms, decisions):");
+                results.stream().sorted(java.util.Comparator.comparingLong((ShadowGame.Result r) -> r.millis).reversed()).limit(8)
+                    .forEach(r -> s.println("  " + r.millis + "  " + r.decisions + "  " + r.game + (r.error != null ? " (error)" : "")));
                 s.println("builder gaps by kind:");
                 gapKinds.forEach((k, n) -> s.println("  " + n + "  " + k));
                 // measurement (planning item 17): why recoveries did not hold, and the skipped decisions by cause
