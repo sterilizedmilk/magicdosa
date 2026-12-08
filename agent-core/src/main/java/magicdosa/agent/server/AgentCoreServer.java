@@ -29,6 +29,8 @@ import java.util.concurrent.TimeUnit;
 public final class AgentCoreServer {
     /** Largest message agent-core accepts. */
     static final int MAX_MESSAGE_BYTES = 256 << 20;
+    /** Shortest keepalive ping interval a client may use (the runner pings every 30 s, its tests every 10 s). */
+    static final long KEEPALIVE_PERMIT_SECONDS = 5;
 
     private final Server server;
 
@@ -42,6 +44,9 @@ public final class AgentCoreServer {
             InsecureServerCredentials.create())
             // a game over carries the hidden state recorded at every decision of the game (Q11): long games exceed 4 MB
             .maxInboundMessageSize(MAX_MESSAGE_BYTES)
+            // the runner pings every 30 s to find a dead peer (2026-12-09); without this permit gRPC's default (one ping per
+            // 5 minutes) would answer its pings with GOAWAY and close live games
+            .permitKeepAliveTime(KEEPALIVE_PERMIT_SECONDS, TimeUnit.SECONDS).permitKeepAliveWithoutCalls(true)
             .addService(service(agent)).build().start();
         return new AgentCoreServer(server);
     }

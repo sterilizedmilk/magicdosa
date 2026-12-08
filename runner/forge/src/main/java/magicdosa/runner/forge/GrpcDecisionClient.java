@@ -1,7 +1,9 @@
 package magicdosa.runner.forge;
 
+import magicdosa.adapter.forge.AgentUnavailableException;
 import magicdosa.adapter.forge.DecisionClient;
 import io.grpc.ManagedChannel;
+import io.grpc.Status;
 import io.grpc.netty.shaded.io.grpc.netty.NettyChannelBuilder;
 import io.grpc.stub.StreamObserver;
 import magicdosa.protocol.v1.AdapterMessage;
@@ -23,22 +25,68 @@ import java.util.concurrent.TimeUnit;
  * stream per game, opened by the game's first message and closed after its game over. A decision waits for agent-core
  * without a time limit (Q8); a closed or failed stream makes every later call of that game throw, which the session
  * records as an unintended fallback.
+ * <p>
+ * A dead agent-core fails every pending and later call at once with {@link AgentUnavailableException} (the game is
+ * aborted): the spawning harness reports the process's exit ({@link #agentGone}), and HTTP/2 keepalive pings find a peer
+ * that stopped answering on the connection (2026-12-09). Keepalive is a liveness check of the connection, not a decision
+ * deadline: a slow decision of a live agent-core still waits as long as it takes.
  */
 public final class GrpcDecisionClient implements DecisionClient, AutoCloseable {
     private final ManagedChannel channel;
     private final AgentCoreGrpc.AgentCoreBlockingStub blocking;
     private final AgentCoreGrpc.AgentCoreStub async;
     private final Map<String, GameStream> streams = new ConcurrentHashMap<>();
+    /** Why agent-core is gone (null: not known to be). */
+    private volatile String gone;
+
+    /** Keepalive ping interval and how long an unanswered ping may wait; agent-core permits pings this often. */
+    static final long KEEPALIVE_SECONDS = 30;
+    static final long KEEPALIVE_TIMEOUT_SECONDS = 30;
 
     public GrpcDecisionClient(String host, int port) {
-        channel = NettyChannelBuilder.forAddress(host, port).usePlaintext().build();
+        this(host, port, KEEPALIVE_SECONDS, KEEPALIVE_TIMEOUT_SECONDS);
+    }
+
+    /** With other keepalive times (tests; gRPC raises an interval below 10 seconds to 10). */
+    GrpcDecisionClient(String host, int port, long keepaliveSeconds, long keepaliveTimeoutSeconds) {
+        channel = NettyChannelBuilder.forAddress(host, port).usePlaintext()
+            .keepAliveTime(keepaliveSeconds, TimeUnit.SECONDS).keepAliveTimeout(keepaliveTimeoutSeconds, TimeUnit.SECONDS)
+            .keepAliveWithoutCalls(true).build();
         blocking = AgentCoreGrpc.newBlockingStub(channel);
         async = AgentCoreGrpc.newStub(channel);
     }
 
     @Override
     public HelloReply hello(Hello hello) {
-        return blocking.handshake(hello);
+        if (gone != null) {
+            throw new AgentUnavailableException(gone);
+        }
+        try {
+            return blocking.handshake(hello);
+        } catch (io.grpc.StatusRuntimeException e) {
+            throw unavailable(e) ? new AgentUnavailableException(why(e), e) : e;
+        }
+    }
+
+    /**
+     * agent-core is gone ({@code reason}: e.g. its process exited): every pending call fails now, every later one at once.
+     */
+    public void agentGone(String reason) {
+        gone = reason;
+        for (GameStream s : streams.values()) {
+            s.gone(reason);
+        }
+    }
+
+    private String why(Throwable t) {
+        String g = gone;
+        return g != null ? g : "agent-core connection lost: " + t.getMessage();
+    }
+
+    /** The connection or the server went away (agent-core's own errors on a stream use other codes). */
+    private static boolean unavailable(Throwable t) {
+        Status.Code code = Status.fromThrowable(t).getCode();
+        return code == Status.Code.UNAVAILABLE || code == Status.Code.CANCELLED;
     }
 
     @Override
@@ -93,6 +141,21 @@ public final class GrpcDecisionClient implements DecisionClient, AutoCloseable {
             out.onNext(m);
         }
 
+        GameStream() {
+            String g = gone;
+            if (g != null) {
+                gone(g); // an agent-core gone before the game's first message
+            }
+        }
+
+        void gone(String reason) {
+            if (error == null) {
+                error = new AgentUnavailableException(reason);
+            }
+            responses.add(CLOSED);
+            done.countDown();
+        }
+
         DecisionResponse response() throws InterruptedException {
             Object r = responses.take();
             if (r == CLOSED) {
@@ -109,12 +172,18 @@ public final class GrpcDecisionClient implements DecisionClient, AutoCloseable {
                 out.onCompleted();
             }
             done.await();
+            if (error instanceof AgentUnavailableException a) {
+                throw new AgentUnavailableException(a.getMessage(), a);
+            }
             if (error != null) {
                 throw new IllegalStateException("agent-core stream failed: " + error.getMessage(), error);
             }
         }
 
         private void check() {
+            if (error instanceof AgentUnavailableException a) {
+                throw new AgentUnavailableException(a.getMessage(), a);
+            }
             if (error != null) {
                 throw new IllegalStateException("agent-core stream failed: " + error.getMessage(), error);
             }
@@ -136,7 +205,9 @@ public final class GrpcDecisionClient implements DecisionClient, AutoCloseable {
 
         @Override
         public void onError(Throwable t) {
-            error = t;
+            // UNAVAILABLE: the connection is gone (agent-core's process ended, or keepalive found it dead); CANCELLED: the
+            // server shut down; other codes are agent-core's own errors on this stream (a protocol error)
+            error = unavailable(t) || gone != null ? new AgentUnavailableException(why(t), t) : t;
             responses.add(CLOSED);
             done.countDown();
         }

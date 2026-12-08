@@ -135,6 +135,9 @@ final class DecisionExchange {
                 }
                 throw new IllegalStateException(type + ": the in-process client failed", e);
             }
+            if (e instanceof AgentUnavailableException gone) {
+                throw gone; // no answer will ever come: the game is aborted, never finished by Forge AI
+            }
             return new ForgeGameSession.Asked(request, null, FallbackReason.FALLBACK_REASON_COMMUNICATION_ERROR);
         }
         if (session.client instanceof DelegatingClient d && d.delegateLast()) {
