@@ -1038,4 +1038,29 @@ class ShadowScenarioTest {
             assertTrue(looked >= 4, name + ": " + looked + " looked-at library cards told, 4 expected");
         }
     }
+
+    /**
+     * 2026-12-08 gen1 re-judge (Yawgmoth, 237 decisions without search): the other seat's Forge AI casts a spell paid
+     * with City of Brass. Forge AI moves the spell to the stack before it pays, so the spell takes its ID before the
+     * land's damage trigger. The shadow made the recorded mana before the cast, so the trigger took the first ID and
+     * the stack's IDs were swapped at the next priority (the recovery failed). The recorded mana is now made when Forge
+     * AI pays.
+     */
+    @Test
+    void cityOfBrassTriggersAfterTheSpellIsOnTheStack() throws Exception {
+        for (String name : new String[] {"brass-0", "brass-1", "brass-2"}) { // names seed the games
+            Scenario s = new Scenario(name, 5, 1);
+            // seat 0 holds an instant: it is asked with the spell and the trigger on the stack
+            s.seat(0).deck("Mountain", 56).deck("Lightning Bolt", 4)
+                .library("Mountain", "Mountain", "Mountain").hand("Lightning Bolt")
+                .battlefield("Mountain");
+            s.seat(1).deck("Forest", 20).deck("City of Brass", 4).deck("Samwise Gamgee", 36)
+                .library("Samwise Gamgee", "Forest", "Samwise Gamgee")
+                .hand("Samwise Gamgee")
+                .battlefield("City of Brass", "City of Brass");
+            ShadowGame.Result r = s.play(2);
+            assertTrue(casts(s, 1, "Samwise Gamgee"), name + ": Samwise Gamgee not cast");
+            clean(r);
+        }
+    }
 }
