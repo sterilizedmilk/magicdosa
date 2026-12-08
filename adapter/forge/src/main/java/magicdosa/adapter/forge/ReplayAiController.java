@@ -297,8 +297,8 @@ public class ReplayAiController extends ObservedAiController {
     private SpellAbility aiPrepared;
     /** The recorded payment of the action Forge AI prepared. */
     private List<magicdosa.protocol.v1.ManaPayment> preparedPayment;
-    /** While Forge AI plays the action it prepared: its recorded payment, for the phyrexian shards paid with life. */
-    private List<magicdosa.protocol.v1.ManaPayment> preparedLife;
+    /** While Forge AI plays the action it prepared: its recorded payment, made and spent when Forge AI pays its mana. */
+    private List<magicdosa.protocol.v1.ManaPayment> preparedPaying;
 
     private boolean sameAction(SpellAbility sa, Event e) {
         Card host = player.getGame().getCardState(sa.getHostCard());
@@ -335,19 +335,17 @@ public class ReplayAiController extends ObservedAiController {
     public boolean playChosenSpellAbility(SpellAbility sa) {
         if (sa == aiPrepared) {
             aiPrepared = null;
-            // the recorded mana sources make their mana first; Forge AI pays from the pool before it taps anything
-            // itself (otherwise it may tap other sources than the real game did: a Talisman instead of a land)
+            // the recorded mana sources make their mana when Forge AI pays (payManaCost), and Forge AI pays from the
+            // pool before it taps anything itself (otherwise it may tap other sources than the real game did: a
+            // Talisman instead of a land)
             List<magicdosa.protocol.v1.ManaPayment> payment = preparedPayment;
-            if (preparedPayment != null) {
-                mergedUses(preparedPayment).forEach(this::makeMana);
-                preparedPayment = null;
-            }
-            preparedLife = payment;
+            preparedPayment = null;
+            preparedPaying = payment;
             boolean played;
             try {
                 played = super.playChosenSpellAbility(sa); // as in the real game
             } finally {
-                preparedLife = null;
+                preparedPaying = null;
             }
             if (played && payment != null) {
                 settlePayment(paidVersion(sa), payment);
@@ -556,11 +554,17 @@ public class ReplayAiController extends ObservedAiController {
             // also with no recorded mana: a cost paid with life alone (Mutagenic Growth's {G/P} at 2 life, where Forge
             // AI gives up on it; 2026-12-03 audit G5) is paid with life as recorded
             toPay = phyrexianLife(toPay, payment, sa);
-        } else if (!scripted && preparedLife != null && !effect) {
-            // Forge AI paying the action it prepared, its recorded mana made: the same phyrexian shards are paid with
-            // life first (it would give up on them, the pool's mana being made already: Dismember paid {B}, {G}, 2 life)
-            toPay = phyrexianLife(toPay, preparedLife, sa);
-            preparedLife = null;
+        } else if (!scripted && preparedPaying != null && !effect) {
+            // Forge AI paying the action it prepared: the recorded sources make their mana now, where the real game
+            // tapped them (a spell is on the stack already, so a mana source's trigger, City of Brass's, takes its ID
+            // after the spell's, as in the real game; 2026-12-08). Taken first: making the mana pays the mana
+            // abilities' own costs through here too (a second pass would sacrifice an Eldrazi Spawn already gone)
+            List<magicdosa.protocol.v1.ManaPayment> prepared = preparedPaying;
+            preparedPaying = null;
+            mergedUses(prepared).forEach(this::makeMana);
+            // the same phyrexian shards are paid with life first (Forge AI would give up on them, the pool's mana being
+            // made already: Dismember paid {B}, {G}, 2 life)
+            toPay = phyrexianLife(toPay, prepared, sa);
         }
         boolean paid = super.payManaCost(toPay, costPartMana, sa, prompt, matrix, effect);
         if (paid && payment != null && !payment.isEmpty()) {
