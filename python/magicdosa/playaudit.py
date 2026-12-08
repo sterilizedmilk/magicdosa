@@ -116,11 +116,18 @@ class _Lists:
 
 
 class Game:
-    """One shard's rows with the columns the audit reads."""
+    """One shard's decision rows with the columns the audit reads.
+
+    Turn-boundary header rows (shard schema 12) are dropped: they are value-only requests written after the game's
+    decisions, and their turn feature restarts at 1, so counting them pushed the turn index past the game's real last
+    turn and a kill on the final turn read as "won later" instead of "closed"."""
 
     def __init__(self, table: pa.Table, path: str = ""):
         self.path = path
         meta = shards.metadata(table)
+        boundary = shards.boundary_rows(table)
+        if boundary.any():
+            table = table.filter(pa.array(~boundary))
         self.match_id = meta.get("match_id", "")
         self.n = table.num_rows
         gn, tn, cn = (shards.feature_names(table, g) for g in ("global", "token", "candidate"))
