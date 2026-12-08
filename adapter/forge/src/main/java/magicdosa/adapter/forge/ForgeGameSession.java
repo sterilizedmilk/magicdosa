@@ -203,6 +203,17 @@ public final class ForgeGameSession {
         return recordProtocol == 0 || recordProtocol >= OPTIONAL_COSTS_ONCE_PROTOCOL;
     }
 
+    /**
+     * Whether a dig shows the agent seat every card it looked at (protocol 45), not only the ones it can take. A record
+     * from before told only those: replaying it shows only those.
+     */
+    public boolean showsDugCards() {
+        return recordProtocol == 0 || recordProtocol >= DUG_CARDS_PROTOCOL;
+    }
+
+    /** The protocol from which a dig's looked-at cards are all shown to the agent seat (2026-12-08). */
+    public static final int DUG_CARDS_PROTOCOL = 45;
+
     /** The protocol from which optional costs are asked once per cast (audit R2). */
     public static final int OPTIONAL_COSTS_ONCE_PROTOCOL = 38;
 

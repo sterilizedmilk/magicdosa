@@ -1008,4 +1008,34 @@ class ShadowScenarioTest {
         assertTrue(moved > 0);
         assertTrue(swaps > 0, "the shadow's random order always matched: the scenario did not test the class");
     }
+
+    /**
+     * 2026-12-08 gen1 re-judge (Azorius, 1,428 decisions without search): Narset's -2 looks at the top four and may take a
+     * noncreature, nonland card. The seat saw all four, but only the takeable ones were told; the shadow filled the
+     * other places from its belief sample, and a sampled card it could take was a candidate the real request did not
+     * have (the recovery failed and the turn went on without search). Every looked-at card is now told (protocol 45),
+     * so the shadow takes their identities and offers what the real game offered.
+     */
+    @Test
+    void aDigTellsEveryLookedAtCard() throws Exception {
+        String narset = Scenario.keys().oracleIdByName("Narset, Parter of Veils");
+        for (String name : new String[] {"dig-0", "dig-1", "dig-2"}) { // names seed the games and the belief sample
+            Scenario s = new Scenario(name, 5, 0);
+            // most of the deck is takeable: a sampled stranger in the top four is likely a candidate
+            s.seat(0).deck("Island", 16).deck("Plains", 4).deck("Silence", 18).deck("Orim's Chant", 18).deck("Narset, Parter of Veils", 4)
+                .library("Island", "Plains", "Silence", "Island", "Island", "Plains")
+                .hand("Narset, Parter of Veils")
+                .battlefield("Island", "Island", "Island", "Plains");
+            s.seat(1).deck("Forest", 60).library("Forest", "Forest", "Forest").hand("Forest");
+            ShadowGame.Result r = s.play(2);
+            clean(r);
+            assertTrue(s.events.stream().anyMatch(e -> e.hasActivateAbility()
+                    && e.getActivateAbility().getAbility().getPrinted().getOracleId().equals(narset)),
+                name + ": Narset's -2 was not activated");
+            long looked = s.events.stream().filter(e -> e.hasCardRevealed()
+                && e.getCardRevealed().getReason() == magicdosa.protocol.v1.RevealReason.REVEAL_REASON_LOOKED_AT
+                && e.getCardRevealed().getZone() == magicdosa.protocol.v1.Zone.ZONE_LIBRARY).count();
+            assertTrue(looked >= 4, name + ": " + looked + " looked-at library cards told, 4 expected");
+        }
+    }
 }
