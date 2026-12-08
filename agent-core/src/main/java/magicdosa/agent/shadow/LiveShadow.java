@@ -62,9 +62,9 @@ public final class LiveShadow implements ShadowGame.Live {
         public int decisions, games, shadowErrors;
         /**
          * Search skipped (the network alone, recovery 3 or a stopped shadow; 2026-12-08 gen1 re-judge): decisions, the
-         * turns they fell in, the turns skipped from the viewer's first decision on (a turn start the rebuild could not
-         * follow: recovery 3 then lasts past the rest of one turn), the games with such a turn, and the longest run of
-         * consecutive turns with skipped decisions in one game.
+         * turns they fell in, the turns skipped from the viewer's first decision on right after a turn with skipped
+         * decisions (recovery 3 went on past a turn start: more than the rest of one turn), the games with such a turn,
+         * and the longest run of consecutive turns with skipped decisions in one game.
          */
         public int searchSkipped, skippedTurns, wholeTurnsSkipped, gamesWholeTurnsSkipped, longestSkippedRun;
 
@@ -623,8 +623,10 @@ public final class LiveShadow implements ShadowGame.Live {
         stats.searchSkipped++;
         if (turn != lastSkippedTurn) {
             stats.skippedTurns++;
-            if (firstOfTurn && turn == lastTurn) {
-                stats.wholeTurnsSkipped++; // skipped from the viewer's first decision of the turn on
+            if (firstOfTurn && turn == lastTurn && lastSkippedTurn == turn - 1) {
+                // skipped from the viewer's first decision of the turn on, right after a turn with skipped decisions:
+                // recovery 3 went on past the turn start (one failure in a turn is the design's "rest of that turn")
+                stats.wholeTurnsSkipped++;
             }
             skippedRun = turn == lastSkippedTurn + 1 ? skippedRun + 1 : 1;
             stats.longestSkippedRun = Math.max(stats.longestSkippedRun, skippedRun);

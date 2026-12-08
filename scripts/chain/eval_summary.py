@@ -74,10 +74,11 @@ print(f"by seat: trained won {b_seat0} of {seat0_b[1]} as seat 0, {b_seat1} of {
 print("A3: " + ", ".join(f"{k} {v}" for k, v in sorted(problems.items())))
 if "decisions without search" in problems:
     print(f"search skipped: {problems['decisions without search']} decisions, {problems['whole turns without search']} whole turns "
-          f"(from the agent's first decision of the turn), in {problems['games without search past one turn']} games; "
+          f"(from the agent's first decision on, after a turn with decisions without search), in {problems['games without search past one turn']} games; "
           f"longest run of turns in one game {longest_run}")
 if problems.get("games without search past one turn", 0) > 0:
-    # recovery 3 is allowed for the rest of one turn (design); a turn skipped from its start means the rebuild at
-    # that turn start did not hold either (2026-12-08: rdgen1-24-g3 lost search for turns 66-84 unnoticed)
+    # recovery 3 is allowed for the rest of one turn (design); a turn skipped from its start right after one with
+    # skipped decisions means the rebuild at that turn start did not hold either (2026-12-08: rdgen1-24-g3 lost search
+    # for turns 66-84 unnoticed)
     print(f"A3 ALARM: {problems['games without search past one turn']} games lost search past the rest of one turn "
           f"({problems['whole turns without search']} whole turns; longest run {longest_run} turns)")
