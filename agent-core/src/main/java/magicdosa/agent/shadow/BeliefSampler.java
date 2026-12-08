@@ -65,12 +65,14 @@ final class BeliefSampler {
                 if (g.getOwnerSeat() == seat && known.containsKey(g.getId()) && notInSixty.contains(known.get(g.getId()))) {
                     outsideVisible.add(known.get(g.getId()));
                 }
+                if (g.getOwnerSeat() == seat && !g.getToken() && g.getZone() == Zone.ZONE_LIBRARY) {
+                    // every library card takes a place in the order, a visible companion too (put into hand, then
+                    // shuffled in by Day's Undoing: rdgen1-24-g3 turns 67-84, the rebuilt library one card short)
+                    library.add(g);
+                }
                 if (g.getOwnerSeat() != seat || g.getToken() || g.getZone() == Zone.ZONE_COMMAND
                         || notInSixty.contains(g.getOracleId())) {
                     continue;
-                }
-                if (g.getZone() == Zone.ZONE_LIBRARY) {
-                    library.add(g);
                 }
                 if (g.getOracleId().isEmpty() && known.containsKey(g.getId())) {
                     // hidden in this zone but known from a public move (a companion put into hand, a creature
