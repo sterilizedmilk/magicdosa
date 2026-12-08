@@ -21,7 +21,8 @@ import java.util.Locale;
 import java.util.stream.Stream;
 
 /**
- * Samwise loop diagnosis (2026-12-08, measurement only): reads the agent seat's recorded requests at which the loop
+ * Samwise loop diagnosis (2026-12-08, measurement only): reads the agent seat's recorded requests (as agent-core encoded
+ * them: CombatFeatures.asEncoded adds the derived inputs the answer recorded) at which the loop
  * was assembled ({@link DeckMetrics#pieces}) and asks the leaf network about them, with no game replay.
  * <ul>
  * <li>Policy head (what the turn playout plays, its most probable candidate) at each loop step: an outlet activation
@@ -29,7 +30,8 @@ import java.util.stream.Stream;
  * Familiar's return ("return").</li>
  * <li>Value head after k loop iterations (H2): the same request with the opponent's life lowered by k (not below 1) and
  * the seat's raised by k, which is what k iterations change on the board (Viscera Seer's scry and Carrion Feeder's
- * counters left out), at the "sac" requests with an empty stack.</li>
+ * counters left out), at the "sac" requests with an empty stack; the derived inputs that read life recomputed
+ * ({@link #withLives}).</li>
  * </ul>
  * Usage (from forge-gui): LoopProbe model.onnx [--cards res/cardsfolder] [--cases] log dir or file...
  */
@@ -98,7 +100,7 @@ public final class LoopProbe {
                             if (!r.hasDecision() || r.getDecision().getRequest().getSeat() != seat) {
                                 continue;
                             }
-                            DecisionRequest q = r.getDecision().getRequest();
+                            DecisionRequest q = magicdosa.agent.search.CombatFeatures.asEncoded(r.getDecision().getRequest(), r.getDecision().getResponse());
                             Observation obs = q.getObservation();
                             h1(q, seat, types, f);
                             if (!DeckMetrics.pieces(obs, seat, types).assembled()) {
@@ -172,10 +174,7 @@ public final class LoopProbe {
                                     "H2 %s opp %d own %d V0 %.3f", where, oppLife, ownLife, v0));
                                 for (int k = 0; k < KS.length; ++k) {
                                     int d = Math.min(KS[k], oppLife - 1);
-                                    Observation.Builder b = obs.toBuilder();
-                                    b.setPlayers(opp, b.getPlayers(opp).toBuilder().setLife(oppLife - d));
-                                    b.setPlayers(seat, b.getPlayers(seat).toBuilder().setLife(ownLife + d));
-                                    double v = net.evaluate(q.toBuilder().setObservation(b).build()).value();
+                                    double v = net.evaluate(withLives(q, ownLife + d, oppLife - d)).value();
                                     dv[k] += v - v0;
                                     if (v > v0 + 0.02) {
                                         rises[k]++;
@@ -312,7 +311,7 @@ public final class LoopProbe {
                 || r.getDecision().getRequest().getType() != DecisionType.DECISION_TYPE_PRIORITY) {
                 continue;
             }
-            DecisionRequest q = r.getDecision().getRequest();
+            DecisionRequest q = magicdosa.agent.search.CombatFeatures.asEncoded(r.getDecision().getRequest(), r.getDecision().getResponse());
             Observation obs = q.getObservation();
             if (obs.getStackCount() > 0 || obs.getPlayersCount() < 2 || obs.getPlayers(0).getLife() <= 2
                 || obs.getPlayers(1).getLife() <= 2 || k++ % 5 != 0) {
@@ -320,12 +319,8 @@ public final class LoopProbe {
             }
             int opp = 1 - seat;
             double v0 = net.evaluate(q).value();
-            Observation.Builder a = obs.toBuilder();
-            a.setPlayers(opp, a.getPlayers(opp).toBuilder().setLife(1));
-            double vOpp = net.evaluate(q.toBuilder().setObservation(a).build()).value();
-            Observation.Builder b = obs.toBuilder();
-            b.setPlayers(seat, b.getPlayers(seat).toBuilder().setLife(1));
-            double vOwn = net.evaluate(q.toBuilder().setObservation(b).build()).value();
+            double vOpp = net.evaluate(withLives(q, obs.getPlayers(seat).getLife(), 1)).value();
+            double vOwn = net.evaluate(withLives(q, 1, obs.getPlayers(opp).getLife())).value();
             double[] d = CONTROL_BY_DECK.computeIfAbsent(deck, x -> new double[15]);
             double x = obs.getPlayers(seat).getLife() - obs.getPlayers(opp).getLife();
             d[5] += x;
@@ -363,6 +358,41 @@ public final class LoopProbe {
                 deck, (int) n, d[1] / n, BehaviorMetrics.share((int) d[3], (int) n), d[2] / n,
                 BehaviorMetrics.share((int) d[4], (int) n), corr, cxy, cvy));
         });
+    }
+
+    /**
+     * The request with the deciding seat's life and its opponent's set, the derived inputs that read life recomputed as
+     * agent-core would (net-capacity-1208 correction: encoder 11 reads life mainly through the reach margins): the
+     * defender life of DerivedInputs.my_reach (the opponent) and opponent_reach (the seat), their lethal flags, and the
+     * combat summary's defender lives.
+     */
+    static DecisionRequest withLives(DecisionRequest q, int ownLife, int oppLife) {
+        int seat = q.getSeat();
+        int opp = 1 - seat;
+        Observation.Builder b = q.getObservation().toBuilder();
+        b.setPlayers(seat, b.getPlayers(seat).toBuilder().setLife(ownLife));
+        b.setPlayers(opp, b.getPlayers(opp).toBuilder().setLife(oppLife));
+        if (b.hasDerivedInputs()) {
+            var d = b.getDerivedInputsBuilder();
+            if (d.hasMyReach()) {
+                var r = d.getMyReachBuilder();
+                r.setDefenderLife(oppLife).setLethalConfirmed(r.getTotalMin() >= oppLife).setLethalPossible(r.getTotalMax() >= oppLife);
+            }
+            if (d.hasOpponentReach()) {
+                var r = d.getOpponentReachBuilder();
+                r.setDefenderLife(ownLife).setLethalConfirmed(r.getTotalMin() >= ownLife).setLethalPossible(r.getTotalMax() >= ownLife);
+            }
+        }
+        if (b.hasCombatSummary()) {
+            var c = b.getCombatSummaryBuilder();
+            if (c.hasMyAttack()) {
+                c.getMyAttackBuilder().setDefenderLife(oppLife);
+            }
+            if (c.hasOpponentAttack()) {
+                c.getOpponentAttackBuilder().setDefenderLife(ownLife);
+            }
+        }
+        return q.toBuilder().setObservation(b).build();
     }
 
     static String describe(Candidate c, BehaviorMetrics.Types types) {
