@@ -295,10 +295,10 @@ final class ShadowSearchBridge {
      */
     static final String ADAPTIVE = System.getProperty("magicdosa.search.adaptive", "");
     /**
-     * Target-noise measurement (2026-12-08, off by default): {@code magicdosa.search.seedSalt} is XORed into every
-     * search's seed, so a replay of the same roots can run the search again with other draws. 0: the usual seed.
+     * Target-noise measurement (2026-12-08): with {@code magicdosa.search.seedSalt} set (it is XORed into every search's
+     * seed by {@link ShadowGame#SEED_SALT}), the search debug line also prints the first step's statistics.
      */
-    static final long SEARCH_SEED_SALT = Long.getLong("magicdosa.search.seedSalt", 0L);
+    static final long SEARCH_SEED_SALT = ShadowGame.SEED_SALT;
     static final double ADAPTIVE_MULTIPLIER = Double.parseDouble(System.getProperty("magicdosa.search.adaptiveMultiplier", "4"));
     static final double ADAPTIVE_ENTROPY = Double.parseDouble(System.getProperty("magicdosa.search.adaptiveEntropy", "0.85"));
 
@@ -750,7 +750,7 @@ final class ShadowSearchBridge {
         }
         // budget randomization (self-play only, off by default): a confirmed kill on the table always gets the full budget
         boolean forceFull = magicdosa.agent.search.BudgetRandomization.SETTING != null && attackKillPossible(real);
-        magicdosa.agent.search.SearchResult r = mcts.search(g, real.getSeed() ^ ShadowGame.SEED_SALT ^ SEARCH_SEED_SALT, inherited, forceFull,
+        magicdosa.agent.search.SearchResult r = mcts.search(g, real.getSeed() ^ ShadowGame.SEED_SALT, inherited, forceFull,
             carry == null ? null : carry.carried(), multiplier);
         if (ADAPTIVE.equals("qspread") && r.searched() && qSpread(r) < ADAPTIVE_SPREAD) {
             // loop diagnosis F1 by search statistics (off by default): the arms were not separated, search again with
