@@ -242,7 +242,7 @@ public final class LoopProbe {
                 famGrave |= o.getZone() == Zone.ZONE_GRAVEYARD && o.getOwnerSeat() == seat && DeckMetrics.FAMILIAR.equals(n);
                 famOut |= mine && DeckMetrics.FAMILIAR.equals(n);
                 food |= mine && ("Food".equals(n) || o.getCharacteristics().getTypesList().contains("Food"));
-                if (mine && DeckMetrics.FREE_OUTLETS.contains(n)) {
+                if (mine && n != null && DeckMetrics.FREE_OUTLETS.contains(n)) {
                     outlets.add(n);
                 }
             }
@@ -251,7 +251,7 @@ public final class LoopProbe {
             for (Candidate c : q.getCandidatesList()) {
                 String n = abilityName(c, types);
                 ret |= DeckMetrics.FAMILIAR.equals(n);
-                out |= DeckMetrics.FREE_OUTLETS.contains(n);
+                out |= n != null && DeckMetrics.FREE_OUTLETS.contains(n);
             }
             String where = f.getFileName() + " turn " + obs.getGame().getTurn() + " D" + q.getDecisionId();
             if (famGrave && food) {
