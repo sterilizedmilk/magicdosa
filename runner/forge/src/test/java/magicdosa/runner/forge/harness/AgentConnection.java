@@ -150,9 +150,19 @@ final class AgentConnection implements AutoCloseable, RandomGames.Agents {
      * {@code magicdosa.shards}) replace the run's system properties of the same name.
      */
     static AgentConnection spawn(Map<String, String> overrides) throws IOException {
+        return spawn(overrides, "magicdosa.agent.AgentCore");
+    }
+
+    /**
+     * {@link #spawn(Map)} with another main class (tests: a fake agent-core). An agent-core out of memory exits
+     * (-XX:+ExitOnOutOfMemoryError; Lyra smoke1 12-09: without it the JVM stayed up with a dead stream and the runner
+     * waited for hours), and when the process ends for any reason every pending call fails at once.
+     */
+    static AgentConnection spawn(Map<String, String> overrides, String mainClass) throws IOException {
         String java = Path.of(System.getProperty("java.home"), "bin", "java").toString();
-        List<String> cmd = new ArrayList<>(List.of(java, "-Xmx" + Objects.requireNonNullElse(prop(overrides, "magicdosa.agentXmx"), "1g"), "--add-opens=java.base/java.nio=ALL-UNNAMED",
-            "-cp", System.getProperty("java.class.path"), "magicdosa.agent.AgentCore", "--port", "0", "--until-stdin-closes"));
+        List<String> cmd = new ArrayList<>(List.of(java, "-Xmx" + Objects.requireNonNullElse(prop(overrides, "magicdosa.agentXmx"), "1g"),
+            "-XX:+ExitOnOutOfMemoryError", "--add-opens=java.base/java.nio=ALL-UNNAMED",
+            "-cp", System.getProperty("java.class.path"), mainClass, "--port", "0", "--until-stdin-closes"));
         String jvmArgs = prop(overrides, "magicdosa.agentJvmArgs");
         if (jvmArgs != null && !jvmArgs.isBlank()) {
             // e.g. "-XX:ParallelGCThreads=2 -XX:ConcGCThreads=1": several agent-cores on one machine
@@ -209,7 +219,11 @@ final class AgentConnection implements AutoCloseable, RandomGames.Agents {
             p.destroyForcibly();
             throw new IOException("agent-core did not start");
         }
-        AgentConnection c = new AgentConnection(new GrpcDecisionClient("localhost", port), p);
+        GrpcDecisionClient grpc = new GrpcDecisionClient("localhost", port);
+        AgentConnection c = new AgentConnection(grpc, p);
+        // the process ended (out of memory, killed, crashed; or closed by close()/restart(), when no call is pending):
+        // fail what waits on it now instead of when, or if, the connection notices
+        p.onExit().thenAccept(h -> grpc.agentGone(tag.trim() + " exited with code " + h.exitValue()));
         c.overrides = Map.copyOf(overrides);
         c.output = new Thread(() -> {
             try {

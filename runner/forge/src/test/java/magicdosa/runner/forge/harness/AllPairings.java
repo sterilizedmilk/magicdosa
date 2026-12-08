@@ -74,6 +74,7 @@ public final class AllPairings {
         List<String> cmd = new ArrayList<>();
         cmd.add(Path.of(System.getProperty("java.home"), "bin", "java").toString());
         cmd.add("-Xmx" + xmx);
+        cmd.add("-XX:+ExitOnOutOfMemoryError"); // a worker out of memory ends (and fails its pairing) instead of hanging
         cmd.add("-Dfile.encoding=UTF-8");
         for (String k : System.getProperties().stringPropertyNames()) {
             if (k.startsWith("magicdosa.") && !k.equals("magicdosa.seedBase")) {

@@ -63,10 +63,17 @@ class MatchFailureTest {
         private final int failAtDecision;
         private int decisions;
         private boolean dead;
+        /** fail as a client that knows agent-core is gone (its process ended) */
+        private boolean gone;
 
         DyingClient(boolean onGameOver, int failAtDecision) {
             this.onGameOver = onGameOver;
             this.failAtDecision = failAtDecision;
+        }
+
+        DyingClient gone() {
+            gone = true;
+            return this;
         }
 
         @Override
@@ -87,6 +94,9 @@ class MatchFailureTest {
         public DecisionResponse decide(DecisionRequest r) throws Exception {
             if (dead || ++decisions == failAtDecision) {
                 dead = true;
+                if (gone) {
+                    throw new magicdosa.adapter.forge.AgentUnavailableException("agent-core exited with code 3");
+                }
                 throw new IllegalStateException("agent-core stream failed: UNAVAILABLE");
             }
             return alive.decide(r);
@@ -129,6 +139,28 @@ class MatchFailureTest {
         LogRecord last = last(dir.resolve("a-g1.pb.gz"));
         assertTrue(last.hasAborted(), "last record: " + last.getRecordCase());
         assertEquals(e.aborted(), last.getAborted());
+        assertEquals(java.util.List.of(), LogCheck.check(dir));
+    }
+
+    /** 2026-12-09: a decision pending when agent-core's process ended aborts the game at once; Forge AI does not answer it. */
+    @Test
+    void agentCoreGoneMidDecisionAbortsTheGameWithoutAFallback(@TempDir Path dir) throws Exception {
+        ForgeMatchRunner runner = new ForgeMatchRunner(new DyingClient(false, 5).gone(), keys, Mode.MODE_TRAINING, "test", true);
+        var e = assertThrows(ForgeMatchRunner.MatchFailed.class,
+            () -> runner.playMatch("u", deck, deck, Set.of(0), 91_002, dir));
+        assertNotNull(e.aborted());
+        assertTrue(e.aborted().getCause().contains("agent-core exited with code 3"), e.aborted().getCause());
+        int fallbacks = 0;
+        try (InputStream in = new GZIPInputStream(new BufferedInputStream(Files.newInputStream(dir.resolve("u-g1.pb.gz"))))) {
+            LogRecord r;
+            while ((r = LogRecord.parseDelimitedFrom(in)) != null) {
+                if (r.hasDecision() && r.getDecision().getDecider() == magicdosa.protocol.v1.Decider.DECIDER_UNINTENDED_FALLBACK) {
+                    fallbacks++;
+                }
+            }
+        }
+        assertEquals(0, fallbacks, "no decision answered by Forge AI");
+        assertTrue(last(dir.resolve("u-g1.pb.gz")).hasAborted());
         assertEquals(java.util.List.of(), LogCheck.check(dir));
     }
 }
