@@ -294,6 +294,11 @@ final class ShadowSearchBridge {
      * of at least {@code magicdosa.search.adaptiveEntropy} (default 0.85). Deterministic; the budget stays a count.
      */
     static final String ADAPTIVE = System.getProperty("magicdosa.search.adaptive", "");
+    /**
+     * Target-noise measurement (2026-12-08, off by default): {@code magicdosa.search.seedSalt} is XORed into every
+     * search's seed, so a replay of the same roots can run the search again with other draws. 0: the usual seed.
+     */
+    static final long SEARCH_SEED_SALT = Long.getLong("magicdosa.search.seedSalt", 0L);
     static final double ADAPTIVE_MULTIPLIER = Double.parseDouble(System.getProperty("magicdosa.search.adaptiveMultiplier", "4"));
     static final double ADAPTIVE_ENTROPY = Double.parseDouble(System.getProperty("magicdosa.search.adaptiveEntropy", "0.85"));
 
@@ -745,7 +750,7 @@ final class ShadowSearchBridge {
         }
         // budget randomization (self-play only, off by default): a confirmed kill on the table always gets the full budget
         boolean forceFull = magicdosa.agent.search.BudgetRandomization.SETTING != null && attackKillPossible(real);
-        magicdosa.agent.search.SearchResult r = mcts.search(g, real.getSeed() ^ ShadowGame.SEED_SALT, inherited, forceFull,
+        magicdosa.agent.search.SearchResult r = mcts.search(g, real.getSeed() ^ ShadowGame.SEED_SALT ^ SEARCH_SEED_SALT, inherited, forceFull,
             carry == null ? null : carry.carried(), multiplier);
         if (ADAPTIVE.equals("qspread") && r.searched() && qSpread(r) < ADAPTIVE_SPREAD) {
             // loop diagnosis F1 by search statistics (off by default): the arms were not separated, search again with
@@ -793,6 +798,13 @@ final class ShadowSearchBridge {
                     .append(inherited == null ? "" : ", edges " + inherited.edgesTaken()).append(")");
             }
             d.append(" answer=").append(answer).append(" ms=").append(debugMs).append(" cpu=").append(debugCpuMs).append(" pcpu=").append(debugProcCpuMs);
+            if (SEARCH_SEED_SALT != 0 && !r.steps.isEmpty()) {
+                // target-noise measurement: the first step's statistics as the shards keep them
+                var st0 = r.steps.get(0);
+                d.append(" step0 n=").append(java.util.Arrays.toString(st0.visits())).append(" mean=")
+                    .append(java.util.Arrays.toString(st0.mean())).append(" logits=")
+                    .append(java.util.Arrays.toString(st0.logits()));
+            }
             for (int i = 0; i < real.getCandidatesCount(); i++) {
                 d.append(" | [").append(i).append("] ").append(com.google.protobuf.TextFormat.shortDebugString(real.getCandidates(i)));
             }
