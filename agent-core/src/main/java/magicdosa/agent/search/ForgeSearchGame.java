@@ -1021,10 +1021,145 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
         return fromSideboard;
     }
 
+    /**
+     * Diagnosis only (net-capacity-1208, Thoughtseize reveal test; experiment branch, off by default): with
+     * {@code -Dmagicdosa.search.revealProbe=N}, a root whose seat holds Thoughtseize first values N of the search's own
+     * determinizations, each in several variants built on a fresh copy of the same deal, through the leaf path every
+     * leaf takes ({@link BoundaryHeader}: observation and every derived input re-encoded, the leaf network's value for
+     * the root seat): hidden (as dealt), revealed (the opponent's hand marked seen, nothing else changed), cost (the
+     * Thoughtseize to the graveyard, 2 life), and per distinct nonland card in the opponent's hand: cost + that card
+     * discarded, hidden and revealed. Lines start with "reveal probe". Nothing here touches the search.
+     */
+    public static volatile int REVEAL_PROBE = Integer.getInteger("magicdosa.search.revealProbe", 0);
+    /** With {@link #REVEAL_PROBE}: every root (no Thoughtseize needed), hidden and revealed only (the control). */
+    public static volatile boolean REVEAL_PROBE_ANY = Boolean.getBoolean("magicdosa.search.revealProbeAny");
+    private boolean revealProbed;
+
+    private void revealProbe(Game source) {
+        Player me0 = source.getRegisteredPlayers().get(rootSeat);
+        Player opp0 = source.getRegisteredPlayers().get(1 - rootSeat);
+        boolean ts = me0.getCardsIn(ZoneType.Hand).stream().anyMatch(c -> c.getName().equals("Thoughtseize"));
+        if (leafNetwork == null || !ts && !REVEAL_PROBE_ANY || opp0.getCardsIn(ZoneType.Hand).isEmpty()) {
+            return;
+        }
+        String head = "reveal probe " + root.getGameId() + " D" + root.getDecisionId() + " turn " + source.getPhaseHandler().getTurn()
+            + " life " + me0.getLife() + "/" + opp0.getLife();
+        for (int d = 0; d < REVEAL_PROBE; d++) {
+            long seed = 1_000_003L * (d + 1) + root.getDecisionId();
+            String[] hidden = probeOne(source, seed, false, false, null);
+            System.out.println(head + " det " + d + " hand [" + hidden[1] + "] hidden " + hidden[0]);
+            System.out.println(head + " det " + d + " revealed " + probeOne(source, seed, false, true, null)[0]);
+            if (!ts) {
+                continue;
+            }
+            System.out.println(head + " det " + d + " cost " + probeOne(source, seed, true, false, null)[0]);
+            System.out.println(head + " det " + d + " lifeonly " + probeLife(source, seed)[0]);
+            for (String name : new java.util.TreeSet<>(List.of(hidden[1].split("\\|")))) {
+                if (name.isEmpty() || name.startsWith("land:")) {
+                    continue;
+                }
+                System.out.println(head + " det " + d + " discard " + name + " hidden " + probeOne(source, seed, true, false, name)[0]);
+                System.out.println(head + " det " + d + " discard " + name + " revealed " + probeOne(source, seed, true, true, name)[0]);
+            }
+        }
+    }
+
+    private boolean probeLifeOnly;
+
+    /** The 2 life alone (Thoughtseize stays in hand), hand hidden. */
+    private String[] probeLife(Game source, long seed) {
+        probeLifeOnly = true;
+        try {
+            return probeOne(source, seed, true, false, null);
+        } finally {
+            probeLifeOnly = false;
+        }
+    }
+
+    /** {value and derived inputs, the opponent's hand names ("land:" for lands, '|'-separated)} of one variant. */
+    private String[] probeOne(Game source, long seed, boolean cost, boolean reveal, String discard) {
+        GameCopier copier = new GameCopier(source).withStack(true).withSideboards(fromSideboard());
+        Game copy = copier.makeCopy();
+        copy.AI_TIMEOUT = 600;
+        PhaseState.copy(source, copy, copier);
+        deal(source, copier, new SplittableRandom(seed));
+        SplittableRandom rng = new SplittableRandom(seed ^ 0x5DEECE66DL);
+        Client client = new Client(null, rng.split());
+        ForgeGameSession s = new ForgeGameSession(copy, matchId, gameNumber, decks, gamesWon.clone(), Set.of(0, 1), client,
+            keys, LogSink.DISCARD, Mode.MODE_TRAINING, copySessionSeed(rng.nextLong()));
+        client.session = s;
+        client.copyGame = copy;
+        if (shadowSession != null) {
+            s.recordProtocol(shadowSession.recordProtocol());
+        }
+        s.attachToCopy();
+        if (INHERIT_KNOWLEDGE) {
+            s.inheritKnowledge(shadowSession);
+        }
+        for (Player p : copy.getRegisteredPlayers()) {
+            p.dangerouslySetController(controller(copy, p, s, client));
+        }
+        Player me = copy.getRegisteredPlayers().get(rootSeat);
+        Player opp = copy.getRegisteredPlayers().get(1 - rootSeat);
+        StringBuilder hand = new StringBuilder();
+        for (Card c : opp.getCardsIn(ZoneType.Hand)) {
+            hand.append(hand.length() == 0 ? "" : "|").append(c.isLand() ? "land:" : "").append(c.getName());
+        }
+        s.observe(rootSeat); // the first ID sync (reask does not sync zones)
+        if (cost) {
+            if (!probeLifeOnly) {
+                Card ts = me.getCardsIn(ZoneType.Hand).stream().filter(c -> c.getName().equals("Thoughtseize")).findFirst().orElseThrow();
+                copy.getAction().moveToGraveyard(ts, null);
+            }
+            me.setLife(me.getLife() - 2, null);
+        }
+        if (discard != null) {
+            Card c = opp.getCardsIn(ZoneType.Hand).stream().filter(x -> x.getName().equals(discard)).findFirst().orElseThrow();
+            copy.getAction().moveToGraveyard(c, null);
+        }
+        if (cost || discard != null) {
+            s.observe(rootSeat); // IDs of the moved cards
+        }
+        if (reveal) {
+            for (Card c : opp.getCardsIn(ZoneType.Hand)) {
+                long id = s.idOf(c);
+                if (id == 0) {
+                    throw new IllegalStateException("reveal probe: no ID for " + c);
+                }
+                s.markSeen(id);
+            }
+        }
+        DecisionRequest r = BoundaryHeader.request(s, copy, root.getGameId(), rootSeat, rootSeat, null);
+        double v = net("reveal probe").evaluate(r, List.of(0), List.of()).value();
+        // the same request without the derived "opponent castable" entries (which a reveal adds): what the hand tokens
+        // alone do, against what the derived input adds
+        DecisionRequest.Builder nb = r.toBuilder();
+        nb.getObservationBuilder().getDerivedInputsBuilder().clearOpponentCastable();
+        double vNoCast = net("reveal probe").evaluate(nb.build(), List.of(0), List.of()).value();
+        var o = r.getObservation();
+        long known = o.getObjectsList().stream().filter(x -> x.getZone() == magicdosa.protocol.v1.Zone.ZONE_HAND
+            && x.getOwnerSeat() != rootSeat && !x.getOracleId().isEmpty()).count();
+        var di = o.getDerivedInputs();
+        String reach = di.hasOpponentReach() ? "oppReach " + di.getOpponentReach().getTotalMin() + "-" + di.getOpponentReach().getTotalMax()
+            + " burn " + di.getOpponentReach().getBurn() : "oppReach none";
+        String mine = di.hasMyReach() ? " myReach " + di.getMyReach().getTotalMin() + "-" + di.getMyReach().getTotalMax() : " myReach none";
+        long castable = di.getOpponentCastableList().stream().filter(magicdosa.protocol.v1.OpponentCastable::getCastable).count();
+        return new String[] {String.format(java.util.Locale.ROOT, "V %.4f Vnocast %.4f knownOppHand %d oppCastable %d/%d %s%s life %d/%d", v, vNoCast, known,
+            castable, di.getOpponentCastableCount(), reach, mine, me.getLife(), opp.getLife()), hand.toString()};
+    }
+
     @Override
     public Simulation determinize(SplittableRandom rng) {
         long t0 = magicdosa.agent.Timing.start(); // measurement only
         Game source = anchor == null ? shadow : anchor.game();
+        if (REVEAL_PROBE > 0 && !revealProbed) {
+            revealProbed = true;
+            try {
+                revealProbe(source);
+            } catch (RuntimeException e) {
+                System.out.println("reveal probe failed: " + e);
+            }
+        }
         List<?> wl = waitingList(source);
         List<Object> w0 = wl == null ? List.of() : new ArrayList<>(wl);
         GameCopier copier = new GameCopier(source).withStack(true).withSideboards(fromSideboard());
