@@ -297,6 +297,32 @@ final class ShadowSearchBridge {
     static final double ADAPTIVE_MULTIPLIER = Double.parseDouble(System.getProperty("magicdosa.search.adaptiveMultiplier", "4"));
     static final double ADAPTIVE_ENTROPY = Double.parseDouble(System.getProperty("magicdosa.search.adaptiveEntropy", "0.85"));
 
+    /** F1 qspread: {@code magicdosa.search.adaptiveSpread}, default 0.05. */
+    static final double ADAPTIVE_SPREAD = Double.parseDouble(System.getProperty("magicdosa.search.adaptiveSpread", "0.05"));
+
+    /** The gap between the best and second-best visited root arm's mean value of the first step (infinite with one arm). */
+    static double qSpread(magicdosa.agent.search.SearchResult r) {
+        if (r.steps.isEmpty()) {
+            return Double.POSITIVE_INFINITY;
+        }
+        var st = r.steps.get(0);
+        double a = Double.NEGATIVE_INFINITY;
+        double b = Double.NEGATIVE_INFINITY;
+        for (int i = 0; i < st.mean().length; i++) {
+            if (st.visits()[i] == 0 || Double.isNaN(st.mean()[i])) {
+                continue;
+            }
+            double m = st.mean()[i];
+            if (m > a) {
+                b = a;
+                a = m;
+            } else if (m > b) {
+                b = m;
+            }
+        }
+        return b == Double.NEGATIVE_INFINITY ? Double.POSITIVE_INFINITY : a - b;
+    }
+
     static boolean adaptiveFires(DecisionRequest real) {
         if (ADAPTIVE.isEmpty() || real.getType() != magicdosa.protocol.v1.DecisionType.DECISION_TYPE_PRIORITY
             || real.getCandidatesCount() < 2) {
@@ -320,7 +346,7 @@ final class ShadowSearchBridge {
             }
             return h / Math.log(p.length) >= ADAPTIVE_ENTROPY;
         }
-        throw new IllegalArgumentException("magicdosa.search.adaptive: activation or entropy, not " + ADAPTIVE);
+        throw new IllegalArgumentException("magicdosa.search.adaptive: activation, entropy or qspread, not " + ADAPTIVE);
     }
 
     private boolean carryOn() {
@@ -711,16 +737,26 @@ final class ShadowSearchBridge {
             g.inheritNodeSignatures(carryPrev.signatures()); // the carried nodes were made by earlier searches
         }
         double multiplier = carry == null || carry.carries() ? 1.0 : magicdosa.agent.search.SubtreeCarry.FIRST_MULTIPLIER;
-        if (adaptiveFires(real)) {
+        if (!ADAPTIVE.equals("qspread") && adaptiveFires(real)) {
             multiplier *= ADAPTIVE_MULTIPLIER; // loop diagnosis F1 (off by default)
             shadowGame.live.searched(null, Map.of("loop diag: adaptive budget fired", 1));
-        } else if (!ADAPTIVE.isEmpty()) {
+        } else if (!ADAPTIVE.isEmpty() && !ADAPTIVE.equals("qspread")) {
             shadowGame.live.searched(null, Map.of("loop diag: adaptive budget not fired", 1));
         }
         // budget randomization (self-play only, off by default): a confirmed kill on the table always gets the full budget
         boolean forceFull = magicdosa.agent.search.BudgetRandomization.SETTING != null && attackKillPossible(real);
         magicdosa.agent.search.SearchResult r = mcts.search(g, real.getSeed() ^ ShadowGame.SEED_SALT, inherited, forceFull,
             carry == null ? null : carry.carried(), multiplier);
+        if (ADAPTIVE.equals("qspread") && r.searched() && qSpread(r) < ADAPTIVE_SPREAD) {
+            // loop diagnosis F1 by search statistics (off by default): the arms were not separated, search again with
+            // ADAPTIVE_MULTIPLIER times the budget from a fresh tree (cost 1 + multiplier)
+            shadowGame.live.searched(null, Map.of("loop diag: adaptive budget fired", 1));
+            mcts = new magicdosa.agent.search.IsMcts(shadowGame.live.search());
+            r = mcts.search(g, (real.getSeed() ^ ShadowGame.SEED_SALT) * 31 + 7, null, forceFull, null,
+                multiplier * ADAPTIVE_MULTIPLIER);
+        } else if (ADAPTIVE.equals("qspread")) {
+            shadowGame.live.searched(null, Map.of("loop diag: adaptive budget not fired", 1));
+        }
         if (carry != null) {
             r.withCarry(carry.outcome(), multiplier);
             if (carry.carries()) {
