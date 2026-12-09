@@ -170,6 +170,11 @@ public final class RandomGames {
             return Set.of();
         }
 
+        /** Non-agent seats of this match played by another controller than Forge AI (none by default). */
+        default java.util.Map<Integer, ForgeMatchRunner.SeatController> seatControllers(int match) {
+            return java.util.Map.of();
+        }
+
         default void afterMatch(int match, ForgeMatchRunner.Result result) {
         }
 
@@ -230,6 +235,7 @@ public final class RandomGames {
                 Deck deck1 = deck(loaded, deckDir, names[1]);
                 seating.beforeMatch(m);
                 runner.flatMonteCarloSeats(seating.flatMonteCarloSeats(m));
+                runner.seatControllers(seating.seatControllers(m));
                 ForgeMatchRunner.Result r = runner.playMatch(matchPrefix + m, deck0, deck1, seating.seats(m),
                     seedOf(seedBase, m, PAIRED_SEEDS), Seeds.sessionKey(seedBase, m), logDir);
                 seating.afterMatch(m, r);

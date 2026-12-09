@@ -84,6 +84,15 @@ public final class ForgeMatchRunner {
     private final boolean reproducible;
     /** Forge AI seats that play with Forge's Flat Monte Carlo on (per-player override, Forge's FLAT_MC_* defaults). */
     private Set<Integer> flatMonteCarloSeats = Set.of();
+    /** Non-agent seats played by another controller than Forge AI (a sparring opponent), by seat. */
+    private Map<Integer, SeatController> seatControllers = Map.of();
+
+    /** Makes the controller of a non-agent seat; {@link #kind} names it in the log header's player kinds. */
+    public interface SeatController {
+        ObservedAiController create(Game game, Player player, ForgeGameSession session);
+
+        String kind();
+    }
     private String flatMonteCarloSettings;
     /** Called with each game before it starts (test harnesses). */
     private java.util.function.BiConsumer<Game, ForgeGameSession> onGame = (g, s) -> { };
@@ -109,6 +118,12 @@ public final class ForgeMatchRunner {
      */
     public ForgeMatchRunner flatMonteCarloSeats(Set<Integer> seats) {
         this.flatMonteCarloSeats = java.util.Collections.unmodifiableSet(new java.util.TreeSet<>(seats)); // seat order
+        return this;
+    }
+
+    /** Seats (not agent seats) played by another controller for the next matches (claude/lyra-sparring). */
+    public ForgeMatchRunner seatControllers(Map<Integer, SeatController> controllers) {
+        this.seatControllers = Map.copyOf(controllers);
         return this;
     }
 
@@ -197,6 +212,10 @@ public final class ForgeMatchRunner {
                     if (agentSeats.contains(seat)) {
                         p.dangerouslySetController(new AgentPlayerController(game, p, p.getLobbyPlayer(), session));
                         kinds.add("agent");
+                    } else if (seatControllers.containsKey(seat)) {
+                        SeatController sc = seatControllers.get(seat);
+                        p.dangerouslySetController(sc.create(game, p, session));
+                        kinds.add(sc.kind());
                     } else {
                         ObservedAiController ai = new ObservedAiController(game, p, p.getLobbyPlayer(), session);
                         if (flatMonteCarloSeats.contains(seat)) {
