@@ -50,6 +50,15 @@
       <version>5.11.3</version>
       <scope>test</scope>
     </dependency>
+    <!-- claude/lyra-sparring only (never merged): Lyra's neural seat, GPL-3.0, ported to Forge bb13cb2 / Java 17 outside
+         the repository (E:/magicdosa-runs/lyra/port); the sparring seat in the harness (test sources) uses it -->
+    <dependency>
+      <groupId>mtgai</groupId>
+      <artifactId>lyra-port</artifactId>
+      <version>0.1.0-alpha.1-magicdosa</version>
+      <scope>system</scope>
+      <systemPath>E:/magicdosa-runs/lyra/port/lyra-port.jar</systemPath>
+    </dependency>
   </dependencies>
   <build>
     <plugins>

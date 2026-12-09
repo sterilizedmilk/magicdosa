@@ -50,9 +50,15 @@ public final class HeadToHead {
     private HeadToHead() {
     }
 
-    /** Whether a side is plain Forge AI (no agent-core). */
+    /** Whether a side is plain Forge AI (no agent-core), or Lyra (claude/lyra-sparring: no agent-core either). */
     static boolean plainForgeAi(String side) {
-        return "forge-ai".equals(System.getProperty("magicdosa.agentPolicy" + side));
+        String policy = System.getProperty("magicdosa.agentPolicy" + side);
+        return "forge-ai".equals(policy) || "lyra".equals(policy);
+    }
+
+    /** Whether a side is Lyra's neural seat (claude/lyra-sparring, never merged: links GPL code). */
+    static boolean lyra(String side) {
+        return "lyra".equals(System.getProperty("magicdosa.agentPolicy" + side));
     }
 
     /** A's seat in a match: seat 0 in even matches and seat 1 in odd ones, or always seat 0 with h2hFixedSeats. */
@@ -244,6 +250,18 @@ public final class HeadToHead {
                 }
 
                 @Override
+                public java.util.Map<Integer, magicdosa.runner.forge.ForgeMatchRunner.SeatController> seatControllers(int match) {
+                    java.util.Map<Integer, magicdosa.runner.forge.ForgeMatchRunner.SeatController> m = new java.util.HashMap<>();
+                    if (lyra("A")) {
+                        m.put(seatOfA(match), LyraController.SEAT);
+                    }
+                    if (lyra("B")) {
+                        m.put(1 - seatOfA(match), LyraController.SEAT);
+                    }
+                    return m;
+                }
+
+                @Override
                 public String[] decks(int match) {
                     return schedule == null ? null : schedule.get(match);
                 }
@@ -345,6 +363,9 @@ public final class HeadToHead {
         String policy = System.getProperty("magicdosa.agentPolicy" + side, System.getProperty("magicdosa.agentPolicy", "random"));
         if (policy.equals("forge-ai")) {
             return Boolean.getBoolean("magicdosa.flatMonteCarlo" + side) ? "forge-ai-flatmc" : "forge-ai";
+        }
+        if (policy.equals("lyra")) {
+            return "lyra";
         }
         return policy.equals("random") || policy.equals("network") ? policy
             : "x" + System.getProperty("magicdosa.agentBudgetMultiplier" + side, multiplier);
