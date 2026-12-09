@@ -215,7 +215,7 @@ public class ObservedAiController extends PlayerControllerAi {
     @Override
     public void declareAttackers(Player attacker, forge.game.combat.Combat combat) {
         weighing(() -> {
-            super.declareAttackers(attacker, combat);
+            seatDeclareAttackers(attacker, combat);
             return null;
         });
     }
@@ -223,9 +223,61 @@ public class ObservedAiController extends PlayerControllerAi {
     @Override
     public void declareBlockers(Player defender, forge.game.combat.Combat combat) {
         weighing(() -> {
-            super.declareBlockers(defender, combat);
+            seatDeclareBlockers(defender, combat);
             return null;
         });
+    }
+
+    // ---- the seat's own play (Forge AI here): a subclass that plays the seat another way (a sparring opponent,
+    // claude/lyra-sparring) replaces these; the reporting around them stays ----
+
+    protected void seatDeclareAttackers(Player attacker, forge.game.combat.Combat combat) {
+        super.declareAttackers(attacker, combat);
+    }
+
+    protected void seatDeclareBlockers(Player defender, forge.game.combat.Combat combat) {
+        super.declareBlockers(defender, combat);
+    }
+
+    protected boolean seatPayManaCost(forge.card.mana.ManaCost toPay, forge.game.cost.CostPartMana costPartMana, SpellAbility sa,
+                                      String prompt, forge.game.mana.ManaConversionMatrix matrix, boolean effect) {
+        return super.payManaCost(toPay, costPartMana, sa, prompt, matrix, effect);
+    }
+
+    protected List<SpellAbility> seatChooseSpellAbilityToPlay() {
+        return super.chooseSpellAbilityToPlay();
+    }
+
+    protected boolean seatPlayChosenSpellAbility(SpellAbility sa) {
+        return super.playChosenSpellAbility(sa);
+    }
+
+    protected boolean seatPlaySaFromPlayEffect(SpellAbility tgtSA) {
+        return super.playSaFromPlayEffect(tgtSA);
+    }
+
+    protected boolean seatMulliganKeepHand(Player firstPlayer, int cardsToReturn) {
+        return super.mulliganKeepHand(firstPlayer, cardsToReturn);
+    }
+
+    protected CardCollectionView seatTuckCardsViaMulligan(CardCollectionView hand, int cardsToReturn) {
+        return super.tuckCardsViaMulligan(hand, cardsToReturn);
+    }
+
+    protected Player seatChooseStartingPlayer(boolean isFirstGame) {
+        return super.chooseStartingPlayer(isFirstGame);
+    }
+
+    protected List<SpellAbility> seatOrderSimultaneousSa(List<SpellAbility> activePlayerSAs) {
+        return super.orderSimultaneousSa(activePlayerSAs);
+    }
+
+    protected void seatOrderAndPlaySimultaneousSa(List<SpellAbility> activePlayerSAs) {
+        super.orderAndPlaySimultaneousSa(activePlayerSAs);
+    }
+
+    protected boolean seatPlayTrigger(Card host, WrappedAbility wrapperAbility, boolean isMandatory) {
+        return super.playTrigger(host, wrapperAbility, isMandatory);
     }
 
     /** Forge AI's own priority action, prepared as it prepares it (nothing reported). */
@@ -254,7 +306,7 @@ public class ObservedAiController extends PlayerControllerAi {
         int armed = convokeArmed;
         convokeArmed = 1; // the payment adjusts its cost first (convoke: a real choice)
         try {
-            return super.payManaCost(toPay, costPartMana, sa, prompt, matrix, effect);
+            return seatPayManaCost(toPay, costPartMana, sa, prompt, matrix, effect);
         } finally {
             convokeArmed = armed;
         }
@@ -262,7 +314,7 @@ public class ObservedAiController extends PlayerControllerAi {
 
     @Override
     public List<SpellAbility> chooseSpellAbilityToPlay() {
-        List<SpellAbility> chosen = weighing(super::chooseSpellAbilityToPlay);
+        List<SpellAbility> chosen = weighing(this::seatChooseSpellAbilityToPlay);
         if (chosen == null || chosen.isEmpty()) {
             session.action(player, false, b -> b.setPassPriority(PassPriority.newBuilder().setSeat(session.seat(player))));
         }
@@ -286,7 +338,7 @@ public class ObservedAiController extends PlayerControllerAi {
         session.beginAction();
         boolean takenBack = false;
         try {
-            boolean r = super.playChosenSpellAbility(sa);
+            boolean r = seatPlayChosenSpellAbility(sa);
             if (mark != null && !session.actionEventSeen() && getAi().hasFailedToCast(sa)) {
                 boolean clean = game.getUndoManager().rollbackTo(game, mark);
                 sessionBefore.run();
@@ -340,7 +392,7 @@ public class ObservedAiController extends PlayerControllerAi {
     public boolean playSaFromPlayEffect(SpellAbility tgtSA) {
         session.beginAction();
         try {
-            return super.playSaFromPlayEffect(tgtSA);
+            return seatPlaySaFromPlayEffect(tgtSA);
         } finally {
             session.endAction();
         }
@@ -359,7 +411,7 @@ public class ObservedAiController extends PlayerControllerAi {
 
     @Override
     public boolean mulliganKeepHand(Player firstPlayer, int cardsToReturn) {
-        boolean keep = super.mulliganKeepHand(firstPlayer, cardsToReturn);
+        boolean keep = seatMulliganKeepHand(firstPlayer, cardsToReturn);
         reportMulligan(keep);
         delegated("mulliganKeepHand", DecisionType.DECISION_TYPE_MULLIGAN);
         return keep;
@@ -374,7 +426,7 @@ public class ObservedAiController extends PlayerControllerAi {
 
     @Override
     public CardCollectionView tuckCardsViaMulligan(CardCollectionView hand, int cardsToReturn) {
-        CardCollectionView chosen = tucking(() -> super.tuckCardsViaMulligan(hand, cardsToReturn));
+        CardCollectionView chosen = tucking(() -> seatTuckCardsViaMulligan(hand, cardsToReturn));
         reportBottom(chosen);
         delegated("tuckCardsViaMulligan", DecisionType.DECISION_TYPE_BOTTOM_CARDS);
         return chosen;
@@ -390,7 +442,7 @@ public class ObservedAiController extends PlayerControllerAi {
 
     @Override
     public Player chooseStartingPlayer(boolean isFirstGame) {
-        Player first = super.chooseStartingPlayer(isFirstGame);
+        Player first = seatChooseStartingPlayer(isFirstGame);
         reportPlayOrDraw(first == player);
         delegated("chooseStartingPlayer", DecisionType.DECISION_TYPE_PLAY_OR_DRAW);
         return first;
@@ -404,7 +456,7 @@ public class ObservedAiController extends PlayerControllerAi {
 
     @Override
     public List<SpellAbility> orderSimultaneousSa(List<SpellAbility> activePlayerSAs) {
-        List<SpellAbility> r = super.orderSimultaneousSa(activePlayerSAs);
+        List<SpellAbility> r = seatOrderSimultaneousSa(activePlayerSAs);
         delegated("orderSimultaneousSa", DecisionType.DECISION_TYPE_TRIGGER_ORDER);
         if (r != null && stacksInListOrder()) {
             reportTriggerOrder(r, false);
@@ -447,7 +499,7 @@ public class ObservedAiController extends PlayerControllerAi {
             if (activePlayerSAs.size() > 1) {
                 delegated("orderAndPlaySimultaneousSa", DecisionType.DECISION_TYPE_TRIGGER_ORDER);
             }
-            super.orderAndPlaySimultaneousSa(activePlayerSAs);
+            seatOrderAndPlaySimultaneousSa(activePlayerSAs);
         } finally {
             session.endStacking(entries);
         }
@@ -455,7 +507,7 @@ public class ObservedAiController extends PlayerControllerAi {
 
     @Override
     public boolean playTrigger(Card host, WrappedAbility wrapperAbility, boolean isMandatory) {
-        boolean r = super.playTrigger(host, wrapperAbility, isMandatory);
+        boolean r = seatPlayTrigger(host, wrapperAbility, isMandatory);
         if (!isMandatory || usesTargeting(wrapperAbility)) {
             delegated("playTrigger", DecisionType.DECISION_TYPE_TARGET);
         }
