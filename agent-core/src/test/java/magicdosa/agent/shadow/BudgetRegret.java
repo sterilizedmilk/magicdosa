@@ -230,7 +230,8 @@ public final class BudgetRegret {
         "arms", "budget1", "sims1", "ms1", "budget025", "ms025", "budget4", "ms4", "choice025", "choice1", "choice4",
         "q4_choice025", "q4_choice1", "q4_best", "unvisited4_025", "unvisited4_1", "regret025", "regret1",
         "root_value1", "root_estimate", "root_value025", "root_value4", "c_visit", "c_scale",
-        "idx", "n1", "q1", "logit1", "n025", "q025", "n4", "q4", "var025", "mean025", "sims025", "var4", "sims4");
+        "idx", "n1", "q1", "logit1", "n025", "q025", "n4", "q4", "var025", "mean025", "sims025", "var4", "sims4",
+        "result", "logged_root_value");
 
     static void run(Path list, Path out, int shard, int shards) throws Exception {
         magicdosa.adapter.forge.CardKeys keys = magicdosa.adapter.forge.CardKeys.load();
@@ -276,6 +277,13 @@ public final class BudgetRegret {
             roots.add(Long.parseLong(x.trim()));
         }
         int seat = h.getAgentSeats(0);
+        // the deciding seat's game result: 1 win, 0 loss, 0.5 draw, nan when the game did not end
+        double result = Double.NaN;
+        for (LogRecord r : records) {
+            if (r.getRecordCase() == LogRecord.RecordCase.GAME_OVER) {
+                result = r.getGameOver().hasWinnerSeat() ? (r.getGameOver().getWinnerSeat() == seat ? 1 : 0) : 0.5;
+            }
+        }
         ShadowGame.SEARCH_ONLY = roots;
         Hello hello = Hello.newBuilder().setGameId(h.getGameId()).setMatchId(h.getMatchId())
             .setGameNumber(h.getGameNumber()).setMode(h.getMode()).addAgentSeats(seat)
@@ -324,7 +332,13 @@ public final class BudgetRegret {
                     shadow.decide(q);
                     long ms1 = (System.nanoTime() - s1) / 1_000_000;
                     if (root) {
-                        w.println(measure(deck, file, q, shadow, before, ms1, cq, c4));
+                        String row = measure(deck, file, q, shadow, before, ms1, cq, c4);
+                        if (row.contains("	ok	")) {
+                            DecisionResponse logged = r.getDecision().getResponse();
+                            row += "	" + f(result) + "	" + (logged.getStepsCount() > 0 && logged.getSteps(0).getMethod().hasRan()
+                                ? f(logged.getSteps(0).getMethod().getRan().getRootValue()) : "nan");
+                        }
+                        w.println(row);
                         w.flush();
                     }
                 }
