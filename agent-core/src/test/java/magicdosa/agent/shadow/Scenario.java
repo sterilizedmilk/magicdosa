@@ -460,6 +460,11 @@ final class Scenario {
      * real run, but a scenario test that does not look at it passes (the Wrath of the Skies energy throw, 12-06).
      */
     int expectedShadowErrors = 0;
+    /**
+     * Added to the real game's random seed only (0: the shadow's seed, the record header's, is the real game's too, so
+     * the shadow's random choices, a random order into a library, come out as the real game's).
+     */
+    int realSeedSalt;
 
     ShadowGame.Result play(int turns) throws Exception {
         CardKeys k = keys();
@@ -482,7 +487,7 @@ final class Scenario {
         Thread t = new Thread(() -> {
             try {
                 ForgeRandom.install();
-                ForgeRandom.seed(name.hashCode());
+                ForgeRandom.seed(name.hashCode() + realSeedSalt);
                 SnapshotBuilder.Result built = new SnapshotBuilder(k).build(snapshot, hidden, nextId, id -> id);
                 if (!built.gaps().isEmpty()) {
                     throw new IllegalStateException("scenario not built: " + built.gaps());
