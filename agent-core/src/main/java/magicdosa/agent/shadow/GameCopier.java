@@ -214,7 +214,11 @@ public class GameCopier {
         for (Player origPlayer : playerMap.keySet()) {
             Player newPlayer = playerMap.get(origPlayer);
             origPlayer.copyCommandersToSnapshot(newPlayer, gameObjectMap::map);
-            origPlayer.copyEffectCardsToSnapshot(newPlayer, gameObjectMap::map);
+            // An effect card its player lost (the initiative, the monarch passed on) left the command zone but still
+            // points at it; it is not in the copy, and the copy's player creates a new one if it comes back, as Forge does
+            // (Lyra sparring smoke 12-09: "Couldn't map The Initiative ... current=none").
+            origPlayer.copyEffectCardsToSnapshot(newPlayer,
+                c -> c.getZone() != null && !c.getZone().contains(c) ? null : gameObjectMap.map(c));
             ((PlayerZoneBattlefield) newPlayer.getZone(ZoneType.Battlefield)).setTriggers(true);
         }
         newGame.getTriggerHandler().clearSuppression(TriggerType.ChangesZone);
