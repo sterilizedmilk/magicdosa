@@ -7,6 +7,7 @@ import magicdosa.adapter.forge.DecisionClient;
 import magicdosa.adapter.forge.DecisionStats;
 import magicdosa.adapter.forge.ForgeGameSession;
 import magicdosa.adapter.forge.ForgeRandom;
+import magicdosa.adapter.forge.MatchClock;
 import magicdosa.adapter.forge.ObservedAiController;
 
 import forge.deck.Deck;
@@ -128,6 +129,14 @@ public final class ForgeMatchRunner {
         return String.join(", ", parts);
     }
 
+    private java.util.function.Supplier<MatchClock> matchClock = MatchClock::standard;
+
+    /** The clock of each match ({@link MatchClock#standard()} by default; a supplier of null: no clock). */
+    public ForgeMatchRunner matchClock(java.util.function.Supplier<MatchClock> clock) {
+        this.matchClock = clock;
+        return this;
+    }
+
     public ForgeMatchRunner onGame(java.util.function.BiConsumer<Game, ForgeGameSession> hook) {
         this.onGame = hook;
         return this;
@@ -175,7 +184,10 @@ public final class ForgeMatchRunner {
         List<GameOver> overs = new ArrayList<>();
         Map<Integer, Map<String, Integer>> seenEarlier = new HashMap<>();
         int gameNumber = 0;
-        while (!match.isMatchOver() && gameNumber < 3) {
+        // the match clock (protocol 46, user decision 2026-12-09): once it ran out, no later game is played and the
+        // match goes to whoever won more games
+        MatchClock clock = matchClock.get();
+        while (!match.isMatchOver() && gameNumber < 3 && (clock == null || !clock.expired())) {
             gameNumber++;
             Game game = GameCreation.createGame(match);
             game.setNoGUIUser();
@@ -187,6 +199,7 @@ public final class ForgeMatchRunner {
                 ForgeGameSession session = new ForgeGameSession(game, matchId, gameNumber, decks, won.clone(), agentSeats,
                     client, keys, log, mode, sessionKey * 31 + gameNumber);
                 session.seenInEarlierGames(seenEarlier);
+                session.matchClock(clock);
                 session.priorityCheck(CandidateCheck.HOOK);
                 for (AgentLobbyPlayer l : lobbies) {
                     l.session(session);

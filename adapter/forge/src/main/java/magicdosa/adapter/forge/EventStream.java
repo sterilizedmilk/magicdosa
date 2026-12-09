@@ -63,6 +63,16 @@ final class EventStream {
         if (quiet) {
             return;
         }
+        if (session.agentSeats.isEmpty()) {
+            // no agent seat, no stream: the match clock still counts the decisions, as seat 0 would see them
+            // (protocol 46: Forge AI vs Forge AI matches play by the same clock as agent matches)
+            Event.Builder b = Event.newBuilder();
+            body.accept(0, b);
+            if (b.getBodyCase() != Event.BodyCase.BODY_NOT_SET) {
+                session.clockEvent(b.setTurn(session.game.getPhaseHandler().getTurn()).build());
+            }
+            return;
+        }
         for (int viewer : session.agentSeats) {
             Event.Builder b = Event.newBuilder();
             body.accept(viewer, b);
@@ -81,6 +91,7 @@ final class EventStream {
 
     private void publish(Event.Builder b) {
         Event e = b.setSeq(seq.merge(b.getViewerSeat(), 1L, Long::sum)).build();
+        session.clockEvent(e);
         session.log.write(LogRecord.newBuilder().setEvent(e).build()); // the log first: it keeps what the engine did if agent-core is gone
         send(AdapterMessage.newBuilder().setEvent(e).build());
     }

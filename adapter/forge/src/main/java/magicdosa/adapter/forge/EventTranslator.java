@@ -400,7 +400,10 @@ final class EventTranslator {
             session.zoneSync.snapshot();
             return;
         }
-        if (event instanceof GameEventTurnBegan) {
+        if (event instanceof GameEventTurnBegan t) {
+            if (session.endOnTime(t.turnNumber())) {
+                return; // the match clock ran out (protocol 46): no snapshot of a turn that is not played
+            }
             session.zoneSync.snapshot();
             return;
         }
