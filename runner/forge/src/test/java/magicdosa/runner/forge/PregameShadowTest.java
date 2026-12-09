@@ -137,6 +137,70 @@ class PregameShadowTest {
     }
 
     /**
+     * 12-09 planning decision: once another mulligan would leave no cards in hand, keep is the only option and the hand
+     * is kept without asking (a single-option decision, counted). Before it a seat that kept answering "mulligan" never
+     * left the loop: Forge's mulligan of an empty hand moves no card and does not count (Lyra sparring smoke1: 52,441
+     * mulligans at 0 cards). Here the agent seat answers every mulligan question with a mulligan: it mulligans down to
+     * one card, keeps it without being asked, and the games are played to their end.
+     */
+    @Test
+    void aMulliganThatWouldLeaveNoCardsIsNoOption(@TempDir Path dir) throws Exception {
+        LocalDecisionClient agent = new LocalDecisionClient(new Agent(new RandomPolicy(), null, keys, null));
+        magicdosa.adapter.forge.DecisionClient alwaysMulligan = new magicdosa.adapter.forge.DecisionClient() {
+            @Override
+            public magicdosa.protocol.v1.HelloReply hello(magicdosa.protocol.v1.Hello hello) throws Exception {
+                return agent.hello(hello);
+            }
+
+            @Override
+            public void send(magicdosa.protocol.v1.AdapterMessage message) throws Exception {
+                agent.send(message);
+            }
+
+            @Override
+            public magicdosa.protocol.v1.DecisionResponse decide(DecisionRequest request) throws Exception {
+                magicdosa.protocol.v1.DecisionResponse r = agent.decide(request);
+                if (request.getType() != DecisionType.DECISION_TYPE_MULLIGAN) {
+                    return r;
+                }
+                for (int i = 0; i < request.getCandidatesCount(); i++) {
+                    if (!request.getCandidates(i).getKeep()) {
+                        return r.toBuilder().clearChosen().addChosen(i).build();
+                    }
+                }
+                throw new AssertionError("a mulligan question without the mulligan: " + request.getCandidatesList());
+            }
+        };
+        ForgeMatchRunner runner = new ForgeMatchRunner(alwaysMulligan, keys, Mode.MODE_TRAINING, "test", true);
+        ForgeMatchRunner.Result result = runner.playMatch("em", deck, deck, Set.of(0), 91_301, dir);
+        assertTrue(result.games() > 0 && result.overs().size() == result.games(), "the match did not finish");
+        // the real game 1: six mulligans asked (hands of 7 to 2 cards); the hand of one card kept without a question
+        int mulligans = 0;
+        int smallestAsked = Integer.MAX_VALUE;
+        boolean kept = false;
+        for (LogRecord r : read(dir.resolve("em-g1.pb.gz"))) {
+            if (r.hasDecision() && r.getDecision().getRequest().getSeat() == 0
+                    && r.getDecision().getRequest().getType() == DecisionType.DECISION_TYPE_MULLIGAN) {
+                mulligans++;
+                for (PlayerState p : r.getDecision().getRequest().getObservation().getPlayersList()) {
+                    if (p.getSeat() == 0) {
+                        smallestAsked = Math.min(smallestAsked, p.getHandSize());
+                    }
+                }
+            }
+            if (r.hasEvent() && r.getEvent().getViewerSeat() == 0 && r.getEvent().hasMulligan()
+                    && r.getEvent().getMulligan().getSeat() == 0 && r.getEvent().getMulligan().getKeep()) {
+                kept = true;
+            }
+        }
+        assertEquals(6, mulligans, "mulligans asked in game 1");
+        assertEquals(2, smallestAsked, "the smallest hand asked about");
+        assertTrue(kept, "the keep is in the record");
+        assertTrue(result.stats().mulliganFloorKeeps() >= result.games(), "kept without being asked: "
+            + result.stats().mulliganFloorKeeps() + " in " + result.games() + " games");
+    }
+
+    /**
      * The other seat's Forge AI (smart mulligan off, the default since 11-30) mulligans a deck with 8 lands in 44 cards (a hand of 0 or 1 land) and
      * bottoms cards by its plain rule, which asks its own controller "would you scry this card to the bottom?" about
      * each card of the hand. Those questions are Forge AI weighing its own answer, not choices in the game. Before the

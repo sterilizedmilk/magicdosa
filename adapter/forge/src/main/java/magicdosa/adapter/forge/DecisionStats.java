@@ -16,6 +16,8 @@ public final class DecisionStats implements java.io.Serializable {
     private final Map<String, Integer> delegated = new TreeMap<>();
     private final List<String> fallbacks = new ArrayList<>();
     private int autoPasses;
+    /** Mulligan decisions with keep as the only option (another mulligan would leave no cards): kept, not asked. */
+    private int mulliganFloorKeeps;
     int translationErrors;
     /** Priority decisions whose left-out actions were checked against Forge's own pool payment, and omissions found. */
     public int candidateChecks;
@@ -133,6 +135,14 @@ public final class DecisionStats implements java.io.Serializable {
         autoPasses++;
     }
 
+    void mulliganFloorKeep() {
+        mulliganFloorKeeps++;
+    }
+
+    public int mulliganFloorKeeps() {
+        return mulliganFloorKeeps;
+    }
+
     /** Priority lists that lost mana-only abilities (3단계 기획 쟁점 3); of them, the ones left with pass alone. */
     private int manaOnlyFiltered;
     private int manaOnlyStopsSkipped;
@@ -221,6 +231,7 @@ public final class DecisionStats implements java.io.Serializable {
         o.rejected.forEach((k, v) -> rejected.merge(k, v, Integer::sum));
         o.rejectionKinds.forEach((k, v) -> rejectionKinds.merge(k, v, Integer::sum));
         autoPasses += o.autoPasses;
+        mulliganFloorKeeps += o.mulliganFloorKeeps;
         manaOnlyFiltered += o.manaOnlyFiltered;
         manaOnlyStopsSkipped += o.manaOnlyStopsSkipped;
         translationErrors += o.translationErrors;

@@ -154,6 +154,19 @@ public class ObservedAiController extends PlayerControllerAi {
         return super.mulliganKeepHand(firstPlayer, cardsToReturn);
     }
 
+    /**
+     * Whether another mulligan would leave this player no cards (12-09 planning decision): then the mulligan is no
+     * option and the hand is kept without asking, a single-option decision (counted: {@link DecisionStats#mulliganFloorKeeps}).
+     * Forge offers it on and on: its mulligan of an empty hand moves no card and does not count, so a seat that kept
+     * answering "mulligan" never left the loop (Lyra sparring smoke1, 2026-12-09: 52,441 mulligans at 0 cards until
+     * agent-core ran out of memory). The hand as it is now, less the cards still to bottom if kept, less one for the
+     * next mulligan (London: one more card goes to the bottom; with a rule that bottoms during the mulligan the hand is
+     * already the kept size and {@code cardsToReturn} is 0).
+     */
+    protected final boolean noMulliganLeft(int cardsToReturn) {
+        return player.getCardsIn(ZoneType.Hand).size() - cardsToReturn - 1 <= 0;
+    }
+
     protected final CardCollectionView forgeAiTuckCards(CardCollectionView hand, int cardsToReturn) {
         return tucking(() -> super.tuckCardsViaMulligan(hand, cardsToReturn));
     }
@@ -359,6 +372,12 @@ public class ObservedAiController extends PlayerControllerAi {
 
     @Override
     public boolean mulliganKeepHand(Player firstPlayer, int cardsToReturn) {
+        if (noMulliganLeft(cardsToReturn)) {
+            // the same rule for every seat (Forge AI would take a mulligan from one card to none)
+            session.stats.mulliganFloorKeep();
+            reportMulligan(true);
+            return true;
+        }
         boolean keep = super.mulliganKeepHand(firstPlayer, cardsToReturn);
         reportMulligan(keep);
         delegated("mulliganKeepHand", DecisionType.DECISION_TYPE_MULLIGAN);
