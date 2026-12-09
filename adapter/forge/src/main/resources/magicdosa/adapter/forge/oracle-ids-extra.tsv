@@ -1,0 +1,25 @@
+# kind	forge name or token script	oracle_id	face names
+# claude/lyra-sparring only (never merged): the cards of Lyra's Elves deck that are in none of our decks.
+# Placeholder oracle_ids (name-based UUID of "lyra-sparring:<name>"), not Scryfall's: these cards are outside
+# the encoder's vocabulary either way; the adapter only needs a stable identity per card (shadow rebuild).
+card	Llanowar Elves	adf25047-8871-3830-a2a8-518d563c535c	Llanowar Elves
+card	Elvish Mystic	97e87942-fce1-3053-936f-d12cde085b52	Elvish Mystic
+card	Lead the Stampede	b8c1ff0f-6e7a-3a02-a7ca-6bd32f7d90a3	Lead the Stampede
+card	Winding Way	5558f70f-79e7-31a6-bd42-e0bcf325a8c6	Winding Way
+card	Gingerbread Cabin	93bf6d1b-dadf-31c5-b0de-a8f7103c376a	Gingerbread Cabin
+card	Masked Vandal	f14ab3d3-c0c9-33cc-b2c8-9bec14e9ca40	Masked Vandal
+card	Quirion Ranger	80578fb6-b216-3d5d-a2ff-2941f3f00400	Quirion Ranger
+card	Generous Ent	c1729497-fc9a-3685-9faf-cfb85dfe0912	Generous Ent
+card	Nyxborn Hydra	b224e1ef-9896-33e5-b038-65f2405d41ce	Nyxborn Hydra
+card	Priest of Titania	f7110d95-8485-325f-abc6-185c964677bb	Priest of Titania
+card	Sagu Wildling	74f6bc51-5985-37c0-85fa-5dbcff6fa9b9	Sagu Wildling|Roost Seek
+card	Avenging Hunter	e5fba327-6f30-38b1-92bf-b79e0ff3e5cb	Avenging Hunter
+card	Timberwatch Elf	eeefd2bf-38c6-3b1f-9978-bb892b0aba62	Timberwatch Elf
+card	Fyndhorn Elves	d7596b1c-fa05-3dce-8bfd-04dce88cbb8a	Fyndhorn Elves
+card	Land Grant	42e18561-6a15-3925-8abd-e7d5a4d1cce6	Land Grant
+card	Mwonvuli Acid-Moss	9ee8ed19-5a14-3f8f-8aab-c82d55049d41	Mwonvuli Acid-Moss
+card	Faerie Macabre	fa9da744-8e01-393a-9720-2911b8dabd4f	Faerie Macabre
+card	Scattershot Archer	79ed09fc-2e27-324c-ab79-eda8b3e66b96	Scattershot Archer
+card	Nylea's Disciple	3f9ab1a3-7f9a-3423-8b69-3a4bf723637e	Nylea's Disciple
+card	Vitu-Ghazi Inspector	32baf069-5f13-3622-8911-b2a4f605fcfd	Vitu-Ghazi Inspector
+card	Rooftop Percher	a5b00b3e-abbe-359a-bbdc-c57b10412746	Rooftop Percher

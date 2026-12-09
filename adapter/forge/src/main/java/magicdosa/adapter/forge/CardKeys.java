@@ -58,6 +58,19 @@ public final class CardKeys {
 
     private CardKeys() {}
 
+    private void readTable(InputStream in) throws IOException {
+        BufferedReader r = new BufferedReader(new InputStreamReader(in, StandardCharsets.UTF_8));
+        String line;
+        while ((line = r.readLine()) != null) {
+            if (line.isBlank() || line.startsWith("#")) {
+                continue;
+            }
+            String[] f = line.split("\t");
+            Row row = new Row(f[2], Arrays.asList(f[3].split("\\|")));
+            (f[0].equals("token") ? tokens : cards).put(f[1], row);
+        }
+    }
+
     /** Loads the table bundled with the adapter. */
     public static CardKeys load() {
         try (InputStream in = CardKeys.class.getResourceAsStream("oracle-ids.tsv")) {
@@ -65,16 +78,14 @@ public final class CardKeys {
                 throw new IllegalStateException("oracle-ids.tsv missing from the classpath");
             }
             CardKeys keys = new CardKeys();
-            BufferedReader r = new BufferedReader(new InputStreamReader(in, StandardCharsets.UTF_8));
-            String line;
-            while ((line = r.readLine()) != null) {
-                if (line.isBlank() || line.startsWith("#")) {
-                    continue;
+            keys.readTable(in);
+            // claude/lyra-sparring only: the sparring opponent's cards outside our decks (placeholder oracle_ids)
+            try (InputStream extra = CardKeys.class.getResourceAsStream("oracle-ids-extra.tsv")) {
+                if (extra != null) {
+                    keys.readTable(extra);
                 }
-                String[] f = line.split("\t");
-                Row row = new Row(f[2], Arrays.asList(f[3].split("\\|")));
-                (f[0].equals("token") ? keys.tokens : keys.cards).put(f[1], row);
             }
+            String line;
             try (InputStream o = CardKeys.class.getResourceAsStream("ability-overrides.tsv")) {
                 if (o != null) {
                     BufferedReader or = new BufferedReader(new InputStreamReader(o, StandardCharsets.UTF_8));
