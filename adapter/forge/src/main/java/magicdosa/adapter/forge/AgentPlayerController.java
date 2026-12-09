@@ -1750,6 +1750,12 @@ public class AgentPlayerController extends ObservedAiController {
 
     @Override
     public boolean mulliganKeepHand(Player firstPlayer, int cardsToReturn) {
+        if (noMulliganLeft(cardsToReturn)) {
+            // keep is the only option: not asked (a single-option decision), counted
+            session.stats.mulliganFloorKeep();
+            reportMulligan(true);
+            return true;
+        }
         List<Candidate> candidates = List.of(
             Candidate.newBuilder().setKeep(true).build(), Candidate.newBuilder().setKeep(false).build());
         ForgeGameSession.Asked asked = session.resolveDelegation(

@@ -305,6 +305,7 @@ public final class RandomGames {
         out.add(String.format("priority stops (Q14): %d requests (%.1f per game), %d auto passes, %.0f%% with an action other"
                 + " than pass and mana abilities", total.priorityAsks(), games == 0 ? 0.0 : (double) total.priorityAsks() / games,
             total.autoPasses(), total.priorityAsks() == 0 ? 0.0 : 100.0 * total.priorityAsksWithAction() / total.priorityAsks()));
+        out.add("mulligans with keep only (another would leave no cards; kept, not asked): " + total.mulliganFloorKeeps());
         out.add("by decision type (decided / intended delegations / refusals):");
         Set<DecisionType> types = new TreeSet<>(total.decided().keySet());
         types.addAll(total.delegatedByType().keySet());

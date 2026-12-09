@@ -321,6 +321,7 @@ public final class AllPairings {
         gate.add(String.format("mana-only filter (3단계 쟁점 3): %d priority lists lost mana-only abilities, %d stops became auto"
             + " passes (%.1f per game)", total.manaOnlyFiltered(), total.manaOnlyStopsSkipped(),
             games == 0 ? 0.0 : (double) total.manaOnlyStopsSkipped() / games));
+        gate.add("mulligans with keep only (another would leave no cards; kept, not asked): " + total.mulliganFloorKeeps());
         if (workers > 0) {
             gate.add(String.format("worker JVMs: %d at a time, one per pairing, -Xmx%s; peak heap of the busiest worker %d MB"
                 + " (max %d MB); agent-core: %s per worker", workers, workerXmx, peakHeap, maxHeap, agentSpec));
