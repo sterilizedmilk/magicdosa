@@ -77,9 +77,13 @@ final class ShadowLibrary {
      * a shuffle gives a library's cards new IDs, so the shadow no longer knows from before the shuffle which of them is
      * a card it saw go in; without this the look would show a sampled card under the real ID, and the identity swap
      * the reveal brings comes too late for the cards the effect already holds.
+     * The other seat's library too: its dig's choice names the card it takes before the reveal shows what it is, and a
+     * sampled identity that does not qualify left the shadow's dig nothing to take (Azorius mirror m1-g3 turn 11,
+     * 2026-12-09: Narset's recorded March of Otherworldly Light was a sampled Mystic Gate in the shadow, Narset took
+     * nothing, and the Teferi cast and its +1 that followed went out of step: the rest of the turn without search).
      */
     private void shownOnTop(int seat, long fromSeq, List<Long> top) {
-        if (!shadowGame.beliefSamples || seat != shadowGame.viewer || top.isEmpty()) {
+        if (!shadowGame.beliefSamples || top.isEmpty()) {
             return;
         }
         Set<Long> wanted = new java.util.HashSet<>(top);
@@ -87,8 +91,10 @@ final class ShadowLibrary {
             if (e.getBodyCase() == Event.BodyCase.LIBRARY_SHUFFLED && e.getLibraryShuffled().getSeat() == seat) {
                 break;
             }
-            if (e.getBodyCase() == Event.BodyCase.CARD_REVEALED && wanted.remove(e.getCardRevealed().getId())
-                    && !e.getCardRevealed().getOracleId().isEmpty() && inLibraryOf(seat, e.getCardRevealed().getId())) {
+            // a look that names the object only (the other seat's dig shows the viewer which cards, not what they are)
+            // leaves it wanted: the reveal that names its identity may come after it
+            if (e.getBodyCase() == Event.BodyCase.CARD_REVEALED && !e.getCardRevealed().getOracleId().isEmpty()
+                    && wanted.remove(e.getCardRevealed().getId()) && inLibraryOf(seat, e.getCardRevealed().getId())) {
                 shadowGame.shadowIdentity.identity(e.getCardRevealed().getId(), e.getCardRevealed().getOracleId(), false);
             }
             if (wanted.isEmpty()) {
