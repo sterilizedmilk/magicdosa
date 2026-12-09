@@ -43,6 +43,83 @@ class ShadowScenarioTest {
     }
 
     /**
+     * Section 8 of shadow-recovery-1208 (Azorius mirror m1-g3 turn 11, 2026-12-09): the other seat's Narset (Forge AI)
+     * takes the one noncreature, nonland card among its top four; its choice names the card before the reveal shows what
+     * it is. The shadow's sampled identity there was a land, so its Narset had nothing to take and the turn went out of
+     * step (the Teferi cast and +1 that followed, the rest of the turn without search). The card takes the identity the
+     * record shows before the dig resolves.
+     */
+    @Test
+    void theOtherSeatsDigTakesTheRecordedCard() throws Exception {
+        String narset = Scenario.keys().oracleIdByName("Narset, Parter of Veils");
+        String verdict = Scenario.keys().oracleIdByName("Supreme Verdict");
+        int taken = 0;
+        for (String name : new String[] {"narset-take-a", "narset-take-b", "narset-take-c", "narset-take-d", "narset-take-e", "narset-take-f",
+                "narset-take-g", "narset-take-h"}) {
+            Scenario s = new Scenario(name, 5, 1);
+            s.saltedLibraryIds = true; // the shadow cannot read the library order off the IDs, as in a real game
+            s.seat(0).deck("Island", 26).deck("Plains", 30)
+                .library("Island", "Plains", "Island", "Plains", "Island", "Plains")
+                .hand("Plains", "Island")
+                .battlefield("Island", "Plains");
+            // mostly lands: the sample gives the looked-at card a land's identity more often than not
+            s.seat(1).deck("Island", 20).deck("Plains", 20).deck("Supreme Verdict", 8).deck("Narset, Parter of Veils", 4)
+                .deck("Flooded Strand", 4)
+                // the turn's draw takes the first; Narset looks at the next four, Supreme Verdict the only one it may take
+                .library("Plains", "Island", "Plains", "Supreme Verdict", "Island", "Plains")
+                .hand("Island")
+                .battlefieldWith("Narset, Parter of Veils", "loyalty", 5)
+                .battlefield("Island", "Plains", "Island", "Flooded Strand");
+            String strand = Scenario.keys().oracleIdByName("Flooded Strand");
+            int[] step = {0}; // 0: Flooded Strand next, 1: Narset next, 2: done
+            // seat 1 cracks Flooded Strand in its second main phase (a shuffle: new library IDs), then uses Narset, with
+            // no move between them that would take the reveal early (no land played); its choices are Forge AI's
+            s.seat1Script = q -> {
+                int pick = -1;
+                var o = q.getObservation();
+                if (q.getType() == magicdosa.protocol.v1.DecisionType.DECISION_TYPE_PRIORITY) {
+                    boolean main2 = o.getGame().getStep() == magicdosa.protocol.v1.Step.STEP_MAIN2 && o.getGame().getActiveSeat() == 1;
+                    String want = !main2 ? null : step[0] == 0 ? strand : step[0] == 1 ? narset : null;
+                    for (int i = 0; i < q.getCandidatesCount() && pick < 0 && want != null; i++) {
+                        var c = q.getCandidates(i);
+                        if (c.hasActivateAbility() && !c.getActivateAbility().getManaAbility()) {
+                            long src = c.getActivateAbility().getSourceId();
+                            if (o.getObjectsList().stream().anyMatch(g -> g.getId() == src && g.getOracleId().equals(want))) {
+                                pick = i;
+                                step[0]++;
+                            }
+                        }
+                    }
+                    for (int i = 0; i < q.getCandidatesCount() && pick < 0; i++) {
+                        if (q.getCandidates(i).hasPass()) {
+                            pick = i;
+                        }
+                    }
+                } else if (q.getType() == magicdosa.protocol.v1.DecisionType.DECISION_TYPE_CHOOSE_CARDS) {
+                    // the fetch's search: the first land; Narset's look: Supreme Verdict
+                    for (int i = 0; i < q.getCandidatesCount() && pick < 0; i++) {
+                        long id = q.getCandidates(i).hasTarget() ? q.getCandidates(i).getTarget().getEntityId() : q.getCandidates(i).getCardId();
+                        boolean isVerdict = o.getObjectsList().stream().anyMatch(g -> g.getId() == id && g.getOracleId().equals(verdict));
+                        if (step[0] == 1 && id != 0 || step[0] == 2 && isVerdict) {
+                            pick = i;
+                        }
+                    }
+                }
+                return pick < 0 ? null : magicdosa.protocol.v1.DecisionResponse.newBuilder().setGameId(q.getGameId())
+                    .setDecisionId(q.getDecisionId()).addChosen(pick).build();
+            };
+            ShadowGame.Result r = s.play(2);
+            assertEquals(2, step[0], s.name + ": seat 1 did not crack Flooded Strand and then use Narset");
+            if (s.events.stream().anyMatch(e -> e.hasZoneMove() && e.getZoneMove().getOwnerSeat() == 1
+                    && e.getZoneMove().getTo() == magicdosa.protocol.v1.Zone.ZONE_HAND && e.getZoneMove().getOracleId().equals(verdict))) {
+                taken++;
+            }
+            clean(r);
+        }
+        assertTrue(taken > 0, "Narset never took Supreme Verdict: the scenario did not test the class");
+    }
+
+    /**
      * a7143fc: the other seat discards a hidden card it chooses inside an effect. Live, its choice is answered before
      * the record shows the card, so the effect holds the shadow's sampled object; the card's reveal must not swap
      * another object under the chosen ID while the effect holds it (before the fix: 1 or 2 decisions of each
