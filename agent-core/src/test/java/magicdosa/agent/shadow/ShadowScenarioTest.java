@@ -43,6 +43,49 @@ class ShadowScenarioTest {
     }
 
     /**
+     * Section 8 of shadow-recovery-1208 (Azorius mirror m5-g1 turn 16, 2026-12-09): the other seat's Narset looks at its
+     * top four and takes one; the three others go to the bottom unnamed. The shadow had put the cards the record takes
+     * next on top in a row (the one Narset takes, then the card a later draw takes), so its own Narset sent the later
+     * draw's card to the bottom with the unnamed three, and Geier Reach Sanitarium then drew another object (L2 library
+     * objects at seat 0's discard, recovery 1 and 2 did not hold, the rest of the turn without search). After an effect
+     * has taken cards from a library, the cards the record takes next go on top again.
+     */
+    @Test
+    void theOtherSeatsDigLeavesTheNextDrawOnTop() throws Exception {
+        String narset = Scenario.keys().oracleIdByName("Narset, Parter of Veils");
+        String sanitarium = Scenario.keys().oracleIdByName("Geier Reach Sanitarium");
+        String verdict = Scenario.keys().oracleIdByName("Supreme Verdict");
+        for (String name : new String[] {"narset-draw-a", "narset-draw-b", "narset-draw-c"}) {
+            // seat 1 is Forge AI (its dig names only the card it takes, as in the game): it uses Narset, then Sanitarium
+            Scenario s = new Scenario(name, 5, 1);
+            s.seat(0).deck("Island", 26).deck("Plains", 30).deck("Geier Reach Sanitarium", 4)
+                .library("Island", "Plains", "Island", "Plains", "Island", "Plains")
+                .hand("Plains", "Island")
+                .battlefield("Island", "Plains");
+            s.seat(1).deck("Island", 20).deck("Plains", 20).deck("Supreme Verdict", 4).deck("Narset, Parter of Veils", 4)
+                .deck("Geier Reach Sanitarium", 4).deck("Teferi, Time Raveler", 4)
+                // the turn's draw takes the first; Narset looks at the next four and takes Supreme Verdict; Sanitarium's
+                // draw takes the sixth
+                .library("Plains", "Island", "Supreme Verdict", "Plains", "Island", "Teferi, Time Raveler", "Island")
+                .hand("Island")
+                .battlefieldWith("Narset, Parter of Veils", "loyalty", 5)
+                .battlefield("Geier Reach Sanitarium", "Island", "Plains", "Island");
+            ShadowGame.Result r = s.play(2);
+            long narsetAt = s.events.stream().filter(e -> e.getTurn() == 5 && e.hasActivateAbility()
+                && e.getActivateAbility().getAbility().getPrinted().getOracleId().equals(narset)).mapToLong(magicdosa.protocol.v1.Event::getSeq).min().orElse(-1);
+            long sanitariumAt = s.events.stream().filter(e -> e.getTurn() == 5 && e.hasActivateAbility()
+                && e.getActivateAbility().getAbility().getPrinted().getOracleId().equals(sanitarium)).mapToLong(magicdosa.protocol.v1.Event::getSeq).min().orElse(-1);
+            assertTrue(narsetAt > 0 && sanitariumAt > narsetAt, s.name + ": seat 1 did not use Narset and then Geier Reach Sanitarium");
+            assertTrue(s.events.stream().anyMatch(e -> e.hasZoneMove() && e.getZoneMove().getOwnerSeat() == 1
+                && e.getZoneMove().getTo() == magicdosa.protocol.v1.Zone.ZONE_HAND && e.getZoneMove().getOracleId().equals(verdict)),
+                s.name + ": Narset did not take Supreme Verdict");
+            assertTrue(s.requests.stream().anyMatch(q -> q.getType() == magicdosa.protocol.v1.DecisionType.DECISION_TYPE_CHOOSE_CARDS),
+                s.name + ": seat 0 was not asked its discard");
+            clean(r);
+        }
+    }
+
+    /**
      * a7143fc: the other seat discards a hidden card it chooses inside an effect. Live, its choice is answered before
      * the record shows the card, so the effect holds the shadow's sampled object; the card's reveal must not swap
      * another object under the chosen ID while the effect holds it (before the fix: 1 or 2 decisions of each
