@@ -939,6 +939,41 @@ public final class ForgeGameSession {
         knowledge.seenInEarlierGames(seen);
     }
 
+    /** The match's clock (protocol 46), shared by the games of one match; null: no clock (search copies, tests). */
+    MatchClock clock;
+    /** The game ended as a draw because the match clock ran out. */
+    boolean drawnOnTime;
+
+    /** Charges this game's decision events to the match clock and ends the game as a draw when it ran out. */
+    public void matchClock(MatchClock clock) {
+        this.clock = clock;
+    }
+
+    /** Called when a turn begins: a draw on time once the limit turn and the extra turns are over (true: ended). */
+    boolean endOnTime(int beginning) {
+        if (clock == null || !clock.drawDue(gameNumber, beginning) || game.isGameOver()) {
+            return false;
+        }
+        drawnOnTime = true;
+        game.setGameOver(forge.game.GameEndReason.Draw);
+        return true;
+    }
+
+    /** Charges a published event to the match clock (once per event: the lowest agent seat's stream). */
+    void clockEvent(Event e) {
+        if (clock != null && e.getViewerSeat() == firstAgentSeat() && MatchClock.counts(e)) {
+            clock.charge(gameNumber, e.getTurn());
+        }
+    }
+
+    private int firstAgentSeat() {
+        int min = agentSeats.isEmpty() ? 0 : Integer.MAX_VALUE; // no agent seat: the clock-only events (EventStream.emit)
+        for (int s : agentSeats) {
+            min = Math.min(min, s);
+        }
+        return min;
+    }
+
     /** {@link SeatKnowledge#seenInEarlierGames}. */
     public Map<String, Integer> seenInEarlierGames(int viewer) {
         return knowledge.seenInEarlierGames(viewer);
@@ -1439,6 +1474,9 @@ public final class ForgeGameSession {
     public GameOver outcome() {
         GameOutcome outcome = game.getOutcome();
         GameOver.Builder g = GameOver.newBuilder().setGameId(gameId).setTurns(game.getPhaseHandler().getTurn());
+        if (drawnOnTime) { // ended as the turn after the last extra turn began: that turn was not played
+            return g.setTurns(clock.lastTurn()).setReason(GameEndReason.GAME_END_REASON_TIME).build();
+        }
         if (outcome != null && !outcome.isDraw() && outcome.getWinningPlayer() != null) {
             Player winner = null;
             for (Player p : game.getRegisteredPlayers()) {

@@ -68,4 +68,7 @@ enum GameEndReason {
   GAME_END_REASON_CONCEDE = 5;
   GAME_END_REASON_DRAW = 6;          // simultaneous loss, game draw effects
   GAME_END_REASON_TIMEOUT = 7;       // simulation step / turn limit
+  // protocol 46 (user decision 2026-12-09): the match clock ran out (adapter MatchClock: 50 min per Bo3 match, 1.5 s
+  // per decision event, at most 3 min per turn; the turn it ran out in and 5 more were played, then a draw).
+  GAME_END_REASON_TIME = 8;
 }
