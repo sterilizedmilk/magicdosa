@@ -55,6 +55,34 @@ public final class ShadowGame {
     // collaborators: each holds the state and logic of one family (their fields: ShadowStateCensusTest)
     final ShadowSearchBridge searchBridge = new ShadowSearchBridge(this);
     final ShadowLibrary shadowLibrary = new ShadowLibrary(this);
+
+    /**
+     * Seats an effect under way took library cards from (see {@link #libraryTakenDuringResolution}); cleared by a
+     * restore and a rebuild (a new turn start).
+     */
+    final Set<Integer> libraryTaken = new java.util.TreeSet<>();
+
+    /**
+     * Verification ②: once an effect that took cards from a seat's library has resolved, the cards the record takes from
+     * that library next go on top again. The other seat's dig (Narset: look at the top four, take one, the rest to the
+     * bottom) names only the card it takes when that seat is Forge AI; the cards put on top at the decision before it
+     * held the card a later draw takes right under it, so the shadow's own dig sent that card to the bottom with the
+     * three unnamed ones and the draw took another object (Azorius mirror m5-g1 turn 16, 2026-12-09: Narset, then Geier
+     * Reach Sanitarium before seat 0's next decision; L2 library objects at its discard, the rest of the turn without
+     * search).
+     */
+    private void libraryTakenDuringResolution(Event e) {
+        boolean resolving = game.getStack().isResolving();
+        if (resolving && e.getBodyCase() == Event.BodyCase.ZONE_MOVE
+                && e.getZoneMove().getFrom() == magicdosa.protocol.v1.Zone.ZONE_LIBRARY) {
+            libraryTaken.add(e.getZoneMove().getOwnerSeat());
+        } else if (!resolving && !libraryTaken.isEmpty()) {
+            for (int seat : libraryTaken) {
+                shadowLibrary.departuresOnTop(seat, e.getSeq());
+            }
+            libraryTaken.clear();
+        }
+    }
     final ShadowIdentity shadowIdentity = new ShadowIdentity(this);
     final ShadowRecovery shadowRecovery = new ShadowRecovery(this);
     final ShadowCompare shadowCompare = new ShadowCompare(this);
@@ -971,6 +999,9 @@ public final class ShadowGame {
                 }
             }
             shadowEvents.add(e);
+            if (beliefSamples) {
+                libraryTakenDuringResolution(e);
+            }
             Event real = rec.events.get(e.getSeq());
             if (beliefSamples && !shadowIdentity.pendingReveals.isEmpty() && e.getBodyCase() == Event.BodyCase.ZONE_MOVE) {
                 shadowIdentity.applyPendingReveals(false);

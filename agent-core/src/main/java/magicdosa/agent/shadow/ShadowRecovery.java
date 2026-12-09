@@ -245,6 +245,7 @@ final class ShadowRecovery {
         shadowGame.opponentUsed.addAll(tp.opponentUsed());
         shadowGame.shadowLibrary.shuffles.clear();
         shadowGame.shadowLibrary.plannedShuffle.clear();
+        shadowGame.libraryTaken.clear();
         shadowGame.shadowLibrary.shuffles.putAll(tp.shuffles());
         shadowGame.lastShadowSeq = tp.lastShadowSeq();
         // ②: the identities shown up to the turn start; ones shown later in the turn are shown again as it replays (a
@@ -449,6 +450,7 @@ final class ShadowRecovery {
         }
         shadowGame.shadowLibrary.shuffles.clear();
         shadowGame.shadowLibrary.plannedShuffle.clear();
+        shadowGame.libraryTaken.clear();
         shadowGame.shadowLibrary.realShuffles.clear();
         for (Event e : shadowGame.rec.events.tailMap(s.getSeq(), false).values()) {
             if (e.getBodyCase() == Event.BodyCase.LIBRARY_SHUFFLED) {

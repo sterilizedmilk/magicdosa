@@ -99,7 +99,7 @@ class ShadowStateCensusTest {
         // ShadowGame.eventsRebuiltAt; shownIds: a new belief sample)
         rows(On.SAVED, Rebuilt.SET, "ShadowGame.decisionIdx", "ShadowGame.opponentIdx", "ShadowGame.opponentUsed", "ShadowLibrary.shuffles",
             "ShadowGame.lastShadowSeq", "ShadowGame.shadowEvents", "ShadowIdentity.shownIds");
-        rows(On.RESET, Rebuilt.SET, "ShadowIdentity.revealedThrough", "ShadowLibrary.plannedShuffle", "ShadowRecovery.reapplyKind",
+        rows(On.RESET, Rebuilt.SET, "ShadowIdentity.revealedThrough", "ShadowLibrary.plannedShuffle", "ShadowGame.libraryTaken", "ShadowRecovery.reapplyKind",
             "ShadowRecovery.reapplyStart");
         // configuration and results
         rows(On.KEPT, Rebuilt.KEPT, "ShadowGame.live", "ShadowGame.rec", "ShadowGame.keys", "ShadowGame.forcedRegeneration",
