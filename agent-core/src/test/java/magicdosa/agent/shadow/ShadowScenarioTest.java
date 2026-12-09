@@ -1115,6 +1115,61 @@ class ShadowScenarioTest {
     }
 
     /**
+     * 2026-12-09, Lyra sparring smoke (claude/lyra-sparring only: Avenging Hunter has a placeholder oracle_id there): the
+     * initiative's ventures. Seat 1 takes the initiative twice in one turn (two Avenging Hunters): Secret Entrance, then
+     * Forge or Lost Well, the room a CHOOSE_OPTION (chooseSingleSpellForEffect, a room named by its text). The room is
+     * reported and the shadow's replay of the other seat takes it. The dungeon itself (chooseSingleCardFace, only
+     * Undercity) is no choice: it was counted unclassified before.
+     */
+    @Test
+    void theOtherSeatsRoomInTheUndercityIsTheRecordedOne() throws Exception {
+        String hunter = Scenario.keys().oracleIdByName("Avenging Hunter");
+        // a room is named by its text: Forge "Put two +1/+1 counters on target creature.", Lost Well "Scry 2."
+        String[][] variants = {{"room-0", "Scry 2."}, {"room-1", "Put two +1/+1"}, {"room-2", "Scry 2."}};
+        for (String[] v : variants) { // names seed the games
+            Scenario s = new Scenario(v[0], 5, 1);
+            s.seat(0).deck("Island", 60)
+                .library("Island", "Island", "Island", "Island").hand("Island")
+                .battlefield("Island", "Island");
+            s.seat(1).deck("Forest", 56).deck("Avenging Hunter", 4)
+                .library("Forest", "Forest", "Forest", "Forest", "Forest", "Forest").hand("Avenging Hunter", "Avenging Hunter")
+                .battlefield("Forest", "Forest", "Forest", "Forest", "Forest", "Forest", "Forest", "Forest", "Forest", "Forest");
+            int[] cast = {0};
+            boolean[] room = {false};
+            s.seat1Script = r -> {
+                int pick = -1;
+                if (r.getType() == magicdosa.protocol.v1.DecisionType.DECISION_TYPE_PRIORITY && cast[0] < 2
+                        && r.getObservation().getGame().getStep() == magicdosa.protocol.v1.Step.STEP_MAIN1) {
+                    for (int i = 0; i < r.getCandidatesCount() && pick < 0; i++) {
+                        if (r.getCandidates(i).hasCastSpell()
+                                && r.getCandidates(i).getCastSpell().getSpell().getCard().getOracleId().equals(hunter)) {
+                            pick = i;
+                            cast[0]++;
+                        }
+                    }
+                } else if (r.getType() == magicdosa.protocol.v1.DecisionType.DECISION_TYPE_CHOOSE_OPTION
+                        && r.getCandidatesCount() == 2 && r.getCandidates(0).getOption().getLabel().matches("Put two .*|Scry 2[.]")) {
+                    for (int i = 0; i < r.getCandidatesCount() && pick < 0; i++) {
+                        if (r.getCandidates(i).getOption().getLabel().startsWith(v[1])) {
+                            pick = i;
+                            room[0] = true;
+                        }
+                    }
+                }
+                return pick < 0 ? null : magicdosa.protocol.v1.DecisionResponse.newBuilder().setGameId(r.getGameId())
+                    .setDecisionId(r.getDecisionId()).addChosen(pick).build();
+            };
+            ShadowGame.Result r = s.play(2);
+            assertEquals(2, cast[0], v[0] + ": seat 1 did not cast both Avenging Hunters");
+            assertTrue(room[0], v[0] + ": seat 1 was not asked for the next room");
+            assertTrue(s.events.stream().anyMatch(e -> e.hasResolutionChoice() && e.getResolutionChoice().getSeat() == 1
+                && e.getResolutionChoice().getEnginePrompt().equals("chooseSingleSpellForEffect")), v[0] + ": the room is not reported");
+            assertEquals(java.util.Map.of(), s.sessionStats.unclassified(), v[0] + ": an agent seat's venture left to Forge AI");
+            clean(r);
+        }
+    }
+
+    /**
      * 2026-12-08 (found building the scenario below): the other seat is an agent and its Endurance's "up to one target
      * player" targets seat 0. The shadow's Forge AI chose no target there (seat 0's graveyard holds only basic lands), and
      * the recorded targets replaced only as many targets as Forge AI had chosen: the trigger stayed without one and moved

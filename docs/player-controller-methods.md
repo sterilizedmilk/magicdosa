@@ -108,7 +108,7 @@ Counts: protocol decision 51, intended delegation (recorded) 3, flow 15, unclass
 | `chooseRollToSwap` | 1 | unclassified (counted) | Forge AI answers; not reached by the target decks so far |
 | `chooseSector` | 3 | unclassified (counted) | Forge AI answers; not reached by the target decks so far |
 | `chooseSingleCardFace` | 4 | unclassified (counted) | Forge AI answers; not reached by the target decks so far |
-| `chooseSingleCardFace` | 3 | unclassified (counted) | Forge AI answers; not reached by the target decks so far |
+| `chooseSingleCardFace` | 3 | protocol decision (`chooseDungeon`) | CHOOSE_OPTION: the dungeon to venture into (VentureEffect is the only caller); one dungeon (the initiative's Undercity) is not a choice |
 | `chooseSingleCardState` | 4 | unclassified (counted) | Forge AI answers; not reached by the target decks so far |
 | `chooseSprocket` | 2 | unclassified (counted) | Forge AI answers; not reached by the target decks so far |
 | `chooseStartingHand` | 1 | unclassified (counted) | Forge AI answers; not reached by the target decks so far |

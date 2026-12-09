@@ -1330,6 +1330,20 @@ public class ReplayAiController extends ObservedAiController {
     }
 
     @Override
+    protected forge.card.ICardFace answerChooseDungeon(SpellAbility sa, List<forge.card.ICardFace> faces, String message) {
+        if (faces.size() <= 1) {
+            return super.answerChooseDungeon(sa, faces, message);
+        }
+        String t = text(choice("chooseDungeon"));
+        for (forge.card.ICardFace f : faces) {
+            if (f.getName().equals(t)) {
+                return f;
+            }
+        }
+        return super.answerChooseDungeon(sa, faces, message);
+    }
+
+    @Override
     protected CardCollectionView answerChooseCardsForCost(CardCollectionView optionList, SpellAbility sa, forge.game.cost.CostPartWithList cpl,
                                                           int amount, boolean isOptional, String prompt) {
         ResolutionChoice r = choice("chooseCardsForCost");

@@ -325,6 +325,11 @@ final class LyraController extends ObservedAiController {
     }
 
     @Override
+    protected forge.card.ICardFace answerChooseDungeon(SpellAbility sa, List<forge.card.ICardFace> faces, String message) {
+        return lyra.chooseSingleCardFace(sa, faces, message);
+    }
+
+    @Override
     protected CardCollectionView answerChooseCardsForCost(CardCollectionView optionList, SpellAbility sa, CostPartWithList cpl, int amount, boolean isOptional, String prompt) {
         return lyra.chooseCardsForCost(optionList, sa, cpl, amount, isOptional, prompt);
     }

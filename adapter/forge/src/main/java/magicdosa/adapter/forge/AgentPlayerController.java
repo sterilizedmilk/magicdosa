@@ -1282,6 +1282,21 @@ public class AgentPlayerController extends ObservedAiController {
     }
 
     @Override
+    protected forge.card.ICardFace answerChooseDungeon(SpellAbility sa, List<forge.card.ICardFace> faces, String message) {
+        if (faces.size() <= 1) {
+            return faces.isEmpty() ? null : faces.get(0);
+        }
+        List<Candidate> candidates = new ArrayList<>();
+        for (int i = 0; i < faces.size(); i++) {
+            candidates.add(Asking.option(i, faces.get(i).getName()));
+        }
+        List<Integer> chosen = asking.decide(DecisionType.DECISION_TYPE_CHOOSE_OPTION, "chooseDungeon", candidates, Asking.ONE,
+            asking.context(sa).setEnginePrompt(message == null ? "dungeon" : message).build(),
+            () -> Asking.indexOf(faces, forgeAi(() -> super.answerChooseDungeon(sa, faces, message))));
+        return chosen == null ? forgeAi(() -> super.answerChooseDungeon(sa, faces, message)) : faces.get(chosen.get(0));
+    }
+
+    @Override
     protected SpellAbility answerChooseSingleSpellForEffect(List<SpellAbility> spells, SpellAbility sa, String title,
                                                    Map<String, Object> params) {
         if (spells.size() <= 1) {

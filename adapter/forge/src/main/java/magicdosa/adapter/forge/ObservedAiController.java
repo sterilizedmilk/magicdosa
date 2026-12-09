@@ -1750,10 +1750,32 @@ public class ObservedAiController extends PlayerControllerAi {
         return super.chooseSingleCardFace(sa, message, cpp, name);
     }
 
+    /**
+     * The dungeon to venture into when the player is in none (VentureEffect is the only caller; the next room is
+     * chooseSingleSpellForEffect): a public choice, reported by the dungeon's name. With one dungeon (the initiative's
+     * Undercity) nothing is chosen. Unclassified before (Lyra sparring smoke 12-09: each initiative's first venture).
+     */
     @Override
-    public ICardFace chooseSingleCardFace(SpellAbility sa, List<ICardFace> faces, String message) {
-        unclassified("chooseSingleCardFace");
-        return super.chooseSingleCardFace(sa, faces, message);
+    public final ICardFace chooseSingleCardFace(SpellAbility sa, List<ICardFace> faces, String message) {
+        ICardFace r;
+        answering++;
+        try {
+            r = answerChooseDungeon(sa, faces, message);
+        } finally {
+            answering--;
+        }
+        if (faces.size() > 1) {
+            text("chooseDungeon", DecisionType.DECISION_TYPE_CHOOSE_OPTION, r == null ? null : r.getName());
+        }
+        return r;
+    }
+
+    protected ICardFace answerChooseDungeon(SpellAbility sa, List<ICardFace> faces, String message) {
+        ICardFace r = super.chooseSingleCardFace(sa, faces, message);
+        if (faces.size() > 1) {
+            delegated("chooseDungeon", DecisionType.DECISION_TYPE_CHOOSE_OPTION);
+        }
+        return r;
     }
 
     @Override
