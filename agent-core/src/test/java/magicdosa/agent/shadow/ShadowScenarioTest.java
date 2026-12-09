@@ -1010,6 +1010,84 @@ class ShadowScenarioTest {
     }
 
     /**
+     * Section 8 of shadow-recovery-1208 (Yawgmoth mirror m4-g1 turn 17, 2026-12-09): the Endurance group's trades took
+     * their partner from the top of the library down among every shown library card, so a card shown earlier and right
+     * (Birthing Ritual's looked-at cards, put on the bottom before Endurance's) gave its identity to an Endurance card
+     * and could not get it back (identity swap failed, L2 oracle_id, search skipped). Here seat 0's Birthing Ritual
+     * looks at a Lava Dart and a Lightning Bolt, then the other seat's Endurance puts seat 0's graveyard, a Lava Dart and
+     * a Lightning Bolt in it, under them: the looked-at cards keep their identities, Endurance's trade among themselves.
+     */
+    @Test
+    void endurancesCardsDoNotTakeALookedAtLibraryCardsIdentity() throws Exception {
+        int looked = 0;
+        int swaps = 0;
+        String ritual = Scenario.keys().oracleIdByName("Birthing Ritual");
+        for (String name : new String[] {"endurance-ritual-a", "endurance-ritual-b", "endurance-ritual-c", "endurance-ritual-d",
+                "endurance-ritual-e", "endurance-ritual-f"}) {
+            Scenario s = new Scenario(name, 5, 0);
+            s.realSeedSalt = 1; // the shadow's random orders are its own, as in a real game
+            s.seat(0).deck("Mountain", 20).deck("Lava Dart", 4).deck("Cori-Steel Cutter", 4).deck("Bloodstained Mire", 4)
+                .deck("Arid Mesa", 4).deck("Lightning Bolt", 4).deck("Birthing Ritual", 4).deck("Monastery Swiftspear", 4)
+                // the turn's draw takes the first; Birthing Ritual looks at the next seven
+                .library("Mountain", "Lava Dart", "Mountain", "Mountain", "Lightning Bolt", "Mountain", "Mountain", "Mountain")
+                .hand("Mountain")
+                .graveyard("Lava Dart", "Bloodstained Mire", "Arid Mesa", "Lightning Bolt", "Cori-Steel Cutter")
+                .battlefield("Mountain", "Birthing Ritual", "Monastery Swiftspear");
+            s.seat(1).deck("Forest", 30).deck("Endurance", 4)
+                .library("Forest", "Forest", "Forest", "Forest").hand("Endurance")
+                .battlefield("Forest", "Forest", "Forest");
+            boolean[] cast = {false};
+            s.seat1Script = r -> {
+                int pick = -1;
+                var o = r.getObservation();
+                // in seat 1's own turn, after Birthing Ritual's look at seat 0's end step
+                if (r.getType() == magicdosa.protocol.v1.DecisionType.DECISION_TYPE_PRIORITY && !cast[0]
+                        && o.getGame().getTurn() == 6 && o.getGame().getStep() == magicdosa.protocol.v1.Step.STEP_MAIN1) {
+                    for (int i = 0; i < r.getCandidatesCount() && pick < 0; i++) {
+                        if (r.getCandidates(i).hasCastSpell()) {
+                            pick = i;
+                            cast[0] = true;
+                        }
+                    }
+                } else if (r.getType() == magicdosa.protocol.v1.DecisionType.DECISION_TYPE_PRIORITY) {
+                    // pass (Forge AI would cast Endurance before Birthing Ritual has looked)
+                    for (int i = 0; i < r.getCandidatesCount() && pick < 0; i++) {
+                        if (r.getCandidates(i).hasPass()) {
+                            pick = i;
+                        }
+                    }
+                } else if (r.getType() == magicdosa.protocol.v1.DecisionType.DECISION_TYPE_TARGET) {
+                    for (int i = 0; i < r.getCandidatesCount() && pick < 0; i++) {
+                        if (r.getCandidates(i).hasTarget() && r.getCandidates(i).getTarget().hasPlayerSeat()
+                                && r.getCandidates(i).getTarget().getPlayerSeat() == 0) {
+                            pick = i;
+                        }
+                    }
+                }
+                return pick < 0 ? null : magicdosa.protocol.v1.DecisionResponse.newBuilder().setGameId(r.getGameId())
+                    .setDecisionId(r.getDecisionId()).addChosen(pick).build();
+            };
+            ShadowGame.Result r = s.play(3); // seat 0 decides again after Endurance (seat 1's turn 6)
+            assertTrue(cast[0], s.name + ": seat 1 did not cast Endurance");
+            assertTrue(s.events.stream().anyMatch(e -> e.hasAbilityTriggered() && e.getAbilityTriggered().getAbility().hasPrinted()
+                && e.getAbilityTriggered().getAbility().getPrinted().getOracleId().equals(ritual)), s.name + ": Birthing Ritual did not trigger");
+            String dart = Scenario.keys().oracleIdByName("Lava Dart");
+            String bolt = Scenario.keys().oracleIdByName("Lightning Bolt");
+            looked += (int) s.events.stream().filter(e -> e.hasCardRevealed()
+                && e.getCardRevealed().getZone() == magicdosa.protocol.v1.Zone.ZONE_LIBRARY
+                && (e.getCardRevealed().getOracleId().equals(dart) || e.getCardRevealed().getOracleId().equals(bolt))).count();
+            assertTrue(s.events.stream().anyMatch(e -> e.hasZoneMove() && e.getZoneMove().getOwnerSeat() == 0
+                && e.getZoneMove().getFrom() == magicdosa.protocol.v1.Zone.ZONE_GRAVEYARD
+                && e.getZoneMove().getTo() == magicdosa.protocol.v1.Zone.ZONE_LIBRARY
+                && e.getZoneMove().getOracleId().equals(dart)), s.name + ": the graveyard's Lava Dart did not go to the library");
+            swaps += r.identitySwaps;
+            clean(r);
+        }
+        assertTrue(looked > 0, "Birthing Ritual showed seat 0 none of the cards Endurance brings");
+        assertTrue(swaps > 0, "the shadow's random order always matched: the scenario did not test the class");
+    }
+
+    /**
      * 2026-12-08 gen1 re-judge (Azorius, 1,428 decisions without search): Narset's -2 looks at the top four and may take a
      * noncreature, nonland card. The seat saw all four, but only the takeable ones were told; the shadow filled the
      * other places from its belief sample, and a sampled card it could take was a candidate the real request did not

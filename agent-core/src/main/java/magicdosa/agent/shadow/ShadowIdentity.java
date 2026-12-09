@@ -418,11 +418,35 @@ final class ShadowIdentity {
             if (group.contains(g.getId())) {
                 Card c = shadowGame.session.cardOf(g.getId());
                 if (c != null && !g.getOracleId().equals(shadowGame.keys.oracleId(c))) {
-                    changed |= identity(g.getId(), g.getOracleId(), true, true, group, hidden);
+                    // only the group's cards whose identity is still wrong trade: a shown card that already is what the
+                    // observation says keeps it. Unlocked, the first card of the identity from the top took it, a card
+                    // looked at earlier (Birthing Ritual's) and right, which then had to take another's (Yawgmoth mirror
+                    // m4-g1 turn 17, 2026-12-09: Endurance's cards, then three looked-at ones that no swap could
+                    // set right, L2 oracle_id and search skipped)
+                    Set<Long> settled = settled(o, group);
+                    Set<Long> open = new java.util.HashSet<>(group);
+                    open.removeAll(settled);
+                    Set<Long> closed = new java.util.HashSet<>(hidden);
+                    closed.addAll(settled);
+                    changed |= identity(g.getId(), g.getOracleId(), true, true, open, closed);
                 }
             }
         }
         return changed;
+    }
+
+    /** The group's objects the shadow already holds as the observation shows them. */
+    private Set<Long> settled(magicdosa.protocol.v1.Observation o, Set<Long> group) {
+        Set<Long> out = new java.util.HashSet<>();
+        for (var g : o.getObjectsList()) {
+            if (group.contains(g.getId())) {
+                Card c = shadowGame.session.cardOf(g.getId());
+                if (c != null && g.getOracleId().equals(shadowGame.keys.oracleId(c))) {
+                    out.add(g.getId());
+                }
+            }
+        }
+        return out;
     }
 
     /** Verification ②: every identity the viewer's observation shows is taken; true when a card was swapped. */
