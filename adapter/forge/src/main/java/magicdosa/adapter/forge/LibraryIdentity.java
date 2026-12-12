@@ -110,6 +110,16 @@ final class LibraryIdentity {
         if (b == null || !listed(a) || !listed(b)) {
             return -1;
         }
+        swapCards(a, b);
+        return 1;
+    }
+
+    /**
+     * {@code a} and {@code b} (hand or library cards, each listed in its zone) trade places and entity IDs: each place keeps
+     * its ID and what each seat knew of it, so the session sees no move. Used by {@link #swapIdentity} and by search copies
+     * re-deciding an undetermined hand ({@link ForgeGameSession#swapHiddenCards}).
+     */
+    void swapCards(Card a, Card b) {
         forge.game.zone.Zone za = a.getZone();
         forge.game.zone.Zone zb = b.getZone();
         // IDs first (with the zones they go to): Zone.setCards fires a zone event, and the session's sync must then
@@ -134,7 +144,6 @@ final class LibraryIdentity {
             zb.setCards(cb);
         }
         swapRemembered(a, b);
-        return 1;
     }
 
     /**

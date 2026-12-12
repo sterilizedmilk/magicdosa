@@ -220,7 +220,7 @@ final class PriorityWindow {
     }
 
     /** The playable actions of {@code cards} into {@code out}, and every action that could be played but for its cost. */
-    private void playable(CardCollection cards, List<SpellAbility> out, List<SpellAbility> considered) {
+    void playable(CardCollection cards, List<SpellAbility> out, List<SpellAbility> considered) {
         List<SpellAbility> all = ComputerUtilAbility.getSpellAbilities(cards, owner.getPlayer());
         owner.checkingCosts = true;
         try {

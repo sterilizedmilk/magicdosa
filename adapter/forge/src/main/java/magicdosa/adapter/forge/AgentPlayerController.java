@@ -120,6 +120,19 @@ public class AgentPlayerController extends ObservedAiController {
     protected List<Object> checkpointParts() {
         return List.of(castPlan, paymentSteps, costOrder, convoke, priorityWindow, castChoices, cardChoices, targetRequests, triggerOrder, combatDeclarations, asking);
     }
+    /**
+     * Search copies (lazy hand, agent-core {@code LazyHand}): the actions of {@code cards} that a priority request now would
+     * offer, by the priority window's own check (restrictions, timing, targets, costs payable now), with cost callbacks
+     * answered without asking and nothing reported. Changes nothing in the game.
+     */
+    public List<SpellAbility> playableNow(forge.game.card.CardCollection cards) {
+        return checkingCosts(() -> {
+            List<SpellAbility> out = new ArrayList<>();
+            priorityWindow.playable(cards, out, new ArrayList<>());
+            return out;
+        });
+    }
+
     /** Engine refusals of one decision before it counts as an unintended fallback (Q15). */
     static final int MAX_REJECTIONS = 3;
 
