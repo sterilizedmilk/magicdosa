@@ -232,3 +232,8 @@ the switch off: 120 / 120 searches, digest (moves, visits, Q, nodes, depth) diff
   offline check does not show the variance reduction the stratification aims at; whether the deeper opponent search is
   worth its time is for the equal-wall-clock run.
 - Milliseconds here are from a loaded machine and from runs at different loads; they are not compared.
+- **Cost of the collapse with 3865e8c** (replay `on2`, same roots and seeds, `-Dmagicdosa.timing`, loaded machine, shares
+  only): the collapse code took 9.2 s of 1,339 s of search time (**0.69%**), 1.2 ms per call over 7,438 calls; the
+  usable-now query ran 1,318 times (about one call in six; the rest reused a cached S, were outside a sorcery window with
+  no instant-speed card, or had nothing undetermined). Answers equal the uncached `on` run in 120 / 120 searches, the
+  value spreads are the same (median SD 0.0199 against 0.0197), and the 4x agreement is the same (95 / 118).
