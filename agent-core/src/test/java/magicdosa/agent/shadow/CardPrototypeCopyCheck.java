@@ -18,6 +18,7 @@ public final class CardPrototypeCopyCheck {
     private static int sources;
     private static int checked;
     private static int different;
+    private static int copierDifferent;
     private static final Map<String, Integer> FIRST = new TreeMap<>();
 
     public static void main(String[] args) throws Exception {
@@ -28,7 +29,7 @@ public final class CardPrototypeCopyCheck {
 
     private static void report() {
         System.out.println("prototype copy check: sources " + sources + ", checked " + checked + ", different " + different
-            + ", clones " + CardPrototypes.CLONES.get() + ", plans " + CardPrototypes.plans().size() + ", unsupported "
+            + " (copier alone " + copierDifferent + ")" + ", clones " + CardPrototypes.CLONES.get() + ", plans " + CardPrototypes.plans().size() + ", unsupported "
             + CardPrototypes.UNSUPPORTED_WHY.size());
         CardPrototypes.UNSUPPORTED_WHY.forEach((k, v) -> System.out.println("  unsupported " + k + ": " + v));
         FIRST.forEach((k, v) -> System.out.println("  difference " + k + " x" + v));
@@ -53,8 +54,19 @@ public final class CardPrototypeCopyCheck {
             String diff = CardPrototypes.Compare.games(plain, cloned);
             checked++;
             if (diff != null) {
-                different++;
-                FIRST.merge(diff.length() > 300 ? diff.substring(0, 300) : diff, 1, Integer::sum);
+                // the control: two copies without prototypes; a difference there is the copier's, not the clone's
+                CardPrototypes.ON = false;
+                Game again = new GameCopier(source).withStack(true).withSideboards(true).makeCopy();
+                String control = CardPrototypes.Compare.games(plain, again);
+                String side = control == null ? "prototypes only" : "also without prototypes (" + control + ")";
+                System.out.println("difference at source " + (sources - 1) + " (turn " + source.getPhaseHandler().getTurn()
+                    + " " + source.getPhaseHandler().getPhase() + "): " + diff + "; " + side);
+                if (control == null) {
+                    different++;
+                } else {
+                    copierDifferent++;
+                }
+                FIRST.merge((diff.length() > 300 ? diff.substring(0, 300) : diff) + " [" + side + "]", 1, Integer::sum);
             }
         } catch (ReflectiveOperationException | RuntimeException e) {
             different++;
