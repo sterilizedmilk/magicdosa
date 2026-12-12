@@ -135,6 +135,9 @@ class ShadowStateCensusTest {
         rows(On.KEPT, Rebuilt.KEPT, "ShadowSearchBridge.carryPrevTurn", "ShadowSearchBridge.carryPrevRecoveries",
             "ShadowSearchBridge.carryPrevSeq", "ShadowSearchBridge.justSearchedSeq", "ShadowSearchBridge.justSearchedFailed");
         rows(On.KEPT, Rebuilt.SET, "ShadowSearchBridge.carryPrev");
+        // the last search's network cache and its turn: inputs and answers only (no game object), exact whatever the
+        // shadow's state, so a recovery or rebuild keeps them; another turn starts empty
+        rows(On.KEPT, Rebuilt.KEPT, "ShadowSearchBridge.lastNetCache", "ShadowSearchBridge.lastNetCacheTurn");
         rows(On.KEPT, Rebuilt.KEPT, "ShadowGame.searchBridge", "ShadowSearchBridge.shadowGame"); // the collaborator and its back-reference
         rows(On.KEPT, Rebuilt.KEPT, "ShadowGame.shadowLibrary", "ShadowLibrary.shadowGame"); // the collaborator and its back-reference
         rows(On.KEPT, Rebuilt.KEPT, "ShadowGame.shadowIdentity", "ShadowIdentity.shadowGame"); // the collaborator and its back-reference

@@ -60,7 +60,7 @@ public final class ShadowGame {
      * Seats an effect under way took library cards from (see {@link #libraryTakenDuringResolution}); cleared by a
      * restore and a rebuild (a new turn start).
      */
-    final Set<Integer> libraryTaken = new java.util.TreeSet<>();
+    final Map<Integer, Long> libraryTaken = new java.util.TreeMap<>();
 
     /**
      * Verification ②: once an effect that took cards from a seat's library has resolved, the cards the record takes from
@@ -75,13 +75,31 @@ public final class ShadowGame {
         boolean resolving = game.getStack().isResolving();
         if (resolving && e.getBodyCase() == Event.BodyCase.ZONE_MOVE
                 && e.getZoneMove().getFrom() == magicdosa.protocol.v1.Zone.ZONE_LIBRARY) {
-            libraryTaken.add(e.getZoneMove().getOwnerSeat());
+            libraryTaken.merge(e.getZoneMove().getOwnerSeat(), recordSeqOfMove(e), Math::max);
         } else if (!resolving && !libraryTaken.isEmpty()) {
-            for (int seat : libraryTaken) {
-                shadowLibrary.departuresOnTop(seat, e.getSeq());
+            for (Map.Entry<Integer, Long> t : libraryTaken.entrySet()) {
+                // from where the record stands after the effect, not from the shadow's own event number: the shadow
+                // emits fewer events than the real game (the viewer's looks of a dig come as reveals in the record
+                // only), so its number lags, and the dig's looks, already done, would count as cards still to leave
+                // the top: back on top above the card the next draw takes (Azorius search cell 3-g1 turn 55, 12-13:
+                // the dig's rest went to the bottom, then back on top, and the draw took one of them; identity swap
+                // failed, search skipped)
+                shadowLibrary.departuresOnTop(t.getKey(), Math.max(e.getSeq(), t.getValue()));
             }
             libraryTaken.clear();
         }
+    }
+
+    /** The record's number of the move {@code e} (same new ID), else the shadow's own number. */
+    private long recordSeqOfMove(Event e) {
+        long id = e.getZoneMove().getId();
+        for (Event r : rec.events.subMap(Math.max(0, e.getSeq() - 400), true, e.getSeq() + 400, true).values()) {
+            if (r.getBodyCase() == Event.BodyCase.ZONE_MOVE && r.getZoneMove().getId() == id
+                    && r.getZoneMove().getPrevId() == e.getZoneMove().getPrevId()) {
+                return r.getSeq();
+            }
+        }
+        return e.getSeq();
     }
     final ShadowIdentity shadowIdentity = new ShadowIdentity(this);
     final ShadowRecovery shadowRecovery = new ShadowRecovery(this);

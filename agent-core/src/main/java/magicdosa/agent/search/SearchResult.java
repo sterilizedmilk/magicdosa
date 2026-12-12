@@ -175,6 +175,49 @@ public final class SearchResult {
         return determinizations > 0 || (carried && inheritedVisits > 0);
     }
 
+    /**
+     * Why a search that backed up nothing failed, short enough for a counter key: the most frequent problem's phase and
+     * exception class ("simulation: IllegalStateException", "determinize: NullPointerException"), "root mismatch: " and
+     * the first words of its reason, "value out of range", or "no sample" / "no simulation" when no problem was noted.
+     */
+    public String failureKind() {
+        String top = null;
+        int most = 0;
+        for (Map.Entry<String, Integer> e : problems.entrySet()) {
+            if (e.getValue() > most) {
+                top = e.getKey();
+                most = e.getValue();
+            }
+        }
+        if (top == null) {
+            return noDeterminization > 0 ? "no sample" : "no simulation";
+        }
+        for (String phase : new String[] {"determinize: ", "simulation: "}) {
+            if (top.startsWith(phase)) {
+                String thrown = top.substring(phase.length());
+                int colon = thrown.indexOf(':');
+                String cls = colon < 0 ? thrown : thrown.substring(0, colon);
+                return phase + cls.substring(cls.lastIndexOf('.') + 1).trim();
+            }
+        }
+        if (top.startsWith("value out of range")) {
+            return "value out of range";
+        }
+        // a root mismatch: its first words, numbers and IDs left out
+        StringBuilder b = new StringBuilder("root mismatch:");
+        int words = 0;
+        for (String w : top.split("[\\s:;,({]+")) {
+            if (w.isEmpty() || w.chars().anyMatch(Character::isDigit)) {
+                continue;
+            }
+            b.append(' ').append(w);
+            if (++words == 4) {
+                break;
+            }
+        }
+        return b.toString();
+    }
+
     /** Protocol 41: whether this search carried the previous tree's subtree, and why not (else unspecified). */
     private magicdosa.protocol.v1.CarryOutcome carry = magicdosa.protocol.v1.CarryOutcome.CARRY_OUTCOME_UNSPECIFIED;
     private double carryFirstMultiplier;

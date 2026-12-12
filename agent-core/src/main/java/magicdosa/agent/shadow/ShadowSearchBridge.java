@@ -264,6 +264,20 @@ final class ShadowSearchBridge {
     private magicdosa.agent.search.IsMcts justSearched;
     private magicdosa.agent.search.ForgeSearchGame justSearchedGame;
 
+    /**
+     * The network cache of this seat's last search and its turn: the next search in the same turn starts with its answers
+     * ({@link magicdosa.agent.model.NetworkCache#KEEP_BYTES}; exact, the key is the whole input). Another turn starts
+     * empty: the states it asks about are mostly new, and the cache would only grow.
+     */
+    private magicdosa.agent.model.NetworkCache lastNetCache;
+    private int lastNetCacheTurn = -1;
+
+    private magicdosa.agent.model.NetworkCache keptNetCache() {
+        magicdosa.agent.model.NetworkCache c = lastNetCache;
+        lastNetCache = null; // handed on once: the next search owns the entries
+        return c != null && lastNetCacheTurn == shadowGame.game.getPhaseHandler().getTurn() ? c : null;
+    }
+
     /** Subtree carry-over ({@link magicdosa.agent.search.SubtreeCarry}): the seat's previous Gumbel search and where. */
     private magicdosa.agent.search.SubtreeCarry.Previous carryPrev;
     private int carryPrevTurn = -1;
@@ -364,7 +378,7 @@ final class ShadowSearchBridge {
                 + " thread=" + Thread.currentThread().getName() + "\n" + detail);
             shadowGame.sample(shadowGame.result.samples, "decision " + real.getDecisionId() + ": search error " + e);
             shadowGame.live.searched(null, java.util.Map.of("search error: " + e.getClass().getSimpleName(), 1));
-            return skipped(shadowGame.live.withoutShadow(real, "search failed"),
+            return skipped(shadowGame.live.withoutShadow(real, "search failed: error " + e.getClass().getSimpleName()),
                 magicdosa.protocol.v1.SearchSkipReason.SEARCH_SKIP_REASON_SEARCH_FAILED);
         }
         if (carryOn() && justSearched != null) {
@@ -637,7 +651,7 @@ final class ShadowSearchBridge {
         }
         magicdosa.agent.search.ForgeSearchGame g = new magicdosa.agent.search.ForgeSearchGame(shadowGame.game, shadowGame.session, real, shadowGame.keys,
             decks, shadowGame.gamesWon, shadowGame.rec.header.getMatchId(), shadowGame.rec.header.getGameNumber(), anchor).withSettings(shadowGame.live.search())
-            .withNetworkLeaf(magicdosa.agent.model.LeafNetwork.get());
+            .withNetworkLeaf(magicdosa.agent.model.LeafNetwork.get(), keptNetCache());
         long t0 = magicdosa.agent.Timing.start(); // measurement only
         long debugStart = System.nanoTime(); // measurement only (the debug line)
         long debugCpu = java.lang.management.ManagementFactory.getThreadMXBean().getCurrentThreadCpuTime(); // measurement only
@@ -674,6 +688,8 @@ final class ShadowSearchBridge {
         }
         justSearched = mcts;
         justSearchedGame = g;
+        lastNetCache = g.netCache();
+        lastNetCacheTurn = shadowGame.game.getPhaseHandler().getTurn();
         long debugMs = (System.nanoTime() - debugStart) / 1_000_000;
         long debugCpuMs = (java.lang.management.ManagementFactory.getThreadMXBean().getCurrentThreadCpuTime() - debugCpu) / 1_000_000;
         long debugProcCpuMs = (((com.sun.management.OperatingSystemMXBean) java.lang.management.ManagementFactory.getOperatingSystemMXBean()).getProcessCpuTime() - debugProcCpu) / 1_000_000;
@@ -702,8 +718,14 @@ final class ShadowSearchBridge {
             System.out.println(d);
         }
         if (!r.searched()) {
+            // the reason goes with the count (withoutShadowBy) and in full to the log: before, every such decision was
+            // "search failed" with nothing to tell the causes apart (gen1 search cells, 2026-12-12: 12 of them)
+            String kind = r.failureKind();
+            System.err.println("agent-core: search failed game=" + shadowGame.rec.header.getGameId() + " seat=" + shadowGame.viewer
+                + " decision " + real.getDecisionId() + " " + real.getType() + " turn " + real.getObservation().getGame().getTurn()
+                + " " + real.getObservation().getGame().getStep() + ": " + kind + "; " + r);
             shadowGame.sample(shadowGame.result.samples, "decision " + real.getDecisionId() + ": " + r);
-            return skipped(shadowGame.live.withoutShadow(real, "search failed"),
+            return skipped(shadowGame.live.withoutShadow(real, "search failed: " + kind),
                 magicdosa.protocol.v1.SearchSkipReason.SEARCH_SKIP_REASON_SEARCH_FAILED);
         }
         rootEstimate(r, g, real);

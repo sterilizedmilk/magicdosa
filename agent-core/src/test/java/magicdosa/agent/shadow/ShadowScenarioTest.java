@@ -96,6 +96,101 @@ class ShadowScenarioTest {
     }
 
     /**
+     * Azorius search cell 3-g1 turn 55 (shadow-recovery-1208 section 9, 2026-12-13; 25 decisions without search in 6
+     * logs): seat 0's own dig looks at its top cards, takes one and puts the rest on the bottom; later in the turn the
+     * other seat's Geier Reach Sanitarium makes it draw, with no decision of seat 0 in between. When the dig had
+     * resolved, the shadow put the record's next departures on top, counted from its own event number; that lags the
+     * record (the dig's looks are reveals in the record only), so the looks, already done, counted again: the rest went
+     * back on top and the draw took one of them (identity swap failed, recovery 1 and 2 did not hold). The departures now
+     * count from the record's number of the move the effect made.
+     */
+    @Test
+    void ownDigThenADrawWithoutADecisionTakesTheRecordedCard() throws Exception {
+        String narset = Scenario.keys().oracleIdByName("Narset, Parter of Veils");
+        String sanitarium = Scenario.keys().oracleIdByName("Geier Reach Sanitarium");
+        int both = 0;
+        StringBuilder seen = new StringBuilder();
+        for (String name : new String[] {"dig-draw-a", "dig-draw-b", "dig-draw-c", "dig-draw-d"}) {
+            Scenario s = new Scenario(name, 5, 1);
+            s.seat(0).deck("Island", 16).deck("Plains", 4).deck("Silence", 18).deck("Orim's Chant", 18).deck("Narset, Parter of Veils", 4)
+                .library("Island", "Plains", "Silence", "Island", "Island", "Plains", "Orim's Chant", "Island")
+                .hand("Island")
+                .battlefieldWith("Narset, Parter of Veils", "loyalty", 5)
+                .battlefield("Island", "Island", "Island", "Plains");
+            s.seat(1).deck("Island", 20).deck("Plains", 20).deck("Supreme Verdict", 4).deck("Narset, Parter of Veils", 4)
+                .deck("Geier Reach Sanitarium", 4)
+                .library("Plains", "Island", "Supreme Verdict", "Plains", "Island", "Island", "Plains", "Island")
+                .hand("Plains")
+                .battlefieldWith("Narset, Parter of Veils", "loyalty", 5)
+                .battlefield("Geier Reach Sanitarium", "Island", "Island", "Plains");
+            // seat 1 (Forge AI) uses its Narset in its turn 5: seat 0's record is told which objects it looked at, the
+            // shadow emits no such events, and from there its event numbers lag the record's, as in the game. In seat
+            // 0's turn 6 it uses Sanitarium in the end step, as the other seat did in the game, and nothing else (Forge
+            // AI would answer seat 0's Narset with it, before the dig)
+            s.seat1Controller = (game, player, session) -> new magicdosa.adapter.forge.ObservedAiController(game, player,
+                    player.getLobbyPlayer(), session) {
+                private boolean dug;
+                private boolean used;
+
+                @Override
+                public List<forge.game.spellability.SpellAbility> chooseSpellAbilityToPlay() {
+                    var ph = game.getPhaseHandler();
+                    forge.game.card.Card land = player.getCardsIn(forge.game.zone.ZoneType.Battlefield).stream()
+                        .filter(c -> c.getName().equals("Geier Reach Sanitarium")).findFirst().orElseThrow();
+                    if (ph.getPlayerTurn() == player && ph.getTurn() == 5) {
+                        if (!dug && ph.is(forge.game.phase.PhaseType.MAIN1) && game.getStack().isEmpty()) {
+                            dug = true;
+                            forge.game.card.Card pw = player.getCardsIn(forge.game.zone.ZoneType.Battlefield).stream()
+                                .filter(c -> c.getName().equals("Narset, Parter of Veils")).findFirst().orElseThrow();
+                            for (forge.game.spellability.SpellAbility sa : pw.getSpellAbilities()) {
+                                if (sa.getApi() == forge.game.ability.ApiType.Dig) {
+                                    sa.setActivatingPlayer(player);
+                                    List<forge.game.spellability.SpellAbility> out = new java.util.ArrayList<>();
+                                    out.add(sa);
+                                    return out;
+                                }
+                            }
+                        }
+                        magicdosa.adapter.forge.ScenarioPass.pass(session, player);
+                        return null;
+                    }
+                    if (ph.getPlayerTurn() != player && ph.getTurn() == 6) {
+                        if (!used && !land.isTapped() && ph.is(forge.game.phase.PhaseType.END_OF_TURN)) {
+                            used = true;
+                            for (forge.game.spellability.SpellAbility sa : land.getSpellAbilities()) {
+                                if (sa.getApi() == forge.game.ability.ApiType.Draw) {
+                                    sa.setActivatingPlayer(player);
+                                    List<forge.game.spellability.SpellAbility> out = new java.util.ArrayList<>();
+                                    out.add(sa);
+                                    return out;
+                                }
+                            }
+                        }
+                        magicdosa.adapter.forge.ScenarioPass.pass(session, player);
+                        return null;
+                    }
+                    return super.chooseSpellAbilityToPlay();
+                }
+            };
+            ShadowGame.Result r = s.play(2);
+            long theirs = s.events.stream().filter(e -> e.getTurn() == 5 && e.hasActivateAbility() && e.getActivateAbility().getSeat() == 1
+                && e.getActivateAbility().getAbility().getPrinted().getOracleId().equals(narset)).count();
+            long narsetAt = s.events.stream().filter(e -> e.getTurn() == 6 && e.hasActivateAbility() && e.getActivateAbility().getSeat() == 0
+                && e.getActivateAbility().getAbility().getPrinted().getOracleId().equals(narset)).mapToLong(magicdosa.protocol.v1.Event::getSeq).min().orElse(-1);
+            long sanitariumAt = s.events.stream().filter(e -> e.getTurn() == 6 && e.hasActivateAbility()
+                && e.getActivateAbility().getAbility().getPrinted().getOracleId().equals(sanitarium)).mapToLong(magicdosa.protocol.v1.Event::getSeq).min().orElse(-1);
+            if (theirs > 0 && narsetAt > 0 && sanitariumAt > narsetAt) {
+                both++;
+            }
+            seen.append(name).append(": seat 1 Narset ").append(theirs).append(", seat 0 Narset ").append(narsetAt)
+                .append(", Sanitarium ").append(sanitariumAt).append("; ");
+            clean(r);
+        }
+        assertTrue(both > 0, "no game had seat 1's Narset in turn 5, then seat 0's Narset and Geier Reach Sanitarium in turn 6: "
+            + "the scenario did not test the class: " + seen);
+    }
+
+    /**
      * Section 8 of shadow-recovery-1208 (Azorius mirror m5-g1 turn 16, 2026-12-09): the other seat's Narset looks at its
      * top four and takes one; the three others go to the bottom unnamed. The shadow had put the cards the record takes
      * next on top in a row (the one Narset takes, then the card a later draw takes), so its own Narset sent the later

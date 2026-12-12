@@ -187,9 +187,18 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
      * as before. Null turns it off.
      */
     public ForgeSearchGame withNetworkLeaf(magicdosa.agent.model.Evaluator network) {
+        return withNetworkLeaf(network, null);
+    }
+
+    /**
+     * {@link #withNetworkLeaf(magicdosa.agent.model.Evaluator)} whose network cache starts with {@code previousCache}'s
+     * answers (an earlier search of the same seat this turn, done; {@link magicdosa.agent.model.NetworkCache#KEEP_BYTES}).
+     */
+    public ForgeSearchGame withNetworkLeaf(magicdosa.agent.model.Evaluator network,
+                                           magicdosa.agent.model.NetworkCache previousCache) {
         this.leafNetwork = network;
         this.netCache = network == null ? null : new magicdosa.agent.model.NetworkCache(network,
-            magicdosa.agent.model.NetworkCache.MODE);
+            magicdosa.agent.model.NetworkCache.MODE, previousCache);
         if (!LEAF_PLAYOUT.isEmpty() && !LEAF_PLAYOUT.equals("policy") && !LEAF_PLAYOUT.equals("forge-ai")
                 && !LEAF_PLAYOUT.equals("random")) {
             throw new IllegalArgumentException("unknown leaf playout " + LEAF_PLAYOUT + " (policy, forge-ai, random)");
