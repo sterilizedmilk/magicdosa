@@ -167,6 +167,68 @@ horizon is lifted the same ledger applies to draws (collapse at the draw), not d
   (`-Dmagicdosa.search.lazyHand.collapse=false`).
 - **D5** the root seat's library under the same scheme (after the horizon is lifted).
 
+## What the search-efficiency study (12-12/13) says about this design
+
+Source: `metrics/search-efficiency-1212.md` (120 gen1 roots, 30 per deck, loaded machine), sections 1–3.
+
+- **How often the dealt hand matters.** The opponent uses a dealt hand card in 11.2% of simulations: 3.8% on the root
+  seat's turn, 46% on its own turn (67% with 3+ open mana), most for Azorius. 51% of the root arms' value spread comes
+  from elsewhere (the root seat's library deal, Forge AI's out-of-tree choices, the turn playout). Lazy determinization
+  can only touch the other part, and mostly at roots in the opponent's turn or with open mana.
+- **Forge AI reads the whole hand at every out-of-tree priority** (99.3% of simulations hold opponent priority before
+  the leaf, about 8 times). The prototype does not collapse there: out of the tree the hand is the filler, which is already
+  a sample of the right conditional law (excluded names, fixed hands), so Forge AI reading it is exact. Collapses happen
+  only at the opponent's in-tree priorities, where the tree branches on its action.
+- **Cost of "castable now".** A scan of the whole unseen pool costs 2.3–31 ms per priority (0.1–1.5 ms per card), a swap
+  13–40 µs. Doing the scan at every in-tree opponent priority would cost more than the simulation. Since 3865e8c the
+  prototype computes S **once per collapse point per search** (the walk's path plus the collapse count; later
+  simulations at the same point reuse it), and outside the seat's own sorcery windows it queries only cards with an
+  instant-speed use (`withFlash`, which includes flash granted by statics, or an ability activated from the hand). This
+  is exact: the conditioning needs only that S does not depend on the hidden hand, and a cached or filtered S does not;
+  a wrong S only splits the strata less well. On the scenario test the query ran 106 times for 319 collapse calls, with
+  the same collapses as before.
+- **Common deals (option A) and lazy hand.** Option A (the i-th simulation of every root arm in a halving round shares
+  the deal) raised agreement with 4x from 80.0% to 84.8%, a gain about as large as 0.25x→1x budget, and it covers the
+  root seat's library and Forge AI's random numbers too. Lazy hand addresses a smaller share of the noise (the opponent's
+  hand, about 11% of simulations). **Recommendation: build lazy hand on top of common deals, not instead.** The two fit:
+  the filler is dealt from the common deal, and the stratified u at a collapse point should be keyed by the path
+  **without the root arm** (and the arm's own visit count), so that the j-th visit of every arm to the corresponding
+  point draws the same stratum (common random numbers for the collapse as well). That change is small and is not in the
+  prototype yet; it should wait until option A's equal-time result is in.
+
 ## Prototype status and checks
 
-See the end of this file (filled in as the checks run).
+Commits on `claude/lazy-hand-1212-116796`: e3de386 (this note), f71e6b4 (adapter: silent hidden-card swap, playability
+query), 0b61c48 (prototype), 4ecc0b0 (adapter: pass-only priority hook), 1ba36d0 (pass-only nodes, ledger after swaps,
+tests), 00b8fb2 (arm value trace, measurement only), 3865e8c (S once per collapse point, instant-speed prefilter).
+
+**Unit and scenario tests** (`LazyHandTest`, `LazyHandScenarioTest`): hypergeometric values, stratum balance, collapse
+exactness over 60k draws, and a Bolt scenario (78 collapses, k = 0 share 0.63 matching the mean exact P(no Bolt); no swap
+refused; seat 1 meets 339 tree decisions under 103 keys, against 44 under 27 eager). Full agent-core suite with the
+switch off: 389 tests, 0 failures.
+
+**Rule ① (switch off = main).** The 120 roots of `search-efficiency-1212/list-a.tsv` replayed (SearchReplay follow,
+reproducible, gen1 leaf model, prior=policy, Gumbel noise off) on the frozen main build b9d42d4 and on this branch with
+the switch off: 120 / 120 searches, digest (moves, visits, Q, nodes, depth) different 0.
+
+**Switch on vs off, same 120 roots and seeds** (`metrics/lazy-hand-1212/`, before 3865e8c):
+
+| | off | on |
+| --- | ---: | ---: |
+| same answer as off | | 112 / 120 |
+| same pick as the 4x reference of search-efficiency run a (rep 0) | 97 / 118 | 95 / 118 |
+| root arms with 2+ simulations | 371 | 371 |
+| mean SD of an arm's simulation values | 0.0416 | 0.0433 |
+| median SD | 0.0147 | 0.0197 |
+| arms whose simulations all back up one value | 20.8% | 15.6% |
+| median gap between the two best arm means | 0.0222 | 0.0293 |
+| tree decisions per simulation (mean of searches) | 2.96 | 4.31 |
+
+- No "problem: lazy hand" count; collapses 2,850 (k = 0: 1,801, 1: 710, 2: 197, 3+: 142); hand fixed because it gained
+  a card in the tree 19 times, because a request named a hidden hand card (CHOOSE_CARDS) 14 times.
+- **Reading:** with the switch on the tree goes deeper (the opponent's passes no longer end the walk), the arms' values
+  spread slightly more, not less (more of the walk is now searched with the opponent's best answer instead of Forge AI's
+  playout), and the picks agree with 4x about as often (one seed, 118 roots: no measurable difference either way). This
+  offline check does not show the variance reduction the stratification aims at; whether the deeper opponent search is
+  worth its time is for the equal-wall-clock run.
+- Milliseconds here are from a loaded machine and from runs at different loads; they are not compared.
