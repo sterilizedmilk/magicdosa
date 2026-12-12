@@ -1,7 +1,7 @@
 # 조율 대화 인수인계 (2026-11-26 11:00 기준)
 
 새 조율 대화(코디네이터)가 이 문서 하나로 이어받도록 정리했다. 프로젝트 규칙은 `CLAUDE.md`, 설계는 설계 문서가 기준이다.
-옛 대화 전체 기록: `C:\Users\jungd\.claude\projects\E--workspace-magicdosa\537a2adf-9582-4953-8fc8-74e646e4a3b8.jsonl`
+옛 대화 전체 기록: `%USERPROFILE%\.claude\projects\E--workspace-magicdosa\537a2adf-9582-4953-8fc8-74e646e4a3b8.jsonl`
 
 ## 1. 코디네이터의 역할과 규칙
 
@@ -77,5 +77,5 @@ ONNX는 PyTorch와 일치, agent-core 로더는 search-perf가 만들어 main에
 - 게이트 ① 3단계 결과가 나오면 기획용으로 정리해 사용자에게 전한다(평가 신호 비교 포함).
 - main = 7893460(protocol 15 / encoder 5 / vocab 3 / 모델 버전 1). `docs/upstream-candidates.md`는 18번까지.
 - 디스크: E:(USB SSD) 여유 약 28 GB. 대형 실행 전 확인.
-- 메모리(`C:\Users\jungd\.claude\projects\E--workspace-magicdosa\memory\`)에 규칙이 저장돼 있다: 병렬 게이트, 작은 커밋·즉시 푸시,
+- 메모리(`%USERPROFILE%\.claude\projects\E--workspace-magicdosa\memory\`)에 규칙이 저장돼 있다: 병렬 게이트, 작은 커밋·즉시 푸시,
   로그 우선, 한도 후 재개, 긴 실행 먼저, 속도 설정은 임시.
