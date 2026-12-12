@@ -45,6 +45,15 @@ public interface ReplaySource {
     }
 
     /**
+     * The cards of {@code seat} the record moves out of {@code from} next (their entity IDs before the move, in record
+     * order), before the seat's next action: the cards a cost paid while something resolves used (a triggered
+     * ability's "you may discard a card. If you do, ..."), which no recorded action lists. Empty when unknown.
+     */
+    default List<Long> movesAhead(int seat, magicdosa.protocol.v1.Zone from) {
+        return List.of();
+    }
+
+    /**
      * Whether a choice the record does not hold means "the seat chose nothing" where nothing may be chosen: true where
      * the replayed seat's hidden cards are a sample (verification 2), so Forge AI's own answer would weigh the sample
      * (it may see a card the real game did not have, as in "look at the top five, you may take a historic card").

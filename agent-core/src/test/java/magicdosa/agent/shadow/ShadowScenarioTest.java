@@ -332,6 +332,93 @@ class ShadowScenarioTest {
     }
 
     /**
+     * Yawgmoth mirror m5-g1 turn 8 (2026-12-12): the other seat's Pia, Aether Ascetic enters, "you may discard a card. If
+     * you do, search your library for an enchantment card". The discard is the triggered ability's cost, paid while it
+     * resolves: no recorded action lists its card, only the record's move from the hand. The replayed seat's Forge AI
+     * picked its own card from the sampled hand (real 130, shadow 193); the cost now takes the card the record moves.
+     */
+    @Test
+    void aCostPaidWhileATriggerResolvesUsesTheCardTheRecordMoves() throws Exception {
+        String pia = Scenario.keys().oracleIdByName("Pia, Aether Ascetic");
+        String thoughtseize = Scenario.keys().oracleIdByName("Thoughtseize");
+        int discarded = 0;
+        for (String name : new String[] {"pia-a", "pia-b", "pia-c", "pia-d"}) { // names seed the games and the sample
+            Scenario s = new Scenario(name, 5, 1);
+            s.seat(0).deck("Island", 30).deck("Plains", 30)
+                .library("Island", "Plains", "Island", "Plains", "Island", "Plains")
+                .hand("Plains")
+                .battlefield("Island", "Plains");
+            s.seat(1).deck("Forest", 20).deck("Pia, Aether Ascetic", 4).deck("Seam Rip", 4).deck("Young Wolf", 8)
+                .deck("Thoughtseize", 8).deck("Verdant Catacombs", 8).deck("Gilded Goose", 8)
+                .library("Forest", "Young Wolf", "Seam Rip", "Forest", "Gilded Goose", "Forest")
+                .hand("Pia, Aether Ascetic", "Verdant Catacombs", "Thoughtseize", "Young Wolf", "Gilded Goose")
+                .battlefield("Forest", "Forest", "Forest");
+            // Forge AI casts Pia in its first main phase and discards for her trigger, as the other seat did in the game
+            s.seat1Controller = (game, player, session) -> new magicdosa.adapter.forge.ObservedAiController(game, player,
+                    player.getLobbyPlayer(), session) {
+                private boolean cast;
+
+                @Override
+                public List<forge.game.spellability.SpellAbility> chooseSpellAbilityToPlay() {
+                    if (!cast && game.getPhaseHandler().getPlayerTurn() == player
+                            && game.getPhaseHandler().is(forge.game.phase.PhaseType.MAIN1) && game.getStack().isEmpty()) {
+                        cast = true;
+                        forge.game.card.Card card = player.getCardsIn(forge.game.zone.ZoneType.Hand).stream()
+                            .filter(c -> c.getName().equals("Pia, Aether Ascetic")).findFirst().orElseThrow();
+                        forge.game.spellability.SpellAbility sa = card.getFirstSpellAbility();
+                        sa.setActivatingPlayer(player);
+                        List<forge.game.spellability.SpellAbility> out = new java.util.ArrayList<>();
+                        out.add(sa);
+                        return out;
+                    }
+                    return super.chooseSpellAbilityToPlay();
+                }
+
+                @Override
+                protected boolean answerConfirmTrigger(forge.game.trigger.WrappedAbility sa) {
+                    return sa.getHostCard().getName().equals("Pia, Aether Ascetic") || super.answerConfirmTrigger(sa);
+                }
+
+                // the real seat discards Thoughtseize, a card Forge AI would keep: the shadow's Forge AI, on its sample,
+                // would discard another card (Forge AI pays the trigger's cost as ComputerUtil.playNoStack does)
+                @Override
+                public void playSpellAbilityNoStack(forge.game.spellability.SpellAbility effectSA, boolean canSetupTargets) {
+                    if (canSetupTargets || effectSA.getHostCard() == null || !effectSA.getHostCard().getName().equals("Pia, Aether Ascetic")) {
+                        super.playSpellAbilityNoStack(effectSA, canSetupTargets);
+                        return;
+                    }
+                    forge.game.player.Player p = player;
+                    forge.game.cost.CostPayment pay = new forge.game.cost.CostPayment(effectSA.getPayCosts(), effectSA);
+                    boolean paid = pay.payComputerCosts(new forge.ai.AiCostDecision(p, effectSA, true) {
+                        @Override
+                        public forge.game.cost.PaymentDecision visit(forge.game.cost.CostDiscard cost) {
+                            forge.game.card.Card t = p.getCardsIn(forge.game.zone.ZoneType.Hand).stream()
+                                .filter(c -> c.getName().equals("Thoughtseize")).findFirst().orElse(null);
+                            return t == null ? super.visit(cost)
+                                : forge.game.cost.PaymentDecision.card(new forge.game.card.CardCollection(t));
+                        }
+                    });
+                    if (paid) {
+                        forge.game.ability.AbilityUtils.resolve(effectSA);
+                    }
+                }
+            };
+            ShadowGame.Result r = s.play(2);
+            boolean entered = s.events.stream().anyMatch(e -> e.getTurn() == 5 && e.hasZoneMove()
+                && e.getZoneMove().getTo() == magicdosa.protocol.v1.Zone.ZONE_BATTLEFIELD && e.getZoneMove().getOracleId().equals(pia));
+            boolean discard = s.events.stream().anyMatch(e -> e.getTurn() == 5 && e.hasZoneMove() && e.getZoneMove().getOwnerSeat() == 1
+                && e.getZoneMove().getFrom() == magicdosa.protocol.v1.Zone.ZONE_HAND
+                && e.getZoneMove().getTo() == magicdosa.protocol.v1.Zone.ZONE_GRAVEYARD
+                && e.getZoneMove().getOracleId().equals(thoughtseize));
+            if (entered && discard) {
+                discarded++;
+            }
+            clean(r);
+        }
+        assertTrue(discarded > 0, "Pia never entered with Thoughtseize discarded: the scenario did not test the class");
+    }
+
+    /**
      * The other seat activates Geier Reach Sanitarium in its second main phase, draws Teferi, discards another hidden
      * card and then casts the Teferi. Live, its discard choice comes before the record shows what the discarded card is,
      * and the sample may have made that card the Teferi; the Teferi's reveal (taken after our own discard answer, inside
