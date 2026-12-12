@@ -46,7 +46,7 @@ final class GameGraphDiff {
 
     /** Lazily made views and iteration bookkeeping: present once something has iterated, not state. */
     private static final Set<String> LAZY = Set.of("entries", "keySet", "keys", "values", "asMap", "entrySet",
-        "navigableKeySet", "descendingMap", "liveIterators", "valuesCollection", "inverse");
+        "navigableKeySet", "descendingMap", "liveIterators", "valuesCollection", "inverse", "entrySetView", "elementSet", "cellSet", "rowMap", "columnMap", "rowKeySet", "columnKeySet");
 
     static Result games(Game x, Game y, int cap) throws ReflectiveOperationException {
         return games(x, y, cap, Set.of());
