@@ -1596,6 +1596,37 @@ public final class ShadowGame {
         }
 
         @Override
+        public List<Long> movesAhead(int seat, magicdosa.protocol.v1.Zone from) {
+            peek(seat);
+            // from the last of the seat's record entries taken (its action or a choice already used) to its next action
+            long after = -1;
+            for (int i = 0; i < opponentRecord.size(); i++) {
+                if (i < opponentIdx || opponentUsed.contains(i)) {
+                    after = Math.max(after, opponentRecord.get(i).getSeq());
+                }
+            }
+            long until = Long.MAX_VALUE;
+            for (int i = opponentIdx; i < opponentRecord.size(); i++) {
+                Event e = opponentRecord.get(i);
+                if (!opponentUsed.contains(i) && e.getBodyCase() != Event.BodyCase.RESOLUTION_CHOICE) {
+                    until = e.getSeq();
+                    break;
+                }
+            }
+            if (after < 0) {
+                return List.of();
+            }
+            List<Long> out = new ArrayList<>();
+            for (Event e : rec.events.subMap(after, false, until, false).values()) {
+                if (e.getBodyCase() == Event.BodyCase.ZONE_MOVE && e.getZoneMove().getFrom() == from
+                        && e.getZoneMove().getOwnerSeat() == seat) {
+                    out.add(e.getZoneMove().getPrevId());
+                }
+            }
+            return out;
+        }
+
+        @Override
         public List<Long> libraryAfter(int seat, long seq) {
             if (beliefSamples) {
                 // verification ②: the order the real stream later takes cards from the top is public (which

@@ -1,6 +1,8 @@
 """Versions checked against agent-core. Keep in step with magicdosa.protocol.Versions and AgentCore.ENCODER_VERSION."""
 
-PROTOCOL_VERSION = 46
+PROTOCOL_VERSION = 47
+# 47 (2026-12-13, search failed on a dig): a dig's looked-at cards that cannot be taken stay known to the agent seat
+# while it chooses (its observation names them). No message or shard change.
 # 46 (2026-12-09, user decision: match clock): GameEndReason TIME (shard end_reason 8), a game drawn when the match
 # clock ran out; is_draw as for any draw (value target 0.5). No shard schema change.
 # 45 (2026-12-08, gen1 re-judge shadow recovery): a dig (Narset, Monumental Henge, Consult the Star Charts) tells the
@@ -54,7 +56,7 @@ PROTOCOL_VERSION = 46
 # Older protocols whose shards have the same tensors, read without being asked for: 15 (protocol 16 only added
 # LEAF_EVALUATION_NETWORK, a new value of the search_leaf_evaluation column, 2026-11-28) and 16 (protocol 17 added the
 # per-candidate search statistics; read_shard fills their columns for older shards).
-COMPATIBLE_PROTOCOLS = (15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45)
+COMPATIBLE_PROTOCOLS = (15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46)
 # Shard layout (schema metadata shard_schema_version; agent-core ShardWriter.SHARD_SCHEMA_VERSION). A shard without it
 # is 1. 2 (protocol 17): search_status, search_root_value, cand_visits, cand_q, cand_prior, search_tree_reuse,
 # search_inherited_visits, kill_check (0 not checked, 1 none, 2 confirmed kill, 3 confirmed death), kill_check_approximate.
