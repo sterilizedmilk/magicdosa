@@ -206,7 +206,7 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
 
     /** The leaf network as {@code caller} asks it, through this search's cache (the network itself when the cache is off). */
     private magicdosa.agent.model.Evaluator net(String caller) {
-        return netCache.view(caller);
+        return SearchProbe.ACTIVE == null ? netCache.view(caller) : SearchProbe.timed(caller, netCache.view(caller));
     }
 
     /** This search's network cache (measurement), null without a leaf network. */
@@ -481,6 +481,7 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
     public static volatile java.util.function.BiConsumer<String, Integer> LEAF_TRACE;
 
     private static void traceLeaf(String kind, int seat) {
+        SearchProbe.leaf(kind); // measurement only (null check when off)
         java.util.function.BiConsumer<String, Integer> t = LEAF_TRACE;
         if (t != null) {
             t.accept(kind, seat);
@@ -1048,14 +1049,18 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
         } else if (cleanupDiscard(root)) {
             PhaseState.rewindToCleanup(copy);
         }
+        SearchProbe.copied(); // measurement only (null check when off)
         deal(source, copier, rng);
+        SearchProbe.dealt(source, copy, rootSeat);
         magicdosa.agent.Timing.add("search.copy", t0);
         return chooser -> {
             long t1 = magicdosa.agent.Timing.start();
             int p0 = waiting(source);
+            SearchProbe.playStart();
             try {
                 return play(copy, chooser, rng);
             } finally {
+                SearchProbe.leafState(copy);
                 if (waiting(source) != p0) {
                     count("problem: a simulation changed the source's waiting triggers");
                 }
@@ -1197,6 +1202,9 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
             // a fixed position that was not a dealt slot (a seen card was there already) leaves one more card than slots
             while (pool.size() > freeZone.size()) {
                 pool.remove(pool.size() - 1);
+            }
+            if (po != viewer) {
+                SearchProbe.pool(seat, pool); // measurement only (null check when off)
             }
             for (int i = pool.size() - 1; i > 0; i--) {
                 int j = rng.nextInt(i + 1);

@@ -25,6 +25,14 @@ import java.util.SplittableRandom;
  * One instance searches one decision; not thread-safe.
  */
 public final class IsMcts {
+    /**
+     * Measurement switch (search-efficiency study 2026-12-12, option A "common deals"; off by default, not recorded in
+     * SearchRun): within a Gumbel halving round, the i-th simulation of every arm draws its deal (and the copy's own
+     * random numbers) from the same seed, so the arms are compared on the same hidden cards. Tools may flip it between
+     * searches; production never sets it.
+     */
+    public static volatile boolean COMMON_DEALS = Boolean.getBoolean("magicdosa.search.commonDeals");
+
     private final SearchConfig config;
     /** Playout cap randomization (self-play only; null: every decision gets the full budget). */
     private final BudgetRandomization randomization;
@@ -187,6 +195,8 @@ public final class IsMcts {
         Halving halving = gumbel == null ? null
             : new Halving(representatives, gumbel, carried == null ? budget : simulations, seed, game.rootValue(),
                 rootLogits, carried == null ? null : root);
+        java.util.Map<String, Integer> dealIndex = new java.util.HashMap<>();
+        int dealRound = -1;
         for (long it = 0; it < simulations; it++) {
             String forced = null;
             if (halving != null) {
@@ -197,15 +207,34 @@ public final class IsMcts {
             }
             SplittableRandom simRng = rng.split();
             out.iterations++;
+            SplittableRandom dealRng = simRng.split();
+            int round = -1;
+            int indexInRound = -1;
+            if (halving != null) {
+                round = halving.round - 1;
+                if (round != dealRound) {
+                    dealIndex.clear();
+                    dealRound = round;
+                }
+                indexInRound = dealIndex.merge(forced, 1, Integer::sum) - 1;
+                if (COMMON_DEALS) {
+                    // measurement switch (option A): the i-th simulation of every arm in a halving round shares a deal
+                    dealRng = new SplittableRandom(seed ^ 0x436F6D6D6F6EL ^ ((long) round * 0x9E3779B97F4A7C15L)
+                        ^ ((long) indexInRound * 0xBF58476D1CE4E5B9L));
+                }
+            }
+            SearchProbe.begin(forced, round, indexInRound); // measurement only (a null check when off)
             SearchGame.Simulation sim;
             try {
-                sim = game.determinize(simRng.split());
+                sim = game.determinize(dealRng);
             } catch (RuntimeException e) {
                 out.failure("determinize: " + e);
+                SearchProbe.end(Double.NaN, -1, false, "determinize: " + e);
                 continue;
             }
             if (sim == null) {
                 out.noDeterminization++;
+                SearchProbe.end(Double.NaN, -1, false, "no determinization");
                 continue;
             }
             Walk walk = new Walk(root, rootActions, simRng, nodes, forced);
@@ -215,23 +244,29 @@ public final class IsMcts {
                 v = sim.play(walk);
             } catch (RootMismatch e) {
                 out.rootMismatch(e.getMessage());
+                SearchProbe.end(Double.NaN, walk.path.size(), false, "root mismatch");
                 continue;
             } catch (RuntimeException e) {
                 out.failure("simulation: " + e);
+                SearchProbe.end(Double.NaN, walk.path.size(), false, "simulation: " + e);
                 continue;
             }
             if (Double.isNaN(v) || v < 0 || v > 1) {
                 out.failure("value out of range: " + v);
+                SearchProbe.end(Double.NaN, walk.path.size(), false, "value out of range");
                 continue;
             }
             if (walk.mismatch != null) {
                 out.rootMismatch(walk.mismatch);
+                SearchProbe.end(Double.NaN, walk.path.size(), false, "root mismatch");
                 continue;
             }
             if (walk.path.isEmpty()) {
                 out.rootMismatch("the simulation never asked the root decision");
+                SearchProbe.end(Double.NaN, 0, false, "no root");
                 continue;
             }
+            SearchProbe.end(v, walk.path.size(), walk.created != null, null);
             out.determinizations++;
             out.depth(walk.path.size());
             if (walk.created != null && game.leafIsNetwork()) {
@@ -849,6 +884,7 @@ public final class IsMcts {
                     last.next.put(key, created);
                     nodes[0]++;
                     outOfTree = true;
+                    SearchProbe.exit(); // measurement only (a null check when off)
                     return ROLLOUT;
                 }
             }
