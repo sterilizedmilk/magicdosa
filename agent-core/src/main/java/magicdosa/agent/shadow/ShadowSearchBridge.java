@@ -364,7 +364,7 @@ final class ShadowSearchBridge {
                 + " thread=" + Thread.currentThread().getName() + "\n" + detail);
             shadowGame.sample(shadowGame.result.samples, "decision " + real.getDecisionId() + ": search error " + e);
             shadowGame.live.searched(null, java.util.Map.of("search error: " + e.getClass().getSimpleName(), 1));
-            return skipped(shadowGame.live.withoutShadow(real, "search failed"),
+            return skipped(shadowGame.live.withoutShadow(real, "search failed: error " + e.getClass().getSimpleName()),
                 magicdosa.protocol.v1.SearchSkipReason.SEARCH_SKIP_REASON_SEARCH_FAILED);
         }
         if (carryOn() && justSearched != null) {
@@ -702,8 +702,14 @@ final class ShadowSearchBridge {
             System.out.println(d);
         }
         if (!r.searched()) {
+            // the reason goes with the count (withoutShadowBy) and in full to the log: before, every such decision was
+            // "search failed" with nothing to tell the causes apart (gen1 search cells, 2026-12-12: 12 of them)
+            String kind = r.failureKind();
+            System.err.println("agent-core: search failed game=" + shadowGame.rec.header.getGameId() + " seat=" + shadowGame.viewer
+                + " decision " + real.getDecisionId() + " " + real.getType() + " turn " + real.getObservation().getGame().getTurn()
+                + " " + real.getObservation().getGame().getStep() + ": " + kind + "; " + r);
             shadowGame.sample(shadowGame.result.samples, "decision " + real.getDecisionId() + ": " + r);
-            return skipped(shadowGame.live.withoutShadow(real, "search failed"),
+            return skipped(shadowGame.live.withoutShadow(real, "search failed: " + kind),
                 magicdosa.protocol.v1.SearchSkipReason.SEARCH_SKIP_REASON_SEARCH_FAILED);
         }
         rootEstimate(r, g, real);
