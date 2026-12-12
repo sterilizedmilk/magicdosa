@@ -43,6 +43,8 @@ public final class SearchEfficiency {
     static final int PER_CANDIDATE = Integer.getInteger("magicdosa.eff.perCandidate", 12);
     static final int REPS = Integer.getInteger("magicdosa.eff.reps", 4);
     static final boolean REFERENCE = !Boolean.getBoolean("magicdosa.eff.no4x");
+    /** Also the 1x search with common deals on ({@code -Dmagicdosa.eff.commonToo=false}: off only). */
+    static final boolean COMMON_TOO = Boolean.parseBoolean(System.getProperty("magicdosa.eff.commonToo", "true"));
 
     public static void main(String[] args) throws Exception {
         System.setProperty("java.awt.headless", "true");
@@ -54,6 +56,7 @@ public final class SearchEfficiency {
             int shard = args.length > 3 ? Integer.parseInt(args[3]) : 0;
             int shards = args.length > 4 ? Integer.parseInt(args[4]) : 1;
             run(Path.of(args[1]), args[2], shard, shards);
+            System.out.println("network cache: " + magicdosa.agent.model.NetworkCache.totals());
         } catch (Throwable t) {
             t.printStackTrace();
             code = 1;
@@ -68,7 +71,7 @@ public final class SearchEfficiency {
         "index", "value", "steps", "created", "leaf", "failure", "us_copy", "us_deal", "us_path", "us_after", "us_net_tree",
         "us_net_leaf", "us_net_other", "net_calls", "opp_casts", "opp_acts", "opp_blocks", "opp_hidden", "hidden_left",
         "opp_hand_instant", "opp_hand", "opp_actions", "hidden_left_where", "opp_priority", "opp_lands", "hand_moves",
-        "root_casts");
+        "root_casts", "us_replay");
 
     static void run(Path list, String prefix, int shard, int shards) throws Exception {
         magicdosa.adapter.forge.CardKeys keys = magicdosa.adapter.forge.CardKeys.load();
@@ -215,7 +218,7 @@ public final class SearchEfficiency {
         }
         for (int rep = 0; rep < REPS; rep++) {
             long s = rep == 0 ? seed : seed ^ (0x5EEDL * (rep + 1)) * 0x9E3779B97F4A7C15L;
-            for (boolean common : new boolean[] {false, true}) {
+            for (boolean common : COMMON_TOO ? new boolean[] {false, true} : new boolean[] {false}) {
                 IsMcts.COMMON_DEALS = common;
                 SearchProbe p = new SearchProbe();
                 SearchProbe.ACTIVE = p;
@@ -348,13 +351,13 @@ public final class SearchEfficiency {
         return String.join("\t", String.valueOf(arm), String.valueOf(s.round), String.valueOf(s.indexInRound),
             Double.isNaN(s.value) ? "nan" : String.format("%.5f", s.value), String.valueOf(s.treeSteps),
             String.valueOf(s.created), s.leafKind, s.failure == null ? "" : s.failure.replace('\t', ' ').replace('\n', ' '),
-            us(s.tBegin, s.tCopied), us(s.tCopied, s.tDealt), us(s.tPlay, exit),
+            us(s.tBegin, s.tCopied), us(s.tCopied, s.tDealt), us(s.tRoot != 0 ? s.tRoot : s.tPlay, exit),
             s.tExit != 0 && s.tEnd != 0 ? String.valueOf((s.tEnd - s.tExit) / 1000) : "0",
             String.valueOf(s.netTree / 1000), String.valueOf(s.netLeaf / 1000), String.valueOf(s.netOther / 1000),
             String.valueOf(s.netCalls), String.valueOf(s.oppCasts), String.valueOf(s.oppActivations),
             String.valueOf(s.oppBlocks), String.valueOf(s.oppHiddenActions), String.valueOf(s.hiddenLeft.size()),
             String.valueOf(s.oppHandInstant), String.join("|", s.oppHand), String.join("|", s.oppActions),
             String.join("|", s.hiddenLeft), String.valueOf(s.oppPriority), String.valueOf(s.oppLands),
-            String.join("|", s.handMoves), String.join("|", s.rootCasts));
+            String.join("|", s.handMoves), String.join("|", s.rootCasts), us(s.tPlay, s.tRoot));
     }
 }

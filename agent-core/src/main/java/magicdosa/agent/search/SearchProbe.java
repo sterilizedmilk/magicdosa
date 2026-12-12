@@ -37,6 +37,10 @@ public final class SearchProbe {
         public long tCopied;
         public long tDealt;
         public long tPlay;
+        /** The walk reached the root decision (after a turn-start anchor's replay to the root). */
+        public long tRoot;
+        Game copy;
+        int oppSeatAt;
         public long tExit;
         public long tEnd;
         /** Network nanos by part: while still in the tree (priors of tree nodes, cut), at the exit / leaf, other. */
@@ -168,10 +172,26 @@ public final class SearchProbe {
             return;
         }
         s.tDealt = System.nanoTime();
-        int opp = 1 - rootSeat;
+        s.copy = copy;
+        s.oppSeatAt = 1 - rootSeat;
+        copy.subscribeToEvents(new Listener(s, copy.getRegisteredPlayers().get(1 - rootSeat).getView()));
+    }
+
+    /**
+     * IsMcts: the walk reached the root decision (a copy from a turn-start anchor first replays the recorded steps up to
+     * the root). Root facts (first time), the other seat's hand as dealt and held at the root; events count from here.
+     */
+    static void rootReached() {
+        SearchProbe p = ACTIVE;
+        Sim s = p == null ? null : p.cur;
+        if (s == null || s.copy == null || s.tRoot != 0) {
+            return;
+        }
+        s.tRoot = System.nanoTime();
+        Game copy = s.copy;
+        Player po = copy.getRegisteredPlayers().get(s.oppSeatAt);
         if (p.oppSeat < 0) {
-            p.oppSeat = opp;
-            Player po = source.getRegisteredPlayers().get(opp);
+            p.oppSeat = s.oppSeatAt;
             int mana = 0;
             for (Card c : po.getCardsIn(ZoneType.Battlefield)) {
                 if (c.isUntapped() && !c.getManaAbilities().isEmpty()) {
@@ -180,17 +200,15 @@ public final class SearchProbe {
             }
             p.oppUntappedMana = mana;
             p.oppHandSize = po.getCardsIn(ZoneType.Hand).size();
-            p.rootTurnOwner = source.getPhaseHandler().getPlayerTurn() == po ? "opp" : "root";
-            p.rootPhase = String.valueOf(source.getPhaseHandler().getPhase());
+            p.rootTurnOwner = copy.getPhaseHandler().getPlayerTurn() == po ? "opp" : "root";
+            p.rootPhase = String.valueOf(copy.getPhaseHandler().getPhase());
         }
-        Player pc = copy.getRegisteredPlayers().get(opp);
-        for (Card c : pc.getCardsIn(ZoneType.Hand)) {
+        for (Card c : po.getCardsIn(ZoneType.Hand)) {
             boolean i = instantSpeed(c);
             s.oppHand.add(c.getName() + (i ? "*" : "") + "(" + c.getCMC() + ")");
             s.oppHandIds.add(c.getId());
             s.oppHandInstant += i ? 1 : 0;
         }
-        copy.subscribeToEvents(new Listener(s, pc.getView()));
     }
 
     static void playStart() {
@@ -206,6 +224,7 @@ public final class SearchProbe {
         if (s == null) {
             return;
         }
+        s.copy = null;
         for (int id : s.oppHandIds) {
             Card c = copy.findById(id);
             if (c == null) {
@@ -264,6 +283,9 @@ public final class SearchProbe {
 
         @com.google.common.eventbus.Subscribe
         public void cast(forge.game.event.GameEventSpellAbilityCast e) {
+            if (s.tRoot == 0) {
+                return; // the anchor's replay up to the root
+            }
             if (e.si() == null || e.si().isTrigger() || e.si().getActivatingPlayer() == null) {
                 return;
             }
@@ -291,6 +313,9 @@ public final class SearchProbe {
 
         @com.google.common.eventbus.Subscribe
         public void priority(forge.game.event.GameEventPlayerPriority e) {
+            if (s.tRoot == 0) {
+                return; // the anchor's replay up to the root
+            }
             if (e.priority() != null && e.priority().getId() == opp.getId()) {
                 synchronized (s) {
                     s.oppPriority++;
@@ -300,6 +325,9 @@ public final class SearchProbe {
 
         @com.google.common.eventbus.Subscribe
         public void land(forge.game.event.GameEventLandPlayed e) {
+            if (s.tRoot == 0) {
+                return; // the anchor's replay up to the root
+            }
             if (e.player() != null && e.player().getId() == opp.getId()) {
                 synchronized (s) {
                     s.oppLands++;
@@ -309,6 +337,9 @@ public final class SearchProbe {
 
         @com.google.common.eventbus.Subscribe
         public void zone(forge.game.event.GameEventCardChangeZone e) {
+            if (s.tRoot == 0) {
+                return; // the anchor's replay up to the root
+            }
             if (e.card() == null || e.from() == null || e.from().zoneType() != ZoneType.Hand
                     || !s.oppHandIds.contains(e.card().getId())) {
                 return;
@@ -323,6 +354,9 @@ public final class SearchProbe {
 
         @com.google.common.eventbus.Subscribe
         public void blocks(forge.game.event.GameEventBlockersDeclared e) {
+            if (s.tRoot == 0) {
+                return; // the anchor's replay up to the root
+            }
             if (e.defendingPlayer() == null || e.defendingPlayer().getId() != opp.getId()) {
                 return;
             }

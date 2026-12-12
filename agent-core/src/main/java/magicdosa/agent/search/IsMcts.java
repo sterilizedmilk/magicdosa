@@ -866,6 +866,7 @@ public final class IsMcts {
                         + " (searched " + rootActions.size() + ")" + first;
                     throw new RootMismatch(mismatch);
                 }
+                SearchProbe.rootReached(); // measurement only (a null check when off)
                 node = root;
             } else {
                 if (outOfTree || d.actions().isEmpty()) {
