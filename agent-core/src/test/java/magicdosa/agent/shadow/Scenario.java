@@ -450,6 +450,15 @@ final class Scenario {
     java.util.function.Function<DecisionRequest, DecisionResponse> script;
     /** Seat 1's scripted answers ({@link ScriptedSeatClient}); null keeps seat 1 plain Forge AI. */
     java.util.function.Function<DecisionRequest, DecisionResponse> seat1Script;
+    /**
+     * Seat 1's Forge AI controller in the real game (null: the plain {@link ObservedAiController}): a test that needs
+     * Forge AI to do something it does only in rare states (an action abandoned after paying part of its cost) makes it.
+     */
+    Seat1Controller seat1Controller;
+
+    interface Seat1Controller {
+        ObservedAiController make(Game game, Player player, ForgeGameSession session);
+    }
     /** The real game's decision counts (intended delegations, fallbacks, ...) after {@link #play}. */
     volatile magicdosa.adapter.forge.DecisionStats sessionStats;
     /** The live shadow's counts after {@link #play}. */
@@ -507,7 +516,8 @@ final class Scenario {
                     if (game.getRegisteredPlayers().indexOf(p) == 0 || seat1Script != null) {
                         p.dangerouslySetController(new AgentPlayerController(game, p, p.getLobbyPlayer(), session));
                     } else {
-                        p.dangerouslySetController(new ObservedAiController(game, p, p.getLobbyPlayer(), session));
+                        p.dangerouslySetController(seat1Controller == null
+                            ? new ObservedAiController(game, p, p.getLobbyPlayer(), session) : seat1Controller.make(game, p, session));
                     }
                 }
                 Set<Long> seen = new HashSet<>();
