@@ -574,3 +574,23 @@ Root-cause analysis of every entry (Forge file:line, minimal repro, scope, fix o
   - Moving the choice itself to agent-core is audit-adapter D2.
 - **Fix upstream:** in `ComputerUtil.chooseExileFrom`, strip `+withTypesGE` as `CostExile.canPay` does, and choose a
   set that reaches the types. In `canPay`, or at payment, check the types over the cards actually chosen (X of them).
+
+## 31. Copying a trigger or replacement effect overwrites the original's overriding ability card state (2026-12-13)
+
+- **What:** `Trigger.copy` and `ReplacementEffect.copy` start with a shallow `clone()` and then call `copyHelper`,
+  which calls `setCardState` on the clone. `TriggerReplacementBase.setCardState` passes the state on to
+  `overridingAbility`, which on the clone is still the original's. So every copy sets the *original's* overriding
+  ability card state to the trait's own (often null for a delayed trigger made by `DelayedTriggerEffect`).
+- **Effect:** Mishra's Bauble's queued "next turn" draw (a `NextTurn$ True` delayed trigger held in a cleanup command)
+  lost its overriding ability's card state the first time a game holding it was copied. Every later copy of the same
+  state then differed from the first copy (`cleanup.until[0].delTrig.overridingAbility.cardState`). Found by the card
+  prototype copy check (2026-12-12), reproduced by `CopierDeterminismCheck` on roots-v3 (1 of 31 sources in
+  rv-1). The draw (`Defined$ You`) does not read the card state, so no play changed. `getOriginalHost`,
+  `isCopiedTrait`, and adventure/omen checks do read it.
+- **Our side:** `GameCopier.keepOverridingState` puts the original's value back after every trigger or replacement
+  copy the copier makes. Test: `GameCopierAlikeTest`.
+- **Fix upstream:** in `Trigger.copy` and `ReplacementEffect.copy`, clear or replace `overridingAbility` on the clone
+  before `copyHelper`, or set the clone's card state without passing it on.
+- **Also (same check):** Forge's `ai.simulation.GameCopier` copies `Player.descended` before it fills the graveyards,
+  and `Zone.add` counts every nontoken permanent card put there again, so each copy overcounts. Ours now sets it
+  again afterwards.
