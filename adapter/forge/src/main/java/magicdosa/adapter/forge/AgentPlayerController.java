@@ -294,6 +294,15 @@ public class AgentPlayerController extends ObservedAiController {
     }
 
 
+    /**
+     * Whether a priority with nothing but passing is still asked (default false: passed without a request, Q14). Search
+     * copies (lazy hand, agent-core) ask the other seat's in-tree priorities anyway, so "holds no answer" and "holds one
+     * but passes" reach the same tree node.
+     */
+    protected boolean askWhenOnlyPass() {
+        return false;
+    }
+
     @Override
     public List<SpellAbility> chooseSpellAbilityToPlay() {
         session.syncZones();
@@ -303,7 +312,7 @@ public class AgentPlayerController extends ObservedAiController {
             session.action(player, false, b -> b.setPassPriority(PassPriority.newBuilder().setSeat(session.seat(player))));
             return null;
         }
-        if (actions.isEmpty()) {
+        if (actions.isEmpty() && !askWhenOnlyPass()) {
             priorityWindow.clearPriorityRefusals();
             session.stats().autoPass();
             session.action(player, true, b -> b.setPassPriority(PassPriority.newBuilder().setSeat(session.seat(player))));
