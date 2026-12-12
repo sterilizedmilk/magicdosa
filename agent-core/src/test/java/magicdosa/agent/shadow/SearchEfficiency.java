@@ -195,6 +195,10 @@ public final class SearchEfficiency {
             wr.println(head + "not searched: no root game for this decision");
             return;
         }
+        if (SWAP) {
+            wr.println(head + swapCost(g));
+            return;
+        }
         long seed = q.getSeed() ^ ShadowGame.SEED_SALT;
         if (REFERENCE) {
             IsMcts.COMMON_DEALS = false;
@@ -244,6 +248,94 @@ public final class SearchEfficiency {
             String.valueOf(r.budget), String.valueOf(p.sims.size()), String.valueOf(ms), String.valueOf(a.chosenIndex()),
             BudgetRegret.f(r.rootValue), a.join(i -> String.valueOf(a.idx()[i])), a.join(i -> String.valueOf(a.n()[i])),
             a.join(i -> Double.isNaN(a.q()[i]) ? "nan" : String.format("%.5f", a.q()[i])));
+    }
+
+    /**
+     * {@code -Dmagicdosa.eff.swap=true} (no searches): on a copy of the root game, the cost of (a) swapping one card of
+     * the other seat's hand with one of its library as the deal does (zone lists set again, nothing else), and (b) for each
+     * distinct card of its unseen hand + library, "castable now": the card swapped into the hand, its possible abilities
+     * with Forge's playability filter, and Forge AI's full cost check, then swapped back. Columns: status, opp_mana,
+     * distinct, swap_us (mean of 200), check_us_total, check_us_per_card, castable, castable_names.
+     */
+    static final boolean SWAP = Boolean.getBoolean("magicdosa.eff.swap");
+
+    static String swapCost(ForgeSearchGame g) throws Exception {
+        forge.game.Game src = (forge.game.Game) BudgetRegret.field(g, "shadow");
+        forge.game.Game copy = new GameCopier(src).withStack(true).makeCopy();
+        forge.game.player.Player opp = copy.getRegisteredPlayers().get(1 - g.rootSeat());
+        forge.game.zone.ZoneType H = forge.game.zone.ZoneType.Hand;
+        forge.game.zone.ZoneType L = forge.game.zone.ZoneType.Library;
+        List<forge.game.card.Card> hand = new ArrayList<>(opp.getCardsIn(H));
+        List<forge.game.card.Card> lib = new ArrayList<>(opp.getCardsIn(L));
+        int mana = 0;
+        for (forge.game.card.Card c : opp.getCardsIn(forge.game.zone.ZoneType.Battlefield)) {
+            mana += c.isUntapped() && !c.getManaAbilities().isEmpty() ? 1 : 0;
+        }
+        if (hand.isEmpty() || lib.isEmpty()) {
+            return "ok\t" + mana + "\t0\t\t\t\t0\tempty hand or library";
+        }
+        // (a) swap hand[0] <-> library[i], as deal does (set the zone lists), 200 times, warm 20
+        long swapNs = 0;
+        for (int it = 0; it < 220; it++) {
+            int i = it % lib.size();
+            forge.game.card.Card h = hand.get(0);
+            hand.set(0, lib.get(i));
+            lib.set(i, h);
+            long t = System.nanoTime();
+            opp.getZone(H).setCards(hand);
+            opp.getZone(L).setCards(lib);
+            if (it >= 20) {
+                swapNs += System.nanoTime() - t;
+            }
+        }
+        // (b) castable now, per distinct card of the unseen pool (hand + library)
+        java.util.Map<String, forge.game.card.Card> distinct = new java.util.LinkedHashMap<>();
+        for (forge.game.card.Card c : hand) {
+            distinct.putIfAbsent(c.getName(), c);
+        }
+        for (forge.game.card.Card c : lib) {
+            distinct.putIfAbsent(c.getName(), c);
+        }
+        List<String> castable = new ArrayList<>();
+        long checkNs = 0;
+        for (int pass = 0; pass < 2; pass++) { // pass 0 warms up
+            castable.clear();
+            long t0 = System.nanoTime();
+            for (forge.game.card.Card c : distinct.values()) {
+                int li = lib.indexOf(c);
+                forge.game.card.Card h = hand.get(0);
+                if (li >= 0) { // swap it into the hand
+                    hand.set(0, c);
+                    lib.set(li, h);
+                    opp.getZone(H).setCards(hand);
+                    opp.getZone(L).setCards(lib);
+                }
+                boolean ok = false;
+                for (forge.game.spellability.SpellAbility sa : c.getAllPossibleAbilities(opp, true)) {
+                    if (sa.isLandAbility()) {
+                        continue;
+                    }
+                    sa.setActivatingPlayer(opp);
+                    if (forge.ai.ComputerUtilCost.canPayCost(sa, opp, false)) {
+                        ok = true;
+                        break;
+                    }
+                }
+                if (ok) {
+                    castable.add(c.getName());
+                }
+                if (li >= 0) { // and back
+                    hand.set(0, h);
+                    lib.set(li, c);
+                    opp.getZone(H).setCards(hand);
+                    opp.getZone(L).setCards(lib);
+                }
+            }
+            checkNs = System.nanoTime() - t0;
+        }
+        return String.join("\t", "ok", String.valueOf(mana), String.valueOf(distinct.size()),
+            String.valueOf(swapNs / 200 / 1000.0), String.valueOf(checkNs / 1000), String.valueOf(checkNs / 1000 / distinct.size()),
+            String.valueOf(castable.size()), String.join("|", castable));
     }
 
     static String us(long a, long b) {
