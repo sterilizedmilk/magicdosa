@@ -56,6 +56,21 @@ public final class CanonicalKey {
         return canon(ForgeSearchGame.infoMessage(r), r, null);
     }
 
+    /**
+     * Lazy hand (docs/search-lazy-hand.md): a node of the other seat keyed by what the root seat can see, the request's
+     * information key without the objects {@code hidden} (that seat's hand and library cards the root seat does not know).
+     * Candidates naming a hidden card are named by its content ({@link #canon}), the same in every deal.
+     */
+    public static Canon publicNode(DecisionRequest r, java.util.Set<Long> hidden) {
+        magicdosa.protocol.v1.Observation.Builder o = r.getObservation().toBuilder().clearObjects();
+        for (GameObject g : r.getObservation().getObjectsList()) {
+            if (!hidden.contains(g.getId())) {
+                o.addObjects(g);
+            }
+        }
+        return canon(ForgeSearchGame.infoMessage(r.toBuilder().setObservation(o).build()), r, null);
+    }
+
     /** Diagnosis: the renumbered message {@link #node} hashes. */
     public static Message nodeMessage(DecisionRequest r) {
         Message[] out = new Message[1];
@@ -355,7 +370,7 @@ public final class CanonicalKey {
     }
 
     /** The entity IDs a message refers to, in field order. */
-    private static void ids(Message m, List<Long> out) {
+    static void ids(Message m, List<Long> out) {
         for (Map.Entry<FieldDescriptor, Object> e : new TreeMap<>(m.getAllFields()).entrySet()) {
             FieldDescriptor f = e.getKey();
             if (isId(f)) {
