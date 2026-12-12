@@ -133,6 +133,7 @@ final class PriorityWindow {
         CardCollection cards = ComputerUtilAbility.getAvailableCards(game, owner.getPlayer());
         List<SpellAbility> out = new ArrayList<>();
         List<SpellAbility> considered = new ArrayList<>();
+        manaOnlySkipped = false;
         if (CHECK_SKIP) {
             // the full path first (its side effects are the unskipped game's), then the skipping path on the same state
             playable(cards, out, considered);
@@ -146,8 +147,19 @@ final class PriorityWindow {
                 SKIP_MISMATCHES.increment();
                 System.out.println("legalActions skip check: different: full " + out + " / skipped " + skipOut);
             }
+        } else if (CHECK_MANA_SKIP) {
+            // the full path first (its side effects are the unskipped game's), then the skipping path on the same state;
+            // compared after the mana-only filter below, the only list the skip promises to leave unchanged
+            CardCollection base = SKIP_FOREIGN ? withoutForeignPermanents(cards) : cards;
+            MANA_SKIP_CHECKS.increment();
+            if (!manaSkipAgrees(base, out, considered)) {
+                MANA_SKIP_MISMATCHES.increment();
+            }
         } else {
-            playable(SKIP_FOREIGN ? withoutForeignPermanents(cards) : cards, out, considered);
+            CardCollection base = SKIP_FOREIGN ? withoutForeignPermanents(cards) : cards;
+            CardCollection played = SKIP_MANA_ONLY ? withoutManaOnlyPermanents(base) : base;
+            playable(played, out, considered);
+            manaOnlySkipped = played.size() < base.size();
         }
         out = withoutRepeats(out);
         // mana payment A′ (2026-12-01 directive; decision 11-30 "마나 능력을 우선권 후보에서 빼고 지불로 옮김"): mana that does
@@ -155,7 +167,8 @@ final class PriorityWindow {
         // else (Fiery Islet's life) or cost mana (a filter: Mystic Gate) stay priority actions.
         int before = out.size();
         out.removeIf(sa -> owner.manaOnly(sa) || ManaSources.filterOnly(sa)); // filters too (planning decision 3, 12-01)
-        if (out.size() < before) {
+        // statistics only: a skipped mana-only permanent counts as filtered (its abilities may have been unplayable)
+        if (out.size() < before || manaOnlySkipped) {
             owner.session.stats().manaOnlyFiltered(out.isEmpty());
         }
         if (!out.isEmpty() && out.stream().allMatch(SpellAbility::isManaAbility) && exceptionStopSkipped(out)) {
@@ -201,6 +214,109 @@ final class PriorityWindow {
         return true;
     }
 
+    /**
+     * Search cost 12-13 (lever (g) of 12-05, coordinator "ㄱㄱ"): permanents whose every ability is a mana-only or
+     * filter-only mana ability (lands, mostly) are left out of Forge's ability enumeration. Everything they could add is
+     * removed by the mana-only filter of {@link #legalActions} (mana payment A′), so the list of legal actions is the
+     * same; only Forge's work on them (canPlay, alternative costs, the payment check) is skipped. Applied only when the
+     * enumeration could not create anything for them: no static ability of the AlternativeCost mode anywhere in the
+     * zones Forge looks in ({@code StaticAbilityAlternativeCost}) and no Piracy on the seat
+     * ({@code GameActionUtil.getAlternativeCosts}), so no ability copy (and no per-game ability ID) is skipped. Off:
+     * {@code -Dmagicdosa.legalActions.skipManaOnly=false}; {@code -Dmagicdosa.check.manaOnlySkip=true} computes both and
+     * counts differences ({@link #skipCheckLine}).
+     */
+    CardCollection withoutManaOnlyPermanents(CardCollection cards) {
+        Player me = owner.getPlayer();
+        if (me.hasKeyword("Piracy") || alternativeCostStatics(me.getGame())) {
+            return cards;
+        }
+        CardCollection out = new CardCollection();
+        Boolean stackStatics = null;
+        for (Card c : cards) {
+            if (manaOnlyPermanent(c, me)) {
+                if (stackStatics == null) {
+                    // GameActionUtil.getAlternativeCosts copies the card (LKI) to look for such statics: never skipped
+                    stackStatics = me.getGame().getAction().hasStaticAbilityAffectingZone(ZoneType.Stack,
+                        forge.game.staticability.StaticAbilityLayer.ABILITIES);
+                }
+                if (!stackStatics) {
+                    continue;
+                }
+            }
+            out.add(c);
+        }
+        return out.size() == cards.size() ? cards : out;
+    }
+
+    /** Whether any static ability of the AlternativeCost mode exists where StaticAbilityAlternativeCost looks. */
+    private static boolean alternativeCostStatics(Game game) {
+        for (Card c : game.getCardsIn(ZoneType.STATIC_ABILITIES_SOURCE_ZONES)) {
+            for (StaticAbility st : c.getStaticAbilities()) {
+                if (st.checkMode(forge.game.staticability.StaticAbilityMode.AlternativeCost)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    /**
+     * A face-up, non-modal permanent that is not a room and that no effect lets the seat play, whose abilities
+     * ({@code Card.getSpellAbilities}, what {@code getAllPossibleAbilities} enumerates for it) are all mana-only or
+     * filter-only mana abilities, or its land-play ability: a land on the battlefield can never be played
+     * ({@code LandAbility.canPlay}), and with no play option ({@code mayPlay}) and no other state to play it as
+     * ({@code LandAbility.getAlternateHost}) Forge makes no alternative of it.
+     */
+    private boolean manaOnlyPermanent(Card c, Player me) {
+        if (!c.isInZone(ZoneType.Battlefield) || c.isFaceDown() || c.isRoom() || c.isModal()
+                || c.hasState(forge.card.CardStateName.Backside) || c.hasState(forge.card.CardStateName.Secondary)
+                || !c.mayPlay(me).isEmpty()) {
+            return false;
+        }
+        for (SpellAbility sa : c.getSpellAbilities()) {
+            if (sa.isLandAbility()) {
+                if (sa.getCardState() != null && c.getCurrentStateName() != sa.getCardStateName()) {
+                    return false;
+                }
+                continue;
+            }
+            if (!sa.isManaAbility() || !(owner.manaOnly(sa) || ManaSources.filterOnly(sa))) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /**
+     * The mana-only skip check: the full enumeration of {@code base} into {@code out} and {@code considered} (first, so
+     * its side effects are the unskipped game's), then the skipping one on the same state; whether the two agree after
+     * the mana-only filter (the only list the skip promises to leave unchanged), by candidate and cost.
+     */
+    boolean manaSkipAgrees(CardCollection base, List<SpellAbility> out, List<SpellAbility> considered) {
+        playable(base, out, considered);
+        List<SpellAbility> skipOut = new ArrayList<>();
+        playable(withoutManaOnlyPermanents(base), skipOut, new ArrayList<>());
+        boolean same = checkKeys(withoutManaOnly(withoutRepeats(out))).equals(checkKeys(withoutManaOnly(withoutRepeats(skipOut))));
+        if (!same) {
+            System.out.println("legalActions mana skip check: different: full " + out + " / skipped " + skipOut);
+        }
+        return same;
+    }
+
+    private static List<SpellAbility> withoutManaOnly(List<SpellAbility> actions) {
+        List<SpellAbility> out = new ArrayList<>(actions);
+        out.removeIf(sa -> AgentPlayerController.manaOnly(sa) || ManaSources.filterOnly(sa));
+        return out;
+    }
+
+    /** Statistics: this stop left out a mana-only permanent. */
+    private boolean manaOnlySkipped;
+
+    static final boolean SKIP_MANA_ONLY = Boolean.parseBoolean(System.getProperty("magicdosa.legalActions.skipManaOnly", "true"));
+    static final boolean CHECK_MANA_SKIP = Boolean.getBoolean("magicdosa.check.manaOnlySkip");
+    private static final java.util.concurrent.atomic.LongAdder MANA_SKIP_CHECKS = new java.util.concurrent.atomic.LongAdder();
+    private static final java.util.concurrent.atomic.LongAdder MANA_SKIP_MISMATCHES = new java.util.concurrent.atomic.LongAdder();
+
     static final boolean SKIP_FOREIGN = Boolean.parseBoolean(System.getProperty("magicdosa.legalActions.skipForeign", "true"));
     static final boolean CHECK_SKIP = Boolean.getBoolean("magicdosa.check.legalActionsSkip");
     private static final java.util.concurrent.atomic.LongAdder SKIP_CHECKS = new java.util.concurrent.atomic.LongAdder();
@@ -216,7 +332,10 @@ final class PriorityWindow {
 
     /** "legalActions skip check: N requests, M different" (empty unless the check is on). */
     public static String skipCheckLine() {
-        return !CHECK_SKIP ? "" : "legalActions skip check: " + SKIP_CHECKS.sum() + " requests, " + SKIP_MISMATCHES.sum() + " different";
+        String foreign = !CHECK_SKIP ? "" : "legalActions skip check: " + SKIP_CHECKS.sum() + " requests, " + SKIP_MISMATCHES.sum() + " different";
+        String mana = !CHECK_MANA_SKIP ? "" : "legalActions mana-only skip check: " + MANA_SKIP_CHECKS.sum() + " requests, "
+            + MANA_SKIP_MISMATCHES.sum() + " different";
+        return foreign.isEmpty() ? mana : mana.isEmpty() ? foreign : foreign + "; " + mana;
     }
 
     /** The playable actions of {@code cards} into {@code out}, and every action that could be played but for its cost. */
