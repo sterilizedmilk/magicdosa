@@ -26,6 +26,15 @@ public final class NetworkCache {
 
     public static final Mode MODE = mode(System.getProperty("magicdosa.search.netCache", "on"));
 
+    /**
+     * Carry-over between searches (2026-12-12, "다 진행하자", coordinator item 2): a search may start with the previous
+     * search's stored answers ({@link #NetworkCache(Evaluator, Mode, NetworkCache)}) while they hold at most this many
+     * megabytes of inputs; 0 turns carry-over off (every search starts empty, as before). Exact like the cache itself: the
+     * key is the whole input, so a stored answer is the one the same network gives that input in any search.
+     * {@code -Dmagicdosa.search.netCacheKeepMb}.
+     */
+    public static final long KEEP_BYTES = Long.getLong("magicdosa.search.netCacheKeepMb", 64) * 1024 * 1024;
+
     static Mode mode(String v) {
         return switch (v) {
             case "on", "true" -> Mode.ON;
@@ -45,15 +54,49 @@ public final class NetworkCache {
 
     private final Evaluator network;
     private final Mode mode;
-    private final Map<NetworkInput, Evaluator.Evaluation> answers = new HashMap<>();
+    private final Map<NetworkInput, Evaluator.Evaluation> answers;
     private long bytes;
+    /** Entries this search started with (carried from earlier searches); a hit on one of them is counted as carried. */
+    private final java.util.Set<NetworkInput> carried;
+    private long carriedHits;
+    private static final LongAdder CARRIED_HITS = new LongAdder();
+    private static final LongAdder CARRIED_SEARCHES = new LongAdder();
     /** Per "caller type": {calls, hits}, this search only. */
     private final Map<String, long[]> counts = new TreeMap<>();
 
     public NetworkCache(Evaluator network, Mode mode) {
+        this(network, mode, null);
+    }
+
+    /**
+     * A search's cache that starts with {@code previous}'s stored answers when {@code previous} asked the same network in
+     * the same mode and holds at most {@link #KEEP_BYTES} of inputs (else it starts empty). {@code previous} is done: its
+     * entries move here and it must not be asked again.
+     */
+    public NetworkCache(Evaluator network, Mode mode, NetworkCache previous) {
         this.network = network;
         this.mode = mode;
         SEARCHES.increment();
+        if (previous != null && mode != Mode.OFF && previous.network == network && previous.mode == mode
+                && previous.bytes <= KEEP_BYTES && !previous.answers.isEmpty()) {
+            answers = previous.answers;
+            bytes = previous.bytes;
+            carried = new java.util.HashSet<>(answers.keySet());
+            CARRIED_SEARCHES.increment();
+        } else {
+            answers = new HashMap<>();
+            carried = java.util.Set.of();
+        }
+    }
+
+    /** Whether this search started with earlier searches' answers. */
+    public boolean carriedOver() {
+        return !carried.isEmpty();
+    }
+
+    /** Hits on answers carried from earlier searches (this search). */
+    public synchronized long carriedHits() {
+        return carriedHits;
     }
 
     /** The network as {@code caller} asks it: an evaluator that goes through this cache, its calls counted under that name. */
@@ -89,6 +132,10 @@ public final class NetworkCache {
         if (stored != null) {
             c[1]++;
             t[1].increment();
+            if (carried.contains(x)) {
+                carriedHits++;
+                CARRIED_HITS.increment();
+            }
             if (mode == Mode.VERIFY) {
                 Evaluator.Evaluation fresh = network.evaluate(x);
                 if (Double.doubleToLongBits(fresh.value()) != Double.doubleToLongBits(stored.value())
@@ -145,6 +192,8 @@ public final class NetworkCache {
                 + " max bytes in one search %.0f KB; mismatches %d", calls, hits, calls == 0 ? 0 : 100.0 * hits / calls, s,
             s == 0 ? 0 : (double) ENTRIES.sum() / s, s == 0 ? 0 : BYTES.sum() / 1024.0 / s, MAX_BYTES.get() / 1024.0,
             MISMATCHES.sum()));
+        sb.append(String.format("%n  carried over: searches %d, hits on carried answers %d (%.1f%% of hits)",
+            CARRIED_SEARCHES.sum(), CARRIED_HITS.sum(), hits == 0 ? 0 : 100.0 * CARRIED_HITS.sum() / hits));
         return sb.toString();
     }
 
