@@ -572,6 +572,13 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
     static final boolean LAZY_TRACE = Boolean.getBoolean("magicdosa.search.lazyHand.trace");
     /** {@link LazyHand}: visits of each collapse point (the walk's path and the collapse count) in this search. */
     private final Map<String, long[]> collapseVisits = new java.util.concurrent.ConcurrentHashMap<>();
+    /**
+     * {@link LazyHand}: the usable-now names S per collapse point, computed once per search (the castable-now query costs
+     * milliseconds; search-efficiency-1212 measured 2.3-31 ms over the whole unseen pool). Any S that does not depend on
+     * the hidden hand keeps the collapse exact, so reusing one simulation's S at the same point in another is exact too;
+     * S only decides how well the strata split.
+     */
+    private final Map<String, Set<String>> collapseUsable = new java.util.concurrent.ConcurrentHashMap<>();
 
     private static final Field ZONE_CARDS;
 
@@ -1708,7 +1715,15 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
             for (Card c : library) {
                 reps.putIfAbsent(c.getName(), c);
             }
-            Set<String> usable = usableNames(controller, p, new ArrayList<>(reps.values()));
+            String point = String.join("/", path) + "#" + ledger.collapses;
+            Set<String> cached = collapseUsable.get(point);
+            if (cached == null) {
+                cached = usableNames(controller, p, new ArrayList<>(reps.values()));
+                collapseUsable.put(point, cached);
+                count("lazy hand: usable-now query");
+            }
+            Set<String> usable = new java.util.HashSet<>(cached);
+            usable.retainAll(reps.keySet());
             if (usable.isEmpty()) {
                 count(ledger.excluded.isEmpty() ? "lazy hand: no usable card in the pool" : "lazy hand: nothing new to decide");
                 if (LAZY_TRACE) {
@@ -1719,7 +1734,6 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
                 }
                 return;
             }
-            String point = String.join("/", path) + "#" + ledger.collapses;
             long j = collapseVisits.computeIfAbsent(point, k -> new long[1])[0]++;
             double u = LazyHand.STRATIFY ? LazyHand.stratified(point, j) : rng.nextDouble();
             SplittableRandom pick = new SplittableRandom(LazyHand.ForgeSearchGameKeys.mix(point.hashCode() * 31L + j));
@@ -1756,12 +1770,37 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
             }
         }
 
+        /** A spell the seat may cast at instant speed, or an ability activated from the hand (cycling, channel, ninjutsu). */
+        private static boolean instantSpeed(Card c, Player p) {
+            for (forge.game.spellability.SpellAbility sa : c.getAllSpellAbilities()) {
+                if (sa.isSpell() ? sa.withFlash(c, p)
+                        : sa.getRestrictions() != null && sa.getRestrictions().getZone() == ZoneType.Hand) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
         /**
          * The names of {@code reps} the seat could use at this priority if it held them all ("덱 전체를 든 것으로 보고"): the
          * library cards among them are put into the hand list for the query only (the zone lists directly, no event, no
          * ID change) and put back exactly.
          */
-        private Set<String> usableNames(AgentPlayerController controller, Player p, List<Card> reps) {
+        private Set<String> usableNames(AgentPlayerController controller, Player p, List<Card> all) {
+            List<Card> reps = all;
+            if (!p.canCastSorcery()) {
+                // outside the seat's own sorcery windows only cards with a way to be used at instant speed can be
+                // usable: skip the query for the rest (a miss only weakens the strata, never the exactness)
+                reps = new ArrayList<>();
+                for (Card c : all) {
+                    if (instantSpeed(c, p)) {
+                        reps.add(c);
+                    }
+                }
+                if (reps.isEmpty()) {
+                    return Set.of();
+                }
+            }
             forge.game.zone.Zone hz = p.getZone(ZoneType.Hand);
             Map<forge.game.zone.Zone, List<Card>> saved = new HashMap<>();
             Map<Card, forge.game.zone.Zone> from = new HashMap<>();
