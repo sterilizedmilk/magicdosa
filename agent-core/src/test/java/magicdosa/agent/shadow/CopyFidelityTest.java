@@ -132,6 +132,28 @@ class CopyFidelityTest {
         assertEquals("Narset, Parter of Veils 1 1", got[0], "the copy's planeswalker activations this turn, by ability");
     }
 
+    /**
+     * A spell on the stack keeps what was chosen when it was cast: the copy's spell is the copied card's own ability,
+     * which held no X. A Chord of Calling cast for X=1 resolved with X=0 in every search copy (gen1 Yawgmoth search
+     * cell, 2026-12-12: the copy's library search offered only Dryad Arbor, so the root never matched; 10 "search
+     * failed").
+     */
+    @Test
+    void aSpellOnTheStackKeepsItsXInTheCopy() throws Exception {
+        String[] got = new String[1];
+        onGameThread(() -> {
+            Game game = game("turn=3", "activeplayer=human", "activephase=MAIN1", "humanputonstack=Chord of Calling");
+            forge.game.spellability.SpellAbility sa = game.getStack().peekAbility();
+            sa.setXManaCostPaid(1);
+            sa.getHostCard().setCastSA(sa); // as a cast does (the state script puts it on the stack without casting)
+
+            Game copy = new GameCopier(game).withStack(true).makeCopy();
+            forge.game.spellability.SpellAbility c = copy.getStack().peekAbility();
+            got[0] = c.getHostCard().getName() + " " + c.getXManaCostPaid() + " " + c.getHostCard().getXManaCostPaid();
+        });
+        assertEquals("Chord of Calling 1 1", got[0], "the copy's spell on the stack: its X, as the card reads it");
+    }
+
     static Game game(String... state) throws Exception {
         Deck deck = DeckFiles.load(new File(System.getProperty("magicdosa.decks", "../../decks"), "IzzetProwess.dck"));
         List<RegisteredPlayer> ps = new ArrayList<>();

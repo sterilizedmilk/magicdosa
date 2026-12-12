@@ -371,6 +371,7 @@ public class GameCopier {
                 stackMap.put(origSa, newSa);
             } else if (newSa != null) {
                 newSa.setActivatingPlayer(map.map(origSa.getActivatingPlayer()));
+                castChoices(origSa, newSa);
                 if (origSa.usesTargeting()) {
                     try {
                         for (GameObject o : origSa.getTargets()) {
@@ -424,6 +425,23 @@ public class GameCopier {
      * copy's graveyard and could be cast again (mxs-32-g2 turn 8: the copy offered flashback where the real game passed,
      * 36 roots that did not match and 24 failed simulations at the scry that followed).
      */
+    /**
+     * What was chosen when the spell or ability was cast or activated and is read as it resolves: X and the optional
+     * costs paid (kicker). The copy's ability is the copied card's own (found by its text), which holds neither. Before,
+     * a Chord of Calling cast for X=1 resolved in every copy with X=0 and offered only the mana value 0 creatures, so
+     * the search root never matched (gen1 Yawgmoth search cell, 2026-12-12: all 10 "search failed").
+     */
+    private static void castChoices(SpellAbility origSa, SpellAbility newSa) {
+        if (origSa.getXManaCostPaid() != null) {
+            newSa.setXManaCostPaid(origSa.getXManaCostPaid());
+        }
+        for (forge.game.spellability.OptionalCost c : origSa.getOptionalCosts()) {
+            if (!newSa.isOptionalCostPaid(c)) {
+                newSa.addOptionalCost(c);
+            }
+        }
+    }
+
     private void castAs(Card origCard, SpellAbility origSa, Card newCard, SpellAbility newSa) {
         if (newCard == null || !origSa.isSpell() || origCard.getCastSA() == null) {
             return;
