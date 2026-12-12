@@ -1314,6 +1314,12 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
             }
 
             @Override
+            protected boolean askWhenOnlyPass() {
+                // lazy hand: "holds no answer" and "holds one but passes" are one node of the other seat
+                return LazyHand.ON && seat != rootSeat && client.lazyInTree();
+            }
+
+            @Override
             protected Card sourceInKind(List<Card> kind) {
                 if (anchor == null) {
                     return super.sourceInKind(kind);
@@ -1704,7 +1710,13 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
             }
             Set<String> usable = usableNames(controller, p, new ArrayList<>(reps.values()));
             if (usable.isEmpty()) {
-                count("lazy hand: no usable card in the pool");
+                count(ledger.excluded.isEmpty() ? "lazy hand: no usable card in the pool" : "lazy hand: nothing new to decide");
+                if (LAZY_TRACE) {
+                    System.out.printf("lazy hand: none usable at %s, stack %d, untapped lands %d, pool names %s%n",
+                        copyGame.getPhaseHandler().getPhase(), copyGame.getStack().size(),
+                        p.getCardsIn(ZoneType.Battlefield).stream().filter(c -> c.isLand() && !c.isTapped()).count(),
+                        reps.keySet());
+                }
                 return;
             }
             String point = String.join("/", path) + "#" + ledger.collapses;
@@ -1723,6 +1735,11 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
                     return;
                 }
             }
+            Set<Integer> after = new java.util.HashSet<>();
+            for (Card c : p.getCardsIn(ZoneType.Hand)) {
+                after.add(c.getId());
+            }
+            ledger.handAtLastCollapse = after; // the cards the swaps put there
             ledger.collapses++;
             LAZY_COLLAPSES.increment();
             LAZY_P_NONE.add(d.pNone());

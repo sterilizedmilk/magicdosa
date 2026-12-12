@@ -18,14 +18,14 @@ import java.util.function.Predicate;
  */
 public final class LazyHand {
     /** The prototype's switch (default off: main's search). */
-    public static final boolean ON = Boolean.getBoolean("magicdosa.search.lazyHand");
+    public static volatile boolean ON = Boolean.getBoolean("magicdosa.search.lazyHand");
     /**
      * Measurement (open decision D4): with the switch on, false keeps the other seat's public node keys but never
      * collapses (eager deals, plain SO-ISMCTS keys), to tell which part carries a difference.
      */
-    public static final boolean COLLAPSE = Boolean.parseBoolean(System.getProperty("magicdosa.search.lazyHand.collapse", "true"));
+    public static volatile boolean COLLAPSE = Boolean.parseBoolean(System.getProperty("magicdosa.search.lazyHand.collapse", "true"));
     /** Stratified draws at a collapse point (false: an independent uniform u per collapse; measurement). */
-    public static final boolean STRATIFY = Boolean.parseBoolean(System.getProperty("magicdosa.search.lazyHand.stratify", "true"));
+    public static volatile boolean STRATIFY = Boolean.parseBoolean(System.getProperty("magicdosa.search.lazyHand.stratify", "true"));
 
     private static final double GOLDEN = 0.6180339887498949;
 

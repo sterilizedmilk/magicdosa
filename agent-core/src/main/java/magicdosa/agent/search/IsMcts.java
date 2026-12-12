@@ -842,7 +842,13 @@ public final class IsMcts {
                 Edge last = path.get(path.size() - 1);
                 String key = d.seat() + "|" + d.infoKey();
                 node = last.next.get(key);
-                if (node == null) {
+                if (node == null && LazyHand.ON && d.seat() != root.seat && d.actions().size() == 1) {
+                    // lazy hand: the other seat's pass-only priority is a node (so "holds no answer" and "holds one but
+                    // passes" are one information set), but not a choice: the walk goes on through it, no expansion
+                    node = new Node(d.seat(), d.continuation());
+                    last.next.put(key, node);
+                    nodes[0]++;
+                } else if (node == null) {
                     // expansion: one new node per simulation, then the rollout policy plays on
                     created = new Node(d.seat(), d.continuation());
                     createdActions = d.actions();
