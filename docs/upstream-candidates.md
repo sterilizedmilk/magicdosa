@@ -313,6 +313,17 @@ Root-cause analysis of every entry (Forge file:line, minimal repro, scope, fix o
     ability counters have no public read or advance.
   A public clone (or read/advance for the counters) would let Forge's own `GameCopier`/`GameSimulator` copy without
   re-parsing too. Note only; no patch.
+- **Update (2026-12-12, user-approved copy-cost work):** our copy now clones cards on our side without a Forge change
+  (`CardPrototypes`): no `copyFrom`. For each paper card it builds three calibration copies with `getCard` and learns
+  which fields are shared, which belong to the game, which are IDs and which are the card's own. It then copies that
+  object graph field by field, rebasing IDs on the target game's counters (which it reads and advances by
+  reflection). Every training-deck card is supported. Clones equal fresh builds field by field (`CardPrototypesTest`),
+  and whole copies equal copies made without prototypes (`CardPrototypeCopyCheck`). A clone costs about 15-29% less
+  thread CPU than `getCard`. On the speed bench (roots-v3, same build, prototypes on/off, other jobs running) the copy
+  went from 3.98 to 3.62 ms per simulation (-9%). That is about 1% of a simulation (32-35 ms), within the bench's
+  noise; the search digest is unchanged (240b10c44726). The cost is unsafe field access against Forge's private layout: a Forge class change
+  makes a card unsupported (built by `getCard` again) or fails the plan check, never a silent difference. An upstream
+  clone API would still be the clean form.
 
 ## 18. No public way to score a board without GameStateEvaluator's combat simulation (2026-11-26)
 
