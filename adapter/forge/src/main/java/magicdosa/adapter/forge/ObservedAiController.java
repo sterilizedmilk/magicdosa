@@ -332,10 +332,29 @@ public class ObservedAiController extends PlayerControllerAi {
                 if (irreversible(m.getPayCosts())) {
                     return true; // a mana source that sacrifices or discards (an Eldrazi Spawn)
                 }
+                if (m.getSubAbility() != null) {
+                    return true; // Forge does not undo a mana ability with a sub-ability (a painland's damage)
+                }
+            }
+        }
+        // A mana source whose tapping triggers something (City of Brass: "whenever it becomes tapped, it deals 1 damage
+        // to you") is not undone either: Forge marks its mana ability not undoable when the trigger runs, so a failed
+        // payment leaves it tapped, its trigger on the stack and its mana floating (Yawgmoth mirror m7-g1 turn 8,
+        // 2026-12-12: Chord of Calling abandoned after paying, City of Brass kept tapped, the shadow out of step)
+        for (Card c : player.getGame().getCardsIn(ZoneType.Battlefield)) {
+            for (forge.game.trigger.Trigger t : c.getTriggers()) {
+                if (TAP_TRIGGERS.contains(t.getMode())) {
+                    return true;
+                }
             }
         }
         return false;
     }
+
+    /** Trigger modes that make Forge mark a mana ability not undoable when it runs (TriggerHandler.adjustUndoStack). */
+    private static final java.util.Set<forge.game.trigger.TriggerType> TAP_TRIGGERS = java.util.EnumSet.of(
+        forge.game.trigger.TriggerType.Taps, forge.game.trigger.TriggerType.TapsForMana,
+        forge.game.trigger.TriggerType.ManaAdded, forge.game.trigger.TriggerType.TapAll);
 
     private static boolean irreversible(forge.game.cost.Cost cost) {
         if (cost == null) {

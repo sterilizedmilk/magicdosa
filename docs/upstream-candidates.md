@@ -131,7 +131,10 @@ evidence, our workaround, the fix we would propose upstream. Newest first.
 - **Our handling (2026-11-14):** the Forge AI seat takes Forge's undo mark (`UndoManager.markForRollback`) and a
   session checkpoint before an action that can leave a paid cost behind, and takes the action back when it was
   abandoned (`ObservedAiController.playChosenSpellAbility`, commit 7398386): the game keeps what it paid, nothing of
-  the attempt reaches the event stream, and Forge AI does not retry it this turn. Several cases first filed here were
+  the attempt reaches the event stream, and Forge AI does not retry it this turn. 2026-12-12: a mana source whose
+  tapping triggers (City of Brass) or whose mana ability has a sub-ability (a painland's damage) counts as such a cost
+  too: Forge marks its mana ability not undoable, so a failed payment kept City of Brass tapped and its damage
+  (Yawgmoth mirror, Forge AI's Chord of Calling sized X counting a creature it then did not convoke). Several cases first filed here were
   not abandoned actions but a mana ability Forge AI played as its action without a reported event (fixed in
   37a2235).
 - **Fix upstream:** check the whole cost, mana included, before paying anything that cannot be undone, or rewind

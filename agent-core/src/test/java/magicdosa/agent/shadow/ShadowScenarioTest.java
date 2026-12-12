@@ -43,6 +43,59 @@ class ShadowScenarioTest {
     }
 
     /**
+     * Yawgmoth mirror m7-g1 turn 8 (shadow-recovery-1208 section 8, found 2026-12-12): Forge AI cast Chord of Calling,
+     * tapped its lands (City of Brass among them), could not pay the rest and abandoned the cast. Forge gave back what
+     * it could undo, but City of Brass's "becomes tapped" trigger makes its mana ability not undoable: it stayed tapped,
+     * its damage resolved and its mana floated, with no action in the record. The shadow could not replay that, the
+     * next recorded cast fell into the wrong step, and recovery 1 and 2 did not hold. The abandoned action is now taken
+     * back whole (as for the Eldrazi Spawn case, upstream candidate 8). Forge AI is made to try the cast here (X=1 with
+     * three lands, no creature to convoke); in the game it sized X counting a creature it then did not convoke.
+     */
+    @Test
+    void anAbandonedCastWithCityOfBrassIsTakenBackWhole() throws Exception {
+        for (String name : new String[] {"city-abandon-a", "city-abandon-b"}) {
+            Scenario s = new Scenario(name, 8, 1);
+            s.seat(0).deck("Forest", 50).deck("Viscera Seer", 10)
+                .library("Forest", "Forest", "Forest", "Forest", "Forest")
+                .hand("Viscera Seer")
+                .battlefield("Forest", "Forest");
+            s.seat(1).deck("Forest", 40).deck("Chord of Calling", 4).deck("City of Brass", 4).deck("Young Wolf", 8)
+                .deck("Yawgmoth, Thran Physician", 4)
+                .library("Yawgmoth, Thran Physician", "Young Wolf", "Forest", "Young Wolf", "Forest")
+                .hand("Chord of Calling", "Yawgmoth, Thran Physician")
+                .battlefield("City of Brass", "Forest", "Forest");
+            s.seat1Controller = (game, player, session) -> new magicdosa.adapter.forge.ObservedAiController(game, player,
+                    player.getLobbyPlayer(), session) {
+                private boolean tried;
+
+                @Override
+                public List<forge.game.spellability.SpellAbility> chooseSpellAbilityToPlay() {
+                    if (!tried && game.getPhaseHandler().getPlayerTurn() == player
+                            && game.getPhaseHandler().is(forge.game.phase.PhaseType.MAIN1)) {
+                        tried = true;
+                        forge.game.card.Card chord = player.getCardsIn(forge.game.zone.ZoneType.Hand).stream()
+                            .filter(c -> c.getName().equals("Chord of Calling")).findFirst().orElseThrow();
+                        forge.game.spellability.SpellAbility sa = chord.getFirstSpellAbility();
+                        sa.setActivatingPlayer(player);
+                        sa.setXManaCostPaid(1); // {1}{G}{G}{G} with three lands: the payment fails after tapping them
+                        List<forge.game.spellability.SpellAbility> out = new java.util.ArrayList<>();
+                        out.add(sa);
+                        return out;
+                    }
+                    return super.chooseSpellAbilityToPlay();
+                }
+            };
+            ShadowGame.Result r = s.play(2);
+            assertEquals(1, s.sessionStats.notes().getOrDefault("Forge AI action abandoned after paying, taken back: Chord of Calling", 0),
+                s.name + ": the abandoned cast was not taken back: " + s.sessionStats.notes());
+            assertTrue(s.events.stream().noneMatch(e -> e.getTurn() == 8 && (e.hasDamage() || e.hasZoneMove()
+                && e.getZoneMove().getFrom() == magicdosa.protocol.v1.Zone.ZONE_STACK)),
+                s.name + ": something of the abandoned cast reached the record (City of Brass's damage, the card back to hand)");
+            clean(r);
+        }
+    }
+
+    /**
      * Section 8 of shadow-recovery-1208 (Azorius mirror m5-g1 turn 16, 2026-12-09): the other seat's Narset looks at its
      * top four and takes one; the three others go to the bottom unnamed. The shadow had put the cards the record takes
      * next on top in a row (the one Narset takes, then the card a later draw takes), so its own Narset sent the later
