@@ -25,6 +25,7 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicReference;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -33,7 +34,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * The copier makes the same copy of the same state (2026-12-13): Forge's Trigger.copy set the trigger's card state on
  * the original's overriding ability (a shallow clone still shares it), so copying a game holding Mishra's Bauble's
  * queued "next turn" draw cleared that draw's card state in the original, and the second copy of the game differed
- * from the first. Copying must leave the original as it was, and two copies must be alike.
+ * from the first. Copying must leave the original as it was, and two copies must be alike. Also: the copier set a
+ * player's descend count and then filled the graveyards, which counted the permanent cards there again.
  */
 class GameCopierAlikeTest {
 
@@ -103,6 +105,14 @@ class GameCopierAlikeTest {
         Game second = new GameCopier(game).withSideboards(true).makeCopy();
         GameGraphDiff.Result twice = GameGraphDiff.games(first, second, 5);
         assertTrue(twice.same(), "two copies of one state: " + twice.differences);
+        // a copy of a copy: its abilities take new IDs (the counters go on from the copy's), but the game is the same;
+        // the descend count (the Bauble in the graveyard) was counted again by every copy
+        Game ofCopy = new GameCopier(first).withSideboards(true).makeCopy();
+        for (int i = 0; i < game.getPlayers().size(); i++) {
+            int was = game.getPlayers().get(i).getDescended();
+            assertEquals(was, first.getPlayers().get(i).getDescended(), "a copy keeps the descend count");
+            assertEquals(was, ofCopy.getPlayers().get(i).getDescended(), "a copy of a copy keeps the descend count");
+        }
     }
 
     private static Trigger queuedTrigger(Game g) throws Exception {

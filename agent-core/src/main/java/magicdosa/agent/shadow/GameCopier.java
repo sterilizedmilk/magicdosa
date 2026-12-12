@@ -205,6 +205,11 @@ public class GameCopier {
 
         pt = CopyCost.t(); pb = CopyCost.b();
         copyGameState(newGame, aiPlayer);
+        // Zone.add counts a nontoken permanent card put into a graveyard as descended; the copy's graveyards are
+        // filled after the count was copied, so each copy (and each copy of a copy) counted them again
+        for (Map.Entry<Player, Player> e : playerMap.entrySet()) {
+            e.getValue().setDescended(e.getKey().getDescended());
+        }
         CopyCost.add("c02.gameState(cards)", pt, pb);
         pt = CopyCost.t(); pb = CopyCost.b();
         copyManaPools(newGame);
