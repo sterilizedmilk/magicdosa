@@ -840,7 +840,7 @@ public class GameCopier {
             // by it, as the real game's does (oracle_id, face); without it a copy showed every such token by its
             // fallback key (2026-12-02 root-observation check: Monk, Food tokens)
             Card result = c.getPaperCard() instanceof forge.item.PaperToken token
-                ? CardFactory.getCard(token, newOwner, c.getId(), newGame)
+                ? CardPrototypes.getCard(token, newOwner, c.getId(), newGame)
                 : new TokenInfo(c).makeOneToken(newOwner, c.getId());
             new CardCopyService(c).copyCopiableCharacteristics(result, null, null);
             // a token copy of a transforming (or otherwise multi-faced) permanent has its other faces too, and may be
@@ -861,7 +861,7 @@ public class GameCopier {
                 newCard = new Card(c.getId(), hidden_info_card, newGame);
                 newCard.setOwner(newOwner);
             } else {
-                newCard = CardFactory.getCard(c.getPaperCard(), newOwner, c.getId(), newGame);
+                newCard = CardPrototypes.getCard(c.getPaperCard(), newOwner, c.getId(), newGame);
             }
             newCard.setCommander(c.isCommander());
             return newCard;
