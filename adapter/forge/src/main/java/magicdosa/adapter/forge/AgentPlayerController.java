@@ -1068,16 +1068,17 @@ public class AgentPlayerController extends ObservedAiController {
                                                                Player relatedPlayer, Map<String, Object> params) {
         List<T> options = new ArrayList<>();
         optionList.forEach(options::add);
-        showDug(delayedReveal, options);
+        List<Card> dug = session.knowsDugCardsWhileChoosing() ? showDug(delayedReveal, options) : showDugOnly(delayedReveal, options);
         if (options.isEmpty()) {
             return null;
         }
         if (options.size() == 1 && !isOptional) {
             return options.get(0);
         }
-        List<T> chosen = cardChoices.chooseEntities("chooseSingleEntityForEffect", options, isOptional ? 0 : 1, 1, sa, title,
+        List<T> chosen = session.whileShown(decider, dug, () -> cardChoices.chooseEntities("chooseSingleEntityForEffect", options,
+            isOptional ? 0 : 1, 1, sa, title,
             () -> Asking.one(forgeAi(() -> super.answerChooseSingleEntityForEffect(optionList, delayedReveal, sa, title, isOptional,
-                relatedPlayer, params))));
+                relatedPlayer, params)))));
         if (chosen == null) {
             return forgeAi(() -> super.answerChooseSingleEntityForEffect(optionList, delayedReveal, sa, title, isOptional, relatedPlayer, params));
         }
@@ -1090,14 +1091,15 @@ public class AgentPlayerController extends ObservedAiController {
                                                                  Player relatedPlayer, Map<String, Object> params) {
         List<T> options = new ArrayList<>();
         optionList.forEach(options::add);
-        showDug(delayedReveal, options);
+        List<Card> dug = session.knowsDugCardsWhileChoosing() ? showDug(delayedReveal, options) : showDugOnly(delayedReveal, options);
         int lo = Math.min(min, options.size());
         int hi = Math.min(max, options.size());
         if (hi == 0 || (lo == hi && hi == options.size())) {
             return new ArrayList<>(options.subList(0, hi));
         }
-        List<T> chosen = cardChoices.chooseEntities("chooseEntitiesForEffect", options, lo, hi, sa, title,
-            () -> forgeAi(() -> super.answerChooseEntitiesForEffect(optionList, min, max, delayedReveal, sa, title, relatedPlayer, params)));
+        List<T> chosen = session.whileShown(decider, dug, () -> cardChoices.chooseEntities("chooseEntitiesForEffect", options, lo, hi,
+            sa, title,
+            () -> forgeAi(() -> super.answerChooseEntitiesForEffect(optionList, min, max, delayedReveal, sa, title, relatedPlayer, params))));
         return chosen == null
             ? forgeAi(() -> super.answerChooseEntitiesForEffect(optionList, min, max, delayedReveal, sa, title, relatedPlayer, params))
             : chosen;
@@ -1112,9 +1114,15 @@ public class AgentPlayerController extends ObservedAiController {
      * Azorius: 1,428 decisions without search, most turns starting at such a choice). The candidates are shown by the
      * choice itself.
      */
-    private void showDug(DelayedReveal dug, java.util.Collection<?> options) {
+    /**
+     * The dug cards that are not among the options (looked at, not choosable), shown to the decider; returned so the
+     * choice runs with them shown too ({@link SeatKnowledge#whileShown}): the seat knows them while it chooses. Before,
+     * only the options were, so a search at this choice dealt the other looked-at cards anew and every copy offered
+     * other cards (Narset, Parter of Veils' -2, gen1 Azorius search cell 2026-12-12: 2 "search failed").
+     */
+    private List<Card> showDug(DelayedReveal dug, java.util.Collection<?> options) {
         if (dug == null || !session.showsDugCards() || !dug.getZone().contains(ZoneType.Library)) {
-            return;
+            return List.of();
         }
         Set<Integer> ids = new java.util.HashSet<>();
         dug.getCards().forEach(v -> ids.add(v.getId()));
@@ -1129,6 +1137,13 @@ public class AgentPlayerController extends ObservedAiController {
         if (!others.isEmpty()) {
             session.showTo(decider, others);
         }
+        return others;
+    }
+
+    /** A record from before protocol 47: the dug cards are shown, but not kept known while the seat chooses. */
+    private List<Card> showDugOnly(DelayedReveal dug, java.util.Collection<?> options) {
+        showDug(dug, options);
+        return List.of();
     }
 
     @Override
