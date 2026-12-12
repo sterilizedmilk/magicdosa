@@ -181,6 +181,8 @@ public final class IsMcts {
             out.inheritedNodes = inherited.nodes();
             simulations = Math.max(budget - root.visits, n);
         }
+        // measurement only: -Dmagicdosa.search.armTrace prints each root arm's simulation values after the search
+        java.util.Map<String, double[]> armTrace = ARM_TRACE ? new java.util.LinkedHashMap<>() : null;
         Map<String, Double> rootLogits = gumbel != null && gumbel.policyPrior()
             ? rootLogits(game, rootActions, arms, gumbel.priorMix()) : null;
         root.logits = rootLogits;
@@ -234,6 +236,13 @@ public final class IsMcts {
             }
             out.determinizations++;
             out.depth(walk.path.size());
+            if (armTrace != null) {
+                armTrace.computeIfAbsent(walk.path.get(0).action, a -> new double[3]);
+                double[] st = armTrace.get(walk.path.get(0).action);
+                st[0]++;
+                st[1] += v;
+                st[2] += v * v;
+            }
             if (walk.created != null && game.leafIsNetwork()) {
                 walk.created.netValue = walk.created.seat == root.seat ? v : 1 - v; // the network's value of that node
             }
@@ -244,6 +253,13 @@ public final class IsMcts {
                 e.visits++;
                 e.reward += at.seat == root.seat ? v : 1 - v;
             }
+        }
+        if (armTrace != null) {
+            // measurement only (docs/search-lazy-hand.md): per root arm, the simulations, mean and SD of their values
+            StringBuilder b = new StringBuilder("arm trace:");
+            armTrace.forEach((a, st) -> b.append(String.format(" | %s n=%d mean=%.4f sd=%.4f", abbreviate(a).replace('|', '/'), (long) st[0],
+                st[1] / st[0], Math.sqrt(Math.max(0, st[2] / st[0] - (st[1] / st[0]) * (st[1] / st[0]))))));
+            System.out.println(b);
         }
         long[] visits = new long[n];
         double reward = 0;
@@ -762,6 +778,8 @@ public final class IsMcts {
         }
         return fallback;
     }
+
+    static final boolean ARM_TRACE = Boolean.getBoolean("magicdosa.search.armTrace");
 
     private static String abbreviate(String s) {
         return s.length() > 160 ? s.substring(0, 160) + "..." : s;

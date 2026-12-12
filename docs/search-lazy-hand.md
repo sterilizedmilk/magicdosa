@@ -98,6 +98,13 @@ sample from the right distribution.
   its content (`CanonicalKey` names objects outside the key by content), so "cast Lightning Bolt" has one name in every
   simulation. "pass" is one action. The node is the same in every deal: the tree grows below the other seat's decisions
   instead of ending there.
+- **Pass-only priorities are nodes too.** The adapter does not ask a priority whose only action is passing (Q14), so
+  "holds no answer" used to skip the other seat's node while "holds one but passes" went through it, and the root seat's
+  next node sat under two different tree paths: the two cases were not one information set. With the switch on, the
+  copy's controller asks the other seat's in-tree priority even with pass alone (`askWhenOnlyPass`, adapter hook,
+  default off), and IS-MCTS walks through a single-action node of the other seat without expanding there (it is not a
+  choice). Measured on the scenario test: seat 1 met 339 tree decisions under 103 keys with the switch on, 44 under 27
+  eager (eager meets only the priorities where its dealt hand holds a Bolt, and almost every one is new).
 - Which actions a simulation offers depends on the collapse; IS-MCTS's availability counts handle that, as for any
   determinization-dependent action set. The frequency with which the walk takes "cast X" at such a node is
   P(X usable in this sample) × P(the node's selection picks X | usable): the product the design doc names. The first
