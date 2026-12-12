@@ -62,6 +62,15 @@ public final class SearchProbe {
         public int oppBlocks;
         /** Dealt hand cards out of the other seat's hand at the leaf, by where they are. */
         public final List<String> hiddenLeft = new ArrayList<>();
+        /** Each dealt hand card's first move out of the hand, "name->zone" (Stack: cast; Exile: often a pitch cost). */
+        public final List<String> handMoves = Collections.synchronizedList(new ArrayList<>());
+        final Set<Integer> moved = new HashSet<>();
+        /** Times the other seat held priority before the leaf (each a Forge AI decision that reads its whole hand). */
+        public int oppPriority;
+        /** Lands the other seat played (from its hand). */
+        public int oppLands;
+        /** Spells the root seat cast (names; a discard / reveal spell looks at the dealt hand). */
+        public final List<String> rootCasts = Collections.synchronizedList(new ArrayList<>());
     }
 
     public final List<Sim> sims = new ArrayList<>();
@@ -255,8 +264,13 @@ public final class SearchProbe {
 
         @com.google.common.eventbus.Subscribe
         public void cast(forge.game.event.GameEventSpellAbilityCast e) {
-            if (e.si() == null || e.si().isTrigger() || e.si().getActivatingPlayer() == null
-                    || e.si().getActivatingPlayer().getId() != opp.getId()) {
+            if (e.si() == null || e.si().isTrigger() || e.si().getActivatingPlayer() == null) {
+                return;
+            }
+            if (e.si().getActivatingPlayer().getId() != opp.getId()) {
+                if (e.sa().isSpell() && e.sa().getHostCard() != null) {
+                    s.rootCasts.add(e.sa().getHostCard().getName());
+                }
                 return;
             }
             var host = e.sa().getHostCard();
@@ -273,6 +287,38 @@ public final class SearchProbe {
                 }
             }
             s.oppActions.add((spell ? "cast " : "activated ") + (host == null ? "?" : host.getName()) + (hidden ? " [hand]" : ""));
+        }
+
+        @com.google.common.eventbus.Subscribe
+        public void priority(forge.game.event.GameEventPlayerPriority e) {
+            if (e.priority() != null && e.priority().getId() == opp.getId()) {
+                synchronized (s) {
+                    s.oppPriority++;
+                }
+            }
+        }
+
+        @com.google.common.eventbus.Subscribe
+        public void land(forge.game.event.GameEventLandPlayed e) {
+            if (e.player() != null && e.player().getId() == opp.getId()) {
+                synchronized (s) {
+                    s.oppLands++;
+                }
+            }
+        }
+
+        @com.google.common.eventbus.Subscribe
+        public void zone(forge.game.event.GameEventCardChangeZone e) {
+            if (e.card() == null || e.from() == null || e.from().zoneType() != ZoneType.Hand
+                    || !s.oppHandIds.contains(e.card().getId())) {
+                return;
+            }
+            synchronized (s) {
+                if (!s.moved.add(e.card().getId())) {
+                    return;
+                }
+            }
+            s.handMoves.add(e.card().getName() + "->" + (e.to() == null ? "?" : e.to().zoneType()));
         }
 
         @com.google.common.eventbus.Subscribe

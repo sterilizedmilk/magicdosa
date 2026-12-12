@@ -67,7 +67,8 @@ public final class SearchEfficiency {
     static final String SIM_HEADER = String.join("\t", "deck", "log", "decision", "search", "rep", "sim", "arm", "round",
         "index", "value", "steps", "created", "leaf", "failure", "us_copy", "us_deal", "us_path", "us_after", "us_net_tree",
         "us_net_leaf", "us_net_other", "net_calls", "opp_casts", "opp_acts", "opp_blocks", "opp_hidden", "hidden_left",
-        "opp_hand_instant", "opp_hand", "opp_actions", "hidden_left_where");
+        "opp_hand_instant", "opp_hand", "opp_actions", "hidden_left_where", "opp_priority", "opp_lands", "hand_moves",
+        "root_casts");
 
     static void run(Path list, String prefix, int shard, int shards) throws Exception {
         magicdosa.adapter.forge.CardKeys keys = magicdosa.adapter.forge.CardKeys.load();
@@ -261,6 +262,7 @@ public final class SearchEfficiency {
             String.valueOf(s.netCalls), String.valueOf(s.oppCasts), String.valueOf(s.oppActivations),
             String.valueOf(s.oppBlocks), String.valueOf(s.oppHiddenActions), String.valueOf(s.hiddenLeft.size()),
             String.valueOf(s.oppHandInstant), String.join("|", s.oppHand), String.join("|", s.oppActions),
-            String.join("|", s.hiddenLeft));
+            String.join("|", s.hiddenLeft), String.valueOf(s.oppPriority), String.valueOf(s.oppLands),
+            String.join("|", s.handMoves), String.join("|", s.rootCasts));
     }
 }
