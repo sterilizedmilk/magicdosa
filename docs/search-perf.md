@@ -229,3 +229,38 @@ network run).
 **Boundary value against the first request's value on the same states** (`measure`, 1x, 583 horizons): mean absolute
 difference 0.081 with the active player's observation (the default), 0.122 with the root seat's. `measure` prints the
 same 52 searches as `first-request`. Values are P(win) in [0, 1] for the root seat.
+
+## Mana-only permanents left out of Forge's ability enumeration (2026-12-13, d844e70)
+
+At a priority stop, `PriorityWindow.legalActions` asks Forge for every card's spell abilities
+(`ComputerUtilAbility.getSpellAbilities`, 20.8% of search time in a JFR of the 12-12 replay set). The mana-payment
+filter then drops every mana-only ability anyway. Now a battlefield permanent whose abilities are only plain mana or
+filter abilities (or the land's own play ability) is left out before Forge enumerates it. This applies only when nothing
+could give it another ability or cost:
+- no `mayPlay`;
+- no alternative-cost statics;
+- no Piracy;
+- no ability-granting statics affecting the stack.
+
+Forge then creates no ability copies for it, so the per-game ability-ID counter does not move. Switches:
+`-Dmagicdosa.legalActions.skipManaOnly` (default true), and `-Dmagicdosa.check.manaOnlySkip=true` (runs both paths and
+counts differences).
+
+Checks (rule ①):
+- **Fixed-seed SearchReplay** (3 rejudge-gen1 logs, gen1 leaf, 118 searches): the digest is identical to main.
+- **Check mode:** 73,007 requests, 0 different.
+
+Untimed, `search.simulation` dropped from 740 s to 617 s (−17%).
+
+**Timed bench** (`speed-regress.sh`, roots-v3, 90 searches, 3,492 simulations, under `perf/lock`, alternating):
+
+| run | build | ms/decision | ms/sim | thread CPU ms/sim | digest |
+| --- | --- | ---: | ---: | ---: | --- |
+| 1 | main b9d42d4 | 1428.9 | 36.83 | 35.77 | 240b10c44726 |
+| 1 | d844e70 | 1267.6 | 32.67 (−11.3%) | 31.74 (−11.3%) | 240b10c44726 |
+| 2 | main b9d42d4 | 1290.3 | 33.26 | 32.34 | 240b10c44726 |
+| 2 | d844e70 | 1116.1 | 28.77 (−13.5%) | 28.02 (−13.4%) | 240b10c44726 |
+
+The searches are identical (same digest), and ms/sim is 11–14% lower. The bench recorded one other job on the main
+runs (`other_jobs` 1) and none on the d844e70 runs. The drop between run 1 and run 2 of the same build (about 10%) is
+machine noise. The within-pair ratios agree.
