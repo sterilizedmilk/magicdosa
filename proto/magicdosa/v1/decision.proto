@@ -627,6 +627,10 @@ enum SearchSkipReason {
   SEARCH_SKIP_REASON_STACK_NOT_COPYABLE = 8;
   // A decision inside an action whose priority decision was not searched in this step (no anchor to replay from).
   SEARCH_SKIP_REASON_NO_ANCHOR = 9;
+  // protocol 50 (2026-12-14 user decision, delegation removal from generation 2): a decision kind the real game answers
+  // by the policy head alone, never searched, instead of the shadow's Forge AI (ordering: trigger order, cards put into
+  // a graveyard; switch -Dmagicdosa.delegation.order.network). Value target only, never a policy target.
+  SEARCH_SKIP_REASON_NETWORK_BY_KIND = 10;
 }
 
 // Optional diagnostics (design: "후보별 확률, 가치, 전략별 승률").

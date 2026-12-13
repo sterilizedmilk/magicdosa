@@ -609,6 +609,21 @@ final class ShadowSearchBridge {
                 .setChosen(0).setMethod(SINGLE_CANDIDATE)).build();
     }
 
+    /**
+     * 12-14 delegation removal, kind 4 (user decision, from generation 2; switch {@code
+     * -Dmagicdosa.delegation.order.network}, default off): an ordering the shadow would hand to its Forge AI (trigger
+     * order, cards put into a graveyard) is answered by the policy head alone, never searched (the user's design: the
+     * real game decides ordering by the network; in copies it is already a tree or playout decision, P3).
+     */
+    boolean networkOrder(DecisionRequest real) {
+        if (!Boolean.getBoolean("magicdosa.delegation.order.network") || shadowGame.live.search() == null) {
+            return false;
+        }
+        return real.getType() == magicdosa.protocol.v1.DecisionType.DECISION_TYPE_TRIGGER_ORDER
+            || real.getType() == magicdosa.protocol.v1.DecisionType.DECISION_TYPE_CHOOSE_CARDS
+                && real.getConstraints().getOrdered() && shadowGame.session.askingMethod().startsWith("orderMoveToZoneList");
+    }
+
     /** P4′: the policy head's answer to an unsearchable root, its steps marked search skipped for {@code why}. */
     DecisionResponse policyWhereUnsearchable(DecisionRequest real, magicdosa.protocol.v1.SearchSkipReason why) {
         if (magicdosa.agent.search.ForgeSearchGame.nothingFits(real)) {

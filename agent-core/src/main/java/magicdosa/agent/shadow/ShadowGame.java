@@ -1404,6 +1404,11 @@ public final class ShadowGame {
                     resp = searchBridge.policyWhereUnsearchable(real, unsearchable);
                     resp = searchBridge.judgeCombat(real, resp);
                     live.answer(resp, "policy head (unsearchable)");
+                } else if (shadowRecovery.stage != 3 && searchBridge.networkOrder(real)) {
+                    // 12-14 delegation removal, kind 4 (switch, default off): ordering by the policy head alone
+                    resp = searchBridge.policyWhereUnsearchable(real, magicdosa.protocol.v1.SearchSkipReason.SEARCH_SKIP_REASON_NETWORK_BY_KIND);
+                    live.searched(null, java.util.Map.of("policy head: ordering, " + real.getType().name().replace("DECISION_TYPE_", ""), 1));
+                    live.answer(resp, "policy head (ordering)");
                 } else if (shadowRecovery.stage != 3) {
                     if (live.search() == null || searchBridge.stackBlocks(real)
                             || !(magicdosa.agent.search.ForgeSearchGame.rootWithoutAnchor(real)

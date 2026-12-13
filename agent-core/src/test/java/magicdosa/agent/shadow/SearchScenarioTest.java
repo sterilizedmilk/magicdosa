@@ -108,6 +108,48 @@ class SearchScenarioTest {
     }
 
     /**
+     * 12-14 delegation removal, kind 4 (protocol 50, switch {@code -Dmagicdosa.delegation.order.network}, default off):
+     * the real game's trigger order (two prowess triggers) is the policy head's alone, not the shadow's Forge AI's.
+     */
+    @Test
+    void theRealTriggerOrderIsThePolicyHeadsWithTheSwitchOn() throws Exception {
+        String key = "magicdosa.delegation.order.network";
+        magicdosa.agent.model.LeafNetwork.use(new FlatNetwork(), "flat");
+        try {
+            for (boolean on : new boolean[] {false, true}) {
+                System.setProperty(key, Boolean.toString(on));
+                Scenario s = new Scenario("search-order-network-" + on, 5, 0);
+                s.seat(0).deck("Mountain", 30).deck("Lightning Bolt", 26).deck("Monastery Swiftspear", 4)
+                    .library("Mountain", "Lightning Bolt", "Mountain", "Mountain")
+                    .hand("Lightning Bolt", "Lightning Bolt", "Mountain")
+                    .battlefield("Mountain", "Mountain", "Monastery Swiftspear", "Monastery Swiftspear");
+                s.seat(1).deck("Forest", 60)
+                    .library("Forest", "Forest", "Forest", "Forest")
+                    .hand("Forest")
+                    .battlefield("Forest", "Forest");
+                s.search = SearchConfig.of(12);
+                ShadowGame.Result r = s.play(1);
+                String why = s.stats.line();
+                System.out.println("order network scenario " + on + ": " + why);
+                assertEquals(r.decisions, r.decisionsMatched, why);
+                int byNetwork = s.stats.search.getOrDefault("policy head: ordering, TRIGGER_ORDER", 0);
+                if (on) {
+                    assertTrue(byNetwork > 0, why);
+                    assertEquals(0, s.sessionStats.delegatedByType().getOrDefault(magicdosa.protocol.v1.DecisionType.DECISION_TYPE_TRIGGER_ORDER, 0),
+                        why + " real delegations " + s.sessionStats.delegated());
+                } else {
+                    assertEquals(0, byNetwork, why);
+                    assertTrue(s.sessionStats.delegatedByType().getOrDefault(magicdosa.protocol.v1.DecisionType.DECISION_TYPE_TRIGGER_ORDER, 0) > 0,
+                        why + " real delegations " + s.sessionStats.delegated());
+                }
+            }
+        } finally {
+            System.clearProperty(key);
+            magicdosa.agent.model.LeafNetwork.use(null, "");
+        }
+    }
+
+    /**
      * P4′ (protocol 31, switch default off): a priority decision with a triggered ability on the stack (prowess, which a
      * search copy cannot hold) is the policy head's, not the shadow's Forge AI's; off, it is delegated as before.
      */
