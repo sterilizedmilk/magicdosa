@@ -401,7 +401,7 @@ class Loop:
         if reserved is None and not evaluation:
             try:
                 props += league.explore_mulligan_prop(self.lg)   # self-play: both seats (user decision 2026-12-08)
-                props += league.sideboard_prop(self.lg)   # self-play: both seats (audit 1214 D1, generation 2 on)
+                props += league.sideboard_prop(self.lg)   # self-play: both seats (audit 1214 D1, user 12-14: from generation 1)
             except SystemExit as e:
                 raise StepFailed(str(e))
             # each side is its own agent-core: a side randomizes when its deck is on and has its p / f (self-play is

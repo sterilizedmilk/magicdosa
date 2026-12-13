@@ -125,7 +125,7 @@ DEFAULT_CONFIG: Dict = {
     # probability, drawn from the decision seed; the row is not a value target). Never on the holdout, gates,
     # promotion, benchmark or acceptance; the property itself is refused in search.props / selfplay.props.
     # Random sideboarding (audit 1214 D1, design 학습·평가 Bo3·사이드보딩: the match module starts from random swaps; the
-    # user let gen1 go without it on 12-14, generation 2 on has it): self-play runs get -Dmagicdosa.sideboard=<sideboard>
+    # user 12-14: from generation 1, "1세대부터 무작위로 사이드보딩해"): self-play runs get -Dmagicdosa.sideboard=<sideboard>
     # (both seats, a random plan of up to 15 swaps from the 75 before games 2 and 3). "none" keeps the main 60. Never on
     # the holdout, gates, promotion, benchmark or acceptance (agent-core's default is none); the property itself is
     # refused in search.props / selfplay.props.

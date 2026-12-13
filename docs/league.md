@@ -264,7 +264,7 @@ User directive 2026-11-29, item 6.
     15+) no explored mulligan in at least 60 value-network MULLIGAN rows (`pregame_metrics.explore_problems`).
     `finetune --allow-no-explore-mulligan` trains on them anyway, with a warning.
 - **Random sideboarding** (audit 1214 D1; design 학습·평가 "Bo3 매치 처리와 사이드보딩": the match module starts from
-  random swaps; the user let gen1 go without it on 12-14, generation 2 on has it): `selfplay.sideboard` (default
+  random swaps; user decision 12-14: from generation 1, "1세대부터 무작위로 사이드보딩해"): `selfplay.sideboard` (default
   `random`) becomes `-Dmagicdosa.sideboard=random` on self-play runs only, for both seats.
   - Before games 2 and 3 each agent seat draws a plan from its registered 75 (`magicdosa.agent.policy.RandomSideboard`):
     k swaps, uniform in [0, 15] (`-Dmagicdosa.sideboard.maxSwaps`), k sideboard cards and k main-deck cards chosen

@@ -689,7 +689,7 @@ def test_exploration_mulligans_are_on_self_play_only(root):
 
 
 def test_random_sideboarding_is_on_self_play_only(root, monkeypatch):
-    # audit 1214 D1 (generation 2 on): self-play runs sideboard at random, both seats; the holdout and evaluation runs
+    # audit 1214 D1 (user 12-14: from generation 1): self-play runs sideboard at random, both seats; the holdout and evaluation runs
     # never do, and the property is refused in the props lists
     lp = loop.Loop(root, executor=Fake())
     assert league.sideboard_props(lp.selfplay_plan()["props"]) == ["-Dmagicdosa.sideboard=random"]
