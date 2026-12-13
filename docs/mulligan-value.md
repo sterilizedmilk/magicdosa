@@ -25,28 +25,34 @@ The module keeps when keep ≥ mulligan, and keeps at four cards in any case.
 ## The table (`magicdosa.agent.shadow.MulliganTable`)
 
 The method was changed the same day. User: "그냥 2멀도 7장으로 평가하면 안되나". The first version took the best bottom
-cards over every combination and a max over further mulligans, with 42,000 evaluations; it was not kept.
+cards over every combination and a max over further mulligans, with 42,000 evaluations; it was not kept. Until
+2026-12-13 each level was the mean value of the BOTTOM_CARDS state right after the mulligan (seven cards, before the
+bottom cards; `PregameValue.bottomState`), one evaluation per hand, 6,000 per table.
 
-The value of taking a mulligan depends on the seat's own 60, play or draw and the mulligans taken. It does not depend on
-the hand thrown away. For each level the value network values the decision state right after the mulligan:
-- seven cards dealt from the seat's own current 60 (no hidden information),
-- m mulligans taken,
-- before the bottom cards, i.e. Forge's BOTTOM_CARDS request there (`PregameValue.bottomState`).
+**2026-12-13 (mulligan calibration review, fix A, on branch `claude/mulligan-fixes-1213`, not merged; the user
+decides):** the review (`E:/magicdosa-runs/metrics/mulligan-calibration-1213.md`) found that the value head rates the
+BOTTOM_CARDS state about 0.07 below the MULLIGAN state that follows it on the same hands (gen1 0.282 vs 0.356 on 265
+real self-play hands). Because the keep value is a MULLIGAN-state value, the table never mulliganed, even landless
+sevens (gen1 0.281 vs V(6) 0.247). Each level now values the same state as the keep value:
+- seven cards dealt from the seat's own current 60 after m mulligans,
+- the best m of them on the bottom (every combination, as the BOTTOM_CARDS decision picks them),
+- the MULLIGAN request on the hand that is left (`PregameValue.header`).
 
-| Level | Meaning | Hands (`magicdosa.pregame.hands`) |
-| --- | --- | --- |
-| V(6) | one mulligan taken (to six) | 2,000 |
-| V(5) | two mulligans taken | 2,000 |
-| V(4) | three mulligans taken; the seat must keep at four | 2,000 |
+The dealt cards carry their own characteristics (from the shadow game's cards, `PregameValue.cardsOf`). The library
+summary (`derived_inputs.my_library`) of a dealt or bottomed position is computed for that position
+(`PregameValue.library`). Before, a dealt card kept the characteristics of the real hand card in its slot, and every
+dealt position kept the real hand's library summary. The levels go backwards, with a further mulligan taken where it is
+worth more:
 
-- Each level's value is the mean over its hands. There is one evaluation per hand: no bottom combinations and no max
-  over further mulligans, because the state's value includes the later choices (bottom cards, keep, a further
-  mulligan) as the network learned them from that request's outcome.
-- **Cost:** 6,000 evaluations per table.
-- A MULLIGAN with m mulligans taken compares the hand's keep value with V(6 − m). At four cards the seat keeps. Going
-  below four is not valued.
-- **Batching:** the states are valued in batches of 32 (`magicdosa.pregame.batch`, `Evaluator.evaluateBatch`: one
-  padded ONNX batch) on 4 threads (`magicdosa.pregame.threads`).
+| Level | Meaning | Hands | Evaluations |
+| --- | --- | --- | --- |
+| V(4) | mean keep value after three mulligans (the seat must keep at four) | 250 (`magicdosa.pregame.hands4`, hands/8) | 35 each |
+| V(5) | mean of max(keep, V(4)) after two mulligans | 500 (`magicdosa.pregame.hands5`, hands/4) | 21 each |
+| V(6) | mean of max(keep, V(5)) after one mulligan | 2,000 (`magicdosa.pregame.hands`) | 7 each |
+
+- **Cost:** 33,250 evaluations per table (6,000 before), one hand's combinations per batch on 4 threads
+  (`magicdosa.pregame.threads`).
+- A MULLIGAN with m mulligans taken compares the hand's keep value with V(6 − m). At four cards the seat keeps.
 - **Cache:** a table is computed once per seat and key, and reused by the match's later games.
   - The key holds the match ID, the seat, the own 60, play or draw, and the model file with its sha256.
   - The opponent's deck is not in it: what the seat learns of it in earlier games would make every game compute again.
@@ -59,7 +65,7 @@ the hand thrown away. For each level the value network values the decision state
   - So the same seed gives the same values, whatever the threads do.
   - `cached` is told by the request (the first request of a key records "computed"), so a same-seed rerun in a JVM that
     still holds the table records the same flags (`MulliganValueMatchTest`).
-- **Training data for these states:** the states valued are the BOTTOM_CARDS requests of the self-play data. They are
+- **Training data for these states (until 2026-12-13; the table now values MULLIGAN requests after the bottom cards):** the states valued were the BOTTOM_CARDS requests of the self-play data. They are
   value rows like every decision row, never policy targets. gen1's self-play (league-e11-selfplay/gen1, 534 games)
   holds:
 

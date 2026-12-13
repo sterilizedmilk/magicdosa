@@ -81,17 +81,40 @@ class MulliganTableTest {
     }
 
     /**
-     * Worth a tenth per card the seat keeps after its mulligans (7 - m): V(6) .6, V(5) .5, V(4) .4. Every state it is
-     * asked is the decision state after a mulligan: BOTTOM_CARDS, seven cards, m to pick.
+     * Worth {@code perCard[7 - m]} for the 7 - m cards the seat keeps after its mulligans. Every state it is asked is
+     * the keep decision after a mulligan (2026-12-13): a MULLIGAN request, 7 - m cards in hand, the m bottom cards
+     * known at the library bottom.
      */
     private static final class Kept implements Evaluator {
+        private final double[] byHand;
+
+        Kept(double... byHand) {
+            this.byHand = byHand;
+        }
+
+        Kept() {
+            this(0, 0, 0, 0, 0.4, 0.5, 0.6, 0.7);
+        }
+
         @Override
         public Evaluation evaluate(DecisionRequest r, List<Integer> candidates, List<Integer> chosen) {
             int m = r.getObservation().getPlayers(r.getSeat()).getMulligans();
-            assertEquals(DecisionType.DECISION_TYPE_BOTTOM_CARDS, r.getType());
-            assertEquals(7, r.getCandidatesCount(), "seven cards before the bottom ones");
-            assertEquals(m, r.getConstraints().getMin());
-            return new Evaluation(new float[candidates.size()], (7 - m) / 10.0);
+            assertEquals(DecisionType.DECISION_TYPE_MULLIGAN, r.getType());
+            assertEquals(2, r.getCandidatesCount(), "keep / mulligan");
+            int hand = 0;
+            int bottom = 0;
+            for (GameObject g : r.getObservation().getObjectsList()) {
+                if (g.getOwnerSeat() == r.getSeat() && g.getZone() == Zone.ZONE_HAND) {
+                    hand++;
+                } else if (g.getOwnerSeat() == r.getSeat() && g.hasLibraryPosition()) {
+                    bottom++;
+                    assertTrue(g.getLibraryPosition().hasFromBottom() && !g.getOracleId().isEmpty());
+                }
+            }
+            assertEquals(7 - m, hand, "the hand after the bottom cards");
+            assertEquals(m, bottom, "the bottom cards, known");
+            assertEquals(7 - m, r.getObservation().getPlayers(r.getSeat()).getHandSize());
+            return new Evaluation(new float[candidates.size()], byHand[hand]);
         }
 
         @Override
@@ -114,9 +137,9 @@ class MulliganTableTest {
         assertEquals(0.5, v.v5(), 1e-6);
         assertEquals(0.6, v.v6(), 1e-6);
         assertEquals(MulliganTable.HANDS, v.hands6());
-        assertEquals(MulliganTable.HANDS, v.hands5());
-        assertEquals(MulliganTable.HANDS, v.hands4());
-        assertEquals(3L * MulliganTable.HANDS, v.evaluations(), "one evaluation per hand");
+        assertEquals(MulliganTable.HANDS5, v.hands5());
+        assertEquals(MulliganTable.HANDS4, v.hands4());
+        assertEquals(TABLE, v.evaluations(), "every bottom combination of every hand");
         assertEquals(0.6, v.mulligan(0), 1e-6);
         assertEquals(0.5, v.mulligan(1), 1e-6);
         assertEquals(0.4, v.mulligan(2), 1e-6);
@@ -125,6 +148,72 @@ class MulliganTableTest {
         // seven cards dealt from a 24-land 60: most hold 2-4 lands
         MulliganTable.Values l = MulliganTable.compute(new Lands(), request(3, 0, 7, "m", 0));
         assertTrue(l.v6() > 0.5, l.toString());
+
+        // a level is worth the further mulligan where that is worth more: four cards beat five and six here
+        MulliganTable.Values w = MulliganTable.compute(new Kept(0, 0, 0, 0, 0.5, 0.2, 0.3, 0.7), request(3, 0, 7, "m", 0));
+        assertEquals(0.5, w.v4(), 1e-6);
+        assertEquals(0.5, w.v5(), 1e-6);
+        assertEquals(0.5, w.v6(), 1e-6);
+    }
+
+    /** Evaluations of one table: 7, 21 and 35 bottom combinations per hand of V(6), V(5), V(4). */
+    static final long TABLE = 7L * MulliganTable.HANDS + 21L * MulliganTable.HANDS5 + 35L * MulliganTable.HANDS4;
+
+    /** The seat's cards: "land" a Land, "spell" an Instant. */
+    static final java.util.Map<String, magicdosa.protocol.v1.Characteristics> CARDS = java.util.Map.of(
+        "land", magicdosa.protocol.v1.Characteristics.newBuilder().setName("Land").addTypes("Land").build(),
+        "spell", magicdosa.protocol.v1.Characteristics.newBuilder().setName("Spell").addTypes("Instant").build());
+
+    /** {@code r} with the library summary the shadow attaches (DerivedFeatures.library) for a 24-land 60. */
+    static DecisionRequest withLibrary(DecisionRequest r, int handLands) {
+        int lib = r.getObservation().getPlayers(0).getLibrarySize();
+        DecisionRequest.Builder b = r.toBuilder();
+        b.getObservationBuilder().getDerivedInputsBuilder().setMyLibrary(magicdosa.protocol.v1.LibrarySummary.newBuilder()
+            .setCards(lib).setLands(24 - handLands).setNonlands(lib - 24 + handLands).setLandNext((24f - handLands) / lib));
+        return b.build();
+    }
+
+    /**
+     * Dealt and bottomed positions show their own cards (2026-12-13): the dealt cards' characteristics, and the
+     * library summary of the position, which agrees with the shadow's on the real one.
+     */
+    @Test
+    void dealtPositionsCarryTheirOwnCardsAndLibrary() {
+        DecisionRequest r = withLibrary(request(2, 0, 7, "m", 0), 2);
+        // the real hand's cards carry characteristics; the dealt ones must not keep them
+        DecisionRequest.Builder b = r.toBuilder();
+        for (int i = 0; i < b.getObservation().getObjectsCount(); i++) {
+            GameObject g = b.getObservation().getObjects(i);
+            if (g.getZone() == Zone.ZONE_HAND) {
+                b.getObservationBuilder().setObjects(i, g.toBuilder().setCharacteristics(CARDS.get(g.getOracleId())));
+            }
+        }
+        r = b.build();
+        assertEquals(r.getObservation(), PregameValue.library(r.getObservation(), 0, CARDS), "the real summary agrees");
+        for (long seed = 1; seed <= 50; seed++) {
+            Observation dealt = PregameValue.deal(r.getObservation(), 0, new java.util.SplittableRandom(seed), 1, CARDS);
+            int lands = 0;
+            for (GameObject g : dealt.getObjectsList()) {
+                if (g.getZone() == Zone.ZONE_HAND) {
+                    assertEquals(CARDS.get(g.getOracleId()), g.getCharacteristics(), "a dealt card's own characteristics");
+                    lands += g.getOracleId().equals("land") ? 1 : 0;
+                } else if (g.getOwnerSeat() == 0) {
+                    assertFalse(g.hasCharacteristics(), "a hidden library card shows nothing");
+                }
+            }
+            var lib = dealt.getDerivedInputs().getMyLibrary();
+            assertEquals(53, lib.getCards());
+            assertEquals(24 - lands, lib.getLands());
+            assertEquals((24f - lands) / 53, lib.getLandNext(), 1e-6);
+            // one card on the bottom: in the library, known, out of the next draw's odds
+            List<Long> hand = PregameValue.handIds(dealt, 0);
+            Observation after = PregameValue.bottomed(dealt, 0, List.of(hand.get(0)), CARDS);
+            boolean land = "land".equals(dealt.getObjects(0).getOracleId());
+            var lib2 = after.getDerivedInputs().getMyLibrary();
+            assertEquals(54, lib2.getCards());
+            assertEquals(24 - lands + (land ? 1 : 0), lib2.getLands());
+            assertEquals((24f - lands) / 53, lib2.getLandNext(), 1e-6, "the bottom card is out of the odds");
+        }
     }
 
     @Test
@@ -169,6 +258,7 @@ class MulliganTableTest {
         var mv = landless.getSteps(0).getDiagnostics().getMulligan();
         assertEquals(0, mv.getKeep(), 1e-6);
         assertTrue(mv.getV6() > 0.5 && !mv.getCached() && mv.getHands6() == MulliganTable.HANDS, mv.toString());
+        assertEquals(TABLE, mv.getEvaluations());
         DecisionResponse good = new PregameValue(new Lands()).decide(request(3, 0, 11, "m", 0));
         assertTrue(request(3, 0, 11, "m", 0).getCandidates(good.getChosen(0)).getKeep(), "3-land 7 mulliganed");
         assertTrue(good.getSteps(0).getDiagnostics().getMulligan().getCached(), "the match's table reused");

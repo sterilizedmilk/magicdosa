@@ -15,27 +15,35 @@ import java.util.concurrent.Future;
 
 /**
  * The mulligan's value as a mean over dealt hands (2026-12-07 user decisions, docs/mulligan-value.md; "멀리건 탐색 없애고
- * 정책망 2000회로 하자", "매판 하는거다?", plan option "매치 안에서 재사용", then "그냥 2멀도 7장으로 평가하면 안되나").
- * The value of taking a mulligan depends only on the seat's own 60, the opponent's deck as the seat knows it, play or
- * draw and the mulligans taken, never on the hand thrown away. For each level the value network values the decision
- * state right after the mulligan: seven cards dealt from the seat's own current 60 (no hidden information), m mulligans
- * taken, before the bottom cards ({@link PregameValue#bottomState}: Forge's BOTTOM_CARDS request there). One evaluation
- * per hand; no bottom combinations and no max over further mulligans, since the state's value includes the later
- * choices as the network learned them. Each level is the mean over {@link #HANDS} hands:
+ * 정책망 2000회로 하자", "매판 하는거다?", plan option "매치 안에서 재사용"). The value of taking a mulligan depends only
+ * on the seat's own 60, the opponent's deck as the seat knows it, play or draw and the mulligans taken, never on the
+ * hand thrown away.
+ * <p>
+ * Each level values the same decision state the keep value is read from (2026-12-13, mulligan calibration review: the
+ * 12-07 table valued the BOTTOM_CARDS state before the bottom cards, which the value head rates about 0.07 below the
+ * MULLIGAN state that follows on the same hands, so even landless sevens beat V(6)): seven cards dealt from the seat's
+ * own current 60 after m mulligans, the best m of them put on the bottom (every combination, as the BOTTOM_CARDS
+ * decision chooses them), and the MULLIGAN request on the hand that is left ({@link PregameValue#header}), its dealt
+ * cards with their own characteristics and the library summary of the position ({@link PregameValue#library}). The
+ * levels go backwards, the seat taking a further mulligan where that is worth more:
  * <ul>
- *   <li>V(6): one mulligan taken (to six); V(5): two; V(4): three (four cards is where the seat must keep).</li>
+ *   <li>V(4) = mean keep value of the four-card hands after three mulligans (four cards is where the seat must keep);</li>
+ *   <li>V(5) = mean of max(keep value, V(4)) over five-card hands after two mulligans;</li>
+ *   <li>V(6) = mean of max(keep value, V(5)) over six-card hands after one mulligan.</li>
  * </ul>
- * A MULLIGAN after m mulligans compares the hand's keep value (its best bottom cards, PregameValue) with V(6 - m) (V(6)
- * at seven cards, V(5) at six, V(4) at five; at four the seat keeps). Computed once per seat, match and key ({@link
- * #key}: own 60, play or draw, the model) and reused by the match's later games; a new key
- * (sideboarding, the other starting seat) computes again. The hands come from the first deciding request's seed: the
- * same seed gives the same values. The network calls go in batches of {@link #BATCH} on {@link #THREADS} threads (fixed
- * slices, the means summed in hand order, so the thread timing never changes a value).
+ * {@link #HANDS} hands for V(6), {@link #HANDS5} for V(5) and {@link #HANDS4} for V(4) (7, 21 and 35 bottom combinations
+ * per hand). A MULLIGAN after m mulligans compares the hand's keep value (its best bottom cards, PregameValue) with
+ * V(6 - m) (V(6) at seven cards, V(5) at six, V(4) at five; at four the seat keeps). Computed once per seat, match and
+ * key ({@link #key}: own 60, play or draw, the model) and reused by the match's later games; a new key (sideboarding,
+ * the other starting seat) computes again. The hands come from the first deciding request's seed: the same seed gives
+ * the same values. The network calls go one hand's combinations per batch on {@link #THREADS} threads (fixed slices,
+ * the means summed in hand order, so the thread timing never changes a value).
  */
 public final class MulliganTable {
-    /** Hands per level. */
+    /** Hands of V(6) (7 evaluations each), V(5) (21) and V(4) (35). */
     static final int HANDS = Integer.getInteger("magicdosa.pregame.hands", 2000);
-    static final int BATCH = Integer.getInteger("magicdosa.pregame.batch", 32);
+    static final int HANDS5 = Integer.getInteger("magicdosa.pregame.hands5", HANDS / 4);
+    static final int HANDS4 = Integer.getInteger("magicdosa.pregame.hands4", HANDS / 8);
     static final int THREADS = Integer.getInteger("magicdosa.pregame.threads", 4);
     /** Matches kept per JVM (each seat of a match one or two entries: play and draw). */
     static final int CACHE_SIZE = 256;
@@ -108,6 +116,11 @@ public final class MulliganTable {
 
     /** The seat's table for {@code r} (a MULLIGAN request): from the cache, or computed now from {@code r}'s seed. */
     public static Values values(Evaluator net, String model, DecisionRequest r) {
+        return values(new PregameValue(net), model, r);
+    }
+
+    /** {@link #values(Evaluator, String, DecisionRequest)} with {@code pv}'s network and cards. */
+    static Values values(PregameValue pv, String model, DecisionRequest r) {
         String key = key(r, model);
         synchronized (MulliganTable.class) {
             Values v = CACHE.get(key);
@@ -116,7 +129,7 @@ public final class MulliganTable {
             }
         }
         long t = magicdosa.agent.Timing.start(); // measurement only
-        Values v = compute(net, r);
+        Values v = compute(pv, r);
         magicdosa.agent.Timing.addHistogram("pregame.table", t);
         synchronized (MulliganTable.class) {
             CACHE.putIfAbsent(key, v);
@@ -126,26 +139,53 @@ public final class MulliganTable {
 
     /** A dealt hand: its own seed (drawn in order from the table's seed) and the mulligans it is dealt after. */
     private record Hand(long seed, int mulligans) {
-        /** The decision state after the mulligan: seven cards, before the bottom cards (built when valued, never kept). */
-        DecisionRequest state(DecisionRequest r, int seat) {
-            Observation dealt = PregameValue.deal(r.getObservation(), seat, new SplittableRandom(seed), mulligans);
-            return PregameValue.bottomState(r, dealt, seat, mulligans);
+        /** The positions after each choice of bottom cards: seven dealt, {@code mulligans} of them on the bottom. */
+        List<Observation> positions(PregameValue pv, DecisionRequest r, int seat) {
+            Observation dealt = PregameValue.deal(r.getObservation(), seat, new SplittableRandom(seed), mulligans, pv.cards());
+            List<Long> hand = PregameValue.handIds(dealt, seat);
+            List<Observation> out = new ArrayList<>();
+            int k = mulligans;
+            int[] idx = new int[k];
+            for (int i = 0; i < k; i++) {
+                idx[i] = i;
+            }
+            while (true) {
+                List<Long> bottom = new ArrayList<>(k);
+                for (int i : idx) {
+                    bottom.add(hand.get(i));
+                }
+                out.add(PregameValue.bottomed(dealt, seat, bottom, pv.cards()));
+                int i = k - 1;
+                while (i >= 0 && idx[i] == hand.size() - k + i) {
+                    i--;
+                }
+                if (i < 0) {
+                    return out;
+                }
+                idx[i]++;
+                for (int j = i + 1; j < k; j++) {
+                    idx[j] = idx[j - 1] + 1;
+                }
+            }
         }
     }
 
     static Values compute(Evaluator net, DecisionRequest r) {
+        return compute(new PregameValue(net), r);
+    }
+
+    static Values compute(PregameValue pv, DecisionRequest r) {
         SplittableRandom rng = new SplittableRandom(r.getSeed() ^ 0x6D756C7461626C65L);
-        PregameValue pv = new PregameValue(net);
         int seat = r.getSeat();
         // the hands' seeds first, in a fixed order from the request's seed: the values never depend on the threads
         List<Hand> h6 = hands(rng, 1, HANDS);
-        List<Hand> h5 = hands(rng, 2, HANDS);
-        List<Hand> h4 = hands(rng, 3, HANDS);
-        double v6 = mean(values(pv, r, seat, h6));
-        double v5 = mean(values(pv, r, seat, h5));
-        double v4 = mean(values(pv, r, seat, h4));
-        return new Values(v6, v5, v4, h6.size(), h5.size(), h4.size(), false, (long) h6.size() + h5.size() + h4.size(),
-            r.getGameId(), r.getDecisionId());
+        List<Hand> h5 = hands(rng, 2, HANDS5);
+        List<Hand> h4 = hands(rng, 3, HANDS4);
+        long[] evaluations = new long[1];
+        double v4 = meanMax(keeps(pv, r, seat, h4, evaluations), Double.NEGATIVE_INFINITY);
+        double v5 = meanMax(keeps(pv, r, seat, h5, evaluations), v4);
+        double v6 = meanMax(keeps(pv, r, seat, h6, evaluations), v5);
+        return new Values(v6, v5, v4, h6.size(), h5.size(), h4.size(), false, evaluations[0], r.getGameId(), r.getDecisionId());
     }
 
     private static List<Hand> hands(SplittableRandom rng, int mulligans, int n) {
@@ -156,17 +196,19 @@ public final class MulliganTable {
         return out;
     }
 
-    private static double mean(double[] v) {
+    /** The mean of max(v, floor): a hand is kept when keeping is worth more than the further mulligan. */
+    private static double meanMax(double[] v, double floor) {
         double sum = 0;
         for (double x : v) {
-            sum += x;
+            sum += Math.max(x, floor);
         }
         return v.length == 0 ? 0 : sum / v.length;
     }
 
-    /** Each hand's state valued, in batches of {@link #BATCH} on {@link #THREADS} threads over fixed slices of hands. */
-    private static double[] values(PregameValue pv, DecisionRequest r, int seat, List<Hand> hands) {
+    /** Each hand's keep value (its best bottom cards), one hand's combinations per batch, on fixed slices of hands. */
+    private static double[] keeps(PregameValue pv, DecisionRequest r, int seat, List<Hand> hands, long[] evaluations) {
         double[] out = new double[hands.size()];
+        long[] evals = new long[hands.size()];
         int slices = Math.max(1, THREADS);
         int per = (hands.size() + slices - 1) / slices;
         List<Future<?>> parts = new ArrayList<>();
@@ -177,16 +219,14 @@ public final class MulliganTable {
                 break;
             }
             Callable<Void> work = () -> {
-                for (int i = from; i < to; i += BATCH) {
-                    int end = Math.min(to, i + BATCH);
-                    List<DecisionRequest> batch = new ArrayList<>(end - i);
-                    for (int h = i; h < end; h++) {
-                        batch.add(hands.get(h).state(r, seat));
+                for (int h = from; h < to; h++) {
+                    List<Double> v = pv.values(r, hands.get(h).positions(pv, r, seat));
+                    double best = Double.NEGATIVE_INFINITY;
+                    for (double x : v) {
+                        best = Math.max(best, x);
                     }
-                    List<Double> v = pv.values(batch);
-                    for (int h = i; h < end; h++) {
-                        out[h] = v.get(h - i);
-                    }
+                    out[h] = best;
+                    evals[h] = v.size();
                 }
                 return null;
             };
@@ -209,6 +249,9 @@ public final class MulliganTable {
             } catch (java.util.concurrent.ExecutionException e) {
                 throw new IllegalStateException("mulligan values: " + e.getCause(), e.getCause());
             }
+        }
+        for (long e : evals) {
+            evaluations[0] += e;
         }
         return out;
     }
