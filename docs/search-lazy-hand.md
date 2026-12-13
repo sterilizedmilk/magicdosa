@@ -333,3 +333,30 @@ were offered it outside S; Yawgmoth, Endurance by evoke).
 - The 4x reference is the eager search's 4x pick; lazy hand changes what the search estimates (no strategy fusion), so
   agreement with it measures closeness to the eager answer, not strength.
 - Process CPU on/off over the 120 searches (run side by side): 1.05.
+
+### Equal-time head-to-head (17e2d7f, 12-13/14): FAIL at the cap
+
+- Setup: gen1 Izzet mirror, lazy hand on (side B) vs off (side A), same frozen build 17e2d7f, qFloor 0.05, combat leaf,
+  turn playout, common deals, no Gumbel noise. Seeds 9,390,000+, 3 games per match, 1 worker.
+- Equal time: on ran 3 per candidate x4, off 13 per candidate x1. That gives off about 2.4% more simulations than an exact
+  match, which errs against lazy hand. Measured ms per searched decision over the run: on 2420, off 2385.
+- Rule ② (game SPRT H0 .42 / H1 .50, α=β=.05, cap 200): lazy on 94 – off 106 of 200 games, 47.0%, Wilson 95%
+  .402–.539, LLR +0.66. No verdict by the cap and the Wilson lower bound is below .42, so the rule says FAIL. The result
+  does not show lazy hand weaker (the point estimate is within noise of 50%). It does not show it non-inferior either.
+- Behaviour, on vs off (205 finished games each, `BehaviorMetrics --sides`):
+  - ① kill not closed: 0/77 vs 0/87.
+  - ② free damage missed: 6.2% vs 4.7%.
+  - ③ land not played: 1.2% vs 0.8%.
+  - ④ pass share: 69.0% vs 68.9%.
+  - ⑤ mean turns: 9.5 both. Turns from value ≥0.9 to the end: 2.1 both.
+  - ⑥ mana burned per turn: 0.011 vs 0.004.
+  - ⑦ colour screw: 8.7% vs 6.6%.
+  - ⑧ mana left: 14.7% vs 14.4%.
+- Health: 0 protocol errors, refusals, shadow errors and skipped searches; no lazy-hand problem counters. The one
+  "replay differs at step 4" chunk (c15, 10 sims) is a pre-existing anchored-replay issue also seen in runs without
+  lazy hand.
+- ⑦ at 101 games (12.2% vs 7.3%), checked from the logs: every screwed turn on both sides is "no blue source". 82% of
+  them follow an earlier fetch of Mountain while Steam Vents or Thundering Falls was offered. The first such fetch
+  picks Mountain in 69% of games on both sides, and every one is a search answer. The fetch choice does not differ
+  between the sides, and the per-game gap (bootstrap 95% 0.000..0.099) is about as wide as the seat swing within the off
+  side. Shared search weakness: within the next-turn horizon a basic and a blue dual look nearly the same.
