@@ -3,10 +3,13 @@
 # appends a row to E:/magicdosa-runs/perf/speed-regress.tsv, compared with the baseline row (a headline number 10% or
 # more slower is reported). Measurement only: nothing goes to training or the league.
 #
-# usage: speed-regress.sh [--wait] [--baseline] [--note <text>] <classes root> <build label>
+# usage: speed-regress.sh [--wait] [--quiet <hours>] [--baseline] [--note <text>] <classes root> <build label>
 #   <classes root>: a frozen chain build (E:/magicdosa-runs/chain/builds/<sha>) or a compiled checkout (its
 #                   */target/classes dirs); <build label>: the commit, e.g. c896875
 #   --wait:      wait for the machine lock (E:/magicdosa-runs/perf/lock, perf/LOCK-RULES.md) instead of giving up
+#   --quiet <h>: before taking the lock, wait up to <h> hours for a quiet machine (no perf/running entry with a live PID,
+#                no other java/python process); past that it measures anyway and the row is marked loaded, which is
+#                judged on thread CPU only, with a wider tolerance (docs/speed-regress.md "Load")
 #   --baseline:  mark the row as the new baseline for later comparisons
 #   GEN0_QUEUE=<perf/gen0-queue file>: removed once the lock is held (a gen0-blocker run, LOCK-RULES.md)
 #   SPEED_REGRESS_JVM="-D..." : extra JVM options for a variant of the same build (recorded in the row's note)
@@ -16,10 +19,11 @@ set -u
 P=${PERF_DIR:-/e/magicdosa-runs/perf}
 C=/e/magicdosa-runs/chain
 ROOTS=${ROOTS:-$P/roots-v3}
-WAIT=0; BASE=0; NOTE=""
+WAIT=0; BASE=0; NOTE=""; QUIET_H=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --wait) WAIT=1; shift ;;
+    --quiet) QUIET_H=$2; shift 2 ;;
     --baseline) BASE=1; shift ;;
     --note) NOTE=$2; shift 2 ;;
     *) break ;;
@@ -42,6 +46,36 @@ if [ ! -f "$MODEL" ]; then
 fi
 (cd "$ROOTS" && sha256sum -c --quiet SHA256SUMS) || { echo "root set $ROOTS changed (SHA256SUMS)"; exit 2; }
 
+# other java/python processes (the bench's own JVM is not started yet; IntelliJ left out)
+others() {
+  powershell -NoProfile -Command "@(Get-CimInstance Win32_Process | Where-Object { (\$_.Name -eq 'java.exe' -or \$_.Name -eq 'python.exe') -and \$_.CommandLine -notlike '*jetbrains*' -and \$_.CommandLine -notlike '*IntelliJ*' }).Count" | tr -dc 0-9
+}
+# perf/running entries whose job is alive (pid=<n> on the first line, LOCK-RULES.md 12-13); stale ones do not count
+live_running() {
+  local n=0 f p
+  for f in "$P"/running/*.txt; do
+    [ -e "$f" ] || continue
+    p=$(head -1 "$f" | sed -n 's/^pid=//p' | tr -dc 0-9)
+    [ -n "$p" ] && tasklist //FI "PID eq $p" 2>/dev/null | grep -q " $p " && n=$((n + 1))
+  done
+  echo $n
+}
+# --quiet: a loaded machine roughly doubles every time per simulation, thread CPU too (2026-12-14 chain bench: 76d7288
+# 57.8 ms/sim with five other jobs, 29.7 quiet, same digest), so wait for quiet, up to the cap
+LOADED=0
+if [ -n "$QUIET_H" ]; then
+  until_s=$(( $(date +%s) + ${QUIET_H%.*} * 3600 ))
+  while :; do
+    r=$(live_running); o=$(others)
+    [ "$r" = 0 ] && [ "${o:-0}" = 0 ] && break
+    if [ $(date +%s) -ge $until_s ]; then
+      echo "not quiet after $QUIET_H h ($r live perf/running entries, $o java/python processes): measuring anyway, row marked loaded"
+      LOADED=1; break
+    fi
+    sleep 60
+  done
+fi
+
 # the machine lock (perf/LOCK-RULES.md): loop on the atomic mkdir (never check, then start); held for the whole run,
 # also when the freeze-build hook starts it
 until mkdir "$P/lock" 2>/dev/null; do
@@ -54,7 +88,9 @@ trap 'rm -rf "$P/lock"' EXIT
 echo "timed: speed-regress $LABEL (${SPEED_REGRESS_BY:-by hand}, $(basename "$B")): searching $ROOTS, started $(date '+%F %T'), expected end $(date -d "+5 min" '+%T')" > "$P/lock/owner.txt"
 
 # other heavy jobs at the start (recorded in the row; the bench does not wait for them)
-OTHERS=$(powershell -NoProfile -Command "@(Get-CimInstance Win32_Process | Where-Object { (\$_.Name -eq 'java.exe' -or \$_.Name -eq 'python.exe') -and \$_.CommandLine -notlike '*SearchReplay*' -and \$_.CommandLine -notlike '*jetbrains*' -and \$_.CommandLine -notlike '*IntelliJ*' }).Count" | tr -dc 0-9)
+OTHERS=$(others)
+# a row measured beside other jobs is marked loaded (judged on thread CPU only, docs/speed-regress.md "Load")
+[ "${OTHERS:-0}" != 0 ] && LOADED=1
 
 CP=$(tr ';' '\n' < $C/cp-template.txt | grep -v '\\.m2\\repository\\magicdosa\\' | paste -sd ';')
 CP=${CP//__CLASSES__/$(cygpath -w "$B")}
@@ -75,5 +111,5 @@ CODE=$?
 cd - > /dev/null
 [ $CODE = 0 ] || { echo "SearchReplay failed ($CODE): $OUT"; tail -20 "$OUT"; exit 2; }
 python "$HERE/speed_regress.py" "$OUT" "$P/speed-regress.tsv" --build "$LABEL" --vocab "$VOCAB" --forge "$FORGE_SHA" \
-  --others "${OTHERS:-0}" --roots "$(basename "$ROOTS")" ${BASE:+$([ $BASE = 1 ] && echo --baseline)} \
+  --others "${OTHERS:-0}" $([ $LOADED = 1 ] && echo --loaded) --roots "$(basename "$ROOTS")" ${BASE:+$([ $BASE = 1 ] && echo --baseline)} \
   --note "$NOTE${SPEED_REGRESS_JVM:+ [jvm: $SPEED_REGRESS_JVM]}" || exit 2

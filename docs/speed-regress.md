@@ -14,7 +14,7 @@ nothing goes to training or the league.
 | Root set `roots-v2` (12-02; protocol 31, does not replay on 32) | `E:/magicdosa-runs/perf/roots-v2/`: the first games of two Izzet mirror matches recorded by `record-roots.sh` on b80bb11 (protocol 31, encoder 9, reproducible, gen0 search settings, leaf `g1k-off-e9-v7`, seeds 6461000..); seat 0's 76 decisions, 68 searched (2436 simulations, about 30 s). Baseline: the b80bb11 row of 12-02 18:55. A first recording on cee4ffb is kept as `roots-v2-cee4ffb` |
 | Root set `roots-v3` (default since 12-03) | `E:/magicdosa-runs/perf/roots-v3/`: the first games of two Izzet mirror matches recorded by `record-roots.sh` on 0a59126 (protocol 32, encoder 10, reproducible, gen0 search settings, leaf `g1k-off-e10-v7`, seeds 6470000..); seat 0's 106 decisions, 90 searched (3684 simulations, about 50 s). Baseline: the 0a59126 row of 12-03 01:27; a second run gave the same search digest (eb66b2aef409) |
 | Leaf model | g1k-off (pre-gen0 imitation, encoder 8, 128x3), fixed. `perf/leaf/g1k-off-e<encoder>-v<vocab>.onnx` per encoder and vocabulary version (the build's `AgentCore.ENCODER_VERSION` read with javap), all the same weights |
-| Bench | `scripts/perf/speed-regress.sh [--wait] [--baseline] [--note t] <classes root> <label>` |
+| Bench | `scripts/perf/speed-regress.sh [--wait] [--quiet <hours>] [--baseline] [--note t] <classes root> <label>` |
 | Row and comparison | `scripts/perf/speed_regress.py` (any python 3; `--compare <tsv>` repeats the last comparison) |
 | Leaf for a new vocabulary | `scripts/perf/bench_leaf.py` (training venv) |
 | Hook | `scripts/chain/freeze-build.sh` queues the bench on each frozen build (`SPEED_REGRESS=0` skips) |
@@ -54,7 +54,7 @@ first rows).
 | `node_per_sim_share` | search health: share of searches where every backed-up simulation made a new node (nodes − 1 ≥ backed up), a tree that never grows (audit G5: 81% with the raw key, 37% canonical on roots-v3) |
 | `depth1_share`, `depth_mean`, `visits_per_depth` | search health: share of searches whose deepest walk was one tree step; mean tree steps per walk; mean walks per search reaching tree step 1/2/3/.... From the debug line's `depthHist` (builds after 3de224a on claude/gumbel-node-key); empty for older builds. These columns come after `note`, so older rows read them empty. The digest leaves `depth` and `depthHist` out |
 | `forge_jar` | first 10 hex of the Forge `forge-game` jar's SHA-256 from the shared Maven repository: Forge changes show here |
-| `other_jobs` | other java/python processes when the run started (the lock does not stop runs already going). Wall times suffer first; CPU per simulation much less |
+| `other_jobs` | other java/python processes when the run started (the lock does not stop runs already going). Any other job makes the row loaded (section "Load"): wall times suffer first, but thread CPU per simulation has doubled too |
 | `vocab`, `roots`, `log`, `note` | the leaf's vocabulary, the root set, the run output, free text |
 
 ## Baseline and comparisons
@@ -71,10 +71,30 @@ first rows).
   differ since then (encoder 11, canonical node key), and the turn playout (protocol 39, on by default) about doubles
   the time per simulation on this root set (ca6a878 on 12-04: 16.6 ms). A second run of 2ce3ebc right after gave the
   same digest and 34.05 ms per simulation, so read differences under about 2% as noise.
+- **Current baseline for `roots-v3` (12-14):** main 9ab62eaf (protocol 49, encoder 12, leaf `g1k-off-e12-v7`: the same
+  g1k-off weights widened to encoder 12 by `bench_leaf.py`, the new columns zero), the row of 12-14 04:08: 1161.0 ms per
+  decision, 29.92 ms per simulation, 29.17 ms thread CPU per simulation, copy 3.70, observation 0.190 ms, search digest
+  9ae6c70cac3a (90 searches, 3492 simulations; the same digest as 4d60a9c5 with the encoder-11 leaf, as the zero columns
+  promise). It replaces 2ce3ebc after a quiet chain bench (2ce3ebc, c50d2e1, 67e8d21, 8e1594c, 91a7970, f831e876,
+  4d60a9c5, 9ab62eaf back to back): every build since 2ce3ebc measured 28.4–33.6 ms per simulation, copy 3.6–4.2 and
+  observation 0.18–0.21 ms, so the flags on f831e876 (+241%) and 4d60a9c5 (+71%) were load, not code (next section).
+
+## Load
+
+Other jobs on the machine slow every number at once, thread CPU too (hyperthread siblings and clock limits): on
+unchanged code (same digest) 76d7288 measured 57.8 ms per simulation with five other jobs and 29.7 quiet, and
+f831e876 118.2 beside a 6-thread match run and 29.5 quiet; copy and observation time rose by the same factor. So:
+- `--quiet <hours>` (the freeze-build hook passes 4) waits before taking the lock until no `perf/running` entry has a
+  live PID and no other java/python process runs, up to the cap. Heavy jobs may still start while it waits (it holds
+  no `timed-wanted` file: a bench must not stop the machine for hours).
+- A row measured with other java/python processes running (at the cap, or by hand without `--quiet`) is **loaded**:
+  `[loaded]` starts its note and `other_jobs` says how many. A loaded row is judged on thread CPU per simulation only,
+  30% or more slower (`POSSIBLE REGRESSION (loaded)`), and that only says: measure again on a quiet machine. The other
+  numbers print with `(not judged: loaded)`.
 
 ## When it runs
 
-- **Every frozen build:** `freeze-build.sh` queues it in the background with `--wait` (output
+- **Every frozen build:** `freeze-build.sh` queues it in the background with `--wait --quiet 4` (output
   `perf/runs/<commit>-bench.out`). Encoder and protocol version changes come with a merge, so they are covered.
 - **By hand, for a branch:** compile it (no `mvn install`: compile only, see CLAUDE.md), then
   `scripts/perf/speed-regress.sh --wait <checkout root> <label>`. The checkout root works as a classes root.
