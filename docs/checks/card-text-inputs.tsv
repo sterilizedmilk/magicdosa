@@ -11,7 +11,7 @@ left the battlefield this turn	input	PlayerState.permanent_left_battlefield_this
 draw more than one card each turn	input	PlayerState.cards_drawn_this_turn (cards_drawn), protocol 25
 second spell each turn|more than one spell each turn	input	PlayerState.spells_cast_this_turn (spells_cast)
 can't cast spells this turn|can't attack this turn|play the exiled card this turn	input	Effect (continuous, duration, affected), encoder effect token
-if this spell was kicked	unpaired	a spell on the stack does not say which optional costs were paid (StackItem has no field; the context shows them only while casting)
+if this spell was kicked	input	StackItem.optional_costs (e11_kicked, e11_optional_costs), protocol 36 (encoder 11 E3)
 counters? (are|is)? ?put on|put (a|two) \+1/\+1 counters?|enters with a \+1/\+1 counter|luck counter|loyalty	input	GameObject.counters (counter: attributes)
 whenever a creature dies|when .* dies|whenever .* deals combat damage	rule	a trigger; the engine fires it
 four or more card types among cards in your graveyard|four or more card types in your graveyard	input	graveyard object tokens with their type: attributes (Characteristics.types)
@@ -36,7 +36,7 @@ each spell that would cost less than three mana	rule	Trinisphere's static cost r
 can't enter the battlefield	rule	intrinsic replacement: Grafdigger's Cage's static (a can't-happen replacement); not an Effect (Q5)
 -1/-1 counters? on	input	GameObject.counters (counter: attributes)
 would enter and it wasn't cast, exile it instead|would be put into a graveyard, exile it instead	rule	a replacement static of a permanent on the battlefield (Containment Priest, Sanctifier en-Vec): the engine applies it; not an Effect (Q5), the card names it
-there is an additional combat phase	unpaired	an added combat phase is not announced before it starts (no field lists the extra phases the turn will have; the step shows it once it begins)
+there is an additional combat phase	input	GameGlobal.extra_combats_pending (e11_extra_combats), protocol 36 (encoder 11 E5)
 power is equal to the number of card types	input	GameObject.power/toughness (current, after the characteristic-defining static); graveyard object tokens with their type: attributes
 with four or more card types among them	rule	escape: the cast candidate carries the cast method and is offered only when the cost can be paid; the exiled cards are a cost choice (cost:CostExile, an intended delegation)
 can't be blocked except by (two|three) or more	input	SelectionConstraints.pair_limits.min_if_any on the attacker in DECLARE_BLOCKERS (the constraint is deferred in the encoder, 2026-11-29)
