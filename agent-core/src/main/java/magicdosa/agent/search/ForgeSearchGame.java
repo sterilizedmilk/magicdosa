@@ -1666,8 +1666,10 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
 
         /** {@link LazyHand}: the walk is inside the tree after the root (where the other seat's hand stays lazy). */
         boolean lazyInTree() {
+            // only with the canonical node keys and tree reuse off: the other modes key the other seat's node by its own
+            // request and never check what a request reads (review 12-13, finding 6)
             return askedRoot && !chooser.outOfTree() && !turnPlayout && !combatPlayout && leafValue == null
-                && !playout();
+                && !playout() && reuse == TreeReuse.Mode.OFF && NODE_KEY_CANONICAL;
         }
 
         /** Whether the root seat cannot see {@code c} (in this copy, or at the root). */
@@ -1694,13 +1696,16 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
          * read the hand (a discard, a pitch, or a card the collapse did not decide): the whole hand is fixed.
          */
         private void fixIfRead(DecisionRequest r, Set<Long> hidden) {
-            if (ledger.fixed || hidden.isEmpty()) {
+            if (!LazyHand.COLLAPSE || ledger.fixed || hidden.isEmpty()) {
                 return;
             }
             Set<Long> inHand = new java.util.HashSet<>();
             for (magicdosa.protocol.v1.GameObject g : r.getObservation().getObjectsList()) {
                 if (g.getZone() == magicdosa.protocol.v1.Zone.ZONE_HAND && hidden.contains(g.getId())) {
-                    inHand.add(g.getId());
+                    Card c = session.cardOf(g.getId());
+                    if (c == null || !ledger.decided.contains(c.getId())) {
+                        inHand.add(g.getId()); // an undetermined slot: naming it reads it
+                    }
                 }
             }
             for (Candidate k : r.getCandidatesList()) {
@@ -1742,12 +1747,19 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
                 handIds.add(c.getId());
             }
             if (ledger.handAtLastCollapse != null && !ledger.handAtLastCollapse.containsAll(handIds)) {
-                ledger.fix();
-                count("lazy hand: fixed, the hand gained a card in the tree");
-                return;
+                // a card the hand gained since the last collapse (a draw) is uniform from the library as dealt, not
+                // conditioned on the exclusions: it is decided as it is, the other slots stay undetermined
+                for (Card c : hand) {
+                    if (!ledger.handAtLastCollapse.contains(c.getId()) && ledger.decided.add(c.getId())) {
+                        count("lazy hand: a card the hand gained is decided as dealt");
+                    }
+                }
             }
             List<Card> undetermined = new ArrayList<>();
             for (Card c : hand) {
+                if (ledger.decided.contains(c.getId())) {
+                    continue;
+                }
                 if (hiddenFromRoot(c)) {
                     undetermined.add(c);
                 } else if (!seenNow.contains(c.getId())) {
@@ -1770,12 +1782,19 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
                 }
             }
             // the names the seat could use now with some hand: one card of each name in hand for the query
-            Map<String, Card> reps = new java.util.LinkedHashMap<>();
+            // up to two cards of each pool name for the query (undetermined slots first, then the library)
+            Map<String, List<Card>> reps = new java.util.LinkedHashMap<>();
             for (Card c : undetermined) {
-                reps.putIfAbsent(c.getName(), c);
+                List<Card> l = reps.computeIfAbsent(c.getName(), k -> new ArrayList<>());
+                if (l.size() < 2) {
+                    l.add(c);
+                }
             }
             for (Card c : library) {
-                reps.putIfAbsent(c.getName(), c);
+                List<Card> l = reps.computeIfAbsent(c.getName(), k -> new ArrayList<>());
+                if (l.size() < 2) {
+                    l.add(c);
+                }
             }
             // the collapse point without the root arm: with common deals the arms' i-th simulations share the deal, and
             // the j-th visit of every arm to the corresponding point shares the stratum (common random numbers); S is
@@ -1785,7 +1804,9 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
             String point = arm + "/" + below;
             Set<String> cached = collapseUsable.get(point);
             if (cached == null) {
-                cached = usableNames(controller, p, new ArrayList<>(reps.values()));
+                List<Card> query = new ArrayList<>();
+                reps.values().forEach(query::addAll);
+                cached = usableNames(controller, p, query, undetermined);
                 collapseUsable.put(point, cached);
                 count("lazy hand: usable-now query");
             }
@@ -1836,10 +1857,24 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
             LAZY_COLLAPSES.increment();
             LAZY_P_NONE.add(d.pNone());
             count("lazy hand: collapse, usable cards held " + Math.min(d.k(), 3) + (d.k() >= 3 ? "+" : ""));
-            if (d.k() > 0) {
-                ledger.fix(); // a held usable card may need other hand cards to pay: the whole hand is decided
-            } else {
-                ledger.excluded.addAll(usable);
+            if (!ledger.decided.isEmpty()) {
+                count("lazy hand: collapse beside decided cards"); // the hand was partly decided before: still lazy
+            }
+            // what the priority's actions need is decided (12-13, the user's "fix only what the action needs"): the usable
+            // cards held, so the counts of the usable names are known; the other slots stay undetermined, drawn from the
+            // pool without those names (their exact conditional law). A held card whose use reads other hand cards (a
+            // pitch, a discard or reveal cost) would read the undetermined slots: then the whole hand is decided.
+            ledger.excluded.addAll(usable);
+            boolean readsHand = false;
+            for (Card c : d.hand()) {
+                if (usable.contains(c.getName())) {
+                    ledger.decided.add(c.getId());
+                    readsHand |= costReadsHand(c);
+                }
+            }
+            if (readsHand) {
+                ledger.fix();
+                count("lazy hand: fixed, a held usable card's cost reads the hand");
             }
             if (LAZY_TRACE) {
                 System.out.printf("lazy hand: point %s j %d u %.3f pool %d special %d h %d k %d pNone %.3f usable %s%n",
@@ -1870,9 +1905,52 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
                     Long.toString(handLogSim), String.join("/", path.subList(0, Math.min(rootPathSteps, path.size()))),
                     String.join("/", path.subList(Math.min(rootPathSteps, path.size()), path.size())),
                     Integer.toString(ledger.collapses), Boolean.toString(ledger.fixed), Integer.toString(hidden.size()),
-                    String.join("|", new java.util.TreeSet<>(ledger.excluded)), names(pool), names(hidden), "", "", "", "",
+                    String.join("|", new java.util.TreeSet<>(ledger.excluded)), names(pool), names(hidden),
+                    names(hidden.stream().filter(c -> ledger.decided.contains(c.getId())).toList()), "", "", "",
                     Integer.toString(p.getCardsIn(ZoneType.Hand).size())));
             }
+        }
+
+        /**
+         * Whether a way to use {@code c} reads other hand cards: a cost that discards, reveals or exiles cards from the hand
+         * other than {@code c} itself (Force of Negation, Solitude's evoke, a discard as an additional cost), or puts hand
+         * cards on the library. Conservative: an unknown cost part counts as reading.
+         */
+        private static boolean costReadsHand(Card c) {
+            for (forge.game.spellability.SpellAbility sa : c.getAllSpellAbilities()) {
+                if (costReadsHand(sa.getPayCosts(), c)) {
+                    return true;
+                }
+            }
+            for (forge.game.spellability.SpellAbility sa : c.getSpells()) {
+                for (forge.game.spellability.SpellAbility alt : forge.game.GameActionUtil.getAlternativeCosts(sa, c.getController(), false)) {
+                    if (costReadsHand(alt.getPayCosts(), c)) {
+                        return true;
+                    }
+                }
+            }
+            return false;
+        }
+
+        private static boolean costReadsHand(forge.game.cost.Cost cost, Card self) {
+            if (cost == null) {
+                return false;
+            }
+            for (forge.game.cost.CostPart part : cost.getCostParts()) {
+                if (part instanceof forge.game.cost.CostDiscard || part instanceof forge.game.cost.CostReveal
+                        || part instanceof forge.game.cost.CostPutCardToLib) {
+                    if (!selfOnly(part)) {
+                        return true;
+                    }
+                } else if (part instanceof forge.game.cost.CostExile ex && ex.getFrom().contains(ZoneType.Hand) && !selfOnly(part)) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        private static boolean selfOnly(forge.game.cost.CostPart part) {
+            return part.payCostFromSource();
         }
 
         /** A spell the seat may cast at instant speed, or an ability activated from the hand (cycling, channel, ninjutsu). */
@@ -1887,28 +1965,31 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
         }
 
         /**
-         * The names of {@code reps} the seat could use at this priority if it held them all ("덱 전체를 든 것으로 보고"): the
-         * library cards among them are put into the hand list for the query only (the zone lists directly, no event, no
-         * ID change) and put back exactly.
+         * The names of the pool the seat could use at this priority with some hand ("덱 전체를 든 것으로 보고"). For the
+         * query the hand list is, without events or ID changes, the hand's known and decided cards plus up to two cards
+         * of each pool name ({@code reps}), whatever the undetermined slots hold now: the result depends on the pool's
+         * names, not on this deal (review 12-13, finding 4; two copies so a card that pitches its own name is judged).
+         * Everything is put back exactly.
          */
-        private Set<String> usableNames(AgentPlayerController controller, Player p, List<Card> all) {
-            List<Card> reps = all;
+        private Set<String> usableNames(AgentPlayerController controller, Player p, List<Card> reps, List<Card> undetermined) {
+            List<Card> checked = reps;
             if (!p.canCastSorcery()) {
                 // outside the seat's own sorcery windows only cards with a way to be used at instant speed can be
                 // usable: skip the query for the rest (a miss only weakens the strata, never the exactness)
-                reps = new ArrayList<>();
-                for (Card c : all) {
+                checked = new ArrayList<>();
+                for (Card c : reps) {
                     if (instantSpeed(c, p)) {
-                        reps.add(c);
+                        checked.add(c);
                     }
                 }
-                if (reps.isEmpty()) {
+                if (checked.isEmpty()) {
                     return Set.of();
                 }
             }
             forge.game.zone.Zone hz = p.getZone(ZoneType.Hand);
             Map<forge.game.zone.Zone, List<Card>> saved = new HashMap<>();
             Map<Card, forge.game.zone.Zone> from = new HashMap<>();
+            saved.put(hz, new ArrayList<>(hz.getCards()));
             for (Card c : reps) {
                 if (c.getZone() != hz) {
                     from.put(c, c.getZone());
@@ -1916,19 +1997,20 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
                 }
             }
             Set<String> out = new java.util.HashSet<>();
-            if (!from.isEmpty()) {
-                saved.put(hz, new ArrayList<>(hz.getCards()));
-            }
             try {
+                Set<Card> leaveOut = new java.util.HashSet<>(undetermined);
+                reps.forEach(leaveOut::remove);
+                forge.game.card.CardCollection handList = zoneList(hz);
+                handList.removeAll(leaveOut);
                 for (Map.Entry<Card, forge.game.zone.Zone> e : from.entrySet()) {
                     zoneList(e.getValue()).remove(e.getKey());
-                    zoneList(hz).add(e.getKey());
+                    handList.add(e.getKey());
                     e.getKey().setZone(hz);
                 }
-                forge.game.card.CardCollection cards = new forge.game.card.CardCollection(reps);
+                forge.game.card.CardCollection cards = new forge.game.card.CardCollection(checked);
                 for (forge.game.spellability.SpellAbility sa : controller.playableNow(cards)) {
                     Card host = sa.getHostCard();
-                    if (host != null && reps.contains(host)) {
+                    if (host != null && checked.contains(host)) {
                         out.add(host.getName());
                     }
                 }

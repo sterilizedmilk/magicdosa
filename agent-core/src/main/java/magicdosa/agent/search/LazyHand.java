@@ -36,8 +36,17 @@ public final class LazyHand {
     public static final class Ledger {
         /** The whole hand is determined for the rest of the simulation (something may have read it). */
         public boolean fixed;
-        /** Names the hand is known not to hold in its undetermined slots (answers "no" of earlier collapses). */
+        /**
+         * Names the undetermined slots cannot hold: every usable-now name of an earlier collapse (k = 0: none held;
+         * k > 0: its held copies are in {@link #decided}, so the other slots hold none).
+         */
         public final Set<String> excluded = new HashSet<>();
+        /**
+         * Forge card numbers of hand cards decided individually (12-13): the usable cards a collapse put in the hand (their
+         * names' counts are then known: the names go to {@link #excluded} for the other slots) and cards the hand gained
+         * since (a draw, uniform from the library as dealt). The other hidden slots stay undetermined.
+         */
+        public final Set<Integer> decided = new HashSet<>();
         /** Forge card numbers of the hand at the last collapse (null before the first): a card not among them was added. */
         public Set<Integer> handAtLastCollapse;
         /** Collapses done in this simulation (part of a collapse point's key). */
