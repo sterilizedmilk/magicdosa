@@ -174,11 +174,18 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
      * The other seat's public choices since the anchor, as the root seat's stream shows them. {@code choices}: its
      * {@code ResolutionChoice}, {@code TriggerOrderChoice} and {@code TriggeredAbilityStacked} events in order;
      * {@code triggered}: the {@code AbilityTriggered} event of each ability those name (its source and key);
-     * {@code fromHand}: its cards whose first move since the anchor was out of its hand (their IDs before the move).
+     * {@code fromHand}: its cards whose first move since the anchor was out of its hand (their IDs before the move);
+     * {@code tokens}: the tokens either seat made since the anchor (their IDs at creation), by name.
      */
     public record OtherRecord(List<magicdosa.protocol.v1.Event> choices,
-                              Map<Long, magicdosa.protocol.v1.AbilityTriggered> triggered, List<Long> fromHand) {
-        public static final OtherRecord NONE = new OtherRecord(List.of(), Map.of(), List.of());
+                              Map<Long, magicdosa.protocol.v1.AbilityTriggered> triggered, List<Long> fromHand,
+                              Map<Long, String> tokens) {
+        public static final OtherRecord NONE = new OtherRecord(List.of(), Map.of(), List.of(), Map.of());
+
+        public OtherRecord(List<magicdosa.protocol.v1.Event> choices,
+                           Map<Long, magicdosa.protocol.v1.AbilityTriggered> triggered, List<Long> fromHand) {
+            this(choices, triggered, fromHand, Map.of());
+        }
     }
 
     private final Anchor anchor;
@@ -1796,17 +1803,59 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
                         : otherAction.hasCastSpell() ? otherAction.getCastSpell().getCostIdsList()
                         : otherAction.getActivateAbility().getCostIdsList();
                     List<Integer> chosen = new ArrayList<>();
+                    List<Long> unmatched = new ArrayList<>();
                     for (long cost : costs) {
+                        int found = -1;
                         for (int i = 0; i < r.getCandidatesCount(); i++) {
                             if (!chosen.contains(i) && r.getCandidates(i).getActionCase() == Candidate.ActionCase.CARD_ID
                                     && sameCard(cost, r.getCandidates(i).getCardId())) {
-                                chosen.add(i);
+                                found = i;
                                 break;
                             }
+                        }
+                        if (found >= 0) {
+                            chosen.add(found);
+                        } else {
+                            unmatched.add(cost);
+                        }
+                    }
+                    // a token made since the anchor: the copy made its own under another Forge card number when the
+                    // shadow's took numbers the copy's did not (Forge AI weighing the other seat's actions in the shadow
+                    // builds token prototypes, TokenAi, each taking a card number; q005 Yawgmoth mirror c20 23-g2
+                    // D110: the Food of every Cauldron Familiar loop): the copy's token of that name made since the
+                    // anchor, which no other recorded cost names (12-14 audit L5)
+                    if (!unmatched.isEmpty() && chosen.size() < r.getConstraints().getMax()) {
+                        boolean byName = false;
+                        for (long cost : unmatched) {
+                            String name = anchor.record().tokens().get(cost);
+                            if (name == null || chosen.size() >= r.getConstraints().getMax()) {
+                                continue;
+                            }
+                            for (int i = 0; i < r.getCandidatesCount(); i++) {
+                                if (!chosen.contains(i) && madeSinceAnchor(r.getCandidates(i), name)) {
+                                    chosen.add(i); // matched costs' cards are chosen already, so never one of theirs
+                                    byName = true;
+                                    break;
+                                }
+                            }
+                        }
+                        if (byName) {
+                            count("replay: the other seat's recorded cost cards, a token made since the anchor by name");
                         }
                     }
                     if (chosen.isEmpty() || chosen.size() < r.getConstraints().getMin()
                             || chosen.size() > r.getConstraints().getMax()) {
+                        if (Boolean.getBoolean("magicdosa.search.debug")) { // diagnosis only
+                            System.out.println("search debug: cost not matched: recorded " + costs.stream().map(c -> {
+                                Card was = shadowSession.cardOfFormer(c);
+                                return c + "=" + shadowSession.cardNumberOfFormer(c) + (was == null ? "" : "/" + was.getName()
+                                    + (was.isToken() ? "(token)" : ""));
+                            }).toList() + " | action " + (otherAction == null ? "none" : otherAction.getBodyCase() + " seq " + otherAction.getSeq())
+                                + " | offered " + r.getCandidatesList().stream().filter(x -> x.getCardId() != 0).map(x -> {
+                                    Card c = session.cardOf(x.getCardId());
+                                    return c == null ? "?" : c.getName() + "/" + c.getId() + (c.isToken() ? "(token)" : "");
+                                }).toList());
+                        }
                         return notRecorded(r, "cost cards the copy does not offer");
                     }
                     count("replay: the other seat's recorded cost cards");
@@ -2077,6 +2126,15 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
                 }
             }
             return -1;
+        }
+
+        /** Whether {@code c} names a token called {@code name} the copy made since the anchor (not in the anchor's game). */
+        private boolean madeSinceAnchor(Candidate c, String name) {
+            if (c.getActionCase() != Candidate.ActionCase.CARD_ID) {
+                return false;
+            }
+            Card mine = session.cardOf(c.getCardId());
+            return mine != null && mine.isToken() && name.equals(mine.getName()) && anchor.game().findById(mine.getId()) == null;
         }
 
         /** Whether the shadow's object {@code shadowId} (followed to what it is now) is the copy's {@code copyId}. */

@@ -629,7 +629,12 @@ final class ShadowSearchBridge {
             java.util.Set<Long> triggerIds = new java.util.HashSet<>();
             java.util.Set<Long> moved = new java.util.HashSet<>();
             List<Long> fromHand = new ArrayList<>();
+            Map<Long, String> tokens = new java.util.HashMap<>(); // the tokens made since the anchor, by name
             for (Event e : shadowGame.rec.events.subMap(anchorSeq, false, real.getAppliedSeq(), true).values()) {
+                if (e.hasObjectCreated() && (e.getObjectCreated().getKind() == magicdosa.protocol.v1.ObjectCreatedKind.OBJECT_CREATED_KIND_TOKEN
+                        || e.getObjectCreated().getKind() == magicdosa.protocol.v1.ObjectCreatedKind.OBJECT_CREATED_KIND_COPY_TOKEN)) {
+                    tokens.put(e.getObjectCreated().getId(), e.getObjectCreated().getCharacteristics().getName());
+                }
                 int seat = switch (e.getBodyCase()) {
                     // every priority it had, also those it was not asked at (nothing to do): the copy's hand is
                     // another, so which of them are asked differs
@@ -676,7 +681,7 @@ final class ShadowSearchBridge {
                 }
             }
             anchor = new magicdosa.agent.search.ForgeSearchGame.Anchor(anchorGame, replay, anchorTops(), others, own,
-                new magicdosa.agent.search.ForgeSearchGame.OtherRecord(choices, triggered, fromHand), anchorAfterShuffles());
+                new magicdosa.agent.search.ForgeSearchGame.OtherRecord(choices, triggered, fromHand, tokens), anchorAfterShuffles());
         }
         magicdosa.agent.search.ForgeSearchGame g = new magicdosa.agent.search.ForgeSearchGame(shadowGame.game, shadowGame.session, real, shadowGame.keys,
             decks, shadowGame.gamesWon, shadowGame.rec.header.getMatchId(), shadowGame.rec.header.getGameNumber(), anchor).withSettings(shadowGame.live.search())
