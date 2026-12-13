@@ -615,9 +615,11 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
      * {@link LazyHand}: the usable-now names S per collapse point, computed once per search (the castable-now query costs
      * milliseconds; search-efficiency-1212 measured 2.3-31 ms over the whole unseen pool). Any S that does not depend on
      * the hidden hand keeps the collapse exact, so reusing one simulation's S at the same point in another is exact too;
-     * S only decides how well the strata split.
+     * S only decides how well the strata split. Kept per name: the pool at one point can differ between simulations (a
+     * card drawn in the tree is decided and leaves it), so a name the point has not been asked about yet is asked then
+     * (12-13: Endurance, drawn in the first simulation at a point, was missing from the point's S in later ones).
      */
-    private final Map<String, Set<String>> collapseUsable = new java.util.concurrent.ConcurrentHashMap<>();
+    private final Map<String, Map<String, Boolean>> collapseUsable = new java.util.concurrent.ConcurrentHashMap<>();
     /** {@link #LAZY_TRACE} diagnosis only: the first public key and message of the other seat at each tree path. */
     private final Map<String, String[]> publicKeysByPath = new java.util.concurrent.ConcurrentHashMap<>();
     private final Map<String, DecisionRequest> publicMessagesByPath = new java.util.concurrent.ConcurrentHashMap<>();
@@ -1713,6 +1715,12 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
                 CanonicalKey.ids(k, ids);
                 for (long id : ids) {
                     if (inHand.contains(id)) {
+                        if (LAZY_TRACE && r.getType() == DecisionType.DECISION_TYPE_PRIORITY) {
+                            Card c = session.cardOf(id);
+                            System.out.printf("lazy hand: undecided card offered: %s, candidate %s, phase %s, stack %d, excluded %s, collapses %d, fixed %b%n",
+                                c == null ? "?" : c.getName(), com.google.protobuf.TextFormat.shortDebugString(k).replaceAll("\\s+", " ").substring(0, Math.min(160, k.toString().length())),
+                                copyGame.getPhaseHandler().getPhase(), copyGame.getStack().size(), ledger.excluded, ledger.collapses, ledger.fixed);
+                        }
                         ledger.fix();
                         count(r.getType() == DecisionType.DECISION_TYPE_PRIORITY
                             ? "problem: lazy hand: a priority candidate names a hand card the collapse did not decide"
@@ -1802,16 +1810,22 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
             String below = String.join("/", path.subList(rootPathSteps, path.size())) + "#" + ledger.collapses;
             String arm = String.join("/", path.subList(0, rootPathSteps));
             String point = arm + "/" + below;
-            Set<String> cached = collapseUsable.get(point);
-            if (cached == null) {
+            Map<String, Boolean> cached = collapseUsable.computeIfAbsent(point, k -> new java.util.concurrent.ConcurrentHashMap<>());
+            if (!cached.keySet().containsAll(reps.keySet())) {
                 List<Card> query = new ArrayList<>();
                 reps.values().forEach(query::addAll);
-                cached = usableNames(controller, p, query, undetermined);
-                collapseUsable.put(point, cached);
+                Set<String> found = usableNames(controller, p, query, undetermined);
+                for (String n : reps.keySet()) {
+                    cached.putIfAbsent(n, found.contains(n)); // the first answer per name stays: S is one set per point
+                }
                 count("lazy hand: usable-now query");
             }
-            Set<String> usable = new java.util.HashSet<>(cached);
-            usable.retainAll(reps.keySet());
+            Set<String> usable = new java.util.HashSet<>();
+            for (String n : reps.keySet()) {
+                if (Boolean.TRUE.equals(cached.get(n))) {
+                    usable.add(n);
+                }
+            }
             if (usable.isEmpty()) {
                 count(ledger.excluded.isEmpty() ? "lazy hand: no usable card in the pool" : "lazy hand: nothing new to decide");
                 if (LAZY_TRACE) {
@@ -2021,6 +2035,11 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
                     list.addAll(e.getValue());
                 }
                 from.forEach(Card::setZone);
+            }
+            if (LAZY_TRACE) {
+                System.out.printf("lazy hand: query at %s stack %d sorcery %b: checked %s -> usable %s; query hand %d%n",
+                    copyGame.getPhaseHandler().getPhase(), copyGame.getStack().size(), p.canCastSorcery(),
+                    checked.stream().map(Card::getName).sorted().toList(), out, reps.size());
             }
             return out;
         }
