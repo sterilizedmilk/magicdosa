@@ -360,3 +360,43 @@ were offered it outside S; Yawgmoth, Endurance by evoke).
   picks Mountain in 69% of games on both sides, and every one is a search answer. The fetch choice does not differ
   between the sides, and the per-game gap (bootstrap 95% 0.000..0.099) is about as wide as the seat swing within the off
   side. Shared search weakness: within the next-turn horizon a basic and a blue dual look nearly the same.
+
+### Where play differs, on vs off at the same budget (12-14, offline)
+
+- Roots: 297 searched decisions of 36 h2h logs (both seats, 8–10 per log). Over-represented: priority with the other
+  seat's spell on the stack ("respond"), own main phase with the other seat's mana open ("cast-open"), holding up on the
+  other seat's turn, and attacks into open mana. Each root was searched with lazy hand on and off at 12 per candidate ×1,
+  in reproducible mode with Gumbel noise off and qFloor 0.05, under 3 seed salts (`-Dmagicdosa.search.seedSalt`).
+  261 roots finished all 6 runs. The scripts are in `E:/magicdosa-runs/metrics/lazy-hand-diff-1214`.
+- With `-Dfollow=true`, SearchReplay's `answer` lines print the followed (log) answer. The comparison uses the search's
+  own `answer=[..]` from the debug line, with multi-picks compared as sets.
+- Answers:
+  - Seed-paired on/off disagreement is 9.1% (71/783). Seed-to-seed disagreement within a mode is 7.8%.
+  - The modal answer differs in 19 roots. Shuffling the on/off labels within each root gives 16.9 on average (p .23).
+  - Every mode-stable answer flip (all 3 seeds agree within each mode, the modes disagree) is a real difference: 4 roots,
+    0.8 expected by chance (p .005). Two are decided positions (root value .99 and .006). One is an attack with value
+    .97 (on attacks with one creature, off with two). One is an attack with value .60 (on does not attack, off attacks).
+  - No decision type or situation stands out. Respond and holdup roots are as stable as the rest.
+- Arm values move more than answers. 23 arms in 20 roots shift by ≥ .05 and ≥ 3 seed SDs (14 up, 9 down). The traced
+  roots show two mechanisms:
+  1. **The other seat answers in the tree.** With public keys, the other seat's priority, block and target decisions are
+     tree nodes, so its responses are tried in-tree. Off ends most walks at the other seat's first decision and leaves the
+     rest to the rollout's Forge AI.
+     - Example, an attack with two creatures into 5 hidden cards. Off: every simulation 1.0, because the rollout
+       opponent never answers. On: the other seat holds an instant in 70% of collapses (pNone .30) and its Unholy Heat on
+       an attacker drops simulations to .08. The arm Q falls to .90/.78, but the attack stays the answer.
+     - Example, the value-.60 attack. On found a block worth −.15 to us, so attacking lost to not attacking.
+  2. **Exploration inside the other seat's nodes, and walks through pass-only nodes.**
+     - At 12 per candidate, each of the other seat's nodes is visited a few times, so its exploratory moves are averaged
+       into our arm's Q. In the value-.60 root, the other seat's in-tree Mutagenic Growth casts were wasted and scored .75
+       for us, which raised the no-attack arm. That flip mixes a real gain (the block) with an upward bias (the opponent's
+       exploratory blunders).
+     - Walks also spend simulations adding the other seat's pass-only nodes one per walk. That delays reaching our own
+       later decisions. Example: a root where both arms fell by .27–.37, because their first simulations ended at pass
+       nodes and lost the block that saves the game. There, nothing was hidden: "nothing undetermined" throughout.
+- Collapses: 23.9k over the on runs. In 37% of them the hand held at least one usable card (held 1: 6.4k, 2: 1.9k, 3+:
+  0.6k). The collapse is not the source of the shifts: the arm SD study (no-collapse switch) found the same.
+- Reading: at this budget, lazy hand changes what the search believes about the other seat's answers, mostly through
+  the public keys, more than what it picks. Answer changes beyond seed noise are rare (about 1.5% of roots). The one
+  clear case in a live position mixes a better-modelled block with a bias from the opponent's exploration. This fits the
+  h2h result (47.0%, no strength shown).
