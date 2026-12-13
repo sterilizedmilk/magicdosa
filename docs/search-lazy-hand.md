@@ -241,3 +241,33 @@ the switch off: 120 / 120 searches, digest (moves, visits, Q, nodes, depth) diff
   usable-now query ran 1,318 times (about one call in six; the rest reused a cached S, were outside a sorcery window with
   no instant-speed card, or had nothing undetermined). Answers equal the uncached `on` run in 120 / 120 searches, the
   value spreads are the same (median SD 0.0199 against 0.0197), and the 4x agreement is the same (95 / 118).
+
+### On main 8e1594c with common deals (12-13)
+
+User decision 12-13 ("레이지핸드ㄱㄱ", via the coordinator): D1 best answer, D2 uniform prior, D3 and D4 only if it wins,
+D5 after the horizon lift. Lazy hand now sits on common deals (option A, main default): the filler comes from the common
+deal, and the collapse strata are keyed below the root arm (7b30f64).
+
+Same 120 roots and settings as above, replayed from a frozen class snapshot (`metrics/lazy-hand-1213/`):
+
+- **Rule ①:** main 8e1594c (frozen build) vs this branch with the switch off: 120 / 120 searches, different 0.
+  Full agent-core suite: 406 tests, 0 failures, 2 skipped.
+- **Switch on vs off (both with common deals):**
+
+  | | off | on |
+  | --- | ---: | ---: |
+  | same answer as off | | 115 / 120 |
+  | same pick as the 4x reference (run a, rep 0) | 96 / 118 | 97 / 118 |
+  | mean / median SD of an arm's simulation values | 0.0414 / 0.0138 | 0.0443 / 0.0184 |
+  | arms whose simulations all back up one value | 21.0% | 15.9% |
+  | median gap between the two best arm means | 0.0195 | 0.0230 |
+  | tree decisions per simulation | 3.01 | 4.29 |
+  | search-thread CPU, on / off (sum; median paired; geometric mean) | | 1.004; 1.015; 1.031 |
+  | process CPU, on / off (same) | | 1.020; 1.049; 1.037 |
+
+  The two ran side by side on a loaded machine, so the CPU ratios compare like with like; wall-clock ms are not used.
+- **Reading:** as before common deals, the picks agree with 4x about as often, the arms' values spread a little more and
+  the tree is deeper. The cost is about 2–5% more CPU per decision at the same simulation count.
+- **Equal-time h2h budget:** A (main default) 3 per candidate x4 = 12 per candidate; B (lazy hand) 1 per candidate x11 =
+  11 per candidate (-8.3%, against a measured +2–5% cost: the conservative side of the match).
+
