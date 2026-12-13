@@ -62,7 +62,14 @@ public final class CanonicalKey {
      * Candidates naming a hidden card are named by its content ({@link #canon}), the same in every deal.
      */
     public static Canon publicNode(DecisionRequest r, java.util.Set<Long> hidden) {
-        magicdosa.protocol.v1.Observation.Builder o = r.getObservation().toBuilder().clearObjects();
+        // the deciding seat's derived values read its hidden hand (potential_casts: its castable hand cards;
+        // derived_inputs.my_library: its deck minus its hand; available mana and reach may count hand cards): the
+        // root seat's information set has none of them. Each is a function of the board (kept, as objects) and the
+        // hidden cards, so leaving them out merges no two public states (12-13 check: the toy's "holds Spell Pierce"
+        // and "holds none" were two nodes).
+        magicdosa.protocol.v1.Observation.Builder o = r.getObservation().toBuilder().clearObjects()
+            .clearPotentialCasts().clearAvailableMana().clearOpponentAvailableMana().clearCombatSummary()
+            .clearDerivedInputs();
         for (GameObject g : r.getObservation().getObjectsList()) {
             if (!hidden.contains(g.getId())) {
                 o.addObjects(g);
