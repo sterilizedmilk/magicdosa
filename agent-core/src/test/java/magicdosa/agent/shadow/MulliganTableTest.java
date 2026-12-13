@@ -211,4 +211,78 @@ class MulliganTableTest {
             System.clearProperty("magicdosa.pregame.exploreMulligan");
         }
     }
+
+    /** The two cards' characteristics, as the shadow game's cards give them (PregameValue.cardsOf). */
+    static final java.util.Map<String, magicdosa.protocol.v1.Characteristics> CARDS = java.util.Map.of(
+        "land", magicdosa.protocol.v1.Characteristics.newBuilder().setName("Land").addTypes("Land").build(),
+        "spell", magicdosa.protocol.v1.Characteristics.newBuilder().setName("Spell").addTypes("Instant").build());
+
+    /** {@code r} with the real hand's library summary ({@code handLands} lands in hand) and its hand's characteristics. */
+    static DecisionRequest withLibrary(DecisionRequest r, int handLands) {
+        int lib = r.getObservation().getPlayers(0).getLibrarySize();
+        DecisionRequest.Builder b = r.toBuilder();
+        b.getObservationBuilder().getDerivedInputsBuilder().setMyLibrary(magicdosa.protocol.v1.LibrarySummary.newBuilder()
+            .setCards(lib).setLands(24 - handLands).setNonlands(lib - 24 + handLands).setLandNext((24f - handLands) / lib));
+        for (int i = 0; i < b.getObservation().getObjectsCount(); i++) {
+            GameObject g = b.getObservation().getObjects(i);
+            if (g.getZone() == Zone.ZONE_HAND) {
+                b.getObservationBuilder().setObjects(i, g.toBuilder().setCharacteristics(CARDS.get(g.getOracleId())));
+            }
+        }
+        return b.build();
+    }
+
+    /**
+     * 2026-12-13 (mulligan calibration review): every state the table values shows the dealt cards' own characteristics
+     * and the dealt position's own library summary. Before, a dealt card kept the characteristics of the real hand card
+     * in its slot and every dealt position the real hand's library summary (here: 2 lands in hand, 22 in the library).
+     */
+    @Test
+    void dealtStatesCarryTheirOwnCardsAndLibrary() {
+        DecisionRequest r = withLibrary(request(2, 0, 7, "m", 0), 2);
+        assertEquals(r.getObservation(), PregameValue.library(r.getObservation(), 0, CARDS), "the real summary agrees");
+        java.util.concurrent.atomic.AtomicInteger states = new java.util.concurrent.atomic.AtomicInteger();
+        java.util.Set<Integer> landCounts = java.util.concurrent.ConcurrentHashMap.newKeySet();
+        Evaluator check = new Evaluator() {
+            @Override
+            public Evaluation evaluate(DecisionRequest q, List<Integer> candidates, List<Integer> chosen) {
+                assertEquals(DecisionType.DECISION_TYPE_BOTTOM_CARDS, q.getType());
+                int lands = 0;
+                for (GameObject g : q.getObservation().getObjectsList()) {
+                    if (g.getZone() == Zone.ZONE_HAND) {
+                        assertEquals(CARDS.get(g.getOracleId()), g.getCharacteristics(), "a dealt card's own characteristics");
+                        lands += "land".equals(g.getOracleId()) ? 1 : 0;
+                    } else if (g.getOwnerSeat() == 0) {
+                        assertFalse(g.hasCharacteristics(), "a hidden library card shows nothing");
+                    }
+                }
+                var lib = q.getObservation().getDerivedInputs().getMyLibrary();
+                assertEquals(53, lib.getCards());
+                assertEquals(24 - lands, lib.getLands());
+                assertEquals((24f - lands) / 53, lib.getLandNext(), 1e-6);
+                states.incrementAndGet();
+                landCounts.add(lands);
+                return new Evaluation(new float[candidates.size()], 0.5);
+            }
+
+            @Override
+            public void close() {
+            }
+        };
+        MulliganTable.compute(new PregameValue(check, CARDS), r);
+        assertEquals(3 * MulliganTable.HANDS, states.get());
+        assertTrue(landCounts.size() > 4, "dealt hands differ from the real one: " + landCounts);
+        // a bottomed position (the BOTTOM_CARDS answer's keep value): the bottom card is in the library, known, out of
+        // the next draw's odds
+        Observation dealt = PregameValue.deal(r.getObservation(), 0, new java.util.SplittableRandom(3), 1, CARDS);
+        int lands = (int) dealt.getObjectsList().stream()
+            .filter(g -> g.getZone() == Zone.ZONE_HAND && "land".equals(g.getOracleId())).count();
+        List<Long> hand = PregameValue.handIds(dealt, 0);
+        boolean land = "land".equals(dealt.getObjectsList().stream().filter(g -> g.getId() == hand.get(0)).findFirst()
+            .orElseThrow().getOracleId());
+        var lib = PregameValue.bottomed(dealt, 0, List.of(hand.get(0)), CARDS).getDerivedInputs().getMyLibrary();
+        assertEquals(54, lib.getCards());
+        assertEquals(24 - lands + (land ? 1 : 0), lib.getLands());
+        assertEquals((24f - lands) / 53, lib.getLandNext(), 1e-6, "the bottom card is out of the odds");
+    }
 }

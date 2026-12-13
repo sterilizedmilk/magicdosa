@@ -1360,8 +1360,9 @@ public final class ShadowGame {
                 } else if (shadowRecovery.stage != 3 && PregameValue.applies(real)) {
                     // 2026-11-29 directive item 4: the value network decides the mulligan and the bottom cards (never
                     // a search root: the answer goes to the real game and, below, to the shadow)
-                    PregameValue pv = new PregameValue(magicdosa.agent.model.LeafNetwork.get());
-                    resp = pv.decide(real);
+                    PregameValue pv = new PregameValue(magicdosa.agent.model.LeafNetwork.get(),
+                        PregameValue.cardsOf(game, session, real.getSeat()));
+                    resp = pv.answer(real);
                     live.searched(null, pv.counts);
                     live.answer(resp, "pregame value");
                 } else if (shadowRecovery.stage != 3 && unsearchable != null) {

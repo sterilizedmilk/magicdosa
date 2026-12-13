@@ -275,3 +275,49 @@ def write_trend(root: Path, gens: Sequence[str], gen_dir) -> str:
     text = "\n".join(["# Mulligan trend", "", INTRO, ""] + HEADER + trend_rows(rows)) + "\n"
     (root / "pregame-trend.md").write_text(text, encoding="utf-8")
     return text
+
+
+# ---------------- exploration mulligans actually played (2026-12-13 mulligan calibration review, defect D)
+
+EXPLORE_MIN_ROWS = 60   # value-network MULLIGAN rows a run needs before 0 explored is an alarm: 0.9^60 < 0.002
+
+
+def explore_problems(runs: Sequence[str | Path], p: float, min_rows: int = EXPLORE_MIN_ROWS) -> List[str]:
+    """Self-play runs that did not play the exploration mulligans the league expects (selfplay.explore_mulligan `p` >
+    0). The gen1-2x / x4b3 / x4b4 runs (12-09/10) were launched by hand from a command line copied before the 12-08
+    decision: no -Dmagicdosa.pregame.exploreMulligan, so every mulligan of the data was chosen and none explored.
+    A shard that records its agent-core's setting (meta pregame_explore_mulligan, 2026-12-13) is checked against `p`
+    (when its value-network pregame was on); an older one of shard schema 15 or later by its rows (no explored mulligan
+    among at least `min_rows` value-network MULLIGAN rows of the run). Shards before schema 15 had no exploration."""
+    import pyarrow as pa
+    from pyarrow import ipc
+    out = []
+    if p <= 0:
+        return out
+    for run in runs:
+        wrong, rows, explored = {}, 0, 0
+        for path in run_shards([run]):
+            with open(path, "rb") as f:
+                data = f.read()
+            try:
+                table = ipc.open_file(pa.BufferReader(data)).read_all()
+            except pa.ArrowInvalid:
+                continue   # not a shard this check can read (training's reader refuses it on its own)
+            meta = {k.decode(): v.decode() for k, v in (table.schema.metadata or {}).items()}
+            if "pregame_explore_mulligan" in meta:
+                if meta.get("pregame_value_network") == "true" and abs(float(meta["pregame_explore_mulligan"]) - p) > 1e-9:
+                    wrong[meta["pregame_explore_mulligan"]] = wrong.get(meta["pregame_explore_mulligan"], 0) + 1
+                continue
+            if int(meta.get("shard_schema_version", "1")) < 15 or "mull_explored" not in table.column_names:
+                continue
+            module = (table.column("decision_type").to_numpy() == D_MULLIGAN) \
+                & ~np.isnan(table.column("mull_keep").to_numpy(zero_copy_only=False).astype(np.float64))
+            rows += int(module.sum())
+            explored += int((table.column("mull_explored").to_numpy()[module] == 1).sum())
+        for v, n in sorted(wrong.items()):
+            out.append(f"{run}: {n} shards played with exploreMulligan={v}, league selfplay.explore_mulligan={p:g}")
+        if rows >= min_rows and explored == 0:
+            out.append(f"{run}: 0 exploration mulligans in {rows} value-network MULLIGAN rows (expected about "
+                       f"{p * rows:.0f} at selfplay.explore_mulligan={p:g}); was the run launched without "
+                       f"-Dmagicdosa.pregame.exploreMulligan?")
+    return out

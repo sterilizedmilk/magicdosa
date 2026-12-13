@@ -135,3 +135,64 @@ def test_seven_card_hands_by_lands(monkeypatch):
     assert p["seven_by_lands"] == {"0-1": {"decisions": 1, "mulligan": 1.0}, "2-5": {"decisions": 1, "mulligan": 0.0}}
     row = pm.trend_rows([("gen0", {"play": p})])[0]
     assert "| 100.0% / 0.0% / - |" in row
+
+
+def _shard(path, rows, explored, meta):
+    """A shard with only the columns explore_problems reads: `rows` value-network MULLIGAN rows, `explored` of them
+    exploration mulligans, plus one PRIORITY row."""
+    import pyarrow as pa
+    from pyarrow import ipc
+    n = rows + 1
+    table = pa.table({"decision_type": pa.array([pm.D_MULLIGAN] * rows + [1], pa.int32()),
+                      "mull_keep": pa.array([0.5] * rows + [float("nan")], pa.float32()),
+                      "mull_explored": pa.array([1] * explored + [0] * (n - explored), pa.int32())})
+    table = table.replace_schema_metadata({k: str(v) for k, v in meta.items()})
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with ipc.new_file(str(path), table.schema) as w:
+        w.write_table(table)
+
+
+def test_explore_problems_finds_self_play_without_exploration_mulligans(tmp_path):
+    # 2026-12-13: gen1-2x / x4b3 / x4b4 were launched without -Dmagicdosa.pregame.exploreMulligan
+    old = tmp_path / "old"          # schema 15, no setting recorded: told by its rows
+    for i in range(4):
+        _shard(old / "lane0" / f"g{i}.arrow", 20, 0, {"shard_schema_version": 15})
+    assert len(pm.explore_problems([old], 0.10)) == 1
+    assert pm.explore_problems([old], 0.0) == [], "nothing expected at 0"
+    few = tmp_path / "few"          # too few rows to tell
+    _shard(few / "g.arrow", 20, 0, {"shard_schema_version": 15})
+    assert pm.explore_problems([few], 0.10) == []
+    good = tmp_path / "good"        # rows with explored mulligans
+    for i in range(4):
+        _shard(good / f"g{i}.arrow", 20, 2, {"shard_schema_version": 15})
+    assert pm.explore_problems([good], 0.10) == []
+    before = tmp_path / "before"    # before shard schema 15: no exploration existed
+    for i in range(4):
+        _shard(before / f"g{i}.arrow", 20, 0, {"shard_schema_version": 14})
+    assert pm.explore_problems([before], 0.10) == []
+    # a shard recording its agent-core's setting is checked by it, whatever its rows
+    rec = tmp_path / "recorded"
+    _shard(rec / "a.arrow", 1, 0, {"shard_schema_version": 16, "pregame_value_network": "true",
+                                    "pregame_explore_mulligan": "0"})
+    _shard(rec / "b.arrow", 1, 0, {"shard_schema_version": 16, "pregame_value_network": "true",
+                                    "pregame_explore_mulligan": "0.1"})
+    _shard(rec / "c.arrow", 1, 0, {"shard_schema_version": 16, "pregame_value_network": "false",
+                                    "pregame_explore_mulligan": "0"})
+    out = pm.explore_problems([rec], 0.10)
+    assert len(out) == 1 and "1 shards played with exploreMulligan=0" in out[0], out
+
+
+def test_finetune_refuses_self_play_without_exploration_mulligans(tmp_path):
+    import pytest
+    from magicdosa import finetune
+    run = tmp_path / "run"
+    for i in range(4):
+        _shard(run / f"g{i}.arrow", 20, 0, {"shard_schema_version": 15})
+    cfg = tmp_path / "league.json"
+    cfg.write_text(json.dumps({}), encoding="utf-8")          # the default selfplay.explore_mulligan, 0.10
+    with pytest.raises(SystemExit, match="exploration mulligans"):
+        finetune.check_explore_mulligan(str(cfg), [str(run)], False, False)
+    finetune.check_explore_mulligan(str(cfg), [str(run)], True, False)       # allowed, with a warning
+    finetune.check_explore_mulligan(None, [str(run)], False, False)          # not a league run
+    cfg.write_text(json.dumps({"selfplay": {"explore_mulligan": 0}}), encoding="utf-8")
+    finetune.check_explore_mulligan(str(cfg), [str(run)], False, False)
