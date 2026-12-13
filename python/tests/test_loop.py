@@ -644,6 +644,25 @@ def test_one_jvm_selfplay_records_each_matchup_from_the_match_lines(root):
     assert all(abs(m["seat0_rate"] - 2 / 3) < 1e-9 for m in mu.values())
 
 
+def test_one_jvm_round_splits_into_shuffled_sequential_units_and_mixes_top_ups(root):
+    # audit 1214 L1/P1/P4
+    _all_decks(root)
+    cfg = json.loads((root / "league.json").read_text())
+    cfg["loop"]["parallel"] = {"mode": "threads", "workers": 1, "threads": 8}
+    cfg["loop"]["selfplay_matchups"]["units"] = 4
+    (root / "league.json").write_text(json.dumps(cfg))
+    lp = loop.Loop(root, executor=Fake())
+    plan = lp.selfplay_plan()
+    assert [u[0] for u in plan["units"]] == ["u0-mix", "u1-mix", "u2-mix", "u3-mix"] and plan["jobs"] == 1
+    assert [u[1] for u in plan["units"]][1:] == [u[1] + u[2] for u in plan["units"]][:-1]
+    sched = lambda name: [tuple(l.split()[1:]) for l in (Path(plan["out"]) / f"{name}.schedule.txt").read_text().splitlines()]
+    assert all(len(set(sched(u[0]))) >= 10 for u in plan["units"])  # every unit mixes the matchups
+    units = list(plan["units"])
+    last = units[-1]
+    lp.top_up(plan, units, last[1] + last[2], 40)
+    assert units[4][:2] == ("u4-mix", last[1] + last[2]) and len(set(sched("u4-mix"))) >= 10
+
+
 def test_switch_to_all_plays_the_multideck_holdout_once_with_the_full_budget(root, monkeypatch):
     # 2026-12-07 item 1: the champion of the switch plays every matchup (weights ignored, 20 games each), full budget,
     # added with holdout-add as "multideck"; the Izzet holdout stays
