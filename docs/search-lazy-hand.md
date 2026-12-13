@@ -301,3 +301,35 @@ offered 0.5916 (exact 0.6; per-search sd 0.0058 lazy vs 0.0505 without collapse)
 given the node's counter share (0.7049), no wrong leaf value, one node key per search. A sim whose collapse finds no
 counter never offers it: the collapse runs before the candidates are built, so the value goes to the "pass" edge of the
 same public node; no edge is credited for a card the hand does not hold.
+
+Later fixes (12-13, the user's "fix all defects"): a walk adds at most one node, a pass-only node of the other seat
+included (d5444d6, review finding 7; the toy had a simulation adding 6); identical hidden cards are one action at the
+public node (b536e1e: two Spell Pierce were two edges, named by hand position and entered turn); usable-now names are
+cached per name (17e2d7f: a card drawn inside the tree left the pool of a point's first simulation, so later simulations
+were offered it outside S; Yawgmoth, Endurance by evoke).
+
+### Offline checks on the final code (17e2d7f, 120 list-a roots, gen1, common deals, x1)
+
+- Rule ①: switch off vs main 8e1594c, 120/120 searches, different 0.
+- Distribution test (`metrics/lazy-hand-1213/dist.py`, hand logs of 21fe854, whose sampling is the final one): k by
+  probability integral transform, per-name marginals and pair co-occurrence of the lazy hand after a collapse, of the
+  undetermined slots before later collapses and at tree exits (decided cards apart) against the exact conditional law;
+  z cluster-robust by search (one search's records share deals, so the naive test flags even the eager deal). All pass
+  (smallest p .061 for the eager filler's k, .082 for later collapses; pair Bonferroni p ≥ .55).
+- Arm value SD and its causes (paired per root arm; "no collapse" is lazy hand on with
+  `-Dmagicdosa.search.lazyHand.collapse=false`, b536e1e):
+
+  | mode | arm SD mean | one-value arms | tree decisions / sim | nodes / search | agrees with 4x |
+  | --- | ---: | ---: | ---: | ---: | ---: |
+  | off | 0.0414 | 21.0% | 2.02 | 25 | 96/118 |
+  | no collapse | 0.0530 | 9.7% | 3.83 | 25 | 93/118 |
+  | on | 0.0515 | 9.2% | 3.80 | 25 | 91/118 |
+
+  no collapse − off: +0.0116 (95% +0.0073..+0.0164); on − no collapse: −0.0015 (95% −0.0038..+0.0007). The SD rise is
+  the public node keys: the other seat's node is one node in every deal, so walks go on through it (and through its
+  pass-only nodes) and end farther from the root, where simulations differ more; off ends most walks at the first
+  other-seat decision (a new node per deal), many arms then have a single value. The collapse itself does not add
+  spread. The SD rise is larger in searches whose depth rose more.
+- The 4x reference is the eager search's 4x pick; lazy hand changes what the search estimates (no strategy fusion), so
+  agreement with it measures closeness to the eager answer, not strength.
+- Process CPU on/off over the 120 searches (run side by side): 1.05.
