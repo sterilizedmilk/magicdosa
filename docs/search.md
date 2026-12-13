@@ -1051,3 +1051,36 @@ round's comparison carries less deal noise. Nothing else changes: the same simul
 - Measured (search-efficiency-1212, 120 roots x 4 seeds, gen1, 1x): the 1x pick equal to the 4x pick 80.0% off vs 84.8%
   on (roots better 22 vs 8, p 0.016); the spread of the top-two Q gap across seeds 0.62x. Izzet mirror h2h, 1x each
   (commondeals-h2h-1213, 52 games): on won 59.6% (Wilson 46-72%), ms per decision equal.
+
+## Delegations moved to the search (2026-12-14 user decision, from generation 2; switches, all off on main)
+
+The user's order (12-14): Azorius discard, then Rakdos targets and costs, then Yawgmoth sacrifice/confirm/targets,
+then ordering (network alone), then mana payment (network or Forge AI, whichever is faster). Generation 1 runs with
+every switch off; generation 2 turns them on. Measured cost per kind: `metrics/delegations-1214.md` (run folder).
+
+Two new anchors serve decisions whose step had no asked priority decision of the viewer:
+
+- **Unasked priority.** The decision layer tells the session when an agent seat passes a priority with nothing to do
+  (`ForgeGameSession.onAutoPass`); with something on the stack and no asked anchor in the step, the shadow takes its
+  anchor there (counted "anchor: unasked priority"). The opponent's Geier Reach Sanitarium under its Teferi (the
+  viewer discards), Birthing Ritual's end-step trigger, the opponent's Ajani resolving.
+- **Combat declaration.** A searched declaration of the viewer leaves an anchor rewound to the start of the
+  declaration ("anchor: combat declaration"); a copy asks the declaration again (answered from the record) and goes
+  on to an attack trigger's target or optional-trigger confirmation (Fear of Missing Out).
+
+Both serve only the Forge methods whose switch is on, `-Dmagicdosa.search.unaskedAnchor.<method>=true`:
+
+| Kind | Methods |
+| --- | --- |
+| 1 Azorius discard | `chooseCardsToDiscardFrom` |
+| 2 Rakdos targets | `chooseTargetsFor` |
+| 3 Yawgmoth | `confirmAction`, `confirmTrigger`, `choosePermanentsToSacrifice`, `chooseSingleEntityForEffect`, `chooseEntitiesForEffect` |
+
+Kind 2's costs are the decision layer's, not the search's: `-Dmagicdosa.delegation.cost.CostCollectEvidence` and
+`-Dmagicdosa.delegation.cost.ExileWithTypes` ask the agent one card at a time (evidence until the mana value total
+reaches N; escape cards among those that keep the types reachable). The runner forwards `magicdosa.delegation.*` to
+agent-core so the shadow asks alike.
+
+Kind 3 needed no code beyond the two anchors: SearchReplay (e12 gen0 leaf model) on fqyawgmoth-2-g1 (decisions
+27, 70, 87, 88, 89) and fqyawgmoth-0-g1 (138) with its five switches searched every root (24-48 simulations each, all
+backed up, no failures; shadow 0 recoveries, answers as logged).
