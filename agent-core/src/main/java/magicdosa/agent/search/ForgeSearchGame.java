@@ -143,10 +143,19 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
      * them to the root seat since (taken or looked at from the top; the shadow's Forge card numbers now, -1 for a card
      * whose ID is hidden). {@code others}: the other seat's actions since the anchor; {@code own}: the root seat's casts
      * and activations since (their payments name the sources of the steps no request asked). {@code record}: what else
-     * the root seat's stream shows of the other seat since.
+     * the root seat's stream shows of the other seat since. {@code afterShuffles}: per seat, for each shuffle of its
+     * library the record shows since the anchor (in order), the cards taken or looked at from the top after it, as
+     * {@code tops} (lh-15-g1 decision 150: a fetch land's shuffle inside the anchored turn, then two surveils and
+     * Expressive Iteration).
      */
     public record Anchor(Game game, List<magicdosa.protocol.v1.DecisionRecord> replay, Map<Integer, List<Integer>> tops,
-                         List<magicdosa.protocol.v1.Event> others, List<magicdosa.protocol.v1.Event> own, OtherRecord record) {
+                         List<magicdosa.protocol.v1.Event> others, List<magicdosa.protocol.v1.Event> own, OtherRecord record,
+                         Map<Integer, List<List<Integer>>> afterShuffles) {
+        public Anchor(Game game, List<magicdosa.protocol.v1.DecisionRecord> replay, Map<Integer, List<Integer>> tops,
+                      List<magicdosa.protocol.v1.Event> others, List<magicdosa.protocol.v1.Event> own, OtherRecord record) {
+            this(game, replay, tops, others, own, record, Map.of());
+        }
+
         public Anchor(Game game, List<magicdosa.protocol.v1.DecisionRecord> replay) {
             this(game, replay, Map.of(), List.of(), List.of(), OtherRecord.NONE);
         }
@@ -1228,35 +1237,81 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
      * it looked at other cards and every simulation missed the root. After such a shuffle, the cards that leave the
      * library before the root and that the root seat knows now go on top (in the shuffled order), and the cards it sees in
      * the library at the root go where the shadow has them, as many places lower; the rest keep the shuffled order.
+     * <p>
+     * {@code taken}: the cards the record takes or looks at from the top after this shuffle, in that order ({@link
+     * Anchor#afterShuffles}), or null. With it, those the root seat knows now go on top in the record's order (lh-15-g1
+     * decision 150: in the shuffled order Lava Dart could be on top where the record's surveil put Bloodstained Mire
+     * into the graveyard, and Lava Dart's flashback asked a priority the game never had); the cards it sees at the root
+     * outside that block sit as many places lower as the block has cards that left the library. A card the root seat
+     * does not know (never seen, or an opponent's hidden card) is never placed: it keeps the shuffled order.
      */
     List<Card> arrangeShuffled(int seat, List<Card> shuffled) {
-        Map<Integer, Integer> atRoot = seenAtRoot.getOrDefault(seat, Map.of());
-        Set<Integer> left = knownLeft.getOrDefault(seat, Set.of());
+        return arrangeShuffled(seat, shuffled, null);
+    }
+
+    List<Card> arrangeShuffled(int seat, List<Card> shuffled, List<Integer> taken) {
+        return arrange(shuffled, Card::getId, seenAtRoot.getOrDefault(seat, Map.of()),
+            knownLeft.getOrDefault(seat, Set.of()), SHUFFLE_ORDER ? taken : null);
+    }
+
+    /**
+     * Whether a shuffle before the root puts the known cards taken after it on top in the record's order ({@link
+     * Anchor#afterShuffles}; default on). Off (property {@code magicdosa.search.shuffleOrder=false}): in the shuffled
+     * order, as before (12-13).
+     */
+    public static volatile boolean SHUFFLE_ORDER = !"false".equals(System.getProperty("magicdosa.search.shuffleOrder"));
+
+    /**
+     * {@link #arrangeShuffled} on card numbers ({@code id}): {@code atRoot} the positions at the root of the library
+     * cards the root seat sees there, {@code left} the cards it knows that left the library before the root, {@code
+     * taken} the record's order after the shuffle or null. Only cards in {@code atRoot} or {@code left} are placed.
+     */
+    static <T> List<T> arrange(List<T> shuffled, java.util.function.ToIntFunction<T> id, Map<Integer, Integer> atRoot,
+                               Set<Integer> left, List<Integer> taken) {
         if (atRoot.isEmpty() && left.isEmpty()) {
             return shuffled;
         }
-        List<Card> top = new ArrayList<>();
-        for (Card c : shuffled) {
-            if (left.contains(c.getId())) {
-                top.add(c);
+        List<T> top = new ArrayList<>();
+        int gone = 0; // cards of the top block not in the library at the root
+        if (taken != null) {
+            Map<Integer, T> byId = new HashMap<>();
+            for (T c : shuffled) {
+                byId.put(id.applyAsInt(c), c);
             }
+            for (int n : taken) {
+                T c = byId.get(n);
+                // the root seat's knowledge only: a card it never saw keeps the shuffled order
+                if (c != null && !top.contains(c) && (left.contains(n) || atRoot.containsKey(n))) {
+                    top.add(c);
+                    if (!atRoot.containsKey(n)) {
+                        gone++;
+                    }
+                }
+            }
+        } else {
+            for (T c : shuffled) {
+                if (left.contains(id.applyAsInt(c))) {
+                    top.add(c);
+                }
+            }
+            gone = top.size();
         }
-        Map<Integer, Card> fixedAt = new TreeMap<>();
+        Map<Integer, T> fixedAt = new TreeMap<>();
         for (int i = 0; i < top.size(); i++) {
             fixedAt.put(i, top.get(i));
         }
-        for (Card c : shuffled) {
-            Integer at = atRoot.get(c.getId());
-            if (at != null && at + top.size() < shuffled.size() && !fixedAt.containsKey(at + top.size())) {
-                fixedAt.put(at + top.size(), c);
+        for (T c : shuffled) {
+            Integer at = atRoot.get(id.applyAsInt(c));
+            if (at != null && !top.contains(c) && at + gone < shuffled.size() && !fixedAt.containsKey(at + gone)) {
+                fixedAt.put(at + gone, c);
             }
         }
-        List<Card> rest = new ArrayList<>(shuffled);
+        List<T> rest = new ArrayList<>(shuffled);
         rest.removeAll(fixedAt.values());
-        List<Card> out = new ArrayList<>(shuffled.size());
-        java.util.Iterator<Card> it = rest.iterator();
+        List<T> out = new ArrayList<>(shuffled.size());
+        java.util.Iterator<T> it = rest.iterator();
         for (int i = 0; i < shuffled.size(); i++) {
-            Card f = fixedAt.get(i);
+            T f = fixedAt.get(i);
             out.add(f != null ? f : it.next());
         }
         return out;
@@ -1286,6 +1341,9 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
         }
         int seat = copy.getRegisteredPlayers().indexOf(p);
         return new AgentPlayerController(copy, p, p.getLobbyPlayer(), s) {
+            /** This seat's library shuffles before the root so far (the k-th is the record's k-th since the anchor). */
+            private int shuffles;
+
             @Override
             protected Card sourceInKind(List<Card> kind) {
                 int want = client.tappedAsRecorded;
@@ -1327,7 +1385,10 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
                     return shuffled;
                 }
                 count("replay: library shuffled before the root");
-                return new forge.game.card.CardCollection(arrangeShuffled(seat, new ArrayList<>(shuffled)));
+                List<List<Integer>> after = anchor.afterShuffles().getOrDefault(seat, List.of());
+                List<Integer> taken = shuffles < after.size() ? after.get(shuffles) : null;
+                shuffles++;
+                return new forge.game.card.CardCollection(arrangeShuffled(seat, new ArrayList<>(shuffled), taken));
             }
         };
     }
