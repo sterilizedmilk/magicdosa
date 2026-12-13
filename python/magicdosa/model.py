@@ -47,6 +47,9 @@ class ModelConfig:
     vocab_headroom: int = 64          # spare rows so an appended vocabulary entry does not need a resize right away
     # training-only auxiliary head "outcome within a horizon" (magicdosa.outcome, directive 2026-11-30); never exported
     aux_outcome: bool = False
+    # training-only auxiliary heads of encoder 12 item 4 (magicdosa.aux_labels, user 12-13); never exported
+    aux_life: bool = False             # life /20 of both seats at the next two game turns' starts
+    aux_match: bool = False            # the row seat's Bo3 match result
     extra: Dict[str, int] = field(default_factory=dict)
     # Input ablations (gen0 comparison runs, 2026-12-02): the network ignores these inputs, in training and in the
     # exported ONNX alike (the masking is part of forward). Feature columns are zeroed; tokens of the dropped kinds
@@ -217,6 +220,20 @@ class PolicyHead(nn.Module):
         return self.out(torch.nn.functional.gelu(h)).squeeze(-1)          # [B, C]
 
 
+def add_aux_heads(net, life: bool, match: bool) -> None:
+    """Adds the training-only life and match heads a network does not have yet (encoder 12 item 4), and records them
+    in its config. Not called by forward(), so the ONNX export has neither."""
+    import dataclasses
+    d = net.config.d_model
+    # a new config object: the caller's (a checkpoint's, a test fixture's) is not changed
+    net.config = dataclasses.replace(net.config, aux_life=net.config.aux_life or life,
+                                     aux_match=net.config.aux_match or match)
+    if net.config.aux_life and not hasattr(net, "life"):
+        net.life = nn.Sequential(nn.Linear(d, d), nn.GELU(), nn.Linear(d, 4))
+    if net.config.aux_match and not hasattr(net, "match"):
+        net.match = nn.Sequential(nn.Linear(d, d), nn.GELU(), nn.Linear(d, 1))
+
+
 class PlayNet(nn.Module):
     """Policy (one shared pointer head over candidates, given the decision type) + observation-only value head. This
     is what is exported to ONNX; it takes no privileged input."""
@@ -244,6 +261,15 @@ class PlayNet(nn.Module):
         if c.aux_outcome:
             from .outcome import N_CLASSES
             self.outcome = nn.Sequential(nn.Linear(d, d), nn.GELU(), nn.Linear(d, N_CLASSES))
+        add_aux_heads(self, c.aux_life, c.aux_match)
+
+    def life_out(self, pooled: Tensor) -> Tensor:
+        """[B, 4] life /20 (aux_labels.LIFE_COLUMNS order) of the auxiliary life head (aux_life only)."""
+        return self.life(pooled)
+
+    def match_logit(self, pooled: Tensor) -> Tensor:
+        """[B] logit of P(the row seat wins the match), draws as 0.5 (aux_match only)."""
+        return self.match(pooled).squeeze(-1)
 
     def outcome_logits(self, pooled: Tensor) -> Tensor:
         """[B, outcome.N_CLASSES] logits of the auxiliary outcome head (aux_outcome only)."""

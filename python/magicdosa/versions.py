@@ -108,7 +108,9 @@ COMPATIBLE_PROTOCOLS = (15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 
 # read 0.
 # 16 (protocol 48, 2026-12-13): search_common_deals (1 Gumbel arms compared on shared deals, 0 independent or no
 # search). Older shards read 0.
-SHARD_SCHEMA_VERSION = 16
+# 17 (encoder 12 item 4, 2026-12-13): training-only life labels lbl_life_my_1 / _opp_1 / _my_2 / _opp_2 (life /20 at
+# the next two game turns' starts, NaN unknown) and lbl_life_ended_1 / _2 (magicdosa.aux_labels). Older shards: NaN, 0.
+SHARD_SCHEMA_VERSION = 17
 # Encoder 6 (2026-11-29, protocol 21): the combat summary columns at the end of 'global' (combat_known first).
 # Encoder 7 (2026-11-29, protocol 25): decision-context token (kind 5), available-mana 'global' columns, current
 # characteristics, mode multi-hot, potential casts, token fallback key, attribute lists (attr_*). docs/encoder.md.
