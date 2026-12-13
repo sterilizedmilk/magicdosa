@@ -579,6 +579,34 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
     public static final java.util.concurrent.atomic.DoubleAdder LAZY_P_NONE = new java.util.concurrent.atomic.DoubleAdder();
     /** Diagnosis: print every collapse. */
     static final boolean LAZY_TRACE = Boolean.getBoolean("magicdosa.search.lazyHand.trace");
+    /**
+     * Measurement only (lazy hand distribution check, 12-13): {@code -Dmagicdosa.search.lazyHand.handLog=<file>} appends
+     * one TSV line per collapse (pool, exclusions, the filler hand before, the hand after, S, k) and one per tree exit
+     * (the other seat's hidden hand and pool there). Null when unset: nothing is computed.
+     */
+    static final java.io.PrintWriter HAND_LOG = handLog(System.getProperty("magicdosa.search.lazyHand.handLog"));
+    private static final java.util.concurrent.atomic.AtomicLong HAND_LOG_SIMS = new java.util.concurrent.atomic.AtomicLong();
+
+    private static java.io.PrintWriter handLog(String file) {
+        if (file == null || file.isEmpty()) {
+            return null;
+        }
+        try {
+            return new java.io.PrintWriter(new java.io.OutputStreamWriter(
+                new java.io.FileOutputStream(file, true), java.nio.charset.StandardCharsets.UTF_8), true);
+        } catch (java.io.IOException e) {
+            throw new java.io.UncheckedIOException(e);
+        }
+    }
+
+    private static String names(java.util.Collection<Card> cards) {
+        List<String> n = new ArrayList<>();
+        for (Card c : cards) {
+            n.add(c.getName());
+        }
+        java.util.Collections.sort(n);
+        return String.join("|", n);
+    }
     /** {@link LazyHand}: visits of each collapse point (the walk's path and the collapse count) in this search. */
     private final Map<String, long[]> collapseVisits = new java.util.concurrent.ConcurrentHashMap<>();
     /**
@@ -1607,6 +1635,9 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
         Game copyGame;
         /** {@link LazyHand}: the other seat's hand ledger of this simulation. */
         final LazyHand.Ledger ledger = new LazyHand.Ledger();
+        /** Measurement only ({@link #HAND_LOG}): this simulation's id in the log, and whether its tree exit was logged. */
+        final long handLogSim = HAND_LOG == null ? 0 : HAND_LOG_SIMS.incrementAndGet();
+        boolean handLogExit;
 
         Client(Chooser chooser, SplittableRandom rng) {
             this.chooser = chooser;
@@ -1754,6 +1785,17 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
             double u = LazyHand.STRATIFY ? LazyHand.stratified(below, j) : rng.nextDouble();
             SplittableRandom pick = new SplittableRandom(LazyHand.ForgeSearchGameKeys.mix(below.hashCode() * 31L + j));
             LazyHand.Decision<Card> d = LazyHand.collapse(undetermined, library, c -> usable.contains(c.getName()), u, pick);
+            if (HAND_LOG != null) {
+                List<Card> pool = new ArrayList<>(undetermined);
+                pool.addAll(library);
+                synchronized (HAND_LOG) {
+                    HAND_LOG.println(String.join("\t", "C", Integer.toHexString(System.identityHashCode(ForgeSearchGame.this)),
+                        Long.toString(handLogSim), arm, below, Integer.toString(ledger.collapses), "",
+                        Integer.toString(undetermined.size()), String.join("|", new java.util.TreeSet<>(ledger.excluded)),
+                        names(pool), names(undetermined), names(d.hand()), String.join("|", new java.util.TreeSet<>(usable)),
+                        Integer.toString(d.k()), Long.toString(j)));
+                }
+            }
             List<Card> leaving = new ArrayList<>(undetermined);
             leaving.removeAll(d.hand());
             List<Card> coming = new ArrayList<>(d.hand());
@@ -1783,6 +1825,33 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
                 System.out.printf("lazy hand: point %s j %d u %.3f pool %d special %d h %d k %d pNone %.3f usable %s%n",
                     point, j, u, undetermined.size() + library.size(), d.special(), undetermined.size(), d.k(), d.pNone(),
                     new java.util.TreeSet<>(usable));
+            }
+        }
+
+        /** Measurement only ({@link #HAND_LOG}): the other seat's hidden hand and its pool at the tree exit. */
+        private void logHandAtExit() {
+            int seat = 1 - rootSeat;
+            Player p = copyGame.getRegisteredPlayers().get(seat);
+            List<Card> hidden = new ArrayList<>();
+            for (Card c : p.getCardsIn(ZoneType.Hand)) {
+                if (hiddenFromRoot(c)) {
+                    hidden.add(c);
+                }
+            }
+            Map<Integer, Integer> placed = seenLibraryPositions.getOrDefault(seat, Map.of());
+            List<Card> pool = new ArrayList<>(hidden);
+            for (Card c : p.getCardsIn(ZoneType.Library)) {
+                if (hiddenFromRoot(c) && !session.knowsNow(seat, c) && !placed.containsKey(c.getId())) {
+                    pool.add(c);
+                }
+            }
+            synchronized (HAND_LOG) {
+                HAND_LOG.println(String.join("\t", "X", Integer.toHexString(System.identityHashCode(ForgeSearchGame.this)),
+                    Long.toString(handLogSim), String.join("/", path.subList(0, Math.min(rootPathSteps, path.size()))),
+                    String.join("/", path.subList(Math.min(rootPathSteps, path.size()), path.size())),
+                    Integer.toString(ledger.collapses), Boolean.toString(ledger.fixed), Integer.toString(hidden.size()),
+                    String.join("|", new java.util.TreeSet<>(ledger.excluded)), names(pool), names(hidden), "", "", "", "",
+                    Integer.toString(p.getCardsIn(ZoneType.Hand).size())));
             }
         }
 
@@ -2909,6 +2978,10 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
                         }
                     }
                     rootChosen |= isRoot;
+                    if (HAND_LOG != null && !handLogExit && chooser.outOfTree()) {
+                        handLogExit = true;
+                        logHandAtExit();
+                    }
                     if (turnPlayoutOn() && chooser.outOfTree() && copyGame.getPhaseHandler().getTurn() == rootTurnAt) {
                         // the walk left the tree inside the root seat's turn: the policy head plays on to the turn
                         // boundary, valued there as the horizon is (TURN_PLAYOUT)
