@@ -1379,6 +1379,9 @@ public final class ShadowGame {
                     // from; the shadow's Forge AI answers (an intended delegation), counted
                     live.searched(null, java.util.Map.of("delegated: no anchor in this step: " + real.getType().name()
                         .replace("DECISION_TYPE_", ""), 1));
+                    if (Boolean.getBoolean("magicdosa.search.debug")) {
+                        System.out.println("search debug: no anchor for D" + real.getDecisionId() + ": " + searchBridge.anchorState(real));
+                    }
                 }
                 DecisionResponse followDelegated = FOLLOW;
                 if (shadowRecovery.stage != 3 && followDelegated != null && followDelegated.getDecisionId() == real.getDecisionId()

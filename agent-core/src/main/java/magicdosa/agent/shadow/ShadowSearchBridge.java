@@ -223,12 +223,41 @@ final class ShadowSearchBridge {
      */
     boolean anchorValid() {
         return anchorGame != null && anchorRecoveries == shadowGame.result.recoveries1 + shadowGame.result.recoveries2
-            && anchorGame.getPhaseHandler().getTurn() == shadowGame.game.getPhaseHandler().getTurn()
-            && anchorGame.getPhaseHandler().getPhase() == shadowGame.game.getPhaseHandler().getPhase();
+            && anchorTurn == shadowGame.game.getPhaseHandler().getTurn()
+            && anchorPhase == shadowGame.game.getPhaseHandler().getPhase();
     }
 
-    /** Whether the anchor was taken at a priority the viewer passed unasked ({@link #unaskedPriority}). */
+    /** The shadow's turn and step where the anchor was taken (a declaration anchor's game is rewound before them). */
+    private int anchorTurn;
+    private forge.game.phase.PhaseType anchorPhase;
+
+    /**
+     * Whether the anchor was taken elsewhere than at an asked priority decision: at a priority the viewer passed unasked
+     * ({@link #unaskedPriority}) or at its own combat declaration. Such an anchor serves only the methods whose
+     * {@link #unaskedAnchor} switch is on.
+     */
     private boolean anchorUnasked;
+
+    /** Why {@link #anchorValidFor} is false, for the search debug output. */
+    String anchorState(DecisionRequest real) {
+        if (anchorGame == null) {
+            return "no anchor";
+        }
+        var ph = shadowGame.game.getPhaseHandler();
+        return "anchor turn " + anchorTurn + " " + anchorPhase + " (now " + ph.getTurn() + " " + ph.getPhase() + "), recoveries "
+            + anchorRecoveries + " (now " + (shadowGame.result.recoveries1 + shadowGame.result.recoveries2) + "), unasked "
+            + anchorUnasked + ", method " + shadowGame.session.askingMethod();
+    }
+
+    private void anchored(Game copy, long seq, boolean unasked) {
+        anchorGame = copy;
+        anchorAt = shadowGame.rec.decisions.size(); // a decision asked now joins the record there once answered
+        anchorRecoveries = shadowGame.result.recoveries1 + shadowGame.result.recoveries2;
+        anchorSeq = seq;
+        anchorTurn = shadowGame.game.getPhaseHandler().getTurn();
+        anchorPhase = shadowGame.game.getPhaseHandler().getPhase();
+        anchorUnasked = unasked;
+    }
 
     /**
      * 12-14 delegation removal (user decision, from generation 2): per Forge decision method, a decision inside a
@@ -265,16 +294,12 @@ final class ShadowSearchBridge {
         }
         long ta = magicdosa.agent.Timing.start(); // measurement only
         try {
-            anchorGame = magicdosa.agent.search.ForgeSearchGame.anchorCopy(shadowGame.game);
+            anchored(magicdosa.agent.search.ForgeSearchGame.anchorCopy(shadowGame.game), shadowGame.realCursor(), true);
         } catch (RuntimeException e) {
             anchorGame = null;
             shadowGame.live.searched(null, java.util.Map.of("anchor: unasked priority, copy failed", 1));
             return;
         }
-        anchorAt = shadowGame.rec.decisions.size();
-        anchorRecoveries = shadowGame.result.recoveries1 + shadowGame.result.recoveries2;
-        anchorSeq = shadowGame.realCursor();
-        anchorUnasked = true;
         magicdosa.agent.Timing.add("search.anchorCopyUnasked", ta);
         shadowGame.live.searched(null, java.util.Map.of("anchor: unasked priority", 1));
     }
@@ -620,12 +645,21 @@ final class ShadowSearchBridge {
         if (real.getType() == magicdosa.protocol.v1.DecisionType.DECISION_TYPE_PRIORITY) {
             // the anchor for searches of the decisions inside the action this priority decision may start
             long ta = magicdosa.agent.Timing.start(); // measurement only
-            anchorGame = magicdosa.agent.search.ForgeSearchGame.anchorCopy(shadowGame.game);
-            anchorAt = shadowGame.rec.decisions.size(); // this decision joins the record there once answered
-            anchorRecoveries = shadowGame.result.recoveries1 + shadowGame.result.recoveries2;
-            anchorSeq = real.getAppliedSeq();
-            anchorUnasked = false;
+            anchored(magicdosa.agent.search.ForgeSearchGame.anchorCopy(shadowGame.game), real.getAppliedSeq(), false);
             magicdosa.agent.Timing.add("search.anchorCopy", ta);
+        } else if ((real.getType() == magicdosa.protocol.v1.DecisionType.DECISION_TYPE_DECLARE_ATTACKERS
+                || real.getType() == magicdosa.protocol.v1.DecisionType.DECISION_TYPE_DECLARE_BLOCKERS) && unaskedAnchorAny()) {
+            // 12-14 delegation removal: the anchor for the decisions inside the declaration (an attack trigger's
+            // target, chosen as it goes on the stack before any priority of the step), switch per method
+            long ta = magicdosa.agent.Timing.start(); // measurement only
+            try {
+                anchored(magicdosa.agent.search.ForgeSearchGame.declarationAnchorCopy(shadowGame.game), real.getAppliedSeq(), true);
+                shadowGame.live.searched(null, java.util.Map.of("anchor: combat declaration", 1));
+            } catch (RuntimeException e) {
+                anchorGame = null;
+                shadowGame.live.searched(null, java.util.Map.of("anchor: combat declaration, copy failed", 1));
+            }
+            magicdosa.agent.Timing.add("search.anchorCopyDeclaration", ta);
         }
         magicdosa.protocol.v1.DecisionStep.Builder step = magicdosa.protocol.v1.DecisionStep.newBuilder()
             .setDecider(magicdosa.protocol.v1.Decider.DECIDER_MODEL);
