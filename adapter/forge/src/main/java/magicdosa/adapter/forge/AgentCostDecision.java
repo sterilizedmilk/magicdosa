@@ -130,13 +130,14 @@ final class AgentCostDecision extends AiCostDecision {
         int needed = ExileWithTypes.typesNeeded(cost);
         List<Card> left = new ArrayList<>(ExileWithTypes.candidates(cost, ability, player, isEffect()));
         List<Card> chosen = new ArrayList<>();
+        Supplier<List<Card>> forgeAi = forgeAiOrder(() -> exileWithTypes(cost));
         while (chosen.size() < amount) {
             CardCollection options = new CardCollection(ExileWithTypes.feasible(chosen, left, needed, amount));
             if (options.isEmpty()) {
                 return null;
             }
             List<Card> pick = options.size() == 1 ? List.of(options.get(0))
-                : agent.costOrder.chooseCostCards("CostExile", options, 1, ability);
+                : agent.costOrder.chooseCostCards("CostExile", options, 1, ability, () -> nextOf(forgeAi.get(), options));
             if (pick == null || pick.size() != 1) {
                 return null;
             }
@@ -191,12 +192,15 @@ final class AgentCostDecision extends AiCostDecision {
         // (the protocol has no "total mana value at least N" constraint; one pick per request states it exactly)
         CardCollection left = CardLists.filter(player.getCardsIn(ZoneType.Graveyard), CardPredicates.canExiledBy(ability, isEffect()));
         CardCollection chosen = new CardCollection();
+        Supplier<List<Card>> forgeAi = forgeAiOrder(() -> super.visit(cost));
         int total = 0;
         while (total < needed) {
             if (left.isEmpty()) {
                 return null;
             }
-            List<Card> pick = agent.costOrder.chooseCostCards("CostCollectEvidence", left, 1, ability);
+            CardCollection options = left;
+            List<Card> pick = agent.costOrder.chooseCostCards("CostCollectEvidence", left, 1, ability,
+                () -> nextOf(forgeAi.get(), options));
             if (pick == null || pick.size() != 1) {
                 return null;
             }
@@ -205,6 +209,31 @@ final class AgentCostDecision extends AiCostDecision {
             total += pick.get(0).getCMC();
         }
         return PaymentDecision.card(chosen);
+    }
+
+    /**
+     * Forge AI's whole answer to a cost, computed once when first needed: the answer a one-card-at-a-time request takes
+     * its next card from when it is delegated (a seat whose policy is Forge AI).
+     */
+    private static Supplier<List<Card>> forgeAiOrder(Supplier<PaymentDecision> forgeAi) {
+        List<List<Card>> once = new ArrayList<>();
+        return () -> {
+            if (once.isEmpty()) {
+                PaymentDecision d = forgeAi.get();
+                once.add(d == null || d.cards == null ? List.of() : new ArrayList<>(d.cards));
+            }
+            return once.get(0);
+        };
+    }
+
+    /** The first card of {@code forgeAi} among {@code options}, as a one-card answer (none: Forge AI's answer does not fit). */
+    private static List<Card> nextOf(List<Card> forgeAi, java.util.Collection<Card> options) {
+        for (Card c : forgeAi) {
+            if (options.contains(c)) {
+                return List.of(c);
+            }
+        }
+        return List.of();
     }
 
     /**
