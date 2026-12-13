@@ -494,6 +494,18 @@ User directive 2026-11-29, item 8. `python -m magicdosa.league_report <root> [--
 
 The HTML page draws cumulative compute hours against Elo as an inline SVG.
 
+`progress.md` also has a "Value calibration" section (audit-1214 L6, `magicdosa.value_calibration`). It covers each
+generation's own rows in its evaluation runs (`league-<generation>-*`, leaf model SHA-256 prefix equal to its
+`model.onnx`'s), per matchup. For each it gives:
+
+- the ECE of the network's root value (shard `search_root_value` = `SearchRun.root_estimate`) against the game result,
+  over 10 value bins weighted by rows;
+- the games in which that value reached 0.9, and how many were won.
+
+It is cached in `generations/<name>/value-calibration.json` and recomputed when the shard count changes. It is an
+observation only. The behaviour metric ⑤ reads a different value, the search's `root_value`
+(docs/behavior-metrics.md).
+
 Compute time is counted from logs, not from OS accounting:
 
 - **Self-play and evaluation (direction A8):** core-seconds per `summary.txt` (`league_report.summary_seconds`).

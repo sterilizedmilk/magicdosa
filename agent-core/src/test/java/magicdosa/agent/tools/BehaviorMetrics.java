@@ -666,6 +666,31 @@ public final class BehaviorMetrics {
         return Integer.parseInt(m.group(1)) % 2 == seat ? "A" : "B";
     }
 
+    /**
+     * A log in the copy of a crashed or unfinished chunk ({@code c6.crashed.1}, {@code <run>.unfinished}): the chunk is
+     * run again under its own name, so the games it finished come twice (audit-1214 L10: 223 games for 219).
+     */
+    static boolean crashedCopy(Path log) {
+        for (Path part : log) {
+            String s = part.toString();
+            if (s.contains(".crashed.") || s.endsWith(".unfinished")) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** Logs in path order, those in crashed copies last: of two logs of one game the first is kept. */
+    static List<Path> readingOrder(List<Path> logs) {
+        return logs.stream().sorted(java.util.Comparator.comparing(BehaviorMetrics::crashedCopy)
+            .thenComparing(java.util.Comparator.naturalOrder())).toList();
+    }
+
+    /** The game id of a log's header ("" without one). */
+    static String gameId(List<LogRecord> records) {
+        return records.stream().filter(LogRecord::hasHeader).map(r -> r.getHeader().getGameId()).findFirst().orElse("");
+    }
+
     public static void main(String[] args) throws IOException {
         String label = "run";
         Path cards = Path.of("res/cardsfolder");
@@ -698,30 +723,41 @@ public final class BehaviorMetrics {
         Map<String, List<ManaWaste.Burn>> burns = new TreeMap<>();   // mode -> burns
         int logs = 0;
         int skipped = 0;
+        int duplicates = 0;
+        List<Path> files = new ArrayList<>();
         for (Path in : inputs) {
-            List<Path> files;
             try (Stream<Path> s = Files.isDirectory(in) ? Files.walk(in) : Stream.of(in)) {
-                files = s.filter(p -> p.toString().endsWith(".pb.gz")).sorted().toList();
+                s.filter(p -> p.toString().endsWith(".pb.gz")).forEach(files::add);
             }
-            for (Path f : files) {
-                List<SeatResult> seats = game(LogText.read(f), types);
-                logs++;
-                if (seats.isEmpty()) {
-                    skipped++;
-                }
-                for (SeatResult s : seats) {
-                    String mode = sides ? s.mode() + " side " + side(f, s.seat()) : s.mode();
-                    groups.computeIfAbsent(s.matchup() + "\t" + mode, k -> new Tally()).add(s.tally());
-                    all.computeIfAbsent("all\t" + mode, k -> new Tally()).add(s.tally());
-                    burns.computeIfAbsent(mode, k -> new ArrayList<>()).addAll(s.burns());
-                }
+        }
+        // one count per game id: a crashed chunk's finished games are in its copy and again in the rerun
+        Set<String> games = new HashSet<>();
+        for (Path f : readingOrder(files)) {
+            List<LogRecord> records = LogText.read(f);
+            String id = gameId(records);
+            if (!id.isEmpty() && !games.add(id)) {
+                duplicates++;
+                continue;
+            }
+            List<SeatResult> seats = game(records, types);
+            logs++;
+            if (seats.isEmpty()) {
+                skipped++;
+            }
+            for (SeatResult s : seats) {
+                String mode = sides ? s.mode() + " side " + side(f, s.seat()) : s.mode();
+                groups.computeIfAbsent(s.matchup() + "\t" + mode, k -> new Tally()).add(s.tally());
+                all.computeIfAbsent("all\t" + mode, k -> new Tally()).add(s.tally());
+                burns.computeIfAbsent(mode, k -> new ArrayList<>()).addAll(s.burns());
             }
         }
         groups.putAll(all);
         List<String> lines = new ArrayList<>();
         lines.add("## " + label);
         lines.add("");
-        lines.add("Logs " + logs + " (" + skipped + " without a game-over record, left out); inputs: " + inputs
+        lines.add("Logs " + logs + " (" + skipped + " without a game-over record, left out"
+            + (duplicates == 0 ? "" : "; " + duplicates + " more logs of a game already counted left out, the copy outside a crashed chunk kept")
+            + "); inputs: " + inputs
             + ". Definitions: docs/behavior-metrics.md. Observation only, never a training signal.");
         lines.add("");
         lines.addAll(table(groups));
