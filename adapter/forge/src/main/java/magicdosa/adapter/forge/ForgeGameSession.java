@@ -724,6 +724,16 @@ public final class ForgeGameSession {
         return keys;
     }
 
+    /** {@code c}'s oracle ID, as an observation names a card whose identity the viewer knows. */
+    public String oracleIdOf(forge.game.card.Card c) {
+        return keys.oracleId(c);
+    }
+
+    /** {@code c}'s characteristics, as an observation shows a card whose identity the viewer knows. */
+    public magicdosa.protocol.v1.Characteristics characteristicsOf(forge.game.card.Card c) {
+        return observations.characteristicsOf(c);
+    }
+
     /** Sets the check run on every list of agent-seat priority candidates (runner checks). */
     public void priorityCheck(PriorityCheck check) {
         this.priorityCheck = check;

@@ -32,6 +32,10 @@ the hand thrown away. For each level the value network values the decision state
 - seven cards dealt from the seat's own current 60 (no hidden information),
 - m mulligans taken,
 - before the bottom cards, i.e. Forge's BOTTOM_CARDS request there (`PregameValue.bottomState`).
+- since 2026-12-13 (mulligan calibration review), the dealt cards show their own characteristics (the shadow game's
+  cards, `PregameValue.cardsOf`) and the position its own library summary (`PregameValue.library`; also for a
+  bottomed position in the BOTTOM_CARDS answer). Before, a dealt card kept the characteristics of the real hand card in
+  its slot, and every dealt or bottomed position kept the real hand's library summary.
 
 | Level | Meaning | Hands (`magicdosa.pregame.hands`) |
 | --- | --- | --- |
