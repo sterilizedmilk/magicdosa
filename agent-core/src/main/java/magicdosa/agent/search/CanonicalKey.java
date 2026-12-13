@@ -75,7 +75,16 @@ public final class CanonicalKey {
                 o.addObjects(g);
             }
         }
-        return canon(ForgeSearchGame.infoMessage(r.toBuilder().setObservation(o).build()), r, null);
+        // a candidate naming a hidden card is named by what the root seat could know of it: its card, not its hand
+        // position or when it entered the hand (two identical copies are one action; 12-13: two Spell Pierce, two edges)
+        magicdosa.protocol.v1.Observation.Builder named = r.getObservation().toBuilder();
+        for (int i = 0; i < named.getObjectsCount(); i++) {
+            if (hidden.contains(named.getObjects(i).getId())) {
+                named.setObjects(i, named.getObjects(i).toBuilder().clearPosition().clearEnteredTurn().clearEnteredStep()
+                    .clearControlledSinceTurn().clearLibraryPosition());
+            }
+        }
+        return canon(ForgeSearchGame.infoMessage(r.toBuilder().setObservation(o).build()), r.toBuilder().setObservation(named).build(), null);
     }
 
     /** Diagnosis: the renumbered message {@link #node} hashes. */

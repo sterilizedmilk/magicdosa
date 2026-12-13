@@ -126,4 +126,19 @@ class CanonicalKeyTest {
             .setPlayers(1, PlayerState.newBuilder().setLife(14))).build();
         assertNotEquals(CanonicalKey.publicNode(none, hidden).key(), CanonicalKey.publicNode(hurt, hidden).key());
     }
+
+    @Test
+    void twoIdenticalHiddenCardsGiveOneActionAtThePublicNode() {
+        // two copies of one card in the hidden hand that entered it at different times (one drawn, one dealt by a swap):
+        // the root seat cannot tell them apart, so casting either is one action (12-13: two Spell Pierce, two edges)
+        DecisionRequest base = request(0, 3, 17, 5, card(4, Zone.ZONE_HAND, "bolt").toBuilder().setEnteredTurn(4)
+            .setEnteredStep(magicdosa.protocol.v1.Step.STEP_DRAW).setPosition(1).build());
+        DecisionRequest r = base.toBuilder().setObservation(base.getObservation().toBuilder()
+                .setObjects(0, base.getObservation().getObjects(0).toBuilder().setEnteredTurn(2).setPosition(0)))
+            .addCandidates(Candidate.newBuilder().setCastSpell(CastSpellCandidate.newBuilder().setCardId(4))).build();
+        java.util.List<String> names = CanonicalKey.publicNode(r, java.util.Set.of(3L, 4L)).candidates();
+        assertEquals(3, names.size());
+        assertEquals(names.get(0), names.get(2), names.toString());
+        assertNotEquals(names.get(0), names.get(1));
+    }
 }
