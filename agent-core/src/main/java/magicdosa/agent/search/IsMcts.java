@@ -275,7 +275,7 @@ public final class IsMcts {
                 for (Edge e : walk.path) {
                     acts.add(e.action);
                 }
-                simTrace.accept(new SimTrace(root, List.copyOf(walk.traceKeys), acts, List.copyOf(walk.traceOffered), v));
+                simTrace.accept(new SimTrace(root, List.copyOf(walk.traceKeys), acts, List.copyOf(walk.traceOffered), v, walk.added));
             }
             for (int i = 0; i < walk.path.size(); i++) {
                 Node at = walk.pathNodes.get(i);
@@ -819,7 +819,8 @@ public final class IsMcts {
     public static volatile java.util.function.Consumer<SimTrace> SIM_TRACE;
 
     /** One simulation for {@link #SIM_TRACE}: {@code search} identifies the search (its root node). */
-    public record SimTrace(Object search, List<String> nodeKeys, List<String> actions, List<Integer> offered, double value) {
+    public record SimTrace(Object search, List<String> nodeKeys, List<String> actions, List<Integer> offered, double value,
+            int nodesAdded) {
     }
 
     private static String abbreviate(String s) {
@@ -843,6 +844,8 @@ public final class IsMcts {
         private final String forcedRoot;
         /** The node this walk added (at most one), for its network value. */
         Node created;
+        /** Nodes this walk added: at most one, a pass-only node of the other seat included (review 12-13, finding 7). */
+        int added;
         /** The actions of the decision where {@link #created} was added, until the leaf priors fill its logits. */
         private List<String> createdActions;
         /** Root members of an arm -> its representative: never selected at the root. */
@@ -904,18 +907,25 @@ public final class IsMcts {
                 Edge last = path.get(path.size() - 1);
                 String key = d.seat() + "|" + d.infoKey();
                 node = last.next.get(key);
+                if (node == null && added > 0) {
+                    // a walk adds one node: after a new pass-only node the next missing node ends the walk unexpanded
+                    outOfTree = true;
+                    return ROLLOUT;
+                }
                 if (node == null && LazyHand.ON && d.seat() != root.seat && d.actions().size() == 1) {
                     // lazy hand: the other seat's pass-only priority is a node (so "holds no answer" and "holds one but
                     // passes" are one information set), but not a choice: the walk goes on through it, no expansion
                     node = new Node(d.seat(), d.continuation());
                     last.next.put(key, node);
                     nodes[0]++;
+                    added++;
                 } else if (node == null) {
                     // expansion: one new node per simulation, then the rollout policy plays on
                     created = new Node(d.seat(), d.continuation());
                     createdActions = d.actions();
                     last.next.put(key, created);
                     nodes[0]++;
+                    added++;
                     outOfTree = true;
                     return ROLLOUT;
                 }

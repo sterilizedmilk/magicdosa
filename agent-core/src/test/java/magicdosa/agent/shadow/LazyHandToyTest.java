@@ -104,6 +104,7 @@ class LazyHandToyTest {
         final List<Double> exact = new ArrayList<>(); // per search: 1 - 0.5 * countered / bolt
         final Map<String, Integer> seat1Keys = new LinkedHashMap<>(); // seat 1's node keys there, by "offered n"
         int maxKeysPerSearch; // distinct seat 1 node keys there within one search
+        int maxAdded; // the most nodes one simulation added (one at most)
     }
 
     private static Tally tally(List<List<IsMcts.SimTrace>> searches) {
@@ -113,6 +114,7 @@ class LazyHandToyTest {
             double sum = 0;
             java.util.Set<String> keysHere = new java.util.HashSet<>();
             for (IsMcts.SimTrace s : sims) {
+                t.maxAdded = Math.max(t.maxAdded, s.nodesAdded());
                 int at = seat1AfterBolt(s);
                 if (at < 0) {
                     continue;
@@ -232,5 +234,6 @@ class LazyHandToyTest {
         // one node of seat 1 for both (offered or not): its key does not depend on the hand
         assertEquals(1, lazy.maxKeysPerSearch, "seat 1's node after Bolt: " + lazy.seat1Keys);
         assertEquals(1, eager.maxKeysPerSearch, "seat 1's node after Bolt: " + eager.seat1Keys);
+        assertTrue(lazy.maxAdded <= 1 && eager.maxAdded <= 1, "a simulation added " + Math.max(lazy.maxAdded, eager.maxAdded) + " nodes");
     }
 }
