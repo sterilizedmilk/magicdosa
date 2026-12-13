@@ -126,11 +126,12 @@ public class AgentPlayerController extends ObservedAiController {
      * answered without asking and nothing reported. Changes nothing in the game.
      */
     public List<SpellAbility> playableNow(forge.game.card.CardCollection cards) {
-        return checkingCosts(() -> {
+        // the ID counters kept (review 12-13, finding 5): alternative-cost copies would advance the copy's counters
+        return checkingCosts(() -> IdCounters.keeping(getGame(), () -> {
             List<SpellAbility> out = new ArrayList<>();
             priorityWindow.playable(cards, out, new ArrayList<>());
             return out;
-        });
+        }));
     }
 
     /** Engine refusals of one decision before it counts as an unintended fallback (Q15). */
