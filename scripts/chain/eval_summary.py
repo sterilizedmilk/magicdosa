@@ -20,7 +20,15 @@ def wilson(k, n, z=1.96):
     return (c - h, c + h)
 
 
+def without_shadow_by(body):
+    """(cause, count) pairs of a withoutShadowBy={...} map body: "k=v, k=v"; a cause may hold ": " and "=" itself
+    ("search failed: root mismatch: root decision differs seat=1" is the cause "... seat" counted once), so a pair
+    ends at the first "=<digits>" followed by ", " or the end."""
+    return [(k, int(v)) for k, v in re.findall(r"(.+?)=(\d+)(?:, |$)", body)]
+
+
 root = sys.argv[1]
+other_causes = {}  # network-alone causes other than search skipped -> decisions
 a = b = matches_a = matches_b = 0
 seat0_a = [0, 0]  # seat 0 wins / games with A in seat 0
 seat0_b = [0, 0]
@@ -54,6 +62,19 @@ for f in units:
             problems[label] = problems.get(label, 0) + (1 if v == "FAIL" else int(v))
     for v in re.findall(r"shadow-forge-ai games=\d+ .*?longestSkippedRun=(\d+)", t, re.M):
         longest_run = max(longest_run, int(v))
+    # the network alone for another cause than search skipped: a failed search (skip reason 5, "search failed: <kind>")
+    # and any other withoutShadow cause. withoutShadow counts every network-alone answer of the live shadow and
+    # searchSkipped those of search skipped, so the difference is the rest; the causes come from withoutShadowBy, whose
+    # keys are cut to 60 characters (audit-1214 L3: baseline Yawgmoth had 12 failed searches and A3 said 0)
+    for total, skipped, by in re.findall(
+            r"shadow-forge-ai games=\d+ .*?withoutShadow=(\d+) .*?searchSkipped=(\d+) .*?withoutShadowBy=\{(.*?)\}(?= \w+=|$)",
+            t, re.M):
+        rest = int(total) - int(skipped)
+        if rest > 0:
+            problems["decisions network alone, search not skipped"] = problems.get("decisions network alone, search not skipped", 0) + rest
+        for cause, v in without_shadow_by(by):
+            if v > 0 and not cause.startswith("search skipped"):
+                other_causes[cause] = other_causes.get(cause, 0) + v
     if "searchSkipped=" not in t:
         # a summary from before 2026-12-08: only the total answered without the shadow (search skipped among them)
         for v in re.findall(r"shadow-forge-ai games=\d+ .*?withoutShadow=(\d+)", t, re.M):
@@ -76,6 +97,9 @@ if "decisions without search" in problems:
     print(f"search skipped: {problems['decisions without search']} decisions, {problems['whole turns without search']} whole turns "
           f"(from the agent's first decision on, after a turn with decisions without search), in {problems['games without search past one turn']} games; "
           f"longest run of turns in one game {longest_run}")
+if other_causes or problems.get("decisions network alone, search not skipped", 0):
+    print(f"network alone, search not skipped: {problems.get('decisions network alone, search not skipped', 0)} decisions; by cause: "
+          + (", ".join(f"{k} {v}" for k, v in sorted(other_causes.items(), key=lambda kv: (-kv[1], kv[0]))) or "none recorded"))
 if problems.get("games without search past one turn", 0) > 0:
     # recovery 3 is allowed for the rest of one turn (design); a turn skipped from its start right after one with
     # skipped decisions means the rebuild at that turn start did not hold either (2026-12-08: rdgen1-24-g3 lost search
