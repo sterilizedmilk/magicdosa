@@ -107,10 +107,13 @@ public final class LazyHand {
 
     /**
      * The j-th draw of a collapse point: a low-discrepancy sequence (golden-ratio rotation) started at an offset hashed
-     * from the point, so the strata of k come in their exact proportions over the point's visits.
+     * from the search's salt and the point, so the strata of k come in near their exact proportions over the point's
+     * visits. The salt (12-13 fix) makes the offset random per search (randomized quasi-Monte Carlo): every draw is then
+     * uniform on its own, so each collapse is exact in law. Hashed from the point alone, every search meeting a point got
+     * the same sequence, and its rounding error (a stratum over-drawn in 17 visits) repeated in every search.
      */
-    public static double stratified(String point, long j) {
-        long h = ForgeSearchGameKeys.mix(point.hashCode() * 0x9E3779B97F4A7C15L + 0x632BE59BD9B4E019L);
+    public static double stratified(long salt, String point, long j) {
+        long h = ForgeSearchGameKeys.mix(ForgeSearchGameKeys.mix(salt) ^ (point.hashCode() * 0x9E3779B97F4A7C15L + 0x632BE59BD9B4E019L));
         double offset = (h >>> 11) * 0x1.0p-53;
         double u = offset + j * GOLDEN;
         return u - Math.floor(u);

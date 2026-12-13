@@ -609,6 +609,8 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
     }
     /** {@link LazyHand}: visits of each collapse point (the walk's path and the collapse count) in this search. */
     private final Map<String, long[]> collapseVisits = new java.util.concurrent.ConcurrentHashMap<>();
+    /** {@link LazyHand}: this search's salt for the collapse strata (the root request's seed: random per decision). */
+    private final long lazySalt;
     /**
      * {@link LazyHand}: the usable-now names S per collapse point, computed once per search (the castable-now query costs
      * milliseconds; search-efficiency-1212 measured 2.3-31 ms over the whole unseen pool). Any S that does not depend on
@@ -616,6 +618,23 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
      * S only decides how well the strata split.
      */
     private final Map<String, Set<String>> collapseUsable = new java.util.concurrent.ConcurrentHashMap<>();
+    /** {@link #LAZY_TRACE} diagnosis only: the first public key and message of the other seat at each tree path. */
+    private final Map<String, String[]> publicKeysByPath = new java.util.concurrent.ConcurrentHashMap<>();
+    private final Map<String, DecisionRequest> publicMessagesByPath = new java.util.concurrent.ConcurrentHashMap<>();
+    private final java.util.concurrent.atomic.AtomicInteger publicDiffsPrinted = new java.util.concurrent.atomic.AtomicInteger();
+
+    /** What {@link CanonicalKey#publicNode} keys, before renumbering (diagnosis). */
+    static DecisionRequest publicMessage(DecisionRequest r, Set<Long> hidden) {
+        magicdosa.protocol.v1.Observation.Builder o = r.getObservation().toBuilder().clearObjects()
+            .clearPotentialCasts().clearAvailableMana().clearOpponentAvailableMana().clearCombatSummary()
+            .clearDerivedInputs();
+        for (magicdosa.protocol.v1.GameObject g : r.getObservation().getObjectsList()) {
+            if (!hidden.contains(g.getId())) {
+                o.addObjects(g);
+            }
+        }
+        return infoMessage(r.toBuilder().setObservation(o).build());
+    }
 
     private static final Field ZONE_CARDS;
 
@@ -833,6 +852,7 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
             throw new IllegalArgumentException("not a search root: " + root.getType() + (anchor == null ? " (no anchor)" : ""));
         }
         this.anchor = rootWithoutAnchor(root) ? null : anchor;
+        this.lazySalt = root.getSeed();
         Player viewerNow = shadow.getRegisteredPlayers().get(root.getSeat());
         for (Player p : shadow.getRegisteredPlayers()) {
             for (ZoneType z : List.of(ZoneType.Hand, ZoneType.Library)) {
@@ -1782,8 +1802,8 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
                 return;
             }
             long j = collapseVisits.computeIfAbsent(point, k -> new long[1])[0]++;
-            double u = LazyHand.STRATIFY ? LazyHand.stratified(below, j) : rng.nextDouble();
-            SplittableRandom pick = new SplittableRandom(LazyHand.ForgeSearchGameKeys.mix(below.hashCode() * 31L + j));
+            double u = LazyHand.STRATIFY ? LazyHand.stratified(lazySalt, below, j) : rng.nextDouble();
+            SplittableRandom pick = new SplittableRandom(LazyHand.ForgeSearchGameKeys.mix(lazySalt ^ (below.hashCode() * 31L + j)));
             LazyHand.Decision<Card> d = LazyHand.collapse(undetermined, library, c -> usable.contains(c.getName()), u, pick);
             if (HAND_LOG != null) {
                 List<Card> pool = new ArrayList<>(undetermined);
@@ -2845,6 +2865,17 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
                     Set<Long> hidden = hiddenObjects(r);
                     fixIfRead(r, hidden);
                     canon = CanonicalKey.publicNode(r, hidden);
+                    if (LAZY_TRACE) {
+                        // diagnosis: the same tree path giving another public key, and what differs
+                        DecisionRequest pub = publicMessage(r, hidden);
+                        String at = String.join("/", path);
+                        String[] seen = publicKeysByPath.putIfAbsent(at, new String[] {canon.key()});
+                        DecisionRequest first = publicMessagesByPath.putIfAbsent(at, pub);
+                        if (seen != null && !seen[0].equals(canon.key()) && first != null && publicDiffsPrinted.getAndIncrement() < 8) {
+                            System.out.println("lazy hand: public key differs at " + at + ": "
+                                + magicdosa.agent.shadow.Fingerprint.diff(first, pub).stream().limit(8).toList());
+                        }
+                    }
                 } else {
                     canon = CanonicalKey.node(r);
                 }

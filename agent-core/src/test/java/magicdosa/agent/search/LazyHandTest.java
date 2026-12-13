@@ -42,7 +42,7 @@ class LazyHandTest {
         int n = 12; // a collapse point visited 12 times, the budget of one arm
         int[] got = new int[p.length];
         for (int j = 0; j < n; j++) {
-            got[LazyHand.inverse(p, LazyHand.stratified("pass/pass#0", j))]++;
+            got[LazyHand.inverse(p, LazyHand.stratified(7L, "pass/pass#0", j))]++;
         }
         // a rotation by the golden ratio: every stratum within 2 of its expected count n p(k) (low discrepancy)
         for (int k = 0; k < p.length; k++) {
@@ -50,6 +50,37 @@ class LazyHandTest {
         }
         // and the k = 0 / k > 0 split within 1 (independent draws miss it by 1.7 on average at this n)
         assertTrue(Math.abs(got[0] - n * p[0]) <= 1.0 + 1e-9, got[0] + " vs " + n * p[0]);
+    }
+
+    /**
+     * 12-13 fix: the strata's offset is random per search (its salt), so the share of k > 0 over a point's visits is
+     * exact in expectation over searches, and each draw alone is uniform. Hashed from the point alone, the 17 visits of
+     * the toy's point drew k = 0 eight times in every search (expected 6.8).
+     */
+    @Test
+    void stratifiedDrawsAreExactInExpectationOverSearches() {
+        double[] p = LazyHand.hypergeometric(6, 2, 2); // the toy: P(k = 0) = 0.4
+        int searches = 20000;
+        int n = 17;
+        double shareSum = 0;
+        int[] bins = new int[10];
+        for (int s = 0; s < searches; s++) {
+            int none = 0;
+            for (int j = 0; j < n; j++) {
+                double u = LazyHand.stratified(s * 0x9E3779B97F4A7C15L + 12345, "cast/target#0", j);
+                none += LazyHand.inverse(p, u) == 0 ? 1 : 0;
+                if (j == 5) {
+                    bins[(int) (u * 10)]++;
+                }
+            }
+            shareSum += none / (double) n;
+        }
+        assertEquals(p[0], shareSum / searches, 0.002, "mean share of k = 0 over searches");
+        double chi = 0;
+        for (int b : bins) {
+            chi += (b - searches / 10.0) * (b - searches / 10.0) / (searches / 10.0);
+        }
+        assertTrue(chi < 27.9, "u_5 over searches not uniform: chi-square " + chi + " (9 df, p = 0.001)");
     }
 
     @Test
