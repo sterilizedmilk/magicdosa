@@ -74,6 +74,10 @@ fixed.
    Over the visits of one collapse point the strata "k = 0", "k = 1", ... come in their exact proportions (the design
    doc's 층화 표본: "경우를 빠뜨리지 않게 나눠 주고"), instead of 12 independent draws that may all miss the one answer
    card. The marginal is still the exact hypergeometric.
+   **On common deals (12-13):** the point used for u (and for the choice of cards) is the path **below the root arm**,
+   and j counts the visits of that arm to it. With common deals the i-th simulation of every arm shares the deal, so the
+   j-th visit of every arm to the corresponding point also shares the stratum (common random numbers for the collapse).
+   S stays cached by the full path, since its public state may differ between arms.
 5. **Ledger after the collapse.**
    - k = 0: the names of S_new are excluded. Later collapses in this simulation draw the undetermined slots only from
      cards outside every excluded name ("없다는 답도 확정").

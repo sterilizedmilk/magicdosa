@@ -1585,6 +1585,8 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
         Double leafValue;
         /** Diagnosis: the tree actions this simulation took. */
         final List<String> path = new ArrayList<>();
+        /** {@link LazyHand}: how many leading entries of {@link #path} are the root decision's own steps (the arm). */
+        int rootPathSteps;
         /** {@link #LEAF_PLAYOUT}: the boundary is passed, the network values the next request with candidates. */
         boolean valueNext;
         /** {@link #BOUNDARY} measure: the boundary value of this simulation's horizon, for the root seat. */
@@ -1724,7 +1726,12 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
             for (Card c : library) {
                 reps.putIfAbsent(c.getName(), c);
             }
-            String point = String.join("/", path) + "#" + ledger.collapses;
+            // the collapse point without the root arm: with common deals the arms' i-th simulations share the deal, and
+            // the j-th visit of every arm to the corresponding point shares the stratum (common random numbers); S is
+            // cached by the full path (its public state may differ between arms)
+            String below = String.join("/", path.subList(rootPathSteps, path.size())) + "#" + ledger.collapses;
+            String arm = String.join("/", path.subList(0, rootPathSteps));
+            String point = arm + "/" + below;
             Set<String> cached = collapseUsable.get(point);
             if (cached == null) {
                 cached = usableNames(controller, p, new ArrayList<>(reps.values()));
@@ -1744,8 +1751,8 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
                 return;
             }
             long j = collapseVisits.computeIfAbsent(point, k -> new long[1])[0]++;
-            double u = LazyHand.STRATIFY ? LazyHand.stratified(point, j) : rng.nextDouble();
-            SplittableRandom pick = new SplittableRandom(LazyHand.ForgeSearchGameKeys.mix(point.hashCode() * 31L + j));
+            double u = LazyHand.STRATIFY ? LazyHand.stratified(below, j) : rng.nextDouble();
+            SplittableRandom pick = new SplittableRandom(LazyHand.ForgeSearchGameKeys.mix(below.hashCode() * 31L + j));
             LazyHand.Decision<Card> d = LazyHand.collapse(undetermined, library, c -> usable.contains(c.getName()), u, pick);
             List<Card> leaving = new ArrayList<>(undetermined);
             leaving.removeAll(d.hand());
@@ -2897,6 +2904,9 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
                     }
                     if (pick >= 0 && pick < actions.size()) {
                         path.add(actions.get(pick));
+                        if (isRoot) {
+                            rootPathSteps = path.size(); // LazyHand: the root arm's part of the path
+                        }
                     }
                     rootChosen |= isRoot;
                     if (turnPlayoutOn() && chooser.outOfTree() && copyGame.getPhaseHandler().getTurn() == rootTurnAt) {
