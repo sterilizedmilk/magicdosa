@@ -272,6 +272,55 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
      */
     public static volatile int TURN_PLAYOUT_MAX_REQUESTS = Integer.getInteger("magicdosa.search.turnPlayoutMaxRequests", 0);
 
+    /**
+     * Measurement (2026-12-14, cheaper turn playout study; off by default, never read by a decision): at each turn
+     * playout's tree exit the network also values the exit as {@code turnPlayout=off} would, and the simulation prints
+     * that value beside the playout's end value with the exit's state ({@link #probeState}), one "turn playout probe"
+     * line each ({@code -Dmagicdosa.search.turnPlayoutProbe=true}).
+     */
+    public static volatile boolean TURN_PLAYOUT_PROBE = Boolean.getBoolean("magicdosa.search.turnPlayoutProbe");
+
+    /**
+     * {@link #TURN_PLAYOUT_PROBE}: the exit request and the state around it, as key=value pairs: the request type and
+     * whose it is, the step, whether the root seat is the active player, the exit's own candidates by kind (lands,
+     * spells, abilities), each seat's untapped permanents with a mana ability, the root seat's land plays left and lands
+     * in hand, cards in hand, and the stack's size.
+     */
+    private String probeState(DecisionRequest r, Game copy) {
+        Player me = copy.getRegisteredPlayers().get(rootSeat);
+        Player opp = copy.getRegisteredPlayers().get(1 - rootSeat);
+        int lands = 0, casts = 0, acts = 0;
+        for (Candidate c : r.getCandidatesList()) {
+            switch (c.getActionCase()) {
+                case PLAY_LAND -> lands++;
+                case CAST_SPELL -> casts++;
+                case ACTIVATE_ABILITY -> acts++;
+                default -> { }
+            }
+        }
+        PhaseHandler ph = copy.getPhaseHandler();
+        int landPlaysLeft = me.getMaxLandPlaysInfinite() ? 9 : Math.max(0, me.getMaxLandPlays() - me.getLandsPlayedThisTurn());
+        long landsInHand = me.getCardsIn(forge.game.zone.ZoneType.Hand).stream().filter(Card::isLand).count();
+        return "type=" + r.getType().name().replace("DECISION_TYPE_", "") + " own=" + (r.getSeat() == rootSeat)
+            + " step=" + (ph.getPhase() == null ? "none" : ph.getPhase().name()) + " active=" + (ph.getPlayerTurn() == me)
+            + " candLand=" + lands + " candCast=" + casts + " candAct=" + acts
+            + " myUntapped=" + untappedManaSources(me) + " oppUntapped=" + untappedManaSources(opp)
+            + " landPlaysLeft=" + landPlaysLeft + " landsInHand=" + landsInHand
+            + " myHand=" + me.getCardsIn(forge.game.zone.ZoneType.Hand).size()
+            + " oppHand=" + opp.getCardsIn(forge.game.zone.ZoneType.Hand).size()
+            + " stack=" + copy.getStack().size();
+    }
+
+    private static int untappedManaSources(Player p) {
+        int n = 0;
+        for (Card c : p.getCardsIn(forge.game.zone.ZoneType.Battlefield)) {
+            if (!c.isTapped() && !c.getManaAbilities().isEmpty()) {
+                n++;
+            }
+        }
+        return n;
+    }
+
     static String turnPlayout(String v) {
         return switch (v) {
             case "policy", "on", "true" -> "policy";
@@ -1523,6 +1572,13 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
                 TURN_PLAYOUTS.increment();
                 TURN_PLAYOUT_STEPS.add(client.turnPlayoutRequests);
             }
+            if (client.probeExit != null) {
+                // measurement only: the playout's value beside the exit's own (TURN_PLAYOUT_PROBE)
+                double end = client.leafValue != null ? client.leafValue : value(copy, me);
+                System.out.printf(java.util.Locale.ROOT, "turn playout probe: exit %.4f end %.4f gameOver %b cut %b requests %d %s%n",
+                    client.probeExit, end, copy.isGameOver(), client.valueNext && !copy.isGameOver(),
+                    client.turnPlayoutRequests, client.probeState);
+            }
             if (client.leafValue != null) {
                 count("leaf: network");
                 if (client.boundaryValue != null) {
@@ -1620,6 +1676,9 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
         boolean turnPlayout;
         /** Requests the turn playout answered ({@link #TURN_PLAYOUT_MAX_REQUESTS}, measurement). */
         int turnPlayoutRequests;
+        /** {@link #TURN_PLAYOUT_PROBE}: the exit's own value and its state (measurement only). */
+        Double probeExit;
+        String probeState;
         /** {@link #DEPTH_STATS}: tree steps chosen, requests after the root, and the copy's turn and phase at the root. */
         int treeSteps;
         int requests;
@@ -2684,6 +2743,18 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
                         }
                         count("turn playout: tree exit " + r.getType().name().replace("DECISION_TYPE_", "")
                             + (inCombat(copyGame.getPhaseHandler()) ? " in combat" : ""));
+                        if (TURN_PLAYOUT_PROBE) {
+                            // measurement only: the value this exit would get without the playout, and the state there
+                            List<Integer> stepCandidates = new ArrayList<>(fit);
+                            if (doneAllowed) {
+                                stepCandidates.add(-1);
+                            }
+                            double v = r.getSeat() == rootSeat || !LEAF_ROOT_VIEW
+                                ? net("probe exit").evaluate(CombatFeatures.attach(r, copyGame, session), stepCandidates, chosen).value()
+                                : Double.NaN;
+                            probeExit = leafFor(r, session, copyGame, v, "probe exit");
+                            probeState = probeState(r, copyGame);
+                        }
                     } else if (leafNetwork != null && !playout() && chooser.outOfTree() && combatLeafOn()
                             && inCombat(copyGame.getPhaseHandler())) {
                         // the walk left the tree inside combat: played on until combat damage is over (COMBAT_LEAF)
