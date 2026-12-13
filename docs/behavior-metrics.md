@@ -1,10 +1,12 @@
 # Behaviour metrics (monitoring)
 
-User directive 2026-11-28 (①–⑤), 2026-11-30 (⑥–⑧, mana waste), 2026-12-05 (⑨) and 2026-12-08 (⑩–⑬, per deck). **Observation only: these numbers never feed a
+User directive 2026-11-28 (①–⑤), 2026-11-30 (⑥–⑧, mana waste), 2026-12-05 (⑨), 2026-12-08 (⑩–⑬, per deck) and 2026-12-14 (⑭). **Observation only: these numbers never feed a
 training signal, reward, target or network input.** They watch how the agent plays across generations. The code and
 these definitions are the one source: `agent-core/src/test/java/magicdosa/agent/tools/BehaviorMetrics.java`,
-`ManaWaste.java` and `DeckMetrics.java` (⑪–⑬) (tests: `BehaviorMetricsTest`, `ManaWasteTest`).
-`-Dmagicdosa.deckMetricsCases=true` prints each counted ⑪ turn and ⑫ cast to stderr, to look them up in the logs.
+`ManaWaste.java`, `DeckMetrics.java` (⑪–⑬) and `FetchColour.java` (⑭) (tests: `BehaviorMetricsTest`, `ManaWasteTest`,
+`FetchColourTest`).
+`-Dmagicdosa.deckMetricsCases=true` prints each counted ⑪ turn and ⑫ cast to stderr, to look them up in the logs;
+`-Dmagicdosa.fetchColourCases=true` prints each judged ⑭ fetch.
 
 ```powershell
 mvn -pl agent-core exec:exec "-Djvm.args=-Xmx1g" "-Dexec.mainClass=magicdosa.agent.tools.BehaviorMetrics" "-Dexec.args=--label <run> --out <absolute table.md> [--cases <absolute burns.md> --top 10] <absolute log dir>..."
@@ -164,6 +166,21 @@ records are never read.
   seat lost by damage (`GameOver` reason life). The rows are per matchup, so per opponent deck. The 11-30 self-harm
   study (`metrics/self-burn-life-1130.md`, `SelfTarget.java`) counted targets, not life payments; no code was shared.
 
+- **⑭ Fetch colour miss (2026-12-14, user: "페치 색 지표 추가해"):** the lazy-hand study found the search fetching a
+  Mountain over Steam Vents or Thundering Falls while holding blue spells with no blue source. This covers the seat's
+  CHOOSE_CARDS requests that search its own library (prompt "from your library", as ⑨) and offer at least two lands
+  that make different colours, answered with a land. A land's colours are its basic land types plus the `Produced$`
+  values of its `A:AB$ Mana` script lines ("Any" is all five). A colour is *needed* when it is a plain pip (`W U B R G`;
+  hybrid and Phyrexian not counted) of a nonland card in the seat's hand and no permanent the seat controls makes it
+  (tapped or not: tapped ones untap). The fetch is a *miss* when another offered land makes more of the needed colours
+  than the chosen one (so with two colours needed and only single-colour lands offered, nothing is a miss). The cell
+  prints misses / judged fetches, then games with a miss / games with a judged fetch, then *⑦ turns after a miss*: the
+  seat's ⑦ colour-screw turns (turns with a screwed PRIORITY decision) that came after its first miss in that game, as
+  a share of all its ⑦ turns (protocol 25+, else `-`). No exclusion for a shock land's life cost (the fetched land
+  enters tapped or the seat pays 2; both are play choices left to learning). Observation only: the user decided no
+  hand rule for fetching (12-13, "let learning fix mistakes"); this tracks the mistake per generation. `--sides` splits
+  it by HeadToHead side like every column.
+
 First numbers (2026-12-08, existing logs, read only; `E:/magicdosa-runs/checks/last-wincon-1208/`):
 
 | run | seat mode, games | ⑪ | ⑫ | ⑬ |
@@ -190,7 +207,7 @@ Shares print as `percent (count/denominator)`, and `-` means the denominator is 
 `league.py` reads the `all` row of each benchmark cell's mode. ①–③ alarm when worse by 10 points, ④ when it moves 10
 points either way (`behaviour_worse`, `behaviour_either`). ⑥, ⑦ and ⑧ alarm when worse (higher) than the champion's
 same cell by 10% of the champion's value or more, a rise from 0 included (`behaviour_worse_ratio`, 2026-11-30).
-⑨–⑬ are reported in each cell's `behaviour` (bench-summary reads every column's leading number), not alarmed.
+⑨–⑭ are reported in each cell's `behaviour` (bench-summary reads every column's leading number), not alarmed.
 
 ## Trend by generation
 
@@ -203,7 +220,7 @@ PRIORITY candidates, so ④'s denominator is almost every priority request with 
 them); ④ values from protocol 29 or earlier use another denominator and are not comparable with these. The search
 rows are small check runs (±3 points on ④; pooled 71.3%, 4295/6025). Report: `E:/magicdosa-runs/metrics/mana-payment-a-prime-1201.md`.
 
-One row for each run and seat mode, over all matchups. ⑨–⑬ are not in this table (they came later; the
+One row for each run and seat mode, over all matchups. ⑨–⑭ are not in this table (they came later; the
 per-run tables carry them). The per-matchup tables are in `E:/magicdosa-runs/metrics/<run>.md`.
 
 | run (generation, date) | mode | games | win % | ① kill not closed | ② free damage missed | ③ land not played | ④ pass share | ⑤ mean turns | ⑤ turns from value ≥ 0.9 to end (games, won %) | ⑥ mana burned / turn | ⑦ colour screw | ⑧ mana left (b)+(c) |

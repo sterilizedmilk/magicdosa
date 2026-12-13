@@ -118,7 +118,7 @@ class BehaviorMetricsTest {
         assertEquals(5, t.turns);
         assertEquals(1, t.confidentGames);
         assertEquals(2, t.confidentTurnsToEnd); // first root value >= 0.9 on turn 3, game ends turn 5
-        assertEquals("| A vs B | search | 1 | 100.0 | 50.0% (1/2) | 100.0% (1/1) | 50.0% (1/2) | 75.0% (3/4) | 5.0 | 2.0 (1, 100%) | 0.000 (0.00/game) | n/a (protocol < 25) | - | - | n/a (no win-condition list) | n/a (not Yawgmoth) | n/a (not Rakdos) | n/a (not Rakdos) |",
+        assertEquals("| A vs B | search | 1 | 100.0 | 50.0% (1/2) | 100.0% (1/1) | 50.0% (1/2) | 75.0% (3/4) | 5.0 | 2.0 (1, 100%) | 0.000 (0.00/game) | n/a (protocol < 25) | - | - | n/a (no win-condition list) | n/a (not Yawgmoth) | n/a (not Rakdos) | n/a (not Rakdos) | - |",
             BehaviorMetrics.row("A vs B", "search", t));
     }
 
@@ -142,7 +142,7 @@ class BehaviorMetricsTest {
     @Test
     void killCheckNotAvailableBeforeProtocol17() {
         Tally t = BehaviorMetrics.game(game(16), TYPES).get(0).tally();
-        assertEquals("| x | search | 1 | 100.0 | n/a (protocol < 17) | 100.0% (1/1) | 50.0% (1/2) | 75.0% (3/4) | 5.0 | 2.0 (1, 100%) | 0.000 (0.00/game) | n/a (protocol < 25) | - | - | n/a (no win-condition list) | n/a (not Yawgmoth) | n/a (not Rakdos) | n/a (not Rakdos) |",
+        assertEquals("| x | search | 1 | 100.0 | n/a (protocol < 17) | 100.0% (1/1) | 50.0% (1/2) | 75.0% (3/4) | 5.0 | 2.0 (1, 100%) | 0.000 (0.00/game) | n/a (protocol < 25) | - | - | n/a (no win-condition list) | n/a (not Yawgmoth) | n/a (not Rakdos) | n/a (not Rakdos) | - |",
             BehaviorMetrics.row("x", "search", t));
     }
 
