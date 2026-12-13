@@ -51,6 +51,57 @@ vocabulary misses.
   pair limits), pool mana restrictions and persistence, designation kinds, belief, strategy labels, refusal counts;
   Forge AI evaluation values are out (design 관측·행동 "망 입력 목록").
 
+## Encoder 12 (protocol 49, 2026-12-13)
+
+User request 12-13 ("4번까지해버리자"), plan `metrics/encoder12-plan-1213.md` with the user's answers (Q1-Q5, Q11).
+Rule facts only. New columns are named `e12_*`. Vocabulary 7 is unchanged; model 4 (item 3, placement B: the ONNX
+input `deck_feat` and deck group 8).
+
+- **Item 1, the match clock**: `MatchContext.clock` (`MatchClockState`: limit, used, this turn's charge, turn cap,
+  extra turns, the turn the limit was passed in this game) on every request, as counted up to its `applied_seq`
+  (`MatchClock.state`; docs/match-clock.md). Search copies take the root request's clock, frozen. Globals
+  `e12_clock_known`, `e12_clock_used`, `e12_clock_turn_used`, `e12_clock_expired`, `e12_clock_turns_left`, and from
+  the score with the clock: `e12_time_draw_value` (what a draw on time is worth to the viewer in this score),
+  `e12_match_point_me` / `_opp`, `e12_last_game` (game 3, or the clock ran out in this game). Known 0 without a clock.
+- **Item 2a, abilities removed or granted**: `GameObject.abilities_removed` (an effect removed some of the permanent's
+  own abilities: `hasRemoveIntrinsic` or a layer-6 trait change that removes; Blood Moon) and `granted_by_ids` (the
+  battlefield permanents whose static ability adds an ability, trigger, replacement or static to it now). Token
+  columns `e12_abilities_removed`, `e12_granted` (/3) and a SOURCE relation from each granter.
+- **Item 2b, choice bounds** (`CandidateOutlook.bound`, `agent.search.ChoiceBounds`): Forge asks X (CHOOSE_OPTION,
+  choice kind "x") before the targets and the payment last, so an X candidate carries what that X can hit and a target
+  candidate the X it needs and whether the payment can reach it. Prismatic Ending (colours by Hall's condition over the
+  available sources, capped at X+1), March of Otherworldly Light, Chord of Calling, Mystical Dispute (cost with this
+  target), Birthing Ritual (the sacrifice step comes after the look at the top seven: hits count the seen creatures).
+  Candidate columns `e12_bound_known`, `e12_bound_need` (/5), `e12_bound_reachable`, `e12_cost_after_target` (/5),
+  `e12_x_hits` (/10), `e12_x_hits_known`. The mana payment itself stays an intended delegation (`applyManaToCost`),
+  which does not maximize colours.
+- **Item 3, the opponent's hand prior** (`encoder.HandPrior`, observation only): per card name of the opponent's pool
+  (main 60 in game 1, exact; main + sideboard 75 in games 2 and 3, approximate until belief; switch
+  `-Dmagicdosa.encoder.handPool75Game1`) the copies not yet seen, the hypergeometric chance of at least one in the
+  hidden hand and the expected count, whether it is payable now from `opponent_available_mana` (costs from the resource
+  `card-costs.tsv`, built by `runner/forge` `tools.CardCostBuilder <decks> <out>`), land, sideboard only
+  (`HandPrior.COLUMNS` = `Encoder.DECK`), plus the globals `e12_hand_known`, `e12_hand_hidden`, `e12_hand_pool`,
+  `e12_hand_pool75`, `e12_hand_approx`. Placement B (user 12-13, "Bㄱㄱ 추정이 약하니깐"): one deck token per name in
+  group 8 (`OPP_HAND_PRIOR`; card = the name, count = copies not yet seen), its columns in the new list `deck_feat`
+  (zero for the other groups; shard metadata `deck_features`, `hand_pool_rule`). The network adds `deck_feat` through
+  a bias-free linear, keeps group 8 out of the deck mean, and sums group 8 weighted by the expected copies in hand
+  (/7) through `hand_mix` into the global slot: the expected opponent hand. Placement A (attended tokens) is to be
+  revisited when belief sharpens the values; its leaf cost was not measured.
+- **Widening (Q11)**: `python -m magicdosa.widen --init <model-3 .pt> --shard <encoder-12 shard> --out` loads an
+  encoder-11 checkpoint into model 4 with every new input weight, `deck_feat` and `hand_mix`'s output layer at zero:
+  the widened net computes the old outputs exactly (`tests/test_widen.py`). `scripts/perf/bench_leaf.py` does the
+  same for the bench and test leaf (`gen0-c305-e12-v7.onnx`).
+- **Item 4, training-only labels** (shard schema 17): `lbl_life_my_1` / `_opp_1` / `_my_2` / `_opp_2` (life /20 at the
+  start of game turn +1 and +2; the last observed life when the game ended first, 0 for a loser on life; NaN unknown),
+  `lbl_life_ended_1` / `_2`. The match result is derived in Python by match (`magicdosa.aux_labels`). Heads:
+  `finetune --aux-life-weight` / `--aux-match-weight` (default 0, off until a with/without comparison); neither is in
+  forward or the ONNX export. The opponent next-action label and opponent hand head are not implemented (held, 12-09).
+- **Re-encoding** (`agent-core` test tool `tools.ImitationShards`): logs are converted per match so the clock of
+  protocol 46-48 logs (ran, not observed) is rebuilt into each request (`MatchClockRebuild`; shard metadata `clock`:
+  logged, rebuilt, none before protocol 46, gap when a game of the match is missing); `--clock check` compares the
+  rebuilt clock with protocol 49 logs; `--source TAG` for self-play and bench logs. Items 2a and 2b come from the live
+  game: old logs re-encode with them known 0 (exact only with the shadow replay path, Q10).
+
 ## Encoder 11 (protocol 36, 2026-12-04)
 
 User decision 12-04 on the survey `metrics/encoder11-survey-1204.md` (every game state of the four decks' 111 cards
@@ -400,6 +451,8 @@ Rows of the phase-1 random policy have a uniform prior and no search: `policy_ro
 The encoder version is raised whenever what the encoder is given changes, also when the tensors' layout stays the
 same: a model trained on shards of one version is not fed observations of another.
 
+- **12 (2026-12-13, protocol 49, vocabulary 7, model 4, shard schema 17)**: section "Encoder 12". The sample shard was
+  converted from the encoder 11 one (columns appended, new ones zero); the export golden values were re-anchored on it.
 - **11 (2026-12-04, protocol 36, vocabulary 7, model 3)**: section "Encoder 11". The sample shard was converted from
   the encoder 10 one (columns appended, new ones zero); the export golden values were re-anchored on it.
 - **10 (2026-12-02, protocol 32, vocabulary 7, model 3)**: section "Encoder 10".

@@ -64,7 +64,7 @@ public final class ShardWriter {
         "search_q_floor_tree", "search_depth_mean", "search_prior_mix", "mull_keep", "mull_v6", "mull_v5", "mull_v4",
         "lbl_life_my_1", "lbl_life_opp_1", "lbl_life_my_2", "lbl_life_opp_2");
     private static final List<String> STRING_COLS = List.of("search_leaf_model", "search_leaf_model_sha256");
-    private static final List<String> FLOAT_LISTS = List.of("global", "token_feat", "attr_value", "cand_feat",
+    private static final List<String> FLOAT_LISTS = List.of("global", "token_feat", "attr_value", "cand_feat", "deck_feat",
         "visit_ratio", "cand_q", "cand_prior");
     private static final List<String> INT_LISTS = List.of("token_kind", "token_card", "token_key", "attr_token",
         "attr_string", "rel_src", "rel_dst",
@@ -114,7 +114,9 @@ public final class ShardWriter {
      * 17 (encoder 12 item 4, training-only auxiliary labels): lbl_life_my_1, lbl_life_opp_1, lbl_life_my_2,
      * lbl_life_opp_2 (the row seat's and its opponent's life /20 at the start of game turn game_turn + 1 and + 2; NaN when
      * no observation of that turn's start was recorded) and lbl_life_ended_1 / _2 (1: the game ended before that turn
-     * began, the life values are the last observed, a player who lost on life at 0). Older shards read NaN and 0.
+     * began, the life values are the last observed, a player who lost on life at 0). Older shards read NaN and 0; also
+     * (encoder 12 item 3, placement B) deck_feat (Encoder.DECK per deck token, metadata deck_features) and metadata
+     * hand_pool_rule.
      */
     public static final int SHARD_SCHEMA_VERSION = 17;
 
@@ -337,6 +339,8 @@ public final class ShardWriter {
         meta.put("global_features", String.join(",", Encoder.GLOBAL));
         meta.put("token_features", String.join(",", Encoder.TOKEN));
         meta.put("candidate_features", String.join(",", Encoder.CANDIDATE));
+        meta.put("deck_features", String.join(",", Encoder.DECK));
+        meta.put("hand_pool_rule", HandPrior.POOL_75_IN_GAME_1 ? "75 in every game" : "game 1 main 60, games 2-3 the 75");
         meta.put("oov", String.valueOf(encoder.vocab().oovCountOnThisThread() - oovBefore));
         // the pregame settings this agent-core ran with (2026-12-13): a self-play run launched without the exploration
         // mulligan property (hand-made gen1-2x / x4b3 / x4b4 pipelines) is told by its shards, not by its row counts
@@ -538,6 +542,7 @@ public final class ShardWriter {
         r.put("deck_card", toList(e.deckCard()));
         r.put("deck_count", toList(e.deckCount()));
         r.put("deck_group", toList(e.deckGroup()));
+        r.put("deck_feat", toList(e.deckFeat())); // encoder 12 item 3 (placement B): Encoder.DECK per deck token
         r.put("cand_kind", toList(st.candKind()));
         r.put("cand_ref0", toList(st.candRef0()));
         r.put("cand_ref1", toList(st.candRef1()));

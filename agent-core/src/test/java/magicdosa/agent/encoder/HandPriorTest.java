@@ -255,4 +255,39 @@ class HandPriorTest {
         assertEquals(0f, col(name(none, PIERCE), "e12_prior_now"));
         assertEquals(1f, col(name(none, PIERCE), "e12_prior_now_approx"));
     }
+
+    /** Placement B (user 12-13): one deck token per name in group 8 with its columns; other deck tokens carry zeros. */
+    @Test
+    void thePriorIsDeckTokensOfGroupEight() throws Exception {
+        Vocab v = vocab();
+        Observation o = observation(1, 5, mana(2, "U=2")).build();
+        Encoder.Encoded e = new Encoder(v).encode(DecisionRequest.newBuilder().setSeat(0)
+            .setType(DecisionType.DECISION_TYPE_PRIORITY).setObservation(o).build());
+        HandPrior.Prior p = HandPrior.of(o, 0, v);
+        int w = Encoder.DECK.size();
+        assertEquals(HandPrior.COLUMNS, Encoder.DECK);
+        assertEquals(e.deckCard().length * w, e.deckFeat().length);
+        List<Integer> prior = new ArrayList<>();
+        for (int i = 0; i < e.deckGroup().length; i++) {
+            if (e.deckGroup()[i] == Encoder.OPP_HAND_PRIOR) {
+                prior.add(i);
+            } else {
+                for (int c = 0; c < w; c++) {
+                    assertEquals(0f, e.deckFeat()[i * w + c], "deck token " + i + " of group " + e.deckGroup()[i]);
+                }
+            }
+        }
+        assertEquals(p.names().size(), prior.size());
+        assertTrue(prior.size() > 0);
+        for (int k = 0; k < prior.size(); k++) {
+            int i = prior.get(k);
+            HandPrior.Name n = p.names().get(k);
+            assertEquals(n.card(), e.deckCard()[i]);
+            assertEquals(Math.round(n.feat()[0] * 4), e.deckCount()[i]);
+            assertArrayEquals(n.feat(), java.util.Arrays.copyOfRange(e.deckFeat(), i * w, (i + 1) * w));
+        }
+        // Bolt: 4 in the pool, one seen
+        HandPrior.Name bolt = name(p, BOLT);
+        assertEquals(3, Math.round(bolt.feat()[0] * 4));
+    }
 }

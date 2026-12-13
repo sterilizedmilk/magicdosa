@@ -27,7 +27,9 @@ from .shards import MODEL_INPUTS
 N_DECISION_TYPES = 15        # DecisionType 0..14 (proto common.proto)
 N_TOKEN_KINDS = 8            # 0 padding, 1 player, 2 object, 3 stack item, 4 effect, 5 decision context, 6 potential cast, 7 chosen value
 N_REL_KINDS = 7              # 0 padding, 1..6 attached, attacks, blocks, targets, source, affects
-N_DECK_GROUPS = 8            # 0 padding, 1..7 (Encoder MY_CURRENT .. OPP_REMAINING)
+N_DECK_GROUPS = 9            # 0 padding, 1..7 (Encoder MY_CURRENT .. OPP_REMAINING), 8 OPP_HAND_PRIOR (encoder 12)
+DECK_HAND_PRIOR = 8          # deck group of the opponent's hand prior per card name (encoder 12 item 3, placement B)
+HAND_PRIOR_EXP = 2           # deck_feat column e12_prior_exp (expected copies in hand, clipped at 2, /2)
 N_CAND_KINDS = 32            # Candidate field numbers; 31 = "done"
 NEG = -1.0e9                 # logit of a padded candidate (finite, so ONNX Runtime and softmax stay NaN-free)
 
@@ -39,6 +41,8 @@ class ModelConfig:
     global_width: int
     token_width: int
     candidate_width: int
+    # encoder 12 item 3 (placement B, user 12-13): per deck token the e12_prior_* features (shards deck_features)
+    deck_width: int = 8
     # 128x3 (user decision 2026-11-29): the size of every trained generation so far (gen0-run2 to gen3-d).
     d_model: int = 128
     n_heads: int = 4
@@ -152,6 +156,11 @@ class Encoder(nn.Module):
         self.deck_count = nn.Linear(1, d)                              # PLACEHOLDER: raw count as one input
         self.segment = nn.Embedding(2, d)                              # global / entity
         self.deck_mix = nn.Sequential(nn.Linear(d, d), nn.GELU(), nn.Linear(d, d))
+        # encoder 12 item 3, placement B: the hand prior's features enter its deck tokens (no bias: tokens of the other
+        # groups carry zeros and stay as they were), and the prior tokens weighted by the expected copies in hand make
+        # an "expected opponent hand" vector into the global slot. The prior tokens stay out of the deck mean.
+        self.deck_feat = nn.Linear(c.deck_width, d, bias=False)
+        self.hand_mix = nn.Sequential(nn.Linear(d, d), nn.GELU(), nn.Linear(d, d))
         self.rel_bias = nn.Embedding(N_REL_KINDS, c.n_heads)           # PLACEHOLDER: relations as attention bias
         self.blocks = nn.ModuleList(Block(c) for _ in range(c.n_layers))
         self.norm = nn.LayerNorm(d)
@@ -180,11 +189,15 @@ class Encoder(nn.Module):
         av = (x["attr_value"] * x["attr_mask"].float()).unsqueeze(-1) * self.attr(x["attr_string"])
         tok = tok + torch.einsum("bat,bad->btd", _one_hot(x["attr_token"], tok.shape[1]), av)
         deck = (self.card(x["deck_card"]) + self.deck_group(x["deck_group"])
-                + self.deck_count(x["deck_count"].float().unsqueeze(-1)))
-        dm = x["deck_mask"].unsqueeze(-1).float()
-        deck = self.deck_mix((deck * dm).sum(1) / dm.sum(1).clamp(min=1.0))
+                + self.deck_count(x["deck_count"].float().unsqueeze(-1)) + self.deck_feat(x["deck_feat"]))
+        prior = x["deck_group"] == DECK_HAND_PRIOR
+        dm = (x["deck_mask"] & ~prior).unsqueeze(-1).float()
+        pooled_deck = self.deck_mix((deck * dm).sum(1) / dm.sum(1).clamp(min=1.0))
+        # expected copies in hand per name (e12_prior_exp * 2), summed over names / 7: the expected hand
+        w = (x["deck_feat"][..., HAND_PRIOR_EXP] * 2.0 * (x["deck_mask"] & prior).float()).unsqueeze(-1)
+        hand = self.hand_mix((deck * w).sum(1) / 7.0)
         g = x["global"] * self.global_keep if self.ablate_global else x["global"]
-        glob = (self.global_in(g) + deck + self.segment.weight[0]).unsqueeze(1)
+        glob = (self.global_in(g) + pooled_deck + hand + self.segment.weight[0]).unsqueeze(1)
         h = torch.cat([glob, tok], dim=1)
         n_tok = tok.shape[1]
         n = h.shape[1]

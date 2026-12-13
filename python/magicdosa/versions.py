@@ -110,6 +110,7 @@ COMPATIBLE_PROTOCOLS = (15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 
 # search). Older shards read 0.
 # 17 (encoder 12 item 4, 2026-12-13): training-only life labels lbl_life_my_1 / _opp_1 / _my_2 / _opp_2 (life /20 at
 # the next two game turns' starts, NaN unknown) and lbl_life_ended_1 / _2 (magicdosa.aux_labels). Older shards: NaN, 0.
+# Also deck_feat (encoder 12 item 3, placement B: the hand prior per deck token, metadata deck_features).
 SHARD_SCHEMA_VERSION = 17
 # Encoder 6 (2026-11-29, protocol 21): the combat summary columns at the end of 'global' (combat_known first).
 # Encoder 7 (2026-11-29, protocol 25): decision-context token (kind 5), available-mana 'global' columns, current
@@ -121,7 +122,10 @@ SHARD_SCHEMA_VERSION = 17
 # Encoder 10 (2026-12-02, protocol 32): rule-derived inputs, every column named e10_* (docs/encoder.md).
 # Encoder 11 (2026-12-04, protocol 36): e11_* columns (docs/encoder.md "Encoder 11"); the token flag
 # e11_selected_partner marks the other side of pairs chosen in earlier steps (blocked attackers).
-ENCODER_VERSION = 11
+# Encoder 12 (2026-12-13, protocol 49): match clock and score globals (e12_clock_*, e12_time_draw_value,
+# e12_match_point_*, e12_last_game), abilities removed / granted-by tokens, choice-bound candidate columns, the
+# opponent hand prior's globals (e12_hand_*; docs/encoder.md "Encoder 12").
+ENCODER_VERSION = 12
 # 4 (2026-11-29): keyword:, counter: and type: strings for every Forge keyword, counter kind and type word.
 # 5 (2026-11-30): keyword: strings for Forge's internal keywords too (Chapter, etbCounter, ETBReplacement,
 # MayEffectFromOpeningHand, rule sentences): every name the card scripts can give (adapter KeywordNames).
@@ -132,4 +136,6 @@ VOCAB_VERSION = 7
 # longer be loaded or the ONNX contract changes. 1: generation-0 placeholder network (2026-11-26).
 # 2 (2026-11-29, planning issue 4): one shared candidate-scoring head given the decision type, instead of 15 heads.
 # 3 (2026-11-29, encoder 7): attribute inputs attr_token/attr_string/attr_value/attr_mask summed into the tokens.
-MODEL_VERSION = 3
+# 4 (2026-12-13, encoder 12 item 3, placement B): ONNX input deck_feat, deck group 8 (the opponent's hand prior per
+# card name), PlayEncoder.deck_feat and hand_mix.
+MODEL_VERSION = 4

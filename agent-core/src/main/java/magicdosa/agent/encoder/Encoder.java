@@ -237,6 +237,13 @@ public final class Encoder {
     /** Deck token groups (E3). */
     public static final int MY_CURRENT = 1, MY_SIDEBOARD = 2, OPP_MAIN = 3, OPP_SIDEBOARD = 4, OPP_SEEN_EARLIER = 5,
         MY_REMAINING = 6, OPP_REMAINING = 7;
+    /**
+     * Encoder 12 item 3, placement B (user 12-13): the opponent's hand prior, one deck token per card name it may still
+     * hold (card index = the name, count = the copies not yet seen), its {@link HandPrior#COLUMNS} in {@code deckFeat}.
+     */
+    public static final int OPP_HAND_PRIOR = 8;
+    /** Feature columns of a deck token ({@code deck_feat}; zero for every group but {@link #OPP_HAND_PRIOR}). */
+    public static final List<String> DECK = HandPrior.COLUMNS;
     /** Candidate kind of the "done" step candidate (Q9); others are Candidate.ActionCase numbers. */
     public static final int DONE = 31;
 
@@ -272,7 +279,7 @@ public final class Encoder {
     /** One request, encoded; a training sample adds the step (candidates, chosen, selected tokens) and labels. */
     public record Encoded(float[] global, int[] tokenKind, int[] tokenCard, int[] tokenKey, float[] tokenFeat,
                           int[] attrToken, int[] attrString, float[] attrValue, int[] relSrc, int[] relDst, int[] relKind, int[] deckCard, int[] deckCount, int[] deckGroup,
-                          int[] candKind, int[] candRef0, int[] candRef1, int[] candCard, int[] candKey, int[] candString,
+                          float[] deckFeat, int[] candKind, int[] candRef0, int[] candRef1, int[] candCard, int[] candKey, int[] candString,
                           float[] candFeat, Map<Long, Integer> tokenOfEntity, Map<Integer, Integer> tokenOfPlayer) {}
 
     private final Vocab vocab;
@@ -656,9 +663,18 @@ public final class Encoder {
                 }
             }
         }
-        // deck tokens (E3)
+        // deck tokens (E3), then the opponent's hand prior per name (encoder 12 item 3, placement B)
         List<int[]> deck = new ArrayList<>();
         decks(o, me, deck);
+        HandPrior.Prior prior = HandPrior.of(o, me, vocab);
+        int plain = deck.size();
+        for (HandPrior.Name nm : prior.names()) {
+            deck.add(new int[] {nm.card(), Math.round(nm.feat()[0] * 4), OPP_HAND_PRIOR});
+        }
+        float[] deckFeat = new float[deck.size() * DECK.size()];
+        for (int i = 0; i < prior.names().size(); i++) {
+            System.arraycopy(prior.names().get(i).feat(), 0, deckFeat, (plain + i) * DECK.size(), DECK.size());
+        }
         // candidates
         int n = q.getCandidatesCount();
         int[] ck = new int[n], r0 = new int[n], r1 = new int[n], cc = new int[n], ckey = new int[n], cs = new int[n];
@@ -675,9 +691,9 @@ public final class Encoder {
         for (int i = 0; i < av.length; i++) {
             av[i] = attrVal.get(i);
         }
-        return new Encoded(global(q), ints(kind), ints(card), ints(key), floats(feat, TOKEN.size()),
+        return new Encoded(global(q, prior), ints(kind), ints(card), ints(key), floats(feat, TOKEN.size()),
             ints(attrTok), ints(attrStr), av, col(rel, 0), col(rel, 1), col(rel, 2), col(deck, 0), col(deck, 1), col(deck, 2),
-            ck, r0, r1, cc, ckey, cs, cf, ofEntity, ofPlayer);
+            deckFeat, ck, r0, r1, cc, ckey, cs, cf, ofEntity, ofPlayer);
     }
 
     /** Card types delirium counts (CR 205.2a; Forge's type words). */
@@ -871,7 +887,7 @@ public final class Encoder {
         }
     }
 
-    private float[] global(DecisionRequest q) {
+    private float[] global(DecisionRequest q, HandPrior.Prior prior) {
         Observation o = q.getObservation();
         int me = q.getSeat();
         float[] f = new float[GLOBAL.size()];
@@ -939,8 +955,8 @@ public final class Encoder {
             f[G.get("e11_extra_combats")] = Math.min(4, o.getGame().getExtraCombatsPending()) / 2f;
         }
         clock(f, o, me);
-        // encoder 12 item 3: the opponent's hidden hand against its pool (the per-name prior's placement: Q13)
-        float[] hand = HandPrior.of(o, me, vocab).global();
+        // encoder 12 item 3: the opponent's hidden hand against its pool (the per-name rows are deck tokens)
+        float[] hand = prior.global();
         for (int i = 0; i < hand.length; i++) {
             f[G.get(HandPrior.GLOBAL.get(i))] = hand[i];
         }

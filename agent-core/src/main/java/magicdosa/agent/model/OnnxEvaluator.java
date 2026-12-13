@@ -26,7 +26,7 @@ import java.util.Map;
 public final class OnnxEvaluator implements Evaluator {
     /** Model inputs in the contract's order (Python {@code shards.MODEL_INPUTS}). */
     public static final List<String> INPUTS = List.of("global", "token_kind", "token_card", "token_key", "token_feat",
-        "token_mask", "attr_token", "attr_string", "attr_value", "attr_mask", "rel_src", "rel_dst", "rel_kind", "rel_mask", "deck_card", "deck_count", "deck_group", "deck_mask",
+        "token_mask", "attr_token", "attr_string", "attr_value", "attr_mask", "rel_src", "rel_dst", "rel_kind", "rel_mask", "deck_card", "deck_count", "deck_group", "deck_mask", "deck_feat",
         "decision_type", "cand_kind", "cand_ref0", "cand_ref1", "cand_card", "cand_key", "cand_string", "cand_feat",
         "cand_mask");
 
@@ -81,6 +81,7 @@ public final class OnnxEvaluator implements Evaluator {
         features.put("global_features", String.join(",", Encoder.GLOBAL));
         features.put("token_features", String.join(",", Encoder.TOKEN));
         features.put("candidate_features", String.join(",", Encoder.CANDIDATE));
+        features.put("deck_features", String.join(",", Encoder.DECK));
         List<String> wrong = new ArrayList<>();
         expected.forEach((k, v) -> {
             if (!v.equals(meta.get(k))) {
@@ -126,7 +127,7 @@ public final class OnnxEvaluator implements Evaluator {
         }
         return new NetworkInput(e.global(), e.tokenKind(), e.tokenCard(), e.tokenKey(), st.tokenFeat(), e.attrToken(),
             e.attrString(), e.attrValue(), e.relSrc(), e.relDst(), e.relKind(), e.deckCard(), e.deckCount(), e.deckGroup(),
-            request.getTypeValue(), candidates.size(), st.candKind(), st.candRef0(), st.candRef1(), st.candCard(),
+            e.deckFeat(), request.getTypeValue(), candidates.size(), st.candKind(), st.candRef0(), st.candRef1(), st.candCard(),
             st.candKey(), st.candString(), st.candFeat());
     }
 
@@ -157,6 +158,8 @@ public final class OnnxEvaluator implements Evaluator {
             in.put("deck_count", longs(x.deckCount, 0));
             in.put("deck_group", longs(x.deckGroup, 0));
             in.put("deck_mask", mask(x.deckCard.length));
+            in.put("deck_feat", OnnxTensor.createTensor(env, new float[][][] {rows(x.deckFeat, Math.max(x.deckCard.length, 1),
+                Encoder.DECK.size())}));
             in.put("decision_type", OnnxTensor.createTensor(env, new long[] {x.decisionType}));
             in.put("cand_kind", longs(x.candKind, 0));
             in.put("cand_ref0", longs(x.candRef0, -1));
@@ -235,6 +238,11 @@ public final class OnnxEvaluator implements Evaluator {
             in.put("deck_count", longs(xs, x -> x.deckCount, deck, 0));
             in.put("deck_group", longs(xs, x -> x.deckGroup, deck, 0));
             in.put("deck_mask", masks(xs, x -> x.deckCard.length, deck));
+            float[][][] deckFeat = new float[b][][];
+            for (int i = 0; i < b; i++) {
+                deckFeat[i] = rows(xs.get(i).deckFeat, deck, Encoder.DECK.size());
+            }
+            in.put("deck_feat", OnnxTensor.createTensor(env, deckFeat));
             in.put("decision_type", OnnxTensor.createTensor(env, type));
             in.put("cand_kind", longs(xs, x -> x.candKind, cands, 0));
             in.put("cand_ref0", longs(xs, x -> x.candRef0, cands, -1));
