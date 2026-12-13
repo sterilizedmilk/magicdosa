@@ -227,6 +227,58 @@ final class ShadowSearchBridge {
             && anchorGame.getPhaseHandler().getPhase() == shadowGame.game.getPhaseHandler().getPhase();
     }
 
+    /** Whether the anchor was taken at a priority the viewer passed unasked ({@link #unaskedPriority}). */
+    private boolean anchorUnasked;
+
+    /**
+     * 12-14 delegation removal (user decision, from generation 2): per Forge decision method, a decision inside a
+     * resolving effect whose step had no asked priority decision of the viewer is searched from the viewer's last
+     * priority there it passed unasked (an opponent's Geier Reach Sanitarium under its Teferi: the viewer's discard),
+     * instead of the shadow's Forge AI answering it. One switch per method,
+     * {@code -Dmagicdosa.search.unaskedAnchor.<method>=true} (chooseCardsToDiscardFrom, ...), default off.
+     */
+    static boolean unaskedAnchor(String method) {
+        return method != null && Boolean.getBoolean("magicdosa.search.unaskedAnchor." + method);
+    }
+
+    /** Whether any {@link #unaskedAnchor} switch is on. */
+    static boolean unaskedAnchorAny() {
+        return System.getProperties().stringPropertyNames().stream()
+            .anyMatch(k -> k.startsWith("magicdosa.search.unaskedAnchor.") && Boolean.getBoolean(k));
+    }
+
+    /** {@link #anchorValid} for this root: an unasked anchor only for the methods its switch is on for. */
+    boolean anchorValidFor(DecisionRequest real) {
+        return anchorValid() && (!anchorUnasked || unaskedAnchor(shadowGame.session.askingMethod()));
+    }
+
+    /**
+     * The viewer passed a priority it was not asked, something on the stack (a decision inside its resolution may
+     * follow): the anchor is taken here unless an asked one of this step stands. Measurement-free when every
+     * {@link #unaskedAnchor} switch is off.
+     */
+    void unaskedPriority() {
+        if (!unaskedAnchorAny() || shadowGame.live.search() == null || shadowGame.live.search().networkAlone()
+                || shadowGame.game.getStack().isEmpty() || anchorValid() && !anchorUnasked
+                || shadowGame.realCursor() == Long.MIN_VALUE || !GameCopier.stackCopyable(shadowGame.game)) {
+            return;
+        }
+        long ta = magicdosa.agent.Timing.start(); // measurement only
+        try {
+            anchorGame = magicdosa.agent.search.ForgeSearchGame.anchorCopy(shadowGame.game);
+        } catch (RuntimeException e) {
+            anchorGame = null;
+            shadowGame.live.searched(null, java.util.Map.of("anchor: unasked priority, copy failed", 1));
+            return;
+        }
+        anchorAt = shadowGame.rec.decisions.size();
+        anchorRecoveries = shadowGame.result.recoveries1 + shadowGame.result.recoveries2;
+        anchorSeq = shadowGame.realCursor();
+        anchorUnasked = true;
+        magicdosa.agent.Timing.add("search.anchorCopyUnasked", ta);
+        shadowGame.live.searched(null, java.util.Map.of("anchor: unasked priority", 1));
+    }
+
     /**
      * The last event the anchor's library tops are taken from. The looks still open at the root (the run of looked-at
      * library cards at the end of the record, and the root's own request) are left out: whether they are a dig's top
@@ -531,7 +583,7 @@ final class ShadowSearchBridge {
         if (stackBlocks(real)) {
             return magicdosa.protocol.v1.SearchSkipReason.SEARCH_SKIP_REASON_STACK_NOT_COPYABLE;
         }
-        if (!withoutAnchor && !anchorValid()) {
+        if (!withoutAnchor && !anchorValidFor(real)) {
             return magicdosa.protocol.v1.SearchSkipReason.SEARCH_SKIP_REASON_NO_ANCHOR;
         }
         return null;
@@ -603,6 +655,7 @@ final class ShadowSearchBridge {
             anchorAt = shadowGame.rec.decisions.size(); // this decision joins the record there once answered
             anchorRecoveries = shadowGame.result.recoveries1 + shadowGame.result.recoveries2;
             anchorSeq = real.getAppliedSeq();
+            anchorUnasked = false;
             magicdosa.agent.Timing.add("search.anchorCopy", ta);
         }
         magicdosa.protocol.v1.DecisionStep.Builder step = magicdosa.protocol.v1.DecisionStep.newBuilder()

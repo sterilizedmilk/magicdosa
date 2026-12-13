@@ -324,6 +324,7 @@ public class AgentPlayerController extends ObservedAiController {
         if (actions.isEmpty() && !askWhenOnlyPass()) {
             priorityWindow.clearPriorityRefusals();
             session.stats().autoPass();
+            session.autoPassed(player);
             session.action(player, true, b -> b.setPassPriority(PassPriority.newBuilder().setSeat(session.seat(player))));
             return null;
         }

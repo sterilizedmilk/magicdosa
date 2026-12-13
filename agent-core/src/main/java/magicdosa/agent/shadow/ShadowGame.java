@@ -448,6 +448,18 @@ public final class ShadowGame {
      */
     private final TreeMap<Long, Long> alignedTo = new TreeMap<>();
     private long realCursor = Long.MIN_VALUE;
+
+    /** The viewer passed a priority it was not asked (nothing to do): the search may anchor there. */
+    void unaskedPriority(Player p) {
+        if (game.getRegisteredPlayers().indexOf(p) == viewer && live != null && shadowRecovery.stage != 3) {
+            searchBridge.unaskedPriority();
+        }
+    }
+
+    /** The record's sequence number the shadow's stream has matched up to (Long.MIN_VALUE: nothing yet). */
+    long realCursor() {
+        return realCursor;
+    }
     /** How far ahead in the record a shadow event is looked for. */
     private static final int ALIGN_WINDOW = 64;
 
@@ -1414,7 +1426,7 @@ public final class ShadowGame {
                     live.searched(null, java.util.Map.of("delegated: stack holds what a copy cannot", 1));
                 }
                 if (unsearchable == null && shadowRecovery.stage != 3 && live.search() != null && !searchBridge.stackBlocks(real)
-                        && magicdosa.agent.search.ForgeSearchGame.INNER_ROOTS.contains(real.getType()) && !searchBridge.anchorValid()
+                        && magicdosa.agent.search.ForgeSearchGame.INNER_ROOTS.contains(real.getType()) && !searchBridge.anchorValidFor(real)
                         && !magicdosa.agent.search.ForgeSearchGame.rootWithoutAnchor(real)) {
                     // inside an action whose priority decision the viewer was not asked in this step: no anchor to search
                     // from; the shadow's Forge AI answers (an intended delegation), counted
@@ -1446,7 +1458,7 @@ public final class ShadowGame {
                 } else if (shadowRecovery.stage != 3) {
                     if (live.search() == null || searchBridge.stackBlocks(real)
                             || !(magicdosa.agent.search.ForgeSearchGame.rootWithoutAnchor(real)
-                                || magicdosa.agent.search.ForgeSearchGame.INNER_ROOTS.contains(real.getType()) && searchBridge.anchorValid())) {
+                                || magicdosa.agent.search.ForgeSearchGame.INNER_ROOTS.contains(real.getType()) && searchBridge.anchorValidFor(real))) {
                         // live, tracking: the shadow game's Forge AI answers (the decision layer maps its answer back);
                         // with search, the roots search does not take yet (inside an action) are delegated the same way
                         pendingReal = real;

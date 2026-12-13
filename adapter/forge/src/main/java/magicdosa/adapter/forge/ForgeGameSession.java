@@ -1254,6 +1254,24 @@ public final class ForgeGameSession {
      */
     public record ShufflePlan(LibraryShuffled real, Map<Long, Integer> creationRank) {}
 
+    /**
+     * Called when an agent seat gets priority with nothing to do and passes unasked (no request), before the pass: the
+     * shadow takes its search anchor there (a decision inside a resolving effect then has a priority point of its step
+     * to be searched from; 12-14 delegation removal). Null: nothing.
+     */
+    private volatile java.util.function.Consumer<Player> autoPassListener;
+
+    public void onAutoPass(java.util.function.Consumer<Player> listener) {
+        autoPassListener = listener;
+    }
+
+    void autoPassed(Player p) {
+        java.util.function.Consumer<Player> l = autoPassListener;
+        if (l != null) {
+            l.accept(p);
+        }
+    }
+
     /** {@link LibraryIdentity#recordedShuffle}. */
     public void recordedShuffle(java.util.function.IntFunction<ShufflePlan> source) {
         libraryIdentity.recordedShuffle(source);
