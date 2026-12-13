@@ -166,6 +166,9 @@ class Loop:
         self.ex = executor or (DryRun() if dry_run else Executor())
         self.dry = dry_run
         self.gen = gen or self._current_or_next()
+        # without --gen an unfinished generation is never resumed (it may have been stopped with --until on purpose)
+        sf = self.root / "loop" / self.gen / "state.json"
+        self.unnamed_resume = gen is None and sf.exists()
         self.dir = self.root / "loop" / self.gen
         sf = self.dir / "state.json"
         self.state = json.loads(sf.read_text(encoding="utf-8")) if sf.exists() else {
@@ -232,6 +235,9 @@ class Loop:
     # run
     def run(self, until: Optional[str] = None) -> str:
         """Runs the remaining steps; returns "finished", "stopped" or the step it stopped before (--until)."""
+        if self.unnamed_resume:
+            raise StepFailed(f"generation {self.gen} is unfinished: pass --gen {self.gen} to resume it, "
+                             "or --gen <name> to start another")
         if self.lg.state["champion"] is None:
             raise StepFailed("the league has no champion: register the first generation with --bootstrap")
         now = self.lg.state["champion"]

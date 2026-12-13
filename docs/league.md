@@ -665,8 +665,9 @@ after the benchmark, and the promotion decision comes after the benchmark, thoug
 
 How it resumes and stops:
 
-- **State:** each step is recorded in `<root>/loop/<gen>/state.json`. A rerun resumes the unfinished generation at
-  its first unfinished step.
+- **State:** each step is recorded in `<root>/loop/<gen>/state.json`. A rerun with `--gen <gen>` resumes it at its
+  first unfinished step. Without `--gen` an unfinished generation is refused, not picked up: it may have been stopped
+  with `--until` on purpose.
 - **Inside a step:** self-play units with a `summary.txt` and league runs with `GATE-DONE` are kept. A unit without
   a summary is moved out of the run to `<gen>.crashed/<unit>.<n>` (the first free n) and played again, up to 3
   tries. Training never reads `*.crashed*`, `*.unfinished*` or `repro` folders (`finetune.not_training_data`):

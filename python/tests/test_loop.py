@@ -202,7 +202,9 @@ def test_failure_then_resume_skips_finished_steps(root):
     st = json.loads((root / "loop" / "gen1" / "state.json").read_text())
     assert list(st["steps"]) == ["selfplay", "collect", "input-coverage"]
     f2 = Fake()
-    assert loop.Loop(root, executor=f2).run() == "finished"  # picks up the unfinished gen1
+    with pytest.raises(loop.StepFailed, match="--gen gen1"):  # never resumed unnamed (audit 1214 P13)
+        loop.Loop(root, executor=f2).run()
+    assert loop.Loop(root, gen="gen1", executor=f2).run() == "finished"
     assert [k for k, _ in f2.calls][0] == "magicdosa.finetune"
     assert len(league.League(root).state["selfplay"]) == 1  # collect not repeated
 
@@ -210,13 +212,13 @@ def test_failure_then_resume_skips_finished_steps(root):
 @needs_torch
 def test_stop_file_halts_at_the_next_step_boundary(root):
     f = Fake()
-    lp = loop.Loop(root, executor=f)
+    lp = loop.Loop(root, gen="gen1", executor=f)
     assert lp.run(until="train") == "export"
     (root / "STOP").write_text("")
-    assert loop.Loop(root, executor=f).run() == "stopped"
+    assert loop.Loop(root, gen="gen1", executor=f).run() == "stopped"
     assert "export" not in json.loads((root / "loop" / "gen1" / "state.json").read_text())["steps"]
     (root / "STOP").unlink()
-    assert loop.Loop(root, executor=f).run() == "finished"
+    assert loop.Loop(root, gen="gen1", executor=f).run() == "finished"
 
 
 def test_crashed_unit_is_moved_aside_and_retried(root, tmp_path):
@@ -322,9 +324,9 @@ def test_holdout_refuses_unreadable_shards(root):
 def test_selfplay_units_with_problems_hold_the_step(root):
     f = Fake(unit_tail="unintended fallbacks: 2 {x=2}\nRESULT FAIL\n")
     with pytest.raises(loop.StepFailed, match="not accepted .*unintended fallbacks 2, RESULT FAIL"):
-        loop.Loop(root, executor=f).run(until="selfplay")
+        loop.Loop(root, gen="gen1", executor=f).run(until="selfplay")
     assert "selfplay" not in json.loads((root / "loop" / "gen1" / "state.json").read_text())["steps"]
-    lp = loop.Loop(root, executor=Fake(), accept_selfplay="looked at the two fallbacks")
+    lp = loop.Loop(root, gen="gen1", executor=Fake(), accept_selfplay="looked at the two fallbacks")
     lp.run(until="selfplay")  # the finished units are kept; accepted with the reason recorded
     st = json.loads((root / "loop" / "gen1" / "state.json").read_text())
     assert "selfplay" in st["steps"] and st["accepted"][0]["reason"] == "looked at the two fallbacks"
@@ -333,20 +335,20 @@ def test_selfplay_units_with_problems_hold_the_step(root):
 @needs_torch
 def test_promote_step_after_an_applied_promotion_is_not_repeated(root):
     f = Fake()
-    lp = loop.Loop(root, executor=f)
+    lp = loop.Loop(root, gen="gen1", executor=f)
     lp.run(until="promote")
     st = json.loads((root / "loop" / "gen1" / "state.json").read_text())
     del st["steps"]["promote"]  # the loop died after league promote, before its mark
     (root / "loop" / "gen1" / "state.json").write_text(json.dumps(st))
     f2 = Fake()
-    assert loop.Loop(root, executor=f2).run() == "finished"
+    assert loop.Loop(root, gen="gen1", executor=f2).run() == "finished"
     assert not any("promote" in j["argv"] for _, j in f2.calls)  # no second league promote
     st = json.loads((root / "loop" / "gen1" / "state.json").read_text())
     assert st["steps"]["promote"]["outcome"] == "promoted" and st["steps"]["promote"]["recorded"]
 
 
 def test_champion_change_mid_generation_is_refused(root, tmp_path):
-    lp = loop.Loop(root, executor=Fake())
+    lp = loop.Loop(root, gen="gen1", executor=Fake())
     lp.run(until="train")
     lg = league.League(root)
     pt, onnx = tmp_path / "x.pt", tmp_path / "x.onnx"
@@ -358,7 +360,7 @@ def test_champion_change_mid_generation_is_refused(root, tmp_path):
     lg.state["champion"] = "other"
     lg.save()
     with pytest.raises(loop.StepFailed, match="started with champion gen0, the league's champion is now other"):
-        loop.Loop(root, executor=Fake()).run()
+        loop.Loop(root, gen="gen1", executor=Fake()).run()
 
 
 def test_selfplay_randomizes_only_the_seats_whose_deck_is_on(root):
