@@ -203,6 +203,9 @@ definition, including its source and seed range, in `state.json`.
   `<selfplay_dir>/holdout-<champion>`. That run never enters the training buffer. Its shards freeze `holdout.txt`
   and its seed range is recorded. `loop run` refuses to start a generation while `holdout.txt` has no shards
   (`loop.require_holdout`).
+- **Settings:** a holdout run plays with the self-play search settings, Gumbel noise on. It is loss data from the
+  training distribution, not an evaluation of strength (audit 1214 D3); only the exploration mulligans and the budget
+  randomization stay off.
 - **Refusal:** `init`, `holdout-add` and `loop holdout` refuse a holdout whose first shard `read_shard` cannot read
   (other encoder, vocabulary or protocol). The old default, gen3-d's test split, is encoder 5 and is no longer the
   default.
@@ -665,8 +668,9 @@ after the benchmark, and the promotion decision comes after the benchmark, thoug
 
 How it resumes and stops:
 
-- **State:** each step is recorded in `<root>/loop/<gen>/state.json`. A rerun resumes the unfinished generation at
-  its first unfinished step.
+- **State:** each step is recorded in `<root>/loop/<gen>/state.json`. A rerun with `--gen <gen>` resumes it at its
+  first unfinished step. Without `--gen` an unfinished generation is refused, not picked up: it may have been stopped
+  with `--until` on purpose.
 - **Inside a step:** self-play units with a `summary.txt` and league runs with `GATE-DONE` are kept. A unit without
   a summary is moved out of the run to `<gen>.crashed/<unit>.<n>` (the first free n) and played again, up to 3
   tries. Training never reads `*.crashed*`, `*.unfinished*` or `repro` folders (`finetune.not_training_data`):
