@@ -25,6 +25,14 @@ import java.util.SplittableRandom;
  * One instance searches one decision; not thread-safe.
  */
 public final class IsMcts {
+    /**
+     * Common deals (protocol 48, 2026-12-13 user decision "기본값으로 가자", docs/search.md): within a Gumbel halving round
+     * the i-th simulation of every arm draws its deal (and the copy's own random numbers) from one seed, so the arms are
+     * compared on the same hidden cards (common random numbers). On by default; {@code -Dmagicdosa.search.commonDeals=false}
+     * restores independent deals. No effect with UCB1. Recorded in SearchRun.common_deals.
+     */
+    public static volatile boolean COMMON_DEALS = Boolean.parseBoolean(System.getProperty("magicdosa.search.commonDeals", "true"));
+
     private final SearchConfig config;
     /** Playout cap randomization (self-play only; null: every decision gets the full budget). */
     private final BudgetRandomization randomization;
@@ -187,6 +195,10 @@ public final class IsMcts {
         Halving halving = gumbel == null ? null
             : new Halving(representatives, gumbel, carried == null ? budget : simulations, seed, game.rootValue(),
                 rootLogits, carried == null ? null : root);
+        boolean commonDeals = halving != null && COMMON_DEALS;
+        out.commonDeals = commonDeals;
+        Map<String, Integer> dealIndex = new HashMap<>();
+        int dealRound = -1;
         for (long it = 0; it < simulations; it++) {
             String forced = null;
             if (halving != null) {
@@ -197,9 +209,20 @@ public final class IsMcts {
             }
             SplittableRandom simRng = rng.split();
             out.iterations++;
+            SplittableRandom dealRng = simRng.split(); // independent deals: the same split as before common deals
+            if (commonDeals) {
+                int round = halving.round - 1;
+                if (round != dealRound) {
+                    dealIndex.clear();
+                    dealRound = round;
+                }
+                int indexInRound = dealIndex.merge(forced, 1, Integer::sum) - 1;
+                dealRng = new SplittableRandom(seed ^ 0x436F6D6D6F6EL ^ ((long) round * 0x9E3779B97F4A7C15L)
+                    ^ ((long) indexInRound * 0xBF58476D1CE4E5B9L));
+            }
             SearchGame.Simulation sim;
             try {
-                sim = game.determinize(simRng.split());
+                sim = game.determinize(dealRng);
             } catch (RuntimeException e) {
                 out.failure("determinize: " + e);
                 continue;

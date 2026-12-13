@@ -57,7 +57,7 @@ public final class ShardWriter {
 
     private static final List<String> INT_COLS = List.of("game_number", "seat", "acting_seat", "decision_type", "step",
         "steps", "bundle_step", "decider", "prior", "search_skip_reason", "search_rollout", "search_horizon", "search_leaf_evaluation", "search_status", "search_tree_reuse", "kill_check", "kill_check_approximate", "search_algorithm", "search_gumbel_noise", "not_teacher_choice", "payment_format",
-        "search_gumbel_k", "search_q_normalize", "search_combat_leaf", "search_root_arms", "search_copy_knowledge", "search_node_key", "search_depth_max", "search_leaf_view", "search_carry", "row_kind", "game_turn", "chosen",
+        "search_gumbel_k", "search_q_normalize", "search_combat_leaf", "search_root_arms", "search_copy_knowledge", "search_node_key", "search_depth_max", "search_leaf_view", "search_carry", "search_common_deals", "row_kind", "game_turn", "chosen",
         "mull_hands6", "mull_hands5", "mull_hands4", "mull_cached", "mull_explored",
         "end_reason", "turns", "oov");
     private static final List<String> FLOAT_COLS = List.of("search_c_visit", "search_c_scale", "search_q_floor",
@@ -108,8 +108,10 @@ public final class ShardWriter {
      * reused). Older shards read NaN and 0.
      * 15 (protocol 44, 2026-12-08 user decision): mull_explored (1 a self-play exploration mulligan, whose row is not a
      * value target; 0 elsewhere). Older shards read 0.
+     * 16 (protocol 48, 2026-12-13 user decision): search_common_deals (SearchRun.common_deals: 1 the Gumbel arms of a
+     * halving round were compared on shared deals, 0 independent deals or no search). Older shards read 0.
      */
-    public static final int SHARD_SCHEMA_VERSION = 15;
+    public static final int SHARD_SCHEMA_VERSION = 16;
 
     /** {@code row_kind}: a decision step. */
     public static final int ROW_DECISION = 0;
@@ -407,6 +409,7 @@ public final class ShardWriter {
         r.put("search_copy_knowledge", run != null && run.getCopyKnowledge() ? 1 : 0);
         r.put("search_node_key", run == null ? 0 : run.getNodeKeyValue()); // shard schema 9 (protocol 35)
         r.put("search_carry", run == null ? 0 : run.getCarryValue()); // shard schema 13 (protocol 41)
+        r.put("search_common_deals", run != null && run.getCommonDeals() ? 1 : 0); // shard schema 16 (protocol 48)
         r.put("search_depth_mean", run == null ? Float.NaN : run.getDepthMean());
         r.put("search_depth_max", run == null ? 0 : run.getDepthMax());
         r.put("search_leaf_view", run == null ? 0 : run.getLeafViewValue()); // shard schema 10 (protocol 37)

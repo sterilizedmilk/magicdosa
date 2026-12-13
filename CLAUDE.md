@@ -150,7 +150,8 @@ https://claude.ai/artifact/X9GiZ2yndHnp2bYKHTea1i
 
 탐색의 현재 기본값(3단계에서 정한 것, 계속 유지):
 - 기본 탐색은 Gumbel(루트 순차 반감, 비루트 completed-Q, Q 정규화, 사전확률 로짓 0, 정책 헤드 미사용; 11-28 지시 "Gumbel v2").
-  같은 카드 후보는 루트에서 한 팔로 묶는다(끄기 `-Dmagicdosa.search.rootArms=false`). 게이트·평가는 Gumbel 노이즈 끔,
+  같은 카드 후보는 루트에서 한 팔로 묶는다(끄기 `-Dmagicdosa.search.rootArms=false`). 한 반감 라운드의 팔들은 같은 딜(숨은 카드)로 비교한다
+  (common deals, 12-13 결정, 끄기 `-Dmagicdosa.search.commonDeals=false`). 게이트·평가는 Gumbel 노이즈 끔,
   자가 대국은 `-Dmagicdosa.search.gumbelNoise=true`. UCB1은 비교용 스위치.
 - 구현 메모는 `docs/search.md`, 성능은 `docs/search-perf.md`, 신경망 추론은 `docs/inference.md`.
 - 실행: `--policy search --budget-per-candidate 12 --budget-multiplier 1|2|4`(예산은 시뮬레이션 수, 시간 아님).
