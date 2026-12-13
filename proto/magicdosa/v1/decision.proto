@@ -480,6 +480,10 @@ message SearchRun {
   CarryOutcome carry = 38;
   // the budget multiplier a search that started afresh got while carry-over was on (1: none; 0 when not recorded)
   float carry_first_multiplier = 39;
+  // protocol 48 (2026-12-13 user decision, docs/search.md): Gumbel common deals, the i-th simulation of every arm in a
+  // sequential-halving round drew the same deal (common random numbers). false: independent deals per simulation (UCB1,
+  // the switch magicdosa.search.commonDeals=false, and protocol 47 and older runs).
+  bool common_deals = 40;
 }
 
 enum CarryOutcome {

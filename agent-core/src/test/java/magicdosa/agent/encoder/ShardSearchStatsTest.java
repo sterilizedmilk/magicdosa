@@ -81,7 +81,7 @@ class ShardSearchStatsTest {
         ShardWriter w = new ShardWriter(new Encoder(v), dir, ShardWriter.NO_MODEL, "search");
         Method ran = Method.newBuilder().setRan(SearchRun.newBuilder().setBudget(5).setSimulations(6).setFailed(1).setRootEstimate(0.625f)
             .setGumbelK(2).setCVisit(50).setCScale(0.1f).setQNormalize(true)
-            .setCombatLeaf(magicdosa.protocol.v1.CombatLeaf.COMBAT_LEAF_FORGE_AI).setRootArms(true).setCopyKnowledge(true)
+            .setCombatLeaf(magicdosa.protocol.v1.CombatLeaf.COMBAT_LEAF_FORGE_AI).setRootArms(true).setCopyKnowledge(true).setCommonDeals(true)
             .setNodeKey(magicdosa.protocol.v1.SearchNodeKey.SEARCH_NODE_KEY_CANONICAL).setDepthMean(2.5f).setDepthMax(4)
             .setLeafModel("m.onnx").setLeafModelSha256("0123456789abcdef")).build();
         Method stopped = Method.newBuilder().setSkipped(SearchSkipReason.SEARCH_SKIP_REASON_SHADOW_STOPPED).build();
@@ -124,6 +124,8 @@ class ShardSearchStatsTest {
             assertEquals(1, ((IntVector) root.getVector("search_root_arms")).get(0));
             assertEquals(1, ((IntVector) root.getVector("search_copy_knowledge")).get(0));
             assertEquals(0, ((IntVector) root.getVector("search_copy_knowledge")).get(1));
+            assertEquals(1, ((IntVector) root.getVector("search_common_deals")).get(0)); // shard schema 16
+            assertEquals(0, ((IntVector) root.getVector("search_common_deals")).get(1));
             assertEquals(magicdosa.protocol.v1.SearchNodeKey.SEARCH_NODE_KEY_CANONICAL_VALUE,
                 ((IntVector) root.getVector("search_node_key")).get(0));
             assertEquals(0, ((IntVector) root.getVector("search_node_key")).get(1));

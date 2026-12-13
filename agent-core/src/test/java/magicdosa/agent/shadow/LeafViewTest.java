@@ -121,6 +121,7 @@ class LeafViewTest {
         magicdosa.agent.model.Evaluator net = gen0();
         boolean was = ForgeSearchGame.LEAF_ROOT_VIEW;
         String turnPlayout = ForgeSearchGame.TURN_PLAYOUT;
+        boolean commonDeals = magicdosa.agent.search.IsMcts.COMMON_DEALS;
         try {
             ForgeSearchGame.TURN_PLAYOUT = "off"; // F1's measurement: leaves valued where they are (protocol 38)
             ForgeSearchGame.LEAF_ROOT_VIEW = true;
@@ -134,11 +135,14 @@ class LeafViewTest {
             String why9 = "D9 chosen " + d9.getChosenList() + " Q " + java.util.Arrays.toString(q(d9, 8));
             System.out.println(why9);
             assertTrue(d9.getChosenList().stream().noneMatch(i -> i == 1 || i == 2), "a Mountain discarded: " + why9);
-            // the old view, same root: pass (the defect)
+            // the old view, same root: pass (the defect), as measured then, with independent deals (common deals,
+            // protocol 48, take the noise out of this comparison: on, even the old view plays the Mountain, 0.648 vs 0.605)
             ForgeSearchGame.LEAF_ROOT_VIEW = false;
+            magicdosa.agent.search.IsMcts.COMMON_DEALS = false;
             DecisionResponse old = RealRootLifePaymentTest.searchRoot("pfm-15-g1.pb.gz", 7, true, net, "gen0-c305-e11");
             assertEquals(List.of(0), old.getChosenList(), "old view: " + java.util.Arrays.toString(q(old, 3)));
         } finally {
+            magicdosa.agent.search.IsMcts.COMMON_DEALS = commonDeals;
             ForgeSearchGame.LEAF_ROOT_VIEW = was;
             ForgeSearchGame.TURN_PLAYOUT = turnPlayout;
         }

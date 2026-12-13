@@ -126,6 +126,7 @@ def with_schema2_columns(table: pa.Table) -> pa.Table:
     # shard schema 13 (protocol 41): search_carry, the subtree carry-over outcome (0: not recorded)
     # shard schema 14 (protocol 43): the mulligan values a value-network MULLIGAN compared (NaN / 0 elsewhere and before)
     # shard schema 15 (protocol 44): mull_explored, a self-play exploration mulligan (0 before)
+    # shard schema 16 (protocol 48): search_common_deals, Gumbel arms compared on shared deals (0 before: independent)
     for name in ("mull_hands6", "mull_hands5", "mull_hands4", "mull_cached", "mull_explored"):
         if name not in table.column_names:
             table = table.append_column(pa.field(name, pa.int32(), nullable=False), pa.array(np.zeros(n, dtype=np.int32)))
@@ -133,7 +134,8 @@ def with_schema2_columns(table: pa.Table) -> pa.Table:
         if name not in table.column_names:
             table = table.append_column(pa.field(name, pa.float32(), nullable=False),
                                         pa.array(np.full(n, np.nan, dtype=np.float32)))
-    for name in ("search_node_key", "search_depth_max", "search_leaf_view", "search_carry"):   # 0: not recorded
+    for name in ("search_node_key", "search_depth_max", "search_leaf_view", "search_carry",
+                 "search_common_deals"):   # 0: not recorded
         if name not in table.column_names:
             table = table.append_column(pa.field(name, pa.int32(), nullable=False), pa.array(np.zeros(n, dtype=np.int32)))
     for name in ("search_simulations", "search_failed_sims"):   # 0: not recorded
