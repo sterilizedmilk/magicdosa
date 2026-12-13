@@ -119,6 +119,11 @@ public final class AgentCore {
             }
             search = search.withNetworkAlone(true);
         }
+        if (magicdosa.agent.policy.RandomSideboard.MODE == magicdosa.agent.policy.RandomSideboard.Mode.RANDOM) {
+            // self-play only (audit 1214 D1); the league loop refuses it on gates, promotion and benchmarks
+            System.out.println("agent-core: random sideboarding (up to " + magicdosa.agent.policy.RandomSideboard.MAX_SWAPS
+                + " swaps per game from the 75)");
+        }
         if (magicdosa.agent.search.BudgetRandomization.SETTING != null) {
             // self-play only (2026-11-30 directive item 3); the league loop refuses it on gates and benchmarks
             System.out.println("agent-core: " + magicdosa.agent.search.BudgetRandomization.SETTING.describe()
