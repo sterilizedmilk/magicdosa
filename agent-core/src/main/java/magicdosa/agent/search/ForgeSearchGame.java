@@ -421,6 +421,17 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
     }
 
     /** A copy of the shadow at the root seat's priority decision, to start anchored searches from. */
+    /**
+     * {@link #anchorCopy} at the root seat's own combat declaration (12-14 delegation removal): the copy goes back to the
+     * start of the declaration ({@link PhaseState#rewindToDeclaration}), so a copy made from it asks the declaration
+     * again (answered from the record) and goes on to the decisions inside it (an attack trigger's target).
+     */
+    public static Game declarationAnchorCopy(Game shadow) {
+        Game copy = anchorCopy(shadow);
+        PhaseState.rewindToDeclaration(copy);
+        return copy;
+    }
+
     public static Game anchorCopy(Game shadow) {
         // with the sideboards: a card the record shows after the anchor may still be in one here (see deal)
         GameCopier copier = new GameCopier(shadow).withStack(true).withSideboards(true);
