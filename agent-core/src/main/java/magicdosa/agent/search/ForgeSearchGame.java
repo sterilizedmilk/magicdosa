@@ -308,7 +308,36 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
             + " landPlaysLeft=" + landPlaysLeft + " landsInHand=" + landsInHand
             + " myHand=" + me.getCardsIn(forge.game.zone.ZoneType.Hand).size()
             + " oppHand=" + opp.getCardsIn(forge.game.zone.ZoneType.Hand).size()
-            + " stack=" + copy.getStack().size();
+            + " stack=" + copy.getStack().size()
+            + " myAttackers=" + readyCreatures(me) + " oppCreatures=" + readyCreatures(opp)
+            + " combatDone=" + (ph.getPhase() != null && ph.getPhase().isAfter(forge.game.phase.PhaseType.COMBAT_DECLARE_ATTACKERS));
+    }
+
+    /** {@link #probeState}: untapped creatures that could attack (not summoning sick). */
+    private static int readyCreatures(Player p) {
+        int n = 0;
+        for (Card c : p.getCardsIn(forge.game.zone.ZoneType.Battlefield)) {
+            if (c.isCreature() && !c.isTapped() && !c.isSick()) {
+                n++;
+            }
+        }
+        return n;
+    }
+
+    /**
+     * {@link #TURN_PLAYOUT_PROBE}: the exit's state valued for the root seat as if the turn had ended there, the way the
+     * turn boundary is valued ({@link #boundaryValue}): the next turn's upkeep, the other seat active and holding
+     * priority, the turn number one higher. Nothing else of the state moves on (no untap, no draw, no end-of-turn
+     * effects), so it measures how far a "nothing more happens this turn" shortcut is from the played-out value.
+     */
+    private double virtualBoundaryValue(ForgeGameSession s, Game copy) {
+        int active = copy.getRegisteredPlayers().indexOf(copy.getPhaseHandler().getPlayerTurn());
+        int next = 1 - active;
+        DecisionRequest r = BoundaryHeader.request(s, copy, root.getGameId(), rootSeat, next, magicdosa.protocol.v1.Step.STEP_UPKEEP);
+        magicdosa.protocol.v1.Observation.Builder o = r.getObservation().toBuilder();
+        o.getGameBuilder().setActiveSeat(next).setTurn(o.getGame().getTurn() + 1);
+        r = r.toBuilder().setObservation(o).build();
+        return net("probe virtual boundary").evaluate(r, List.of(0), List.of()).value();
     }
 
     private static int untappedManaSources(Player p) {
@@ -1575,8 +1604,8 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
             if (client.probeExit != null) {
                 // measurement only: the playout's value beside the exit's own (TURN_PLAYOUT_PROBE)
                 double end = client.leafValue != null ? client.leafValue : value(copy, me);
-                System.out.printf(java.util.Locale.ROOT, "turn playout probe: exit %.4f end %.4f gameOver %b cut %b requests %d %s%n",
-                    client.probeExit, end, copy.isGameOver(), client.valueNext && !copy.isGameOver(),
+                System.out.printf(java.util.Locale.ROOT, "turn playout probe: exit %.4f end %.4f virtual %.4f gameOver %b cut %b requests %d %s%n",
+                    client.probeExit, end, client.probeVirtual, copy.isGameOver(), client.valueNext && !copy.isGameOver(),
                     client.turnPlayoutRequests, client.probeState);
             }
             if (client.leafValue != null) {
@@ -1679,6 +1708,7 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
         /** {@link #TURN_PLAYOUT_PROBE}: the exit's own value and its state (measurement only). */
         Double probeExit;
         String probeState;
+        Double probeVirtual;
         /** {@link #DEPTH_STATS}: tree steps chosen, requests after the root, and the copy's turn and phase at the root. */
         int treeSteps;
         int requests;
@@ -2754,6 +2784,7 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
                                 : Double.NaN;
                             probeExit = leafFor(r, session, copyGame, v, "probe exit");
                             probeState = probeState(r, copyGame);
+                            probeVirtual = virtualBoundaryValue(session, copyGame);
                         }
                     } else if (leafNetwork != null && !playout() && chooser.outOfTree() && combatLeafOn()
                             && inCombat(copyGame.getPhaseHandler())) {
