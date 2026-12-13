@@ -73,7 +73,7 @@ gate_run() {
   done
   python "$(cygpath -w $C/eval_summary.py)" "$(cygpath -w $dir)" | sed "s/trained (B)/$label (B)/; s/trained won/$label won/" > $dir/gate-summary.txt 2>&1
   python "$(cygpath -w $C/gate_stats.py)" "$(cygpath -w $dir)" $label >> $dir/gate-summary.txt 2>&1
-  python "$(cygpath -w $C/gate_stats.py)" "$(cygpath -w $dir)" $(ls -d $dir/n0/shards-* | xargs -n1 basename | sed 's/^shards-//' | grep -v "^$label$" | head -1) >> $dir/gate-summary.txt 2>&1
+  python "$(cygpath -w $C/gate_stats.py)" "$(cygpath -w $dir)" $label --other >> $dir/gate-summary.txt 2>&1
   mkdir -p $RUNS/metrics $RUNS/log-samples/$name
   ( cd $FORGE_GUI && $JAVA -Xmx1g -Dfile.encoding=UTF-8 -cp "$CP" magicdosa.agent.tools.BehaviorMetrics \
       --label $name --out "$(cygpath -w $RUNS/metrics/$name.md)" "$(cygpath -w $dir)" > $dir/metrics.log 2>&1 )
