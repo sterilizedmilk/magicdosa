@@ -93,6 +93,17 @@ final class Scenario {
             return this;
         }
 
+        /**
+         * The registered main deck (60) the match context shows, when it is not {@link #deck} (a game 2 or 3 after
+         * sideboarding: {@link #deck} is the 60 in this game).
+         */
+        final Map<String, Integer> registeredMain = new LinkedHashMap<>();
+
+        Seat registeredMain(String name, int count) {
+            registeredMain.merge(name, count, Integer::sum);
+            return this;
+        }
+
         Seat sideboard(String name, int count) {
             sideboard.merge(name, count, Integer::sum);
             return this;
@@ -168,16 +179,21 @@ final class Scenario {
         CardKeys k = keys();
         battlefieldIds.clear();
         Observation.Builder o = Observation.newBuilder().setViewerSeat(0);
-        MatchContext.Builder match = MatchContext.newBuilder().setMatchId(name).setGameNumber(1).setStartingSeat(0);
+        MatchContext.Builder match = MatchContext.newBuilder().setMatchId(name).setGameNumber(gameNumber).setStartingSeat(0);
         Privileged.Builder h = Privileged.newBuilder();
         for (int s = 0; s < seats.length; s++) {
             Seat seat = seats[s];
-            MatchPlayer.Builder mp = MatchPlayer.newBuilder().setSeat(s).setDeckName(name + "-" + s);
+            MatchPlayer.Builder mp = MatchPlayer.newBuilder().setSeat(s).setDeckName(name + "-" + s).setGamesWon(gamesWon[s]);
             DeckList.Builder current = DeckList.newBuilder().setSeat(s);
             for (Map.Entry<String, Integer> e : seat.deck.entrySet()) {
                 CardCount c = CardCount.newBuilder().setOracleId(oracle(k, e.getKey())).setCount(e.getValue()).build();
-                mp.addMain(c);
+                if (seat.registeredMain.isEmpty()) {
+                    mp.addMain(c);
+                }
                 current.addCards(c);
+            }
+            for (Map.Entry<String, Integer> e : seat.registeredMain.entrySet()) {
+                mp.addMain(CardCount.newBuilder().setOracleId(oracle(k, e.getKey())).setCount(e.getValue()));
             }
             for (Map.Entry<String, Integer> e : seat.sideboard.entrySet()) {
                 mp.addSideboard(CardCount.newBuilder().setOracleId(oracle(k, e.getKey())).setCount(e.getValue()));
@@ -474,11 +490,15 @@ final class Scenario {
      * the shadow's random choices, a random order into a library, come out as the real game's).
      */
     int realSeedSalt;
+    /** The game of the match (1: no sideboarding; 2 or 3 with {@link Seat#registeredMain} for a sideboarded 60). */
+    int gameNumber = 1;
+    /** The match score before this game, per seat. */
+    int[] gamesWon = {0, 0};
 
     ShadowGame.Result play(int turns) throws Exception {
         CardKeys k = keys();
         write();
-        Hello hello = Hello.newBuilder().setGameId(snapshot.getGameId()).setMatchId(name).setGameNumber(1)
+        Hello hello = Hello.newBuilder().setGameId(snapshot.getGameId()).setMatchId(name).setGameNumber(gameNumber)
             .setMode(Mode.MODE_TRAINING).addAgentSeats(0).build();
         RandomPolicy random = new RandomPolicy();
         LiveShadow shadow = new LiveShadow(hello, 0, k, new magicdosa.agent.policy.Policy() {
@@ -505,7 +525,7 @@ final class Scenario {
                 game.AI_TIMEOUT = 600;
                 List<forge.deck.Deck> decks = new ArrayList<>();
                 built.match().getPlayers().forEach(rp -> decks.add(rp.getDeck()));
-                ForgeGameSession session = new ForgeGameSession(game, name, 1, decks, new int[2],
+                ForgeGameSession session = new ForgeGameSession(game, name, gameNumber, decks, gamesWon.clone(),
                     seat1Script == null ? Set.of(0) : Set.of(0, 1),
                     seat1Script == null ? new ShadowClient(shadow) : new ScriptedSeatClient(shadow), k, LogSink.DISCARD,
                     Mode.MODE_TRAINING, name.hashCode());

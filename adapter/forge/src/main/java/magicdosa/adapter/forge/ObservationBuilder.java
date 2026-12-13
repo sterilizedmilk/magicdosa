@@ -167,11 +167,36 @@ final class ObservationBuilder {
         library.clear();
     }
 
-    /** Shadow game: the real game's match context, used as is (it does not change during a game). */
+    /**
+     * Shadow game: the real game's match context as its seat {@code fixedViewer} sees it, used as is for that seat (it
+     * does not change during a game); the other seat's is {@link #forOtherSeat derived} from it.
+     */
     private MatchContext fixedContext;
+    private int fixedViewer = -1;
+    private final java.util.Map<Integer, MatchContext> derivedByViewer = new java.util.HashMap<>();
 
-    void fixMatchContext(MatchContext context) {
+    void fixMatchContext(MatchContext context, int viewer) {
         this.fixedContext = context;
+        this.fixedViewer = viewer;
+        derivedByViewer.clear();
+    }
+
+    /**
+     * The match context seat {@code seat} sees, from the one {@code viewer} sees (audit 12-14 S2): the public part as is
+     * (match, game number, score, starting seat, clock, every seat's registered 60 and 15); {@code current_deck} only on
+     * the seat's own entry, its 60 in this game (a shadow's: the belief sample); {@code seen_in_earlier_games} left out
+     * (what the viewer saw of the other seat, not what that seat saw). Before, a search copy built the other seat's from
+     * the shadow's decks (each seat's current 60 as its main), so in games 2 and 3 it knew the root seat's sideboarding.
+     */
+    MatchContext forOtherSeat(MatchContext viewers, int seat) {
+        MatchContext.Builder b = viewers.toBuilder();
+        for (MatchPlayer.Builder p : b.getPlayersBuilderList()) {
+            p.clearCurrentDeck().clearSeenInEarlierGames();
+            if (p.getSeat() == seat) {
+                p.addAllCurrentDeck(counts(session.player(seat).getRegisteredPlayer().getDeck().getMain().toFlatList()));
+            }
+        }
+        return b.build();
     }
 
     /**
@@ -208,7 +233,8 @@ final class ObservationBuilder {
             return byViewer;
         }
         if (fixedContext != null) {
-            return fixedContext;
+            return fixedViewer < 0 || viewerSeat == fixedViewer ? fixedContext
+                : derivedByViewer.computeIfAbsent(viewerSeat, s -> forOtherSeat(fixedContext, s));
         }
         MatchContext.Builder b = MatchContext.newBuilder()
             .setMatchId(session.matchId())
