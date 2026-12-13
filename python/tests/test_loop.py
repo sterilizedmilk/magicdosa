@@ -670,6 +670,14 @@ def test_a_unit_whose_agent_core_died_is_not_finished(tmp_path):
     assert not loop.Loop.agent_died(tmp_path)
 
 
+def test_blocks_reserved_later_are_skipped_by_the_allocator(root):
+    lg = league.League(root)
+    nxt = lg.state["next_seed"]
+    lg.reserved_blocks()
+    lg.config["seeds"].setdefault("reserved", {})["priorcheck"] = nxt
+    assert lg.seeds_for("a-new-run") == nxt + lg.config["seeds"]["block"]
+
+
 def test_switch_to_all_plays_the_multideck_holdout_once_with_the_full_budget(root, monkeypatch):
     # 2026-12-07 item 1: the champion of the switch plays every matchup (weights ignored, 20 games each), full budget,
     # added with holdout-add as "multideck"; the Izzet holdout stays
