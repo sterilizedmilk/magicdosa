@@ -1071,3 +1071,17 @@ agent-core so the shadow asks alike.
 Kind 3 needed no code beyond the two anchors: SearchReplay (e12 gen0 leaf model) on fqyawgmoth-2-g1 (decisions
 27, 70, 87, 88, 89) and fqyawgmoth-0-g1 (138) with its five switches searched every root (24-48 simulations each, all
 backed up, no failures; shadow 0 recoveries, answers as logged).
+
+### Kinds 4 and 5: ordering and mana payment by the policy head (protocol 50)
+
+- `-Dmagicdosa.delegation.order.network=true`: the real game's trigger order and the order of cards put into a
+  graveyard, which the shadow handed to its Forge AI, are the policy head's alone, never searched; the steps are marked
+  `SEARCH_SKIP_REASON_NETWORK_BY_KIND` (value target only). In copies they were already tree or playout decisions (P3).
+  `orderCosts` stays Forge AI's: it is never asked, and the 12-02 measurement found no case in the four decks where
+  the cost order changed the result.
+- `-Dmagicdosa.delegation.mana.network=true`: the real game's payment steps likewise.
+- `-Dmagicdosa.search.manaByNetwork=true`: a copy's payment steps by the policy head instead of the copy's Forge AI.
+  **Keep off** (12-01 rule, the faster of the two in copies): SearchReplay of fqyawgmoth-2-g1 (99 decisions, e12 gen0
+  leaf model, 12×1) timed a copy's Forge AI step at 0.054 ms (156 ms / 2896) and the policy head's at 4.3–5.9 ms
+  (12.6 s and 17.1 s / 2906), about 2% of the search time. Answers as logged and shadow recoveries 0 in every run, so
+  the switch works; it is just slower. Non-timed (loaded machine): the per-step ratio is clear, the totals are noise.
