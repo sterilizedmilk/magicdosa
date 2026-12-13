@@ -83,7 +83,13 @@ public final class Fingerprint {
             effects.add(e.toBuilder().clearDescription().build()); // engine text for debugging (names Forge's card numbers)
         }
         effects.sort(Comparator.comparingLong(Effect::getId));
-        return o.toBuilder().clearObjects().addAllObjects(objects).clearEffects().addAllEffects(effects).build();
+        Observation.Builder b = o.toBuilder().clearObjects().addAllObjects(objects).clearEffects().addAllEffects(effects);
+        if (o.getMatch().hasClock()) {
+            // protocol 49: the match clock is the runner's count, not game state; a shadow takes the real requests'
+            // clock (ShadowGame.decide) and a search copy the root's, so it is not compared
+            b.getMatchBuilder().clearClock();
+        }
+        return b.build();
     }
 
     /**

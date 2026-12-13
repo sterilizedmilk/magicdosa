@@ -1,5 +1,6 @@
 package magicdosa.agent.tools;
 
+import magicdosa.adapter.forge.MatchClock;
 import magicdosa.agent.encoder.Encoder;
 import magicdosa.agent.encoder.ShardWriter;
 import magicdosa.agent.encoder.Vocab;
@@ -47,7 +48,18 @@ import java.util.zip.GZIPInputStream;
  * the rows live shards get from the live shadow. Metadata {@code boundary_rows} (per seat) and
  * {@code boundary_shadow_error} (a replay that stopped early: its rows up to there are kept).
  *
- * <pre>ImitationShards &lt;log root&gt; &lt;out dir&gt; [processes-in-parallel, default 1] [--boundary]</pre>
+ * <p>Encoder 12 re-encoding (2026-12-13): {@code --source TAG} tags shards of other logs (self-play, benches; default
+ * {@value #SOURCE}); with another tag the shard's policy and model metadata come from the log header. The logs are
+ * converted per match ({@code <match>-g<n>} in one folder, games in order) so that the match clock of protocol 46-48
+ * logs, which ran but was not in the observation, is rebuilt into each request ({@link MatchClockRebuild};
+ * {@code --clock auto}, the default). {@code --clock check} rebuilds it for protocol 49+ logs too and counts requests
+ * whose logged clock differs (no shard is written); {@code --clock off} leaves requests as logged. A match with a
+ * missing game, or a log older than protocol 46 (no clock ran), keeps no clock (known 0); metadata {@code clock}
+ * says which: logged, rebuilt, none, gap. {@code --clock-limit-minutes} (default 50) as the run's
+ * {@code magicdosa.matchClock.limitMinutes}.
+ *
+ * <pre>ImitationShards &lt;log root&gt; &lt;out dir&gt; [processes-in-parallel, default 1] [--boundary] [--source TAG]
+ *     [--clock auto|check|off] [--clock-limit-minutes 50]</pre>
  */
 public final class ImitationShards {
     public static final String SOURCE = "imitation:forge-ai";
@@ -55,11 +67,30 @@ public final class ImitationShards {
     private ImitationShards() {
     }
 
+    /** First protocol whose runner charged the match clock (it reached the observation in 49). */
+    static final int CLOCK_FIRST_PROTOCOL = 46;
+    static final int CLOCK_IN_OBSERVATION = 49;
+
+    private static String option(String[] args, String name, String fallback) {
+        for (int i = 0; i + 1 < args.length; i++) {
+            if (args[i].equals(name)) {
+                return args[i + 1];
+            }
+        }
+        return fallback;
+    }
+
     public static void main(String[] args) throws Exception {
         Path root = Path.of(args[0]);
         Path out = Path.of(args[1]);
         int threads = args.length > 2 && !args[2].startsWith("--") ? Integer.parseInt(args[2]) : 1;
         boolean boundary = java.util.Arrays.asList(args).contains("--boundary");
+        String source = option(args, "--source", SOURCE);
+        String clockMode = option(args, "--clock", "auto");
+        if (!List.of("auto", "check", "off").contains(clockMode)) {
+            throw new IllegalArgumentException("--clock auto|check|off: " + clockMode);
+        }
+        double limit = Double.parseDouble(option(args, "--clock-limit-minutes", "50")) * 60;
         magicdosa.adapter.forge.CardKeys keys = null;
         if (boundary) {
             System.setProperty("java.awt.headless", "true");
@@ -76,22 +107,30 @@ public final class ImitationShards {
         Vocab vocab = Vocab.load();
         long t0 = System.nanoTime(); // measurement only
         ExecutorService pool = Executors.newFixedThreadPool(threads);
-        List<Future<long[]>> results = new ArrayList<>();
-        for (Path f : files) {
-            results.add(pool.submit(() -> convert(f, out, new ShardWriter(new Encoder(vocab), out, ShardWriter.NO_MODEL,
-                "forge-ai (decision layer)"), shadowKeys)));
+        List<Future<List<long[]>>> results = new ArrayList<>();
+        Options options = new Options(source, clockMode, limit);
+        for (List<Path> match : matches(files)) {
+            results.add(pool.submit(() -> convertMatch(match, out, vocab, shadowKeys, options)));
         }
         long games = 0, decisions = 0, rebuilt = 0, skipped = 0, failed = 0, boundaryRows = 0, shadowErrors = 0;
+        long clockStamped = 0, clockDiffer = 0;
         Map<String, Integer> errors = new TreeMap<>();
         for (int i = 0; i < results.size(); i++) {
             try {
-                long[] r = results.get(i).get();
-                games++;
-                decisions += r[0];
-                rebuilt += r[1];
-                skipped += r[2];
-                boundaryRows += r[3];
-                shadowErrors += r[4];
+                for (long[] r : results.get(i).get()) {
+                    if (r == null) {
+                        failed++;
+                        continue;
+                    }
+                    games++;
+                    decisions += r[0];
+                    rebuilt += r[1];
+                    skipped += r[2];
+                    boundaryRows += r[3];
+                    shadowErrors += r[4];
+                    clockStamped += r[5];
+                    clockDiffer += r[6];
+                }
             } catch (Exception e) {
                 failed++;
                 errors.merge(String.valueOf(e.getCause()), 1, Integer::sum);
@@ -104,7 +143,68 @@ public final class ImitationShards {
             System.out.printf("IMITATION boundary rows: %d (%.1f per game), shadow replays stopped early: %d%n",
                 boundaryRows, boundaryRows / (double) Math.max(games, 1), shadowErrors);
         }
+        System.out.printf("IMITATION match clock (%s): requests stamped %d, logged clock differs %d%n", clockMode,
+            clockStamped, clockDiffer);
         errors.forEach((k, v) -> System.out.println("  error " + v + "x " + k));
+    }
+
+    /** Re-encoding options: shard source tag, clock mode (auto, check, off), clock limit in seconds. */
+    record Options(String source, String clock, double limitSeconds) {
+        static final Options IMITATION = new Options(SOURCE, "off", MatchClock.LIMIT_SECONDS);
+    }
+
+    /** The match key of a log: its folder and its file name without {@code -g<n>.pb.gz}. */
+    static String matchKey(Path log) {
+        String name = log.getFileName().toString().replaceFirst("\\.pb\\.gz$", "");
+        int g = name.lastIndexOf("-g");
+        return log.getParent() + "/" + (g > 0 ? name.substring(0, g) : name);
+    }
+
+    /** The game number of a log from its file name ({@code -g<n>}); 0 when it has none. */
+    static int gameOf(Path log) {
+        String name = log.getFileName().toString().replaceFirst("\\.pb\\.gz$", "");
+        int g = name.lastIndexOf("-g");
+        try {
+            return g > 0 ? Integer.parseInt(name.substring(g + 2)) : 0;
+        } catch (NumberFormatException e) {
+            return 0;
+        }
+    }
+
+    /** The logs grouped by match, each group in game order. */
+    static List<List<Path>> matches(List<Path> files) {
+        Map<String, List<Path>> by = new TreeMap<>();
+        for (Path f : files) {
+            by.computeIfAbsent(matchKey(f), k -> new ArrayList<>()).add(f);
+        }
+        List<List<Path>> out = new ArrayList<>();
+        for (List<Path> g : by.values()) {
+            g.sort(java.util.Comparator.comparingInt(ImitationShards::gameOf));
+            out.add(g);
+        }
+        return out;
+    }
+
+    /**
+     * One match's logs in game order; per game the result of {@link #convert} (null for a game that failed). The match
+     * clock is carried across the games (Options.clock auto / check).
+     */
+    static List<long[]> convertMatch(List<Path> logs, Path out, Vocab vocab, magicdosa.adapter.forge.CardKeys shadowKeys,
+                                     Options options) {
+        List<long[]> res = new ArrayList<>();
+        MatchClockRebuild clock = options.clock().equals("off") ? null : new MatchClockRebuild(options.limitSeconds());
+        boolean gap = false;
+        for (int i = 0; i < logs.size(); i++) {
+            gap |= gameOf(logs.get(i)) != i + 1;
+            try {
+                res.add(convert(logs.get(i), out, vocab, shadowKeys, options, gap ? null : clock));
+            } catch (Exception e) {
+                System.err.println("failed " + logs.get(i) + ": " + e);
+                res.add(null);
+                gap = true; // the later games' clock would miss this game's charges
+            }
+        }
+        return res;
     }
 
     /** One game: {decisions, decisions whose steps were rebuilt, records left out}. */
@@ -112,12 +212,26 @@ public final class ImitationShards {
         return convert(log, out, writer, null);
     }
 
-    /**
-     * One game: {decisions, decisions whose steps were rebuilt, records left out, boundary rows, shadow replays stopped
-     * early}; {@code shadowKeys} non-null: with the agent seats' turn-boundary rows (shard schema 12).
-     */
     static long[] convert(Path log, Path out, ShardWriter writer, magicdosa.adapter.forge.CardKeys shadowKeys)
             throws Exception {
+        return convert(log, out, null, writer, shadowKeys, Options.IMITATION, null);
+    }
+
+    private static long[] convert(Path log, Path out, Vocab vocab, magicdosa.adapter.forge.CardKeys shadowKeys,
+                                  Options options, MatchClockRebuild clock) throws Exception {
+        return convert(log, out, vocab, null, shadowKeys, options, clock);
+    }
+
+    /**
+     * One game: {decisions, decisions whose steps were rebuilt, records left out, boundary rows, shadow replays stopped
+     * early, requests stamped with a rebuilt clock, requests whose logged clock differs from the rebuilt one};
+     * {@code shadowKeys} non-null: with the agent seats' turn-boundary rows (shard schema 12). {@code writer} null: one
+     * is made from {@code vocab} and the log header. {@code clock} null: no clock is rebuilt (off, or a gap in the match).
+     */
+    private static long[] convert(Path log, Path out, Vocab vocab, ShardWriter writer,
+                                  magicdosa.adapter.forge.CardKeys shadowKeys, Options options, MatchClockRebuild clock)
+            throws Exception {
+        List<LogRecord> all = new ArrayList<>();
         LogHeader header = null;
         List<ShardWriter.Decided> decided = new ArrayList<>();
         List<PrivilegedRecord> privileged = new ArrayList<>();
@@ -126,6 +240,7 @@ public final class ImitationShards {
         try (InputStream in = new GZIPInputStream(new BufferedInputStream(Files.newInputStream(log)))) {
             LogRecord r;
             while ((r = LogRecord.parseDelimitedFrom(in)) != null) {
+                all.add(r);
                 switch (r.getRecordCase()) {
                     case HEADER -> header = r.getHeader();
                     case DECISION -> {
@@ -150,12 +265,55 @@ public final class ImitationShards {
         if (header == null || over == null) {
             throw new IllegalStateException(log + ": no header or no game end");
         }
+        long stamped = 0, differ = 0;
+        String clockMeta = "off";
+        if (!options.clock().equals("off")) {
+            int protocol = header.getProtocolVersion();
+            if (protocol < CLOCK_FIRST_PROTOCOL) {
+                clockMeta = "none";
+            } else if (clock == null) {
+                clockMeta = "gap";
+            } else {
+                List<DecisionRequest> asked = new ArrayList<>();
+                for (ShardWriter.Decided d : decided) {
+                    asked.add(d.request());
+                }
+                Map<DecisionRequest, magicdosa.protocol.v1.MatchClockState> states = clock.game(header.getGameNumber(), all,
+                    asked, header.getAgentSeatsList());
+                boolean logged = protocol >= CLOCK_IN_OBSERVATION;
+                clockMeta = logged ? "logged" : "rebuilt";
+                List<ShardWriter.Decided> stampedList = new ArrayList<>();
+                for (ShardWriter.Decided d : decided) {
+                    magicdosa.protocol.v1.MatchClockState st = states.get(d.request());
+                    if (logged) {
+                        if (st != null && !st.equals(d.request().getObservation().getMatch().getClock())) {
+                            differ++;
+                        }
+                        stampedList.add(d);
+                    } else {
+                        stamped += st != null ? 1 : 0;
+                        stampedList.add(st == null ? d : new ShardWriter.Decided(MatchClockRebuild.stamped(d.request(), st),
+                            d.response()));
+                    }
+                }
+                decided = stampedList;
+            }
+            if (options.clock().equals("check")) {
+                return new long[] {decided.size(), rebuilt, skipped, 0, 0, stamped, differ};
+            }
+        }
+        if (writer == null) {
+            boolean imitation = options.source().equals(SOURCE);
+            writer = new ShardWriter(new Encoder(vocab), out, imitation ? ShardWriter.NO_MODEL : header.getModelVersion(),
+                imitation ? "forge-ai (decision layer)" : String.join(" | ", header.getPlayerKindsList()));
+        }
         Hello hello = Hello.newBuilder().setProtocolVersion(header.getProtocolVersion()).setAdapter(header.getAdapter())
             .setEngineVersion(header.getEngineVersion()).setGameId(header.getGameId()).setMode(header.getMode())
             .addAllAgentSeats(header.getAgentSeatsList()).setMatchId(header.getMatchId())
             .setGameNumber(header.getGameNumber()).build();
         GameOver withPrivileged = over.toBuilder().clearPrivileged().addAllPrivileged(privileged).build();
-        Map<String, String> meta = new TreeMap<>(Map.of("source", SOURCE, "teacher", header.getModelVersion(),
+        Map<String, String> meta = new TreeMap<>(Map.of("source", options.source(), "teacher", header.getModelVersion(),
+            "clock", clockMeta,
             "log_protocol_version", String.valueOf(header.getProtocolVersion()),
             "log_encoder_version", String.valueOf(header.getEncoderVersion()), "log", log.getFileName().toString()));
         List<DecisionRequest> boundaries = new ArrayList<>();
@@ -180,7 +338,7 @@ public final class ImitationShards {
             meta.put("boundary_shadow_error", String.join(" | ", stopped));
         }
         writer.write(hello, decided, boundaries, withPrivileged, meta);
-        return new long[] {decided.size(), rebuilt, skipped, boundaries.size(), errors};
+        return new long[] {decided.size(), rebuilt, skipped, boundaries.size(), errors, stamped, differ};
     }
 
     /** {@link ShardWriter#needsSteps}. */

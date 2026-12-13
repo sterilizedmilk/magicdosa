@@ -1420,6 +1420,10 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
         if (INHERIT_KNOWLEDGE) {
             s.inheritKnowledge(shadowSession);
         }
+        // protocol 49: leaves see the root's match clock (the shadow's context holds its turn start's)
+        if (root.getObservation().getMatch().hasClock()) {
+            s.fixMatchClock(root.getObservation().getMatch().getClock());
+        }
         for (Player p : copy.getRegisteredPlayers()) {
             p.dangerouslySetController(controller(copy, p, s, client));
         }

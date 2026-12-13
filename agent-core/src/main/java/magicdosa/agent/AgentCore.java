@@ -17,12 +17,12 @@ import magicdosa.protocol.Versions;
  */
 public final class AgentCore {
     /** Layout of the tensors the encoder produces. A model records the encoder version it was trained with. */
-    public static final int ENCODER_VERSION = 11; // 11 (2026-12-04): encoder 11 inputs (docs/encoder.md "Encoder 11": the other side of chosen pairs, plotted, kicker, can't be countered, extra combats, attacked this turn, exiled until a host leaves, loyalty used, library tops the owner looked at, reach margins); 10 (2026-12-02): rule-derived inputs (docs/encoder.md "Encoder 10"); 7 (2026-11-29): decision context token, available mana, characteristics, attributes; 8 (2026-11-30): opponent mana, graveyard aggregates, candidate outlooks; 9 (2026-12-01): mana payment A′ (paid_source, rest_*, life_cost)
+    public static final int ENCODER_VERSION = 12; // 12 (2026-12-13): encoder 12 inputs (docs/encoder.md "Encoder 12": match clock and score, abilities removed / granted by, choice bounds, the opponent hand prior's globals); 11 (2026-12-04): encoder 11 inputs (docs/encoder.md "Encoder 11": the other side of chosen pairs, plotted, kicker, can't be countered, extra combats, attacked this turn, exiled until a host leaves, loyalty used, library tops the owner looked at, reach margins); 10 (2026-12-02): rule-derived inputs (docs/encoder.md "Encoder 10"); 7 (2026-11-29): decision context token, available mana, characteristics, attributes; 8 (2026-11-30): opponent mana, graveyard aggregates, candidate outlooks; 9 (2026-12-01): mana payment A′ (paid_source, rest_*, life_cost)
     /**
      * Structure of the play network agent-core can run (inputs, heads, outputs: the ONNX contract of
      * docs/python-training.md); Python's {@code versions.MODEL_VERSION}. A model of another structure is refused.
      */
-    public static final int MODEL_VERSION = 3; // 2 (2026-11-29): one shared policy head; 3 (2026-11-29): attribute inputs (attr_*)
+    public static final int MODEL_VERSION = 4; // 4 (2026-12-13): encoder 12 placement B, ONNX input deck_feat, deck group 8; 2 (2026-11-29): one shared policy head; 3 (2026-11-29): attribute inputs (attr_*)
 
     public static final int DEFAULT_PORT = 50051;
 

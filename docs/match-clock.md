@@ -23,7 +23,11 @@
 - `ForgeMatchRunner`: one clock per match (`MatchClock.standard()`), no game after it ran out.
   `-Dmagicdosa.matchClock=false` turns it off; `-Dmagicdosa.matchClock.limitMinutes=N` changes the limit.
 - Learning: a time draw is a draw like any other (`is_draw`, value target 0.5 `shards.DRAW_VALUE`, the outcome head's
-  draw class; SPRT scores a drawn match 1/2). The encoder does not see the clock or the match score yet.
+  draw class; SPRT scores a drawn match 1/2).
+- Encoder 12 (protocol 49): every request carries the clock as counted up to its `applied_seq`
+  (`MatchContext.clock`, `MatchClock.state`); search copies take the root request's, frozen (a copy charges no clock).
+  The encoder reads it with the score (`e12_clock_*`, `e12_time_draw_value`, `e12_match_point_*`, `e12_last_game`;
+  docs/encoder.md "Encoder 12").
 - Tests: `MatchClockTest` (arithmetic), `MatchClockScenarioTest` (the clock runs out in game 1: +5 turns and a draw,
   match 0-0; in game 2: the match goes 1-0 to game 1's winner; the runner's clock equals the offline count of its own
   logs; a Forge AI vs Forge AI match is clocked).

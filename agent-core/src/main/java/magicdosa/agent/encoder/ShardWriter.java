@@ -59,11 +59,12 @@ public final class ShardWriter {
         "steps", "bundle_step", "decider", "prior", "search_skip_reason", "search_rollout", "search_horizon", "search_leaf_evaluation", "search_status", "search_tree_reuse", "kill_check", "kill_check_approximate", "search_algorithm", "search_gumbel_noise", "not_teacher_choice", "payment_format",
         "search_gumbel_k", "search_q_normalize", "search_combat_leaf", "search_root_arms", "search_copy_knowledge", "search_node_key", "search_depth_max", "search_leaf_view", "search_carry", "search_common_deals", "row_kind", "game_turn", "chosen",
         "mull_hands6", "mull_hands5", "mull_hands4", "mull_cached", "mull_explored",
-        "end_reason", "turns", "oov");
+        "end_reason", "turns", "oov", "lbl_life_ended_1", "lbl_life_ended_2");
     private static final List<String> FLOAT_COLS = List.of("search_c_visit", "search_c_scale", "search_q_floor",
-        "search_q_floor_tree", "search_depth_mean", "search_prior_mix", "mull_keep", "mull_v6", "mull_v5", "mull_v4");
+        "search_q_floor_tree", "search_depth_mean", "search_prior_mix", "mull_keep", "mull_v6", "mull_v5", "mull_v4",
+        "lbl_life_my_1", "lbl_life_opp_1", "lbl_life_my_2", "lbl_life_opp_2");
     private static final List<String> STRING_COLS = List.of("search_leaf_model", "search_leaf_model_sha256");
-    private static final List<String> FLOAT_LISTS = List.of("global", "token_feat", "attr_value", "cand_feat",
+    private static final List<String> FLOAT_LISTS = List.of("global", "token_feat", "attr_value", "cand_feat", "deck_feat",
         "visit_ratio", "cand_q", "cand_prior");
     private static final List<String> INT_LISTS = List.of("token_kind", "token_card", "token_key", "attr_token",
         "attr_string", "rel_src", "rel_dst",
@@ -110,8 +111,14 @@ public final class ShardWriter {
      * value target; 0 elsewhere). Older shards read 0.
      * 16 (protocol 48, 2026-12-13 user decision): search_common_deals (SearchRun.common_deals: 1 the Gumbel arms of a
      * halving round were compared on shared deals, 0 independent deals or no search). Older shards read 0.
+     * 17 (encoder 12 item 4, training-only auxiliary labels): lbl_life_my_1, lbl_life_opp_1, lbl_life_my_2,
+     * lbl_life_opp_2 (the row seat's and its opponent's life /20 at the start of game turn game_turn + 1 and + 2; NaN when
+     * no observation of that turn's start was recorded) and lbl_life_ended_1 / _2 (1: the game ended before that turn
+     * began, the life values are the last observed, a player who lost on life at 0). Older shards read NaN and 0; also
+     * (encoder 12 item 3, placement B) deck_feat (Encoder.DECK per deck token, metadata deck_features) and metadata
+     * hand_pool_rule.
      */
-    public static final int SHARD_SCHEMA_VERSION = 16;
+    public static final int SHARD_SCHEMA_VERSION = 17;
 
     /** {@code row_kind}: a decision step. */
     public static final int ROW_DECISION = 0;
@@ -288,6 +295,7 @@ public final class ShardWriter {
             withSteps.add(needsSteps(d.response()) ? new Decided(d.request(), withSteps(d.request(), d.response())) : d);
         }
         decided = withSteps;
+        Life life = life(decided, boundaries, over);
         for (Decided d : decided) {
             long oovStart = encoder.vocab().oovCountOnThisThread();
             // protocol 21: the combat summary agent-core encoded is on the answer
@@ -297,7 +305,7 @@ public final class ShardWriter {
             List<Integer> chosen = new ArrayList<>(); // the request's candidates earlier steps chose (Encoder.step)
             List<DecisionStep> steps = d.response().getStepsList();
             for (int s = 0; s < steps.size(); s++) {
-                rows.add(row(hello, d, e, steps.get(s), s, steps.size(), chosen, priv, over, oov));
+                rows.add(row(hello, d, e, steps.get(s), s, steps.size(), chosen, priv, over, oov, life));
                 StepCandidate picked = steps.get(s).getCandidates(steps.get(s).getChosen());
                 if (picked.hasIndex()) {
                     chosen.add(picked.getIndex());
@@ -305,7 +313,7 @@ public final class ShardWriter {
             }
         }
         for (DecisionRequest b : boundaries) {
-            rows.add(boundaryRow(hello, b, over));
+            rows.add(boundaryRow(hello, b, over, life));
         }
         Files.createDirectories(dir);
         Path file = dir.resolve(hello.getGameId() + ".arrow");
@@ -331,6 +339,8 @@ public final class ShardWriter {
         meta.put("global_features", String.join(",", Encoder.GLOBAL));
         meta.put("token_features", String.join(",", Encoder.TOKEN));
         meta.put("candidate_features", String.join(",", Encoder.CANDIDATE));
+        meta.put("deck_features", String.join(",", Encoder.DECK));
+        meta.put("hand_pool_rule", HandPrior.POOL_75_IN_GAME_1 ? "75 in every game" : "game 1 main 60, games 2-3 the 75");
         meta.put("oov", String.valueOf(encoder.vocab().oovCountOnThisThread() - oovBefore));
         // the pregame settings this agent-core ran with (2026-12-13): a self-play run launched without the exploration
         // mulligan property (hand-made gen1-2x / x4b3 / x4b4 pipelines) is told by its shards, not by its row counts
@@ -342,23 +352,81 @@ public final class ShardWriter {
     }
 
     /**
+     * Shard schema 17: each seat's life at the start of each game turn, by turn, and at the game's end (null when no
+     * observation was recorded). One per {@link #write} call: a writer serves several games at once.
+     */
+    private record Life(Map<Integer, int[]> byTurn, int[] last) {}
+
+    /**
+     * Shard schema 17: life at the start of each game turn, from the turn-boundary headers (taken at the turn's start)
+     * and, for turns without one, the turn's earliest decision; and the life the game ended with (the last observation,
+     * a player who lost on life at 0).
+     */
+    private static Life life(List<Decided> decided, List<DecisionRequest> boundaries, GameOver over) {
+        Map<Integer, int[]> out = new HashMap<>();
+        for (DecisionRequest b : boundaries) {
+            out.putIfAbsent(b.getObservation().getGame().getTurn(), life(b.getObservation()));
+        }
+        int lastTurn = -1;
+        int[] last = null;
+        for (Decided d : decided) {
+            var o = d.request().getObservation();
+            out.putIfAbsent(o.getGame().getTurn(), life(o));
+            if (o.getGame().getTurn() >= lastTurn) {
+                lastTurn = o.getGame().getTurn();
+                last = life(o);
+            }
+        }
+        int[] finalLife = last == null ? null : last.clone();
+        if (finalLife != null && over.hasWinnerSeat() && over.getReason() == magicdosa.protocol.v1.GameEndReason.GAME_END_REASON_LIFE) {
+            for (int s = 0; s < finalLife.length; s++) {
+                if (s != over.getWinnerSeat()) {
+                    finalLife[s] = 0;
+                }
+            }
+        }
+        return new Life(out, finalLife);
+    }
+
+    private static int[] life(magicdosa.protocol.v1.Observation o) {
+        int[] l = new int[Math.max(2, o.getPlayersCount())];
+        for (var p : o.getPlayersList()) {
+            if (p.getSeat() < l.length) {
+                l[p.getSeat()] = p.getLife();
+            }
+        }
+        return l;
+    }
+
+    /** Shard schema 17: the life labels of a row of {@code seat} at game turn {@code turn}. */
+    private static void lifeLabels(Map<String, Object> r, int seat, int turn, GameOver over, Life life) {
+        for (int k = 1; k <= 2; k++) {
+            int[] l = turn + k > over.getTurns() ? life.last() : life.byTurn().get(turn + k);
+            boolean ended = turn + k > over.getTurns();
+            r.put("lbl_life_ended_" + k, ended ? 1 : 0);
+            r.put("lbl_life_my_" + k, l == null ? Float.NaN : Math.max(0, l[seat]) / 20f);
+            r.put("lbl_life_opp_" + k, l == null ? Float.NaN : Math.max(0, l[1 - seat]) / 20f);
+        }
+    }
+
+    /**
      * A turn-boundary header's row (shard schema 12): encoded as the search's leaf network encodes it (the request as
      * built, one step offering its single pass candidate, nothing chosen before), value only: no decider, no search, no
      * privileged labels, {@code row_kind} {@link #ROW_BOUNDARY}, {@code decision_id} 0.
      */
-    private Map<String, Object> boundaryRow(Hello hello, DecisionRequest b, GameOver over) {
+    private Map<String, Object> boundaryRow(Hello hello, DecisionRequest b, GameOver over, Life life) {
         long oovStart = encoder.vocab().oovCountOnThisThread();
         Encoder.Encoded e = encoder.encode(b);
         int oov = (int) (encoder.vocab().oovCountOnThisThread() - oovStart);
         DecisionStep step = DecisionStep.newBuilder().addCandidates(StepCandidate.newBuilder().setIndex(0)).setChosen(0).build();
         Decided d = new Decided(b, DecisionResponse.newBuilder().setGameId(b.getGameId()).addSteps(step).build());
-        Map<String, Object> r = row(hello, d, e, step, 0, 1, new ArrayList<>(), null, over, oov);
+        Map<String, Object> r = row(hello, d, e, step, 0, 1, new ArrayList<>(), null, over, oov, life);
         r.put("row_kind", ROW_BOUNDARY);
         return r;
     }
 
     private Map<String, Object> row(Hello hello, Decided d, Encoder.Encoded e, DecisionStep step, int s, int steps,
-                                    List<Integer> chosen, PrivilegedRecord priv, GameOver over, int oov) {
+                                    List<Integer> chosen, PrivilegedRecord priv, GameOver over, int oov, Life life) {
         DecisionRequest q = d.request();
         Map<String, Object> r = new HashMap<>();
         r.put("game_id", hello.getGameId());
@@ -430,6 +498,7 @@ public final class ShardWriter {
         r.put("mull_cached", mv == null ? 0 : mv.getCached() ? 2 : 1);
         r.put("mull_explored", mv != null && mv.getExplored() ? 1 : 0); // shard schema 15 (protocol 44)
         r.put("game_turn", q.getObservation().getGame().getTurn());
+        lifeLabels(r, q.getSeat(), q.getObservation().getGame().getTurn(), over, life); // shard schema 17
         r.put("search_leaf_model", run == null ? "" : run.getLeafModel());
         r.put("search_leaf_model_sha256", run == null ? "" : run.getLeafModelSha256());
         r.put("kill_check", d.response().getKillCheckValue());    // per decision: the same on every step of it
@@ -473,6 +542,7 @@ public final class ShardWriter {
         r.put("deck_card", toList(e.deckCard()));
         r.put("deck_count", toList(e.deckCount()));
         r.put("deck_group", toList(e.deckGroup()));
+        r.put("deck_feat", toList(e.deckFeat())); // encoder 12 item 3 (placement B): Encoder.DECK per deck token
         r.put("cand_kind", toList(st.candKind()));
         r.put("cand_ref0", toList(st.candRef0()));
         r.put("cand_ref1", toList(st.candRef1()));

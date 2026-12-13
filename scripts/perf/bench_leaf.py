@@ -95,9 +95,23 @@ def main(argv):
     names = {g: shards.feature_names(table, g) for g in ("global", "token", "candidate")}
     ck = widen(ck, names)
     from magicdosa.finetune import check_checkpoint
+    if ck.get("model_version") == 3 and versions.MODEL_VERSION == 4:
+        ck["model_version"] = 4  # model 4 adds only zero-output parts, filled below
     check_checkpoint(ck, checkpoint, names)
+    deck = shards.feature_names(table, "deck") if "deck_features" in shards.metadata(table) else []
+    if deck:
+        ck["config"]["deck_width"] = len(deck)
+        names["deck"] = deck
     net = PlayNet(ModelConfig(**ck["config"]))
-    net.load_state_dict({k: v for k, v in ck["state"].items() if not k.startswith("outcome.")})
+    state = {k: v for k, v in ck["state"].items() if not k.startswith("outcome.")}
+    if any(k not in state for k in net.state_dict()):
+        # a model-3 checkpoint on a model-4 net (encoder 12 placement B): deck group 8 and deck_feat start at zero and
+        # hand_mix's output layer is zero, so the network computes what the checkpoint did (magicdosa.widen)
+        from magicdosa.widen import widen_state
+        same = {g: names[g] for g in ("global", "token", "candidate")}
+        state = widen_state(state, same, same, net)
+        print("model-4 parts added with zero output weights (magicdosa.widen)")
+    net.load_state_dict(state)
     example = shards.training_batch(table, range(min(4, table.num_rows)))["inputs"]
     print(export.export_onnx(net, example, out, name, names))
     print(f"vocab {versions.VOCAB_VERSION}: {vocab}")

@@ -107,9 +107,11 @@ def test_ablated_net_exports_its_masking(table, config, tmp_path):
 # sample shard (wider inputs). The current code on the encoder-9 shard still gives the first values exactly.
 # Re-anchored again for the encoder-11 sample shard (2026-12-04, 6 global and 13 token columns more); the encoder-10
 # shard still gives the encoder-10 values (780d637a.../67df92f7...) with this code.
+# Re-anchored for the encoder-12 sample shard (2026-12-13, 14 global, 2 token and 6 candidate columns more, zero);
+# encoder 11 gave 4e74d5ca.../f9bd788d...; model 4 (placement B: deck_feat, hand_mix) re-anchored with the deck_feat column.
 GOLDEN_TORCH = "2.15.0+cpu"
-GOLDEN_STATE = "4e74d5ca7062b3eb544a6bad60cd9ae0eec3f659d01ad3173c3dc4693b652ff6"
-GOLDEN_GRAPH = "f9bd788de3305f3794d75662f815f81450f0143fb863b297592adbdf4dee7383"
+GOLDEN_STATE = "db912f6366c4f180e1c175ed52232f37e789c8f6bd69a0b47e64e795a8c26337"
+GOLDEN_GRAPH = "edad99f08b0bf053b7c8ab08193bc862e2c449777cf917831fb99396a9d138b5"
 
 
 @pytest.mark.skipif(torch.__version__ != GOLDEN_TORCH, reason=f"golden values made with torch {GOLDEN_TORCH}")

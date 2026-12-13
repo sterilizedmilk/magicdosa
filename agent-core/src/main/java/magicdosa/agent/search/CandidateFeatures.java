@@ -51,6 +51,11 @@ public final class CandidateFeatures {
             return out;
         }
         Player me = players.get(seat);
+        // encoder 12 item 2b: the seat's available mana, read once when a bound needs it
+        AvailableMana[] read = {null};
+        java.util.function.Supplier<AvailableMana> mana = () -> read[0] != null ? read[0]
+            : (read[0] = r.getObservation().hasAvailableMana() ? r.getObservation().getAvailableMana()
+                : ManaFeatures.summary(game, seat));
         for (int i = 0; i < r.getCandidatesCount(); i++) {
             Candidate c = r.getCandidates(i);
             try {
@@ -114,6 +119,11 @@ public final class CandidateFeatures {
                         }
                     }
                     default -> { }
+                }
+                // encoder 12 item 2b: a later step's bound this choice sets or meets
+                magicdosa.protocol.v1.ChoiceBound bound = ChoiceBounds.bound(r, i, session, me, mana);
+                if (bound != null) {
+                    b = (b == null ? CandidateOutlook.newBuilder() : b).setBound(bound);
                 }
                 if (b != null) {
                     out.add(b.setIndex(i).build());
