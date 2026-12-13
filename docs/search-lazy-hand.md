@@ -78,18 +78,27 @@ fixed.
    and j counts the visits of that arm to it. With common deals the i-th simulation of every arm shares the deal, so the
    j-th visit of every arm to the corresponding point also shares the stratum (common random numbers for the collapse).
    S stays cached by the full path, since its public state may differ between arms.
-5. **Ledger after the collapse.**
-   - k = 0: the names of S_new are excluded. Later collapses in this simulation draw the undetermined slots only from
-     cards outside every excluded name ("없다는 답도 확정").
-   - k > 0: the whole hand is fixed for the rest of the simulation. A held card it could use may need another hand card
-     to pay (a pitch), and the seat's choice (cast or pass) then depends on more than S; fixing everything is exact and
-     costs nothing in the common case (the seat holds nothing usable).
-6. **Other fixing events** (each fixes the whole hand; conservative, always exact):
-   - the hand gains a card the ledger did not have at the last collapse (a draw inside the tree): its constraint would
-     differ from the other slots';
-   - a request of the other seat whose candidates name one of its hidden hand cards outside a collapse (a discard, a
-     pitch choice) or a priority whose candidates name a hand card the collapse did not choose (S missed it);
+5. **Ledger after the collapse** (12-13, after the review: "fix only what the action needs").
+   - The names of S_new are excluded for the undetermined slots in every case.
+   - k = 0: nothing else changes ("없다는 답도 확정").
+   - k > 0: the k usable cards held are **decided** (their names' counts are now known); the other slots stay
+     undetermined, drawn from the pool without the S_new names, which is their exact conditional law (given exactly
+     those k usable cards, the rest of the hand is uniform over the non-S part of the pool). Before this change k > 0
+     fixed the whole hand; at the other seat's main phase with a land drop left every land name is in S, so k > 0
+     was almost certain and the hand got fixed exactly where the seat uses it most.
+   - Exception: a held usable card whose cost reads other hand cards (discard, reveal, exile from hand other than
+     itself, put a hand card on the library: Force of Negation, evoke Solitude) fixes the whole hand, because paying it
+     would read the undetermined slots. `costReadsHand` is conservative.
+6. **Other events:**
+   - the hand gains a card (a draw inside the tree): the new card is decided as dealt (uniform from the library as it
+     was), the other slots stay undetermined (before 12-13 this fixed the whole hand);
+   - a request of the other seat whose candidates name an **undetermined** hidden hand card outside a collapse (a
+     discard, a pitch choice), or a priority whose candidates name one the collapse did not choose (S missed it): the
+     whole hand is fixed. Decided cards can be named freely;
    - a hand card the root seat can now see (a reveal).
+7. **The usable-now query** puts the hand's known and decided cards plus up to two cards of each pool name in the hand
+   for the check, whatever the undetermined slots hold now, so S does not depend on the deal (review finding 4). The
+   ID counters are kept (finding 5). Lazy hand runs only with canonical node keys and tree reuse off (finding 6).
 
 What is never done: re-deciding a card that something already read. That is the one rule that keeps every simulation a
 sample from the right distribution.
@@ -271,3 +280,24 @@ Same 120 roots and settings as above, replayed from a frozen class snapshot (`me
 - **Equal-time h2h budget:** A (main default) 3 per candidate x4 = 12 per candidate; B (lazy hand) 1 per candidate x11 =
   11 per candidate (-8.3%, against a measured +2–5% cost: the conservative side of the match).
 
+
+## Correctness review and fixes (12-13)
+
+Before any game the user asked for a correctness check (distribution test, toy exact-value test, an account of the arm
+value SD). Two bugs were found by the toy test and also by an independent review; a third change came from the user:
+
+1. **The public node key held the hidden hand** (72a7ba8). `CanonicalKey.publicNode` removed hidden objects but kept
+   observation fields derived from them (`potential_casts`, available mana, combat summary, derived inputs). "Holds
+   Spell Pierce" and "holds none" were then two nodes (strategy fusion). Test:
+   `CanonicalKeyTest.thePublicNodeLeavesOutWhatTheDecidingSeatDerivesFromItsHiddenHand`; the toy now has one key per
+   search for the other seat's node.
+2. **The strata ignored the search** (aa708d1). The offset hashed only the point string, so every search drew the same
+   u sequence and the same rounding error (toy: counter offered 0.515–0.543 instead of 0.6). The offset and the pick
+   are now salted with the root request's seed. Test: `LazyHandTest.stratifiedDrawsAreExactInExpectationOverSearches`.
+3. **Lands decided the whole hand** (21fe854; see "Ledger after the collapse"). Test: `LazyHandLandsTest`.
+
+Toy exact-value test (`LazyHandToyTest`, after 1 and 2; 12 searches, 693 sims of the Bolt arm at seat 1's node): counter
+offered 0.5916 (exact 0.6; per-search sd 0.0058 lazy vs 0.0505 without collapse), the arm's Q equals the exact value
+given the node's counter share (0.7049), no wrong leaf value, one node key per search. A sim whose collapse finds no
+counter never offers it: the collapse runs before the candidates are built, so the value goes to the "pass" edge of the
+same public node; no edge is credited for a card the hand does not hold.
