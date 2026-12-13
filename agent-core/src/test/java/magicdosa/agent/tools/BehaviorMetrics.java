@@ -107,6 +107,8 @@ public final class BehaviorMetrics {
         public int winconLastDraw;
         // ⑪–⑬ deck metrics (DeckMetrics, 2026-12-08)
         public int comboKnownGames, comboTurns, comboNotFinished, comboStarted, comboReturns, comboStopped, comboBombardment, comboLong, comboMaxReturns, comboTutorChances, comboTutorFetched, rakdosKnownGames, moonCasts, moonHarm, moonHarmWon, moonHarmLost, moonHarmDraw, lowLifePayments, lowLifePaid, lowLifeGames, lowLifeGamesLostByDamage;
+        // ⑭ fetch colour (FetchColour, 2026-12-14)
+        public int fetchChoices, fetchMisses, fetchGames, fetchMissGames, fetchScrewTurns, fetchScrewTurnsAfterMiss;
         public long turns;
         public int confidentGames;
         public long confidentTurnsToEnd;
@@ -158,6 +160,12 @@ public final class BehaviorMetrics {
             lowLifePaid += o.lowLifePaid;
             lowLifeGames += o.lowLifeGames;
             lowLifeGamesLostByDamage += o.lowLifeGamesLostByDamage;
+            fetchChoices += o.fetchChoices;
+            fetchMisses += o.fetchMisses;
+            fetchGames += o.fetchGames;
+            fetchMissGames += o.fetchMissGames;
+            fetchScrewTurns += o.fetchScrewTurns;
+            fetchScrewTurnsAfterMiss += o.fetchScrewTurnsAfterMiss;
             turns += o.turns;
             confidentGames += o.confidentGames;
             confidentTurnsToEnd += o.confidentTurnsToEnd;
@@ -351,6 +359,7 @@ public final class BehaviorMetrics {
                 DeckMetrics.bloodMoon(t, records, seat, over, types);
                 DeckMetrics.lifePaid(t, records, seat, over, types);
             }
+            FetchColour.seat(t, records, seat, types, h.getGameId());
             String opp = h.getPlayersList().stream().filter(p -> p.getSeat() != seat).map(p -> p.getDeckName())
                 .findFirst().orElse("?");
             List<ManaWaste.Burn> burns = new ArrayList<>();
@@ -496,8 +505,8 @@ public final class BehaviorMetrics {
             + " | ④ pass share | ⑤ mean turns | ⑤ turns from value ≥ 0.9 to end (games, won %)"
             + " | ⑥ mana burned / turn | ⑦ colour screw | ⑧ mana left (b)+(c) | ⑨ library search found nothing"
             + " | ⑩ last win condition pitched | ⑪ combo assembled, not finished | ⑫ Blood Moon self-harm"
-            + " | ⑬ life paid when low |");
-        out.add("| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |");
+            + " | ⑬ life paid when low | ⑭ fetch colour miss |");
+        out.add("| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |");
         groups.forEach((key, t) -> out.add(row(key.split("\t")[0], key.split("\t")[1], t)));
         return out;
     }
@@ -516,7 +525,7 @@ public final class BehaviorMetrics {
             + ManaWaste.burnedCell(t.mana, t.games, t.turns) + " | " + ManaWaste.screwCell(t.mana, t.games) + " | "
             + ManaWaste.leftCell(t.mana) + " | " + share(t.librarySearchNothing, t.librarySearches) + " | "
             + winconCell(t) + " | " + DeckMetrics.comboCell(t) + " | " + DeckMetrics.moonCell(t) + " | "
-            + DeckMetrics.lifeCell(t) + " |";
+            + DeckMetrics.lifeCell(t) + " | " + FetchColour.cell(t) + " |";
     }
 
     /** ⑩: n/a without a win-condition list; else last pitches / pitches, then the games' outcomes after them. */
@@ -607,12 +616,18 @@ public final class BehaviorMetrics {
                         String types = null;
                         String cost = null;
                         boolean flash = false;
+                        StringBuilder produced = new StringBuilder();
                         for (String l : Files.readAllLines(f, StandardCharsets.UTF_8)) {
                             if (l.startsWith("ALTERNATE")) {
-                                faces.add(new ManaWaste.Face(types == null ? "" : types, cost, flash));
+                                faces.add(new ManaWaste.Face(types == null ? "" : types, cost, flash, produced.toString()));
                                 types = null;
                                 cost = null;
                                 flash = false;
+                                produced.setLength(0);
+                            } else if (l.startsWith("A:AB$ Mana") && l.contains("Produced$")) {
+                                // ⑭ a mana ability's colours ("Combo U R", "Any"); other "Produced$" lines are spells'
+                                String v = l.substring(l.indexOf("Produced$") + 9);
+                                produced.append(v.contains("|") ? v.substring(0, v.indexOf('|')) : v).append(' ');
                             } else if (n == null && l.startsWith("Name:")) {
                                 n = l.substring(5).trim();
                             } else if (l.startsWith("Types:")) {
@@ -623,7 +638,7 @@ public final class BehaviorMetrics {
                                 flash = true;
                             }
                         }
-                        faces.add(new ManaWaste.Face(types == null ? "" : types, cost, flash));
+                        faces.add(new ManaWaste.Face(types == null ? "" : types, cost, flash, produced.toString()));
                         if (n != null) {
                             m.putIfAbsent(n, faces);
                         }
