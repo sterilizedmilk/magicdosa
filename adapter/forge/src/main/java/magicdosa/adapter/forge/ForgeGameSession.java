@@ -411,6 +411,13 @@ public final class ForgeGameSession {
         }
     }
 
+    /**
+     * Search copy (protocol 49): its observations carry the root request's match clock, frozen (a copy charges no clock).
+     */
+    public void fixMatchClock(magicdosa.protocol.v1.MatchClockState clock) {
+        observations.fixMatchClock(clock);
+    }
+
     /** {@link SeatKnowledge#knowsNow}. */
     public boolean knowsNow(int seat, Card c) {
         return knowledge.knowsNow(seat, c);

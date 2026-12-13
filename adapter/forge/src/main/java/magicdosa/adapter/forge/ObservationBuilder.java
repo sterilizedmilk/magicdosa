@@ -184,7 +184,25 @@ final class ObservationBuilder {
 
     private final java.util.Map<Integer, MatchContext> contextByViewer = new java.util.HashMap<>();
 
+    /**
+     * Search copy (protocol 49): the root request's match clock, frozen for the copy's whole simulation (a copy charges
+     * no clock); replaces the clock of the context the copy inherited (a shadow's is its turn start's).
+     */
+    private magicdosa.protocol.v1.MatchClockState fixedClock;
+
+    void fixMatchClock(magicdosa.protocol.v1.MatchClockState clock) {
+        this.fixedClock = clock;
+    }
+
     MatchContext matchContext(int viewerSeat) {
+        MatchContext c = matchContextUnclocked(viewerSeat);
+        if (fixedClock != null) {
+            return c.toBuilder().setClock(fixedClock).build();
+        }
+        return c;
+    }
+
+    private MatchContext matchContextUnclocked(int viewerSeat) {
         MatchContext byViewer = contextByViewer.get(viewerSeat);
         if (byViewer != null) {
             return byViewer;
@@ -216,6 +234,10 @@ final class ObservationBuilder {
         Player starting = session.game().getStartingPlayer() != null ? session.game().getStartingPlayer() : session.firstPlayer();
         if (starting != null) {
             b.setStartingSeat(session.seat(starting));
+        }
+        if (session.clock != null) {
+            // protocol 49: the match clock as counted so far (encoder 12 item 1)
+            b.setClock(session.clock.state(session.gameNumber(), session.game().getPhaseHandler().getTurn()));
         }
         return b.build();
     }

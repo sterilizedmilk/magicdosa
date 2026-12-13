@@ -126,12 +126,22 @@ public final class Encoder {
     static final List<String> E11_GLOBAL = List.of("e11_extra_combats_known", "e11_extra_combats",
         "e11_my_reach_margin_min", "e11_my_reach_margin_max", "e11_opp_reach_margin_min", "e11_opp_reach_margin_max");
 
+    /**
+     * Encoder 12 (protocol 49) item 1, global: the match clock (MatchContext.clock: known; used share of the limit; this
+     * turn's charge over the turn cap; ran out in this game; turns left before a time draw, 1 before it ran out; the
+     * deciding seat's match result if this game ends drawn on time: 1 / 0.5 / 0) and the score's consequences (winning
+     * this game wins the match; losing it loses the match; no game follows this one: game 3 or the clock ran out).
+     */
+    static final List<String> E12_CLOCK = List.of("e12_clock_known", "e12_clock_used", "e12_clock_turn_used",
+        "e12_clock_expired", "e12_clock_turns_left", "e12_time_draw_value", "e12_match_point_me", "e12_match_point_opp",
+        "e12_last_game");
+
     public static final List<String> GLOBAL = concat(concat(names(List.of("turn", "my_turn", "my_priority",
         "nobody_priority", "day", "night", "sel_min", "sel_max", "ordered", "game_number", "my_games_won", "opp_games_won",
         "on_the_play", "start_known", "acting_for_other", "effects_provided",
         // encoder 7 (protocol 25): what passing priority now leads to (GameGlobal.pass_outcome)
         "pass_resolves", "pass_opponent", "pass_advances"), "step_", 15, "type_", 15), COMBAT),
-        concat(concat(concat(MANA, OPP_MANA), E10_GLOBAL), E11_GLOBAL));
+        concat(concat(concat(concat(MANA, OPP_MANA), E10_GLOBAL), E11_GLOBAL), E12_CLOCK));
 
     /** Mode multi-hot columns: {@code mode_0} .. {@code mode_7}; mode_7 also holds every later mode. */
     static final int MODE_COLUMNS = 8;
@@ -914,7 +924,40 @@ public final class Encoder {
             f[G.get("e11_extra_combats_known")] = 1;
             f[G.get("e11_extra_combats")] = Math.min(4, o.getGame().getExtraCombatsPending()) / 2f;
         }
+        clock(f, o, me);
         return f;
+    }
+
+    /** Encoder 12 item 1: the match clock and what the score makes of this game (docs/match-clock.md). */
+    private static void clock(float[] f, Observation o, int me) {
+        int mine = 0;
+        int theirs = 0;
+        for (MatchPlayer p : o.getMatch().getPlayersList()) {
+            if (p.getSeat() == me) {
+                mine = p.getGamesWon();
+            } else {
+                theirs = Math.max(theirs, p.getGamesWon());
+            }
+        }
+        f[G.get("e12_match_point_me")] = mine == 1 ? 1 : 0;
+        f[G.get("e12_match_point_opp")] = theirs == 1 ? 1 : 0;
+        boolean expired = false;
+        if (o.getMatch().hasClock()) {
+            magicdosa.protocol.v1.MatchClockState c = o.getMatch().getClock();
+            expired = c.hasExpiredTurn();
+            f[G.get("e12_clock_known")] = 1;
+            f[G.get("e12_clock_used")] = c.getLimitSeconds() > 0 ? (float) Math.min(1, c.getUsedSeconds() / c.getLimitSeconds()) : 0;
+            f[G.get("e12_clock_turn_used")] = c.getTurnCapSeconds() > 0 ? (float) Math.min(1, c.getTurnSeconds() / c.getTurnCapSeconds()) : 0;
+            f[G.get("e12_clock_expired")] = expired ? 1 : 0;
+            float left = 1;
+            if (expired) {
+                int extra = c.getExtraTurns();
+                left = Math.max(0, Math.min(1, (c.getExpiredTurn() + extra - o.getGame().getTurn() + 1) / (float) (extra + 1)));
+            }
+            f[G.get("e12_clock_turns_left")] = left;
+            f[G.get("e12_time_draw_value")] = mine > theirs ? 1 : mine == theirs ? 0.5f : 0;
+        }
+        f[G.get("e12_last_game")] = o.getMatch().getGameNumber() >= 3 || expired ? 1 : 0;
     }
 
     private static void reach(float[] f, String p, magicdosa.protocol.v1.DamageReach r) {

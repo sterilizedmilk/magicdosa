@@ -123,6 +123,39 @@ class MatchClockScenarioTest {
         assertTrue(forgeAiPasses > 0 && forgeAiActions > 0, "the Forge AI seat is charged: passes " + forgeAiPasses
             + ", lands and spells " + forgeAiActions);
         assertFalse(clock.expired());
+        // protocol 49: every logged request carries the clock as counted up to the events it is asked against
+        // (applied_seq; the log writes a decision once answered, after events published while it was pending)
+        MatchClock replay = clock(1e9);
+        int requests = 0;
+        for (int g = 1; g <= r.games(); g++) {
+            List<LogRecord> log = magicdosa.runner.forge.tools.MatchClockScan.read(dir.resolve("c-g" + g + ".pb.gz"));
+            List<magicdosa.protocol.v1.Event> counted = new ArrayList<>();
+            List<magicdosa.protocol.v1.DecisionRequest> asked = new ArrayList<>();
+            for (LogRecord rec : log) {
+                if (rec.hasEvent() && MatchClock.counts(rec.getEvent())) {
+                    counted.add(rec.getEvent());
+                } else if (rec.hasDecision() && rec.getDecision().getRequest().getSeat() == 0
+                    && rec.getDecision().getRequest().getType() != magicdosa.protocol.v1.DecisionType.DECISION_TYPE_UNSPECIFIED) {
+                    asked.add(rec.getDecision().getRequest());
+                }
+            }
+            asked.sort(java.util.Comparator.comparingLong(magicdosa.protocol.v1.DecisionRequest::getAppliedSeq));
+            int next = 0;
+            for (var q : asked) {
+                while (next < counted.size() && counted.get(next).getSeq() <= q.getAppliedSeq()) {
+                    replay.charge(g, counted.get(next++).getTurn());
+                }
+                var o = q.getObservation();
+                assertTrue(o.getMatch().hasClock(), "request without the clock: game " + g + " " + q.getType() + " turn " + o.getGame().getTurn());
+                assertEquals(replay.state(g, o.getGame().getTurn()), o.getMatch().getClock(),
+                    "game " + g + " turn " + o.getGame().getTurn() + " applied_seq " + q.getAppliedSeq());
+                requests++;
+            }
+            while (next < counted.size()) {
+                replay.charge(g, counted.get(next++).getTurn());
+            }
+        }
+        assertTrue(requests > 0);
     }
 
     /** A match with no agent seat (Forge AI vs Forge AI, no event stream) plays by the same clock. */
