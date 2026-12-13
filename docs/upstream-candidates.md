@@ -594,3 +594,25 @@ Root-cause analysis of every entry (Forge file:line, minimal repro, scope, fix o
 - **Also (same check):** Forge's `ai.simulation.GameCopier` copies `Player.descended` before it fills the graveyards,
   and `Zone.add` counts every nontoken permanent card put there again, so each copy overcounts. Ours now sets it
   again afterwards.
+
+## 32. Copied abilities keep the original game's card state, targets and players; token keyword traits keep the prototype (2026-12-13)
+
+- **What:** `SpellAbility.copy`, `Trigger.copy`, `ReplacementEffect.copy`, `StaticAbility.copy` and
+  `KeywordInstance.copy` keep the original trait's `cardState` (and an ability copy keeps its targets, targeting
+  player, granting ability and sub-ability parent). A copy made for another game (Forge's `ai.simulation.GameCopier`,
+  last-known copies of cast history, delayed trigger spawning abilities, token and effect copies, `Card.copyFrom`
+  granted traits) therefore points into the game it was copied from: `getOriginalHost` returns a card of that game,
+  and `Defined$ OriginalHost`, exiled-with, `isCopiedTrait` and copied-X checks read it.
+- **Also:** `TokenEffectBase` makes each token from a prototype card that is never in the game and then calls
+  `CardState.resetOriginalHost(prototype)`, which re-points the token's own traits but not its keyword traits: a
+  Monk token's prowess trigger keeps the prototype's card state in the real game.
+- **Effect here:** `CopierDeterminismCheck` on roots-v3 and six four-deck logs (2026-12-13): copies held source-game
+  card states, targets and players in `thisTurnCast` / `thisTurnActivated`, delayed triggers (Mishra's Bauble),
+  effect cards, token keyword traits, `leftBattlefieldThisTurn` and the stack. None of the four decks' cards read
+  them in a way that changed play (search replay identical).
+- **Our side:** `GameCopier` binds every copied ability, trigger, replacement and static to the copy's card states,
+  cards and players (`rebind`, `rebindTrait`, `rebindCardTraits`, `copySpawning`). The token prototype is left as
+  it is (it is no object of either game and never changes; the original points at it too). Test:
+  `GameCopierAlikeTest`.
+- **Fix upstream:** a copy for another game should map card states through the target game's cards (as
+  `IEntityMap` does for entities), and `resetOriginalHost` should cover keyword traits.
