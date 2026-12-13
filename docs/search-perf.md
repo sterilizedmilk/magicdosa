@@ -229,3 +229,97 @@ network run).
 **Boundary value against the first request's value on the same states** (`measure`, 1x, 583 horizons): mean absolute
 difference 0.081 with the active player's observation (the default), 0.122 with the root seat's. `measure` prints the
 same 52 searches as `first-request`. Values are P(win) in [0, 1] for the root seat.
+
+## Network cache carried between searches, and where simulation time goes (2026-12-12/13)
+
+Coordinator items from the user's "다 진행하자" (12-12): (2) memoize leaf evaluations across searches; (1) reuse the
+root seat's candidates while a simulation walks the tree. Data:
+- Directory: `E:/magicdosa-runs/metrics/search-reuse-cache-1212`.
+- Logs: three rejudge-gen1 logs (Izzet rdgen1-5-g2, Yawgmoth rdgen1-1-g1, Rakdos rdgen1-1-g1), 118 searches,
+  4,007 simulations.
+- Settings: `SearchReplay 12 1 0` with `-Dfollow=true`, reproducible, gen1 leaf model, policy prior.
+- Machine: busy with other runs, so the wall times are not a timed bench.
+
+### (2) The network cache carries over to the seat's next search in the same turn
+
+- `NetworkCache` (per search since 12-06, `docs/search.md`) now starts a search with the previous search's stored
+  answers. Conditions: same seat (one `ShadowSearchBridge`), same game turn, same network and mode, and the previous
+  cache holds at most `-Dmagicdosa.search.netCacheKeepMb` of inputs (default 64; 0 turns carry-over off). Another turn
+  starts empty.
+- It is exact: the key is the whole network input, so a carried answer is the answer the network gives that input.
+- **Rule ① proof:** the search debug and arm lines (visits, Q, values, answers) of all 118 searches are byte-identical
+  across main (frozen build b9d42d4), this build, and this build with `netCacheKeepMb=0`. Verify mismatches 0.
+- **Hits:** 18.1% → 21.3% of 39,917 network calls. 94 of 118 searches started with carried answers, and 3,717 hits
+  (43.8% of all hits) were on carried answers. Net effect: 1,278 fewer network evaluations (−3.2%).
+- **Expected time saving:** network evaluations are about 16% of simulation time here (playout policy 103 s and
+  boundary 21 s of 763 s), so carry-over saves roughly 0.5% of simulation time. Small, but free and exact.
+- **Memory:** a carried cache is at most 64 MB of inputs on top of the search's own; the largest single search held
+  160 MB on main already.
+- Test: `NetworkCacheTest.aLaterSearchStartsWithTheEarlierSearchsAnswers`, `anotherNetworkOrModeStartsEmpty`.
+
+### Where a simulation's time goes, by phase (measurement build, not committed)
+
+Measurement-only timers split each copy request's engine time by the phase the request belongs to. They time
+`PriorityWindow.legalActions`, the candidate protos, the observation builds, and the time the client spends answering.
+The patch is `phase-times.patch` in the run directory. That build's searches are identical to main's too. JFR ran
+alongside (`phase.jfr`).
+
+Share of simulation wall time (763 s over 4,007 simulations):
+
+| phase | requests | engine time before the request | of it legalActions | observation | answering |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| before the root, replayed root-seat answers | 1,373 | 1.2% | 0.5% | 0.3% | 0.0% |
+| before the root, other seat | 411 | 0.9% | 0.3% | 0.1% | 0.0% |
+| root (every simulation) | 4,007 | 4.6% | 1.6% | 1.2% | 0.2% |
+| tree, root seat | 5,073 | 11.0% | 3.5% | 1.4% | 2.3% |
+| tree, other seat | 1,991 | 4.1% | 1.8% | 0.4% | 5.3% |
+| playout (policy head to the boundary) | 29,442 | 46.9% | 19.9% | 5.9% | 12.3% |
+| after the last request (to the boundary or game end; includes the boundary value 2.7%) | 4,007 | 11.2% | 3.5% | 0.9% | 0 |
+
+In all, `legalActions` is 31% of simulation time (coordinator's estimate: 26%). Game copy is a further 7.7%
+(`search.copy`, outside the table).
+
+### (1) Candidate reuse in the tree: dropped
+
+- **What it could save:**
+  - Only the root seat's in-tree requests are candidates for reuse; the other seat's depend on its dealt hand.
+    They are 3.5% of simulation time.
+  - With the root (1.6%, recomputed in every copy) and the replayed answers before it (0.5%), the most it could
+    ever save is 5.6%.
+  - Overhead eats into that: the cache lookup must compute the node key before the candidates.
+  - Under the ~5% bar the coordinator set, it is dropped.
+- **Why it is not cheap to do exactly:**
+  - The node key (`CanonicalKey.node`) hashes the request's observation, which `ForgeGameSession.ask` builds after
+    the candidates. The key would have to be built first, from a second observation path.
+  - Cached candidate protos name the copy's own entity IDs, which differ in every copy (protocol 26). They would have
+    to be translated back through the canonical renumbering.
+  - The chosen candidate's `SpellAbility` has to be found again in the copy. An alternative-cost cast is a new object
+    at each `getOriginalAndAltCostAbilities` call (`AgentPlayerController.withActionFor` refuses those).
+  - Skipping Forge's `getSpellAbilities` / `canPlay` / `payableNow` on the other cards also skips their side effects.
+    Lazily created abilities advance the copy's per-game ability-ID counter, so the copy's later state may drift.
+    Rule ① would catch it, but a fallback on every such case erodes the saving.
+
+### Playout: the larger target
+
+- The playout is 59% of simulation time. Its biggest parts:
+  - legalActions at the policy head's priority requests: 20%;
+  - the rest of the engine before each request (Forge rules stepping, event translation, derived features; no single
+    hot spot): 21% by the timers;
+  - the policy head's answers: 12%;
+  - observation builds: 6%.
+- The "Forge rules" share comes from JFR's Java samples. It is spread across Forge internals: `CardState.getTriggers`,
+  `StaticAbilityContinuous.applyContinuousAbility`, `MagicStack.resolveStack`, `CardState.copyFrom`,
+  `replacementFlags`, `HashMap` lookups.
+- Forge AI decisions (delegated mana payment) are 0.01% by the timer (78 ms of 763 s) and 2.4% of JFR Java samples.
+  Not a target.
+- Inside legalActions (JFR, share of all search samples):
+  - `ComputerUtilAbility.getSpellAbilities` 20.8%;
+  - `ManaPayments.payableNow` 9.4%;
+  - `getOriginalAndAltCostAbilities` 2.8%;
+  - `canPlay` 1.7%.
+- So `getSpellAbilities` over the seat's cards is the single largest item in a simulation. It runs at every priority
+  stop, in the playout and after the last request alike. Earlier lever (g) of `metrics/search-cost-1205.md` (cache it
+  per card per state, or reuse it between requests on an unchanged permanent) is the candidate. It is also an upstream
+  candidate (`ComputerUtilAbility.getAllPossibleAbilities`: `removeIf` and `getAlternativeCosts`).
+- Boundary requests are not where candidates cost. The boundary value (2.7%) is built by `BoundaryHeader` without a
+  priority request; the legalActions "after the last request" (3.5%) are the autopass stops on the way to the boundary.

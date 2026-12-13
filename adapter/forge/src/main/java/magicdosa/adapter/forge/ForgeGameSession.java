@@ -214,6 +214,18 @@ public final class ForgeGameSession {
     /** The protocol from which a dig's looked-at cards are all shown to the agent seat (2026-12-08). */
     public static final int DUG_CARDS_PROTOCOL = 45;
 
+    /**
+     * Whether a dig's looked-at cards that cannot be taken stay known to the agent seat while it chooses (protocol 47):
+     * its observation names them, and a search at the choice deals them where they are. A record from before named only
+     * the takeable ones.
+     */
+    public boolean knowsDugCardsWhileChoosing() {
+        return recordProtocol == 0 || recordProtocol >= DUG_CARDS_KNOWN_PROTOCOL;
+    }
+
+    /** The protocol from which a dig's other looked-at cards stay known while the seat chooses (2026-12-13). */
+    public static final int DUG_CARDS_KNOWN_PROTOCOL = 47;
+
     /** The protocol from which optional costs are asked once per cast (audit R2). */
     public static final int OPTIONAL_COSTS_ONCE_PROTOCOL = 38;
 

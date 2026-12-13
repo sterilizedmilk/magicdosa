@@ -47,6 +47,8 @@ public final class SearchResult {
     public final boolean treeReuse;
     /** Gumbel subtree carry-over: the root started from the previous tree's subtree ({@link SubtreeCarry}). */
     public final boolean carried;
+    /** Gumbel common deals: the arms of a halving round were compared on shared deals ({@link IsMcts#COMMON_DEALS}). */
+    public final boolean commonDeals;
     /** Value of the root seat's position, the visit-weighted mean reward; NaN when nothing was backed up. */
     public final double rootValue;
     private final long[] visits;
@@ -117,6 +119,7 @@ public final class SearchResult {
         this.inheritedNodes = b.inheritedNodes;
         this.gumbelK = b.gumbelK;
         this.carried = b.carried;
+        this.commonDeals = b.commonDeals;
         // UCB1 reuse by its switch; Gumbel only when it carried a subtree
         this.treeReuse = b.carried || (TreeReuse.MODE == TreeReuse.Mode.ON && b.config.gumbel() == null);
         this.rootValue = rootValue;
@@ -173,6 +176,49 @@ public final class SearchResult {
      */
     public boolean searched() {
         return determinizations > 0 || (carried && inheritedVisits > 0);
+    }
+
+    /**
+     * Why a search that backed up nothing failed, short enough for a counter key: the most frequent problem's phase and
+     * exception class ("simulation: IllegalStateException", "determinize: NullPointerException"), "root mismatch: " and
+     * the first words of its reason, "value out of range", or "no sample" / "no simulation" when no problem was noted.
+     */
+    public String failureKind() {
+        String top = null;
+        int most = 0;
+        for (Map.Entry<String, Integer> e : problems.entrySet()) {
+            if (e.getValue() > most) {
+                top = e.getKey();
+                most = e.getValue();
+            }
+        }
+        if (top == null) {
+            return noDeterminization > 0 ? "no sample" : "no simulation";
+        }
+        for (String phase : new String[] {"determinize: ", "simulation: "}) {
+            if (top.startsWith(phase)) {
+                String thrown = top.substring(phase.length());
+                int colon = thrown.indexOf(':');
+                String cls = colon < 0 ? thrown : thrown.substring(0, colon);
+                return phase + cls.substring(cls.lastIndexOf('.') + 1).trim();
+            }
+        }
+        if (top.startsWith("value out of range")) {
+            return "value out of range";
+        }
+        // a root mismatch: its first words, numbers and IDs left out
+        StringBuilder b = new StringBuilder("root mismatch:");
+        int words = 0;
+        for (String w : top.split("[\\s:;,({]+")) {
+            if (w.isEmpty() || w.chars().anyMatch(Character::isDigit)) {
+                continue;
+            }
+            b.append(' ').append(w);
+            if (++words == 4) {
+                break;
+            }
+        }
+        return b.toString();
     }
 
     /** Protocol 41: whether this search carried the previous tree's subtree, and why not (else unspecified). */
@@ -250,7 +296,8 @@ public final class SearchResult {
             .setReducedBudget(reducedBudget()).setFullBudget(fullBudget)
             .setFullBudgetP(randomization == null ? 0f : (float) randomization.fullP())
             .setReducedBudgetFraction(randomization == null ? 0f : (float) randomization.reducedFraction())
-            .setCarry(carry).setCarryFirstMultiplier((float) carryFirstMultiplier)).build();
+            .setCarry(carry).setCarryFirstMultiplier((float) carryFirstMultiplier)
+            .setCommonDeals(commonDeals)).build();
     }
 
     /**
@@ -340,6 +387,7 @@ public final class SearchResult {
         long budget, iterations, determinizations, noDeterminization, rootMismatches, failures, nodes;
         long inheritedVisits, inheritedNodes;
         boolean carried;
+        boolean commonDeals;
         long fullBudget;
         long depthSum, depthCount;
         int depthMax;

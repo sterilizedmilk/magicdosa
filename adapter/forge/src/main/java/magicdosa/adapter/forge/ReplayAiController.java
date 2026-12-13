@@ -778,21 +778,76 @@ public class ReplayAiController extends ObservedAiController {
         if (!scripted || recordedCosts.isEmpty()) {
             return super.getCostDecisionMaker(p, ability, effect, prompt);
         }
-        return new RecordedCost(p, ability, effect);
+        return new RecordedCost(p, ability, effect, false);
     }
 
-    /** The cards a cost uses, from the recorded action (those valid for this cost), else Forge AI's choice. */
+    /**
+     * A triggered ability with a cost, played as it resolves (Pia, Aether Ascetic's "you may discard a card. If you do,
+     * ..."): no recorded action lists the cards its cost used, but the record moves them next. Forge AI would pick its
+     * own (ComputerUtil.playNoStack), which are not public when hidden (Yawgmoth mirror m5-g1 turn 8, 2026-12-12: it
+     * discarded another card of the sampled hand). Paid here as Forge AI pays it, with the record's cards.
+     */
+    @Override
+    public void playSpellAbilityNoStack(SpellAbility effectSA, boolean canSetupTargets) {
+        forge.game.cost.Cost cost = effectSA.getPayCosts();
+        if (canSetupTargets || cost == null || !usesCards(cost)) {
+            super.playSpellAbilityNoStack(effectSA, canSetupTargets);
+            return;
+        }
+        // as ComputerUtil.playNoStack (an effect: nothing moves to the stack)
+        if (!forge.ai.ComputerUtilCost.canPayCost(effectSA, player, true)) {
+            return;
+        }
+        forge.game.cost.CostPayment pay = new forge.game.cost.CostPayment(cost, effectSA);
+        if (pay.payComputerCosts(new RecordedCost(player, effectSA, true, true))) {
+            forge.game.ability.AbilityUtils.resolve(effectSA);
+        }
+    }
+
+    private static boolean usesCards(forge.game.cost.Cost cost) {
+        for (forge.game.cost.CostPart part : cost.getCostParts()) {
+            if (part instanceof forge.game.cost.CostDiscard || part instanceof forge.game.cost.CostExile
+                    || part instanceof forge.game.cost.CostSacrifice) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * The cards a cost uses, from the recorded action (those valid for this cost), or while something resolves from the
+     * record's next moves out of the cost's zone; else Forge AI's choice.
+     */
     private final class RecordedCost extends forge.ai.AiCostDecision {
         private final SpellAbility ability;
+        private final boolean ahead;
 
-        RecordedCost(Player p, SpellAbility ability, boolean effect) {
+        RecordedCost(Player p, SpellAbility ability, boolean effect, boolean ahead) {
             super(p, ability, effect);
             this.ability = ability;
+            this.ahead = ahead;
         }
 
         private forge.game.cost.PaymentDecision recorded(forge.game.cost.CostPartWithList cost, CardCollectionView valid,
-                                                          int amount, java.util.function.Supplier<forge.game.cost.PaymentDecision> ai) {
+                                                          int amount, java.util.function.Supplier<forge.game.cost.PaymentDecision> ai,
+                                                          ZoneType from) {
             CardCollection out = new CardCollection();
+            if (ahead) {
+                magicdosa.protocol.v1.Zone zone = from == ZoneType.Hand ? magicdosa.protocol.v1.Zone.ZONE_HAND
+                    : from == ZoneType.Battlefield ? magicdosa.protocol.v1.Zone.ZONE_BATTLEFIELD
+                    : from == ZoneType.Graveyard ? magicdosa.protocol.v1.Zone.ZONE_GRAVEYARD
+                    : from == ZoneType.Library ? magicdosa.protocol.v1.Zone.ZONE_LIBRARY : null;
+                if (zone == null) {
+                    return ai.get();
+                }
+                for (long id : ReplayAiController.this.source.movesAhead(seat, zone)) {
+                    Card c = card(id);
+                    if (c != null && valid.contains(c) && !out.contains(c) && out.size() < amount) {
+                        out.add(c);
+                    }
+                }
+                return out.size() == amount ? forge.game.cost.PaymentDecision.card(out) : ai.get();
+            }
             for (long id : new ArrayList<>(recordedCosts)) {
                 Card c = card(id);
                 if (c != null && valid.contains(c) && out.size() < amount) {
@@ -813,10 +868,11 @@ public class ReplayAiController extends ObservedAiController {
 
         @Override
         public forge.game.cost.PaymentDecision visit(forge.game.cost.CostExile cost) {
-            if (cost.payCostFromSource()) {
+            if (cost.payCostFromSource() || ahead && cost.getFrom().size() != 1) {
                 return super.visit(cost);
             }
-            return recorded(cost, valid(cost, cost.getFrom()), cost.getAbilityAmount(ability), () -> super.visit(cost));
+            return recorded(cost, valid(cost, cost.getFrom()), cost.getAbilityAmount(ability), () -> super.visit(cost),
+                cost.getFrom().get(0));
         }
 
         @Override
@@ -824,7 +880,8 @@ public class ReplayAiController extends ObservedAiController {
             if (cost.payCostFromSource()) {
                 return super.visit(cost);
             }
-            return recorded(cost, valid(cost, List.of(ZoneType.Hand)), cost.getAbilityAmount(ability), () -> super.visit(cost));
+            return recorded(cost, valid(cost, List.of(ZoneType.Hand)), cost.getAbilityAmount(ability), () -> super.visit(cost),
+                ZoneType.Hand);
         }
 
         @Override
@@ -832,12 +889,17 @@ public class ReplayAiController extends ObservedAiController {
             if (cost.payCostFromSource()) {
                 return super.visit(cost);
             }
-            return recorded(cost, valid(cost, List.of(ZoneType.Battlefield)), cost.getAbilityAmount(ability), () -> super.visit(cost));
+            return recorded(cost, valid(cost, List.of(ZoneType.Battlefield)), cost.getAbilityAmount(ability), () -> super.visit(cost),
+                ZoneType.Battlefield);
         }
 
         @Override
         public forge.game.cost.PaymentDecision visit(forge.game.cost.CostTapType cost) {
-            return recorded(cost, valid(cost, List.of(ZoneType.Battlefield)), cost.getAbilityAmount(ability), () -> super.visit(cost));
+            if (ahead) {
+                return super.visit(cost); // tapping moves nothing the record would show
+            }
+            return recorded(cost, valid(cost, List.of(ZoneType.Battlefield)), cost.getAbilityAmount(ability), () -> super.visit(cost),
+                ZoneType.Battlefield);
         }
     }
 

@@ -562,6 +562,39 @@ class SearchScenarioTest {
     }
 
     /**
+     * Narset, Parter of Veils' -2 looks at the top four and lets the seat take a noncreature, nonland card: the root
+     * lists only the cards it may take, but the seat saw all four. The others were dealt anew in every copy, so the copies
+     * offered other cards and no simulation met the root (gen1 Azorius search cell, 2026-12-12: 2 "search failed").
+     */
+    @Test
+    void aDigIsSearchedWithEveryCardItShows() throws Exception {
+        int roots = 0;
+        StringBuilder why = new StringBuilder();
+        for (String name : new String[] {"search-dig-0", "search-dig-1", "search-dig-2"}) {
+            Scenario s = new Scenario(name, 5, 0);
+            s.seat(0).deck("Island", 22).deck("Plains", 22).deck("Lightning Bolt", 12).deck("Narset, Parter of Veils", 4)
+                .library("Island", "Lightning Bolt", "Plains", "Lightning Bolt", "Plains", "Island", "Island", "Plains")
+                .hand()
+                .battlefieldWith("Narset, Parter of Veils", "loyalty", 9)
+                .battlefield("Island", "Plains");
+            s.seat(1).deck("Forest", 60)
+                .library("Forest", "Forest", "Forest", "Forest")
+                .hand("Forest")
+                .battlefield("Forest");
+            s.search = SearchConfig.of(24);
+            ShadowGame.Result r = s.play(4);
+            LiveShadow.Stats st = s.stats;
+            String line = st.line();
+            System.out.println("search dig scenario " + name + ": " + line);
+            roots += st.search.getOrDefault("root CHOOSE_CARDS", 0);
+            why.append(name).append(": ").append(line).append("; ");
+            assertEquals(st.simulations, st.backedUp, line);
+            assertEquals(r.decisions, r.decisionsMatched, line);
+        }
+        assertTrue(roots > 0, "Narset's dig was never searched: " + why);
+    }
+
+    /**
      * 2026-11-30 (thread-mode run tr-5-g3, "replay differs at step 3", search failed): a fetch land cracked with Preordain
      * on the stack, then Preordain's scry. The scry root is searched from the anchor taken at the fetch's activation,
      * so each copy replays the fetch: its land choice by the card (the chosen land has a new ID since, and by index the

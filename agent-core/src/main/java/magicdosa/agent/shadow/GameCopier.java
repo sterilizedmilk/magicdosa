@@ -205,6 +205,11 @@ public class GameCopier {
 
         pt = CopyCost.t(); pb = CopyCost.b();
         copyGameState(newGame, aiPlayer);
+        // Zone.add counts a nontoken permanent card put into a graveyard as descended; the copy's graveyards are
+        // filled after the count was copied, so each copy (and each copy of a copy) counted them again
+        for (Map.Entry<Player, Player> e : playerMap.entrySet()) {
+            e.getValue().setDescended(e.getKey().getDescended());
+        }
         CopyCost.add("c02.gameState(cards)", pt, pb);
         pt = CopyCost.t(); pb = CopyCost.b();
         copyManaPools(newGame);
@@ -371,6 +376,7 @@ public class GameCopier {
                 stackMap.put(origSa, newSa);
             } else if (newSa != null) {
                 newSa.setActivatingPlayer(map.map(origSa.getActivatingPlayer()));
+                castChoices(origSa, newSa);
                 if (origSa.usesTargeting()) {
                     try {
                         for (GameObject o : origSa.getTargets()) {
@@ -424,6 +430,23 @@ public class GameCopier {
      * copy's graveyard and could be cast again (mxs-32-g2 turn 8: the copy offered flashback where the real game passed,
      * 36 roots that did not match and 24 failed simulations at the scry that followed).
      */
+    /**
+     * What was chosen when the spell or ability was cast or activated and is read as it resolves: X and the optional
+     * costs paid (kicker). The copy's ability is the copied card's own (found by its text), which holds neither. Before,
+     * a Chord of Calling cast for X=1 resolved in every copy with X=0 and offered only the mana value 0 creatures, so
+     * the search root never matched (gen1 Yawgmoth search cell, 2026-12-12: all 10 "search failed").
+     */
+    private static void castChoices(SpellAbility origSa, SpellAbility newSa) {
+        if (origSa.getXManaCostPaid() != null) {
+            newSa.setXManaCostPaid(origSa.getXManaCostPaid());
+        }
+        for (forge.game.spellability.OptionalCost c : origSa.getOptionalCosts()) {
+            if (!newSa.isOptionalCostPaid(c)) {
+                newSa.addOptionalCost(c);
+            }
+        }
+    }
+
     private void castAs(Card origCard, SpellAbility origSa, Card newCard, SpellAbility newSa) {
         if (newCard == null || !origSa.isSpell() || origCard.getCastSA() == null) {
             return;
@@ -896,11 +919,12 @@ public class GameCopier {
             // an effect's own triggers and replacements (copy fidelity 2026-12-02): Expressive Iteration's play
             // permission ends when the exiled card leaves exile (its ForgetOnMoved / ForgetOnCast triggers); without
             // them a copy kept the effect after the card was cast, and its root showed an effect the real one had not
+            final Card effect = newCard;
             for (forge.game.trigger.Trigger t : c.getTriggers()) {
-                newCard.addTrigger(t.copy(newCard, false));
+                newCard.addTrigger(keepOverridingState(t, () -> t.copy(effect, false)));
             }
             for (forge.game.replacement.ReplacementEffect re : c.getReplacementEffects()) {
-                newCard.addReplacementEffect(re.copy(newCard, false));
+                newCard.addReplacementEffect(keepOverridingState(re, () -> re.copy(effect, false)));
             }
         }
 
@@ -1467,6 +1491,25 @@ public class GameCopier {
         return UNMAPPED;
     }
 
+    /**
+     * Forge's {@code Trigger.copy} and {@code ReplacementEffect.copy} clone the trait shallowly and then set the card
+     * state on the clone, which {@code TriggerReplacementBase.setCardState} passes on to the overriding ability: still
+     * the original's at that point. So a copy wrote the trait's card state into the original game's overriding ability
+     * (a "next turn" delayed trigger's Execute lost its card state on the first copy, and later copies of the same game
+     * differed from the first; upstream candidate). The original's value is put back after the copy.
+     */
+    static <T> T keepOverridingState(forge.game.TriggerReplacementBase from, java.util.function.Supplier<T> copy) {
+        SpellAbility over = from.getOverridingAbility();
+        forge.game.card.CardState saved = over == null ? null : over.getCardState();
+        try {
+            return copy.get();
+        } finally {
+            if (over != null && over.getCardState() != saved) {
+                over.setCardState(saved);
+            }
+        }
+    }
+
     /** A copy of a delayed trigger bound to the copy's source card and players; null when its source has no copy. */
     private forge.game.trigger.Trigger copyTrigger(forge.game.trigger.Trigger t) {
         Card host = t.getHostCard();
@@ -1485,7 +1528,9 @@ public class GameCopier {
             Player activator = over.getActivatingPlayer() == null ? null : playerMap.get(over.getActivatingPlayer());
             newOver = activator == null ? over.copy(newHost, true) : over.copy(newHost, activator, true);
         }
-        forge.game.trigger.Trigger c = t.copy(newHost, true, false, newOver);
+        final Card host0 = newHost;
+        final SpellAbility over0 = newOver;
+        forge.game.trigger.Trigger c = keepOverridingState(t, () -> t.copy(host0, true, false, over0));
         if (t.getSpawningAbility() != null) {
             SpellAbility spawn = t.getSpawningAbility().copy(newHost, true);
             Player activator = spawn.getActivatingPlayer() == null ? null : playerMap.get(spawn.getActivatingPlayer());
@@ -1753,7 +1798,7 @@ public class GameCopier {
         SpellAbility newOver = over == null ? null
             : over.getActivatingPlayer() == null ? over.copy(newHost, true)
             : over.copy(newHost, playerMap.get(over.getActivatingPlayer()), true);
-        forge.game.trigger.Trigger newTrigger = t.copy(newHost, true, false, newOver);
+        forge.game.trigger.Trigger newTrigger = keepOverridingState(t, () -> t.copy(newHost, true, false, newOver));
         Player decider = w.getDecider() == null ? null : playerMap.get(w.getDecider());
         forge.game.trigger.WrappedAbility out = new forge.game.trigger.WrappedAbility(newTrigger, newInner, decider);
         out.setActivatingPlayer(activator);

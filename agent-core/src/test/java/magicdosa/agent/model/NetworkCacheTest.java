@@ -108,6 +108,33 @@ class NetworkCacheTest {
     }
 
     @Test
+    void aLaterSearchStartsWithTheEarlierSearchsAnswers() {
+        Fake net = new Fake();
+        NetworkCache first = new NetworkCache(net, NetworkCache.Mode.ON);
+        Evaluator.Evaluation a = first.view("x").evaluate(request(3), List.of(0, 1), List.of());
+        NetworkCache second = new NetworkCache(net, NetworkCache.Mode.ON, first);
+        assertEquals(true, second.carriedOver());
+        Evaluator.Evaluation b = second.view("x").evaluate(request(3), List.of(0, 1), List.of());
+        second.view("x").evaluate(request(4), List.of(0, 1), List.of());
+        assertEquals(2, net.runs); // request 3 answered from the first search's entry
+        assertEquals(a.value(), b.value());
+        assertArrayEquals(a.priors(), b.priors());
+        assertEquals(1, second.carriedHits());
+        assertEquals(2, second.entries());
+    }
+
+    @Test
+    void anotherNetworkOrModeStartsEmpty() {
+        Fake net = new Fake();
+        NetworkCache first = new NetworkCache(net, NetworkCache.Mode.ON);
+        first.view("x").evaluate(request(3), List.of(0, 1), List.of());
+        assertEquals(false, new NetworkCache(new Fake(), NetworkCache.Mode.ON, first).carriedOver());
+        assertEquals(false, new NetworkCache(net, NetworkCache.Mode.VERIFY, first).carriedOver());
+        assertEquals(false, new NetworkCache(net, NetworkCache.Mode.ON, null).carriedOver());
+        assertEquals(0, new NetworkCache(net, NetworkCache.Mode.ON, new NetworkCache(net, NetworkCache.Mode.ON)).entries());
+    }
+
+    @Test
     void offIsTheNetworkItself() {
         Fake net = new Fake();
         assertSame(net, new NetworkCache(net, NetworkCache.Mode.OFF).view("x"));

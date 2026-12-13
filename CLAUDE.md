@@ -137,7 +137,7 @@ vocab 3). 최종 게이트 fin4: 16조합×60 네 가지(순수 Forge AI, 결정
 https://claude.ai/artifact/NRbTKugmT5UTSKjephvyod
 
 3단계(탐색, IS-MCTS) 완료(2026-11-29 승인, main 79c26b4, protocol 20 / encoder 5 / vocab 3 / shard schema 3).
-4단계 준비 중 현재 main(12-03): protocol 32 / encoder 10(규칙 계산 입력: 대상별 결과, 이번 턴 최대 피해, 라이브러리 요약, 공개된 상대 손패 시전 가능, 대체 비용; `metrics/encoder10-1202.md`) / vocab 7(12-01, 네 덱 구성) / model 3 / shard schema 7, Forge는 최신 master에
+4단계 준비 중 현재 main(12-13): protocol 48(변경 이력은 `Versions.PROTOCOL` 주석) / encoder 11(encoder 10 규칙 계산 입력에 더해 고른 짝의 반대편, 킥커, 추가 전투, 소유자가 본 라이브러리 위 등; `docs/encoder.md`) / vocab 7(12-01, 네 덱 구성) / model 3 / shard schema 16, Forge는 최신 master에
 로컬 패치 커밋 bb13cb2(2.0.17-SNAPSHOT, 게임별 ID 카운터·`AiCache`; `forge-patches/`로 재생성, 로컬 전용이라 `git submodule update`만으로는
 못 받는다). Forge 2.0.16 시절의 기준선·시드 결과는 이어지지 않는다. encoder 6은 전투 계산 특징값
 `CombatSummary`(11-29 지시 2번), encoder 7은 입력 보강(결정 맥락 토큰, 쓸 수 있는 마나, 현재 특성, 속성 목록; `docs/encoder.md`),
@@ -150,7 +150,8 @@ https://claude.ai/artifact/X9GiZ2yndHnp2bYKHTea1i
 
 탐색의 현재 기본값(3단계에서 정한 것, 계속 유지):
 - 기본 탐색은 Gumbel(루트 순차 반감, 비루트 completed-Q, Q 정규화, 사전확률 로짓 0, 정책 헤드 미사용; 11-28 지시 "Gumbel v2").
-  같은 카드 후보는 루트에서 한 팔로 묶는다(끄기 `-Dmagicdosa.search.rootArms=false`). 게이트·평가는 Gumbel 노이즈 끔,
+  같은 카드 후보는 루트에서 한 팔로 묶는다(끄기 `-Dmagicdosa.search.rootArms=false`). 한 반감 라운드의 팔들은 같은 딜(숨은 카드)로 비교한다
+  (common deals, 12-13 결정, 끄기 `-Dmagicdosa.search.commonDeals=false`). 게이트·평가는 Gumbel 노이즈 끔,
   자가 대국은 `-Dmagicdosa.search.gumbelNoise=true`. UCB1은 비교용 스위치.
 - 구현 메모는 `docs/search.md`, 성능은 `docs/search-perf.md`, 신경망 추론은 `docs/inference.md`.
 - 실행: `--policy search --budget-per-candidate 12 --budget-multiplier 1|2|4`(예산은 시뮬레이션 수, 시간 아님).

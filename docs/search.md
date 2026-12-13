@@ -293,6 +293,7 @@ comparison switch `-Dmagicdosa.search.algorithm=ucb1`.
   floor(n / (rounds * remaining)) simulations per remaining candidate (at least 1), the last round the rest; after a
   round the better half by g + logits + sigma(q_hat) stays (the root's mean completes unvisited ones). Every started
   simulation counts, so at most n run. The answer: the best remaining candidate by the same score, ties by the seed.
+  The arms of a round are compared on shared deals by default (below, "Common deals").
 - **Below the root** (the other seat's nodes too): argmax over the actions available in the simulation's sample of
   pi'(a) - N(a) / (1 + sum_b N(b)), pi' = softmax(logits + sigma(q_tilde)), v_mix completing unvisited
   actions; availability counted as before; no progressive widening; ties by the simulation's seeded random. Later
@@ -1020,3 +1021,20 @@ the public state the real game reached (`SubtreeCarry`, `-Dmagicdosa.search.carr
   -18% ms per decision on roots-p40, and an SPRT against main (carry off), stopped at 240 matches by user decision
   (speed changes are gated on non-inferiority): 55.8% (Wilson 49.5-62.0%), LLR +0.78; refusals, unintended fallbacks
   and shadow errors 0 on both sides; search ms per search 1351 vs 1715 in the same games.
+
+## Common deals: the arms of a halving round share their deals (2026-12-13 user decision, protocol 48, shard schema 16)
+
+User: "기본값으로 가자 성능저하 없으면 안할이유가 없지" (after metrics/search-efficiency-1212.md, option A, and the
+50-game check metrics/commondeals-h2h-1213/report.md). Within one sequential-halving round the i-th simulation of every
+arm draws its deal, and the copy's own random numbers, from one seed (search seed, round, i); the tree walk keeps the
+simulation's own random. Every arm of a round is then valued on the same hidden cards (common random numbers), so the
+round's comparison carries less deal noise. Nothing else changes: the same simulations, the same budget, the same cost.
+
+- `-Dmagicdosa.search.commonDeals` (`IsMcts.COMMON_DEALS`), **on by default**; `false` restores independent deals, the
+  search before visit for visit (the deal's random is split off the simulation's random in the same order). UCB1 has no
+  rounds: it always deals independently.
+- Recorded: SearchRun.common_deals (true when the Gumbel search used it), shard column `search_common_deals`
+  (0 older shards, UCB1, no search).
+- Measured (search-efficiency-1212, 120 roots x 4 seeds, gen1, 1x): the 1x pick equal to the 4x pick 80.0% off vs 84.8%
+  on (roots better 22 vs 8, p 0.016); the spread of the top-two Q gap across seeds 0.62x. Izzet mirror h2h, 1x each
+  (commondeals-h2h-1213, 52 games): on won 59.6% (Wilson 46-72%), ms per decision equal.
