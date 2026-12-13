@@ -863,7 +863,10 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
                 Set<Integer> inTop = new java.util.HashSet<>(top);
                 for (int k = 0; k < top.size(); k++) {
                     int n = top.get(k);
-                    if (n >= 0 && (at.containsKey(n) ? seenNow.contains(n) : knownOutside(shadow, n, viewerNow))) {
+                    // a card of the root seat's own block that is in its library now unseen (a dig's look, the library
+                    // shuffled since: sfAzoriousControl-8-g1, Monumental Henge then Arid Mesa) was seen there by the seat
+                    boolean ownLook = OWN_LOOKS_ON_TOP && seat == root.getSeat();
+                    if (n >= 0 && (at.containsKey(n) ? seenNow.contains(n) || ownLook : knownOutside(shadow, n, viewerNow))) {
                         seen.putIfAbsent(n, k);
                     }
                 }
@@ -1253,6 +1256,13 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
         return arrange(shuffled, Card::getId, seenAtRoot.getOrDefault(seat, Map.of()),
             knownLeft.getOrDefault(seat, Set.of()), SHUFFLE_ORDER ? taken : null);
     }
+
+    /**
+     * Whether the cards of the root seat's own anchor block ({@link Anchor#tops}: taken or looked at from the top, all seen
+     * by the seat) that are in its library at the root, unseen there, go back to their places in the block (default on,
+     * 12-13). Off ({@code magicdosa.search.ownLooksOnTop=false}): dealt at random, as before.
+     */
+    public static volatile boolean OWN_LOOKS_ON_TOP = !"false".equals(System.getProperty("magicdosa.search.ownLooksOnTop"));
 
     /**
      * Whether a shuffle before the root puts the known cards taken after it on top in the record's order ({@link

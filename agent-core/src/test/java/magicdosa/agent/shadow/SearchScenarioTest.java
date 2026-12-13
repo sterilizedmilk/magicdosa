@@ -1258,6 +1258,112 @@ class SearchScenarioTest {
     }
 
     /**
+     * Replay fidelity (12-13, sfAzoriousControl-8-g1 decision 153): with Arid Mesa's ability on the stack, Monumental Henge
+     * looks at the top five (no historic card among them: no choice), then the Mesa's search shuffles the library and the
+     * fetched Meticulous Archive's surveil is the root. At the root the five are somewhere in the shuffled library, unseen
+     * there, yet the root seat saw them on top at the anchor: they go back there ({@code ForgeSearchGame.OWN_LOOKS_ON_TOP}).
+     * Off: the copy deals its top five at random, a Narset among them makes the Henge ask a choice the game never had
+     * ("replay differs ... recorded CHOOSE_CARDS/n, asked CHOOSE_CARDS/1").
+     */
+    @Test
+    void ownDigLooksBeforeAShuffleGoBackOnTop() throws Exception {
+        boolean before = magicdosa.agent.search.ForgeSearchGame.OWN_LOOKS_ON_TOP;
+        try {
+            magicdosa.agent.search.ForgeSearchGame.OWN_LOOKS_ON_TOP = true;
+            java.util.Map<String, Integer> fixed = digThenFetch(true);
+            assertTrue(fixed.keySet().stream().noneMatch(k -> k.contains("replay differs")), "placed: " + fixed);
+            magicdosa.agent.search.ForgeSearchGame.OWN_LOOKS_ON_TOP = false;
+            java.util.Map<String, Integer> dealt = digThenFetch(false);
+            assertTrue(dealt.keySet().stream().anyMatch(k -> k.contains("replay differs")), "dealt at random: " + dealt);
+        } finally {
+            magicdosa.agent.search.ForgeSearchGame.OWN_LOOKS_ON_TOP = before;
+        }
+    }
+
+    /** The problems of the searches after Monumental Henge's look and Arid Mesa's search, both in one priority round. */
+    private static java.util.Map<String, Integer> digThenFetch(boolean strict) throws Exception {
+        Scenario s = new Scenario("search-dig-then-fetch", 5, 0);
+        s.saltedLibraryIds = true;
+        s.seat(0).deck("Island", 20).deck("Plains", 10).deck("Meticulous Archive", 4).deck("Narset, Parter of Veils", 8)
+            .deck("Monumental Henge", 4).deck("Arid Mesa", 4)
+            .library("Island", "Island", "Island", "Island", "Island", "Meticulous Archive",
+                "Narset, Parter of Veils", "Narset, Parter of Veils", "Narset, Parter of Veils", "Narset, Parter of Veils")
+            .hand("Island")
+            .battlefield("Plains", "Plains", "Plains", "Plains", "Monumental Henge", "Arid Mesa");
+        s.seat(1).deck("Mountain", 60)
+            .library("Mountain", "Mountain", "Mountain", "Mountain")
+            .hand("Mountain")
+            .battlefield("Mountain", "Mountain");
+        s.search = SearchConfig.of(4);
+        int[] step = {0}; // 0: crack the Mesa, 1: the Henge's look (the Mesa on the stack), 2: fetch, 3: surveil, 4: done
+        s.script = r -> {
+            var o = r.getObservation();
+            java.util.function.Function<String, Integer> named = name -> {
+                for (int i = 0; i < r.getCandidatesCount(); i++) {
+                    var c = r.getCandidates(i);
+                    long id = c.hasCastSpell() ? c.getCastSpell().getCardId() : c.hasActivateAbility()
+                        ? c.getActivateAbility().getSourceId() : c.hasTarget() ? c.getTarget().getEntityId() : c.getCardId();
+                    if (c.hasActivateAbility() && c.getActivateAbility().getManaAbility()) {
+                        continue;
+                    }
+                    if (o.getObjectsList().stream().anyMatch(g -> g.getId() == id && g.getCharacteristics().getName().equals(name))) {
+                        return i;
+                    }
+                }
+                return -1;
+            };
+            int pick = -1;
+            var type = r.getType();
+            String prompt = r.getContext().getEnginePrompt().toLowerCase();
+            if (type == magicdosa.protocol.v1.DecisionType.DECISION_TYPE_PRIORITY && step[0] == 0 && r.getSeat() == 0
+                    && o.getGame().getStep() == magicdosa.protocol.v1.Step.STEP_MAIN1 && o.getStackCount() == 0) {
+                pick = named.apply("Arid Mesa");
+            } else if (type == magicdosa.protocol.v1.DecisionType.DECISION_TYPE_PRIORITY && step[0] == 1 && r.getSeat() == 0
+                    && o.getStackCount() > 0) {
+                pick = named.apply("Monumental Henge");
+            } else if (type == magicdosa.protocol.v1.DecisionType.DECISION_TYPE_CHOOSE_CARDS && step[0] == 2) {
+                pick = named.apply("Meticulous Archive");
+            } else if (type == magicdosa.protocol.v1.DecisionType.DECISION_TYPE_CHOOSE_CARDS && step[0] == 3
+                    && prompt.contains("graveyard")) {
+                pick = 0; // the Archive's surveil: the top card to the graveyard
+            } else if (type == magicdosa.protocol.v1.DecisionType.DECISION_TYPE_PRIORITY && step[0] < 4) {
+                for (int i = 0; i < r.getCandidatesCount(); i++) {
+                    if (r.getCandidates(i).hasPass()) {
+                        return magicdosa.protocol.v1.DecisionResponse.newBuilder().setGameId(r.getGameId())
+                            .setDecisionId(r.getDecisionId()).addChosen(i).build(); // nothing else in between
+                    }
+                }
+            }
+            if (pick >= 0) {
+                step[0]++;
+            }
+            return pick < 0 ? null : magicdosa.protocol.v1.DecisionResponse.newBuilder().setGameId(r.getGameId())
+                .setDecisionId(r.getDecisionId()).addChosen(pick).build();
+        };
+        magicdosa.agent.model.LeafNetwork.use(new FlatNetwork(), "flat");
+        try {
+            ShadowGame.Result r = s.play(1);
+            LiveShadow.Stats st = s.stats;
+            java.util.Map<String, Integer> out = new java.util.TreeMap<>();
+            st.search.forEach((k, v) -> {
+                if (k.startsWith("root observation content diff") || k.startsWith("problem") || k.contains("shuffled before")) {
+                    out.put(k, v);
+                }
+            });
+            String why = "step " + step[0] + " " + st.line() + " counts " + out + " samples: " + r.samples;
+            System.out.println("dig then fetch scenario: " + why);
+            assertTrue(step[0] >= 4, why);
+            assertTrue(st.search.getOrDefault("replay: library shuffled before the root", 0) > 0, why);
+            if (strict) {
+                assertEquals(r.decisions, r.decisionsMatched, why);
+            }
+            return out;
+        } finally {
+            magicdosa.agent.model.LeafNetwork.use(null, "");
+        }
+    }
+
+    /**
      * Search noise (2026-12-05, metrics/search-noise-1205.md): a fetch whose arms the value network values within a hair
      * of each other. The prior puts 90% on the lands; the network's value grows by 0.002 for each card left in the root
      * seat's library, so finding nothing ("done") is valued 0.002 above either land at the turn boundary, every
