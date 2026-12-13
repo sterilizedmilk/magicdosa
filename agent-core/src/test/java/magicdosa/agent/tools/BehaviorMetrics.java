@@ -44,9 +44,13 @@ import java.util.stream.Stream;
  *   <li>Confirmed kill not closed: turns in which the seat's attack declaration got the kill checker's KILL verdict
  *       ({@code DecisionResponse.kill_check}, protocol 17+) and the seat did not win that turn. Older logs: n/a.</li>
  *   <li>Free damage missed: the seat's attack declarations with at least one attack candidate while the opponent had no
- *       untapped creature on the battlefield (a potential blocker), where the seat declared no attacker.</li>
+ *       untapped creature on the battlefield (a potential blocker), where the seat declared no attacker. Declarations in
+ *       a lost or crack-back position (the seat's search root value at most {@link #LOST}, or the opponent's creatures'
+ *       power at least the seat's life) are counted apart (2026-12-13).</li>
  *   <li>Land not played: the seat's own turns in which a PRIORITY request offered a land play and the seat played no
- *       land that turn (the game's last turn left out: it did not end).</li>
+ *       land that turn (the game's last turn left out: it did not end). A turn counts only if a land's front face was
+ *       offered and not every such land was used from the hand by an ability of its own (channel, cycling) that turn:
+ *       a modal double-faced spell's land back alone is not a land drop to miss (2026-12-13).</li>
  *   <li>Pass share: PRIORITY requests with a real alternative (a candidate other than pass and mana abilities) answered
  *       with pass.</li>
  *   <li>Game length in turns; and, in games where the seat's value reached 0.9 (search root value, or the value head
@@ -58,6 +62,8 @@ import java.util.stream.Stream;
  */
 public final class BehaviorMetrics {
     public static final double CONFIDENT = 0.9;
+    /** ②: a declaration at or below this search root value is in a lost position. */
+    public static final double LOST = 0.05;
 
     /** Card facts from outside the log: whether a battlefield object is a creature; names and faces when known. */
     public interface Types {
@@ -84,6 +90,8 @@ public final class BehaviorMetrics {
         public int killNotClosed;
         public int freeCombats;
         public int freeMissed;
+        public int freeLostCombats;     // ② declarations in a lost or crack-back position, counted apart
+        public int freeLostMissed;
         public int landTurns;
         public int landMissed;
         public int priorityChoices;
@@ -114,6 +122,8 @@ public final class BehaviorMetrics {
             killNotClosed += o.killNotClosed;
             freeCombats += o.freeCombats;
             freeMissed += o.freeMissed;
+            freeLostCombats += o.freeLostCombats;
+            freeLostMissed += o.freeLostMissed;
             landTurns += o.landTurns;
             landMissed += o.landMissed;
             priorityChoices += o.priorityChoices;
@@ -193,6 +203,8 @@ public final class BehaviorMetrics {
             Set<Integer> killTurns = new HashSet<>();
             Set<Integer> killExact = new HashSet<>();
             Set<Integer> landOffered = new HashSet<>();
+            Map<Integer, Set<Long>> frontLands = new HashMap<>();   // turn -> lands offered by their front face
+            Map<Integer, Set<Long>> usedFromHand = new HashMap<>(); // turn -> of those, used by their own ability
             int confidentTurn = -1;
             for (LogRecord r : records) {
                 if (!r.hasDecision() || r.getDecision().getRequest().getSeat() != seat
@@ -227,11 +239,14 @@ public final class BehaviorMetrics {
                             o.getZone() == Zone.ZONE_BATTLEFIELD && o.getControllerSeat() != seat && !o.getTapped()
                                 && types.isCreature(o));
                         if (canAttack && !blocker) {
-                            t.freeCombats++;
                             boolean attacked = d.getAppliedList().stream()
                                 .anyMatch(i -> i < q.getCandidatesCount() && q.getCandidates(i).hasAttack());
-                            if (!attacked) {
-                                t.freeMissed++;
+                            if (lostOrCrackBack(d, seat, types)) {
+                                t.freeLostCombats++;
+                                t.freeLostMissed += attacked ? 0 : 1;
+                            } else {
+                                t.freeCombats++;
+                                t.freeMissed += attacked ? 0 : 1;
                             }
                         }
                     }
@@ -264,6 +279,19 @@ public final class BehaviorMetrics {
                         if (q.getObservation().getGame().getActiveSeat() == seat
                             && q.getCandidatesList().stream().anyMatch(Candidate::hasPlayLand)) {
                             landOffered.add(turn);
+                            Set<Long> front = frontLands.computeIfAbsent(turn, k -> new HashSet<>());
+                            for (Candidate c : q.getCandidatesList()) {
+                                if (c.hasPlayLand() && c.getPlayLand().getLand().getFace() <= 1) {
+                                    front.add(c.getPlayLand().getCardId());
+                                }
+                            }
+                            for (int i : d.getAppliedList()) {
+                                if (i < q.getCandidatesCount() && q.getCandidates(i).hasActivateAbility()
+                                    && front.contains(q.getCandidates(i).getActivateAbility().getSourceId())) {
+                                    usedFromHand.computeIfAbsent(turn, k -> new HashSet<>())
+                                        .add(q.getCandidates(i).getActivateAbility().getSourceId());
+                                }
+                            }
                         }
                         boolean alternative = q.getCandidatesList().stream().anyMatch(c -> !c.hasPass()
                             && !(c.hasActivateAbility() && c.getActivateAbility().getManaAbility()));
@@ -299,6 +327,10 @@ public final class BehaviorMetrics {
             t.killTurnsApproximate = killTurns.size() - killExact.size();
             Set<Integer> played = landPlays.getOrDefault(seat, Set.of());
             for (int turn : landOffered) {
+                Set<Long> front = frontLands.getOrDefault(turn, Set.of());
+                if (front.isEmpty() || usedFromHand.getOrDefault(turn, Set.of()).containsAll(front)) {
+                    continue; // no land drop to miss: a modal spell's land back only, or the land used for its ability
+                }
                 if (turn != over.getTurns()) {
                     t.landTurns++;
                     if (!played.contains(turn)) {
@@ -417,6 +449,30 @@ public final class BehaviorMetrics {
      * its budget equals the request's candidate count (or the step's, which can be smaller: later steps of a
      * multi-pick, merged identical candidates). A seat whose every searched step is one is reported as "value-greedy".
      */
+    /**
+     * ②: the declaring seat's search valued the root at most {@link #LOST}, or the opponent's creatures on the
+     * battlefield (they untap for the crack-back) have at least the seat's life in power.
+     */
+    static boolean lostOrCrackBack(DecisionRecord d, int seat, Types types) {
+        for (DecisionStep st : d.getResponse().getStepsList()) {
+            if (st.getMethod().hasRan() && st.getMethod().getRan().getRootValue() <= LOST) {
+                return true;
+            }
+        }
+        var obs = d.getRequest().getObservation();
+        if (seat >= obs.getPlayersCount()) {
+            return false;
+        }
+        int life = obs.getPlayers(seat).getLife();
+        int power = 0;
+        for (var o : obs.getObjectsList()) {
+            if (o.getZone() == Zone.ZONE_BATTLEFIELD && o.getControllerSeat() != seat && o.hasPower() && types.isCreature(o)) {
+                power += Math.max(0, o.getPower());
+            }
+        }
+        return power >= life;
+    }
+
     static boolean oneSimulationPerCandidate(DecisionStep st, int requestCandidates) {
         var ran = st.getMethod().getRan();
         return ran.getAlgorithm() != SearchAlgorithm.SEARCH_ALGORITHM_GUMBEL && ran.getBudget() > 0
@@ -453,7 +509,8 @@ public final class BehaviorMetrics {
             (double) t.confidentTurnsToEnd / t.confidentGames, t.confidentGames, 100.0 * t.confidentWins / t.confidentGames);
         return "| " + matchup + " | " + mode + " | " + t.games + " | "
             + String.format(Locale.ROOT, "%.1f", 100.0 * t.wins / Math.max(1, t.games)) + " | " + kill + " | "
-            + share(t.freeMissed, t.freeCombats) + " | " + share(t.landMissed, t.landTurns) + " | "
+            + share(t.freeMissed, t.freeCombats) + (t.freeLostCombats == 0 ? "" : "; lost or crack-back "
+                + share(t.freeLostMissed, t.freeLostCombats)) + " | " + share(t.landMissed, t.landTurns) + " | "
             + share(t.passed, t.priorityChoices) + " | "
             + String.format(Locale.ROOT, "%.1f", (double) t.turns / Math.max(1, t.games)) + " | " + confident + " | "
             + ManaWaste.burnedCell(t.mana, t.games, t.turns) + " | " + ManaWaste.screwCell(t.mana, t.games) + " | "

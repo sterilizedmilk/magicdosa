@@ -39,10 +39,16 @@ records are never read.
   battlefield. The metric is the share in which the seat declared no attacker. Creature types come from token
   characteristics, or else from the Forge card script of the card's oracle id. Face-down objects and cards of unknown
   type count as possible blockers. Effects such as "can't block" and creature lands that are not yet animated are not
-  modelled.
+  modelled. Since 2026-12-13 declarations in a lost or crack-back position are counted apart and printed after the
+  share as `lost or crack-back k/n`. Lost means the seat's search root value was at most 0.05. Crack-back means the
+  opponent's creatures on the battlefield had at least the seat's life in power. Holding back there is not free damage
+  missed (humanlike-1213: 6 of the Izzet baseline's 16).
 - **③ Land not played:** this covers the seat's own turns in which a PRIORITY request offered a land play (so a land
   was in hand and no land had been played yet). The metric is the share in which the seat played no land that turn.
-  The game's last turn is left out, because it did not end.
+  The game's last turn is left out, because it did not end. Since 2026-12-13 a turn counts only if a land's front face
+  was offered and not every such land was used from the hand by an ability of its own that turn (channel, cycling).
+  A modal double-faced spell whose back face is a land (Sink into Stupor) is not a land drop to miss, and neither is
+  Otawara channelled (humanlike-1213: 15 of the Azorius baseline's 45).
 - **④ Pass share:** this covers PRIORITY requests with a real alternative, meaning at least one candidate other than
   pass and mana abilities. The metric is the share answered with pass.
 - **⑤ Game length:** the mean of `GameOver.turns` (both seats' turns counted).
