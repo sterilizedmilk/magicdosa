@@ -580,7 +580,9 @@ def test_threads_mode_one_jvm_plays_every_matchup_of_a_budget_setting_on_its_lan
     rows = [ln.split() for ln in f.read_text().splitlines()]
     assert [int(r[0]) for r in rows] == list(range(417))
     same = league.matchup_layout(FOUR, {}, 417, plan["seed"])  # the processes-mode layout, in one file
-    assert [tuple(r[1:]) for r in rows] == [(d0, d1) for d0, d1, n in same for _ in range(n)]
+    laid = [(d0, d1) for d0, d1, n in same for _ in range(n)]
+    got = [tuple(r[1:]) for r in rows]
+    assert sorted(got) == sorted(laid) and got != laid  # the same matches, shuffled (audit 1214 P1)
     # a deck on with its ratio: its matchups split by both sides' budget settings, one unit each, keys contiguous
     cfg["budget_random"] = {"on": ["RakdosMidrange.dck"],
                             "settings": {"RakdosMidrange.dck": {"full_budget_p": 0.5, "reduced_budget_fraction": 0.25}}}

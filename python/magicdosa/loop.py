@@ -42,6 +42,7 @@ import datetime as _dt
 import json
 import math
 import os
+import random
 import re
 import shlex
 import subprocess
@@ -316,6 +317,8 @@ class Loop:
                 n = sum(g[2] for g in part)
                 name = f"u{k}-mix"
                 sched = [(d0, d1) for d0, d1, c in part for _ in range(c)]
+                # the lanes take contiguous match ranges: grouped by matchup, one lane would get all of the slow ones
+                random.Random(f"selfplay-schedule:{plan['seed']}:{k}").shuffle(sched)
                 f = league.write_schedule(out / f"{name}.schedule.txt", sched, first) if not self.dry \
                     else str(out / f"{name}.schedule.txt")
                 units.append((name, first, n))
