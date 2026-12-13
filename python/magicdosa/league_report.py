@@ -310,10 +310,42 @@ def pregame_section(lg: league.League) -> str:
     return "\n".join(["", "## Mulligan", "", pm.INTRO, ""] + pm.HEADER + pm.trend_rows(gens)) + "\n"
 
 
+def calibration_section(lg: league.League, runs: str | Path) -> str:
+    """Value calibration per matchup of each generation's evaluation runs (value_calibration, audit-1214 L6): the
+    rows of league-<generation>-* runs whose leaf model is that generation's (its model.onnx SHA-256 prefix), so a run
+    with two model sides counts only the generation's. Cached in <gen dir>/value-calibration.json and recomputed when
+    the number of shard files changes. Empty when no generation has such rows."""
+    from . import value_calibration as vc
+    out = []
+    for g in lg.state["generations"]:
+        onnx = lg.model(g)
+        if not onnx.exists():
+            continue
+        dirs = sorted(glob.glob(os.path.join(str(runs), league.run_name(g, "*"))))
+        files = vc.shard_files(dirs)
+        cache = lg.gen_dir(g) / "value-calibration.json"
+        cached = json.loads(cache.read_text(encoding="utf-8")) if cache.exists() else {}
+        if cached.get("files") != len(files):
+            sha = vc.model_sha(onnx)
+            cached = {"files": len(files), "model_sha": sha, "calibration": vc.calibrate(files, sha)}
+            cache.write_text(json.dumps(cached, indent=1), encoding="utf-8")
+        out += vc.rows_md(cached["calibration"], prefix=f"{g}: ")
+    if not out:
+        return ""
+    return "\n".join(["", "## Value calibration", "",
+                      "The network's root value (shard search_root_value = SearchRun.root_estimate, the value the "
+                      "completed-Q target also uses) against the game result, on the first step of every searched "
+                      "decision of the generation's evaluation runs (league-<generation>-*), per matchup. ECE: 10 "
+                      "value bins, weighted by rows. Last column: games in which the value reached 0.9, and how many "
+                      "of them were won. Observation only (python/magicdosa/value_calibration.py).", "",
+                      vc.HEADER[0].replace("| matchup |", "| generation: matchup |"), vc.HEADER[1]] + out) + "\n"
+
+
 def write(root: str | Path, runs: str | Path) -> List[Dict]:
     lg = league.League(root)
     rs = rows(lg, runs)
-    (lg.root / "progress.md").write_text(markdown(rs) + pregame_section(lg) + budget_markdown(lg) + matchup_markdown(lg), encoding="utf-8")
+    (lg.root / "progress.md").write_text(markdown(rs) + pregame_section(lg) + calibration_section(lg, runs) + budget_markdown(lg)
+                                       + matchup_markdown(lg), encoding="utf-8")
     (lg.root / "progress.html").write_text(page(rs), encoding="utf-8")
     return rs
 

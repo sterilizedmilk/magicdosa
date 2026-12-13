@@ -58,6 +58,14 @@ records are never read.
   the first such decision to the game's end, with the game count and the win rate of those games. The value is the
   search root value for search steps, or the value head (`Diagnostics.value`) for network-alone steps when it is
   logged (it is not logged in gate-1 logs, so network rows show `-` there).
+  - Which value: for search steps ⑤ reads `SearchRun.root_value` from the log, the visit-weighted mean reward of the
+    root after the search. It does not read `SearchRun.root_estimate`, the leaf network's value of the root position
+    before the search. The shard column `search_root_value` holds the latter, despite its name (`ShardWriter`), and
+    the completed-Q value target uses it too. The two can differ a lot: q005 `fqyawgmoth-5-g1` D24 had root_value
+    0.551 and root_estimate 0.939. On gen1's Yawgmoth games against Forge AI (q005, 67 games), ⑤ counts 40 games
+    reaching 0.9, of which 25% were won. By the network's estimate, 37 games reached 0.9 and 11 were won.
+  - How well the network's estimate predicts results, per matchup (ECE, and games reaching 0.9 with their wins), is
+    the value calibration in the league's progress.md (`python -m magicdosa.value_calibration`, audit-1214 L6).
 
 - **⑥ Mana burned:** mana that sat in the seat's pool and vanished when a step ended, unused. Persisting mana never
   counts. The cell prints the mean per game turn (both seats' turns, the number the alarm reads), then the mean per
