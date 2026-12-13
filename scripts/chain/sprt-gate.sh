@@ -190,13 +190,13 @@ sprt_gate_run() {
 
 # Eval summary, search stats, BehaviorMetrics and LogText samples of a finished SPRT run (as gate-at.sh's gate_run).
 sprt_reports() {
-  local dir=$1 label=$2 name other
+  local dir=$1 label=$2 name
   name=$(basename $dir)
   { cat $dir/sprt.txt
     python "$(cygpath -w $SPRT_SCRIPTS/eval_summary.py)" "$(cygpath -w $dir)" | sed "s/trained (B)/$label (B)/; s/trained won/$label won/"
     python "$(cygpath -w $SPRT_SCRIPTS/gate_stats.py)" "$(cygpath -w $dir)" $label
-    other=$(ls -d $dir/[cr][0-9]*/shards-* 2>/dev/null | xargs -n1 basename | sed 's/^shards-//' | sort -u | grep -v "^$label$" | head -1)
-    [ -n "$other" ] && python "$(cygpath -w $SPRT_SCRIPTS/gate_stats.py)" "$(cygpath -w $dir)" $other
+    # the opposite side, if it wrote shards (gate_stats.py resolves the label to a side: sides.py)
+    python "$(cygpath -w $SPRT_SCRIPTS/gate_stats.py)" "$(cygpath -w $dir)" $label --other
   } > $dir/gate-summary.txt 2>&1
   mkdir -p $RUNS/metrics $RUNS/log-samples/$name
   ( cd $FORGE_GUI && $JAVA -Xmx1g -Dfile.encoding=UTF-8 -cp "$CP" magicdosa.agent.tools.BehaviorMetrics \

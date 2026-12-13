@@ -400,10 +400,15 @@ public final class ForgeGameSession {
         knowledge.mulligans.putAll(from.knowledge.mulligans);
         from.knowledge.seenOpponentCards.forEach((s, m) -> knowledge.seenOpponentCards.put(s, new HashMap<>(m)));
         knowledge.seenInEarlierGames = from.knowledge.seenInEarlierGames;
-        for (int s : from.agentSeats) {
-            if (agentSeats.contains(s)) {
+        for (int s : agentSeats) {
+            if (from.agentSeats.contains(s)) {
                 // a shadow's match context is the real game's (its own registered decks hold sampled 60s)
                 observations.fixMatchContext(s, from.observations.matchContext(s));
+            } else if (!from.agentSeats.isEmpty()) {
+                // the other seat of a search copy (audit 12-14 S2): the same public context, from the seat's side (its
+                // registered decks the real ones, not the shadow's sampled 60s)
+                int viewer = from.agentSeats.iterator().next();
+                observations.fixMatchContext(s, observations.forOtherSeat(from.observations.matchContext(viewer), s));
             }
         }
         if (from.firstPlayer != null) {
@@ -433,7 +438,7 @@ public final class ForgeGameSession {
                        Set<Long> seenIds) {
         int viewer = snapshot.getSeat();
         Observation o = snapshot.getObservation();
-        observations.fixMatchContext(o.getMatch());
+        observations.fixMatchContext(o.getMatch(), viewer);
         idsByCard.forEach(ids::adopt);
         ids.continueFrom(nextId);
         stream.seq.put(viewer, snapshot.getSeq());

@@ -489,4 +489,22 @@ class BehaviorMetricsTest {
         assertEquals(2, t.freeLostCombats);
         assertEquals(2, t.freeLostMissed);
     }
+    @Test
+    void crashedChunkCopiesAreReadLastSoTheRerunIsKept() {
+        // audit-1214 L10: c6.crashed.1 holds four games c6 played again; counted twice the metrics read 223 games for 219
+        java.nio.file.Path run = java.nio.file.Path.of("run");
+        java.nio.file.Path crashed = run.resolve("c6.crashed.1").resolve("lane0").resolve("ns-7-g1.pb.gz");
+        java.nio.file.Path rerun = run.resolve("c6").resolve("lane0").resolve("ns-7-g1.pb.gz");
+        java.nio.file.Path other = run.resolve("c12").resolve("ns-13-g1.pb.gz");
+        java.nio.file.Path unfinished = java.nio.file.Path.of("run.unfinished").resolve("c18").resolve("ns-19-g1.pb.gz");
+        assertEquals(true, BehaviorMetrics.crashedCopy(crashed));
+        assertEquals(true, BehaviorMetrics.crashedCopy(unfinished));
+        assertEquals(false, BehaviorMetrics.crashedCopy(rerun));
+        List<java.nio.file.Path> order = BehaviorMetrics.readingOrder(List.of(crashed, unfinished, rerun, other));
+        assertEquals(List.of(other, rerun), order.subList(0, 2));
+        assertEquals(java.util.Set.of(crashed, unfinished), java.util.Set.copyOf(order.subList(2, 4)));
+        assertEquals("ns-7-g1", BehaviorMetrics.gameId(List.of(
+            LogRecord.newBuilder().setHeader(LogHeader.newBuilder().setGameId("ns-7-g1")).build())));
+        assertEquals("", BehaviorMetrics.gameId(List.of()));
+    }
 }
