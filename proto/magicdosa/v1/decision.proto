@@ -58,6 +58,20 @@ message CandidateOutlook {
   // payment is not fixed (generic paid from a pool of several colours, hybrid, Phyrexian, X) or other costs are left out.
   AvailableMana mana_after = 3;
   TargetOutcome target = 4;           // protocol 32 (encoder 10): candidates that pick a target object or player
+  ChoiceBound bound = 5;              // protocol 49 (encoder 12 item 2b): a later step's bound this choice sets or meets
+}
+
+// protocol 49 (encoder 12 item 2b): choices whose later step checks a bound an earlier step must anticipate.
+// TARGET candidates of Prismatic Ending (mana value <= colours spent) and March of Otherworldly Light (mana value <= X):
+// need = the target's mana value, reachable = the deciding seat can pay that much now. Mystical Dispute's TARGET
+// candidates: cost_after_target, the spell's total mana cost with this target. Chord of Calling's X and Birthing
+// Ritual's sacrifice: hits = cards of the seat's library that the later pick may take with this choice.
+message ChoiceBound {
+  bool known = 1;
+  uint32 need = 2;
+  bool reachable = 3;
+  optional uint32 cost_after_target = 4;
+  optional uint32 hits = 5;
 }
 
 // protocol 32 (encoder 10 item 1): what the spell or ability being cast does to this target if chosen, by the rules on
