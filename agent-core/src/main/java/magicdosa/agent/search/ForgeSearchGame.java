@@ -442,6 +442,8 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
      * of one root differ only in how the copies number their objects; null in play.
      */
     public static volatile java.util.function.LongUnaryOperator COPY_SEED_TWEAK;
+    /** Tests only: every request a copy's session asks (either seat), as asked; null in play. */
+    public static volatile java.util.function.Consumer<DecisionRequest> COPY_REQUEST_TRACE;
 
     private static long copySessionSeed(long seed) {
         java.util.function.LongUnaryOperator t = COPY_SEED_TWEAK;
@@ -2426,6 +2428,10 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
         @Override
         public DecisionResponse decide(DecisionRequest r) {
             delegate = false;
+            java.util.function.Consumer<DecisionRequest> trace = COPY_REQUEST_TRACE;
+            if (trace != null) {
+                trace.accept(r);
+            }
             if (leafValue != null) {
                 throw new LeafReached(); // asked again after Forge caught it: keep stopping
             }

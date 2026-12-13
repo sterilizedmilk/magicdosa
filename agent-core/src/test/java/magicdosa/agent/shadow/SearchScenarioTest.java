@@ -1359,6 +1359,75 @@ class SearchScenarioTest {
         }
     }
 
+    /**
+     * Audit 12-14 S2: in a search copy the other seat's requests carry the same public match context as the root seat's
+     * (game number, score, every seat's registered 60 and 15), from that seat's side: its own 60 in this game as its
+     * current deck, the root seat's current deck not shown. Before, the copy built it from the shadow's decks, where each
+     * seat's main is its current 60: in game 2 the other seat saw the root seat's sideboarding.
+     */
+    @Test
+    void theOtherSeatInACopySeesTheRealPublicMatchContext() throws Exception {
+        Scenario s = new Scenario("search-copy-match-context", 5, 0);
+        s.gameNumber = 2;
+        s.gamesWon = new int[] {0, 1};
+        // both seats sideboarded after game 1: four Bolts in for four lands
+        s.seat(0).deck("Mountain", 30).deck("Lightning Bolt", 15).deck("Monastery Swiftspear", 15)
+            .registeredMain("Mountain", 34).registeredMain("Lightning Bolt", 11).registeredMain("Monastery Swiftspear", 15)
+            .sideboard("Lightning Bolt", 4)
+            .library("Mountain", "Lightning Bolt", "Mountain", "Monastery Swiftspear", "Mountain", "Mountain")
+            .hand("Lightning Bolt", "Monastery Swiftspear", "Mountain")
+            .battlefield("Mountain", "Mountain");
+        s.seat(1).deck("Mountain", 40).deck("Lightning Bolt", 20)
+            .registeredMain("Mountain", 44).registeredMain("Lightning Bolt", 16)
+            .sideboard("Lightning Bolt", 4)
+            .library("Mountain", "Mountain", "Mountain", "Mountain")
+            .hand("Lightning Bolt", "Lightning Bolt", "Mountain")
+            .battlefield("Mountain", "Mountain");
+        s.search = SearchConfig.of(4);
+        java.util.List<magicdosa.protocol.v1.DecisionRequest> asked = java.util.Collections.synchronizedList(new java.util.ArrayList<>());
+        magicdosa.agent.search.ForgeSearchGame.COPY_REQUEST_TRACE = asked::add;
+        magicdosa.agent.model.LeafNetwork.use(new FlatNetwork(), "flat");
+        try {
+            ShadowGame.Result r = s.play(1);
+            magicdosa.adapter.forge.CardKeys k = Scenario.keys();
+            java.util.function.BiFunction<String, Integer, magicdosa.protocol.v1.CardCount> card = (n, c) ->
+                magicdosa.protocol.v1.CardCount.newBuilder().setOracleId(k.oracleIdByName(n)).setCount(c).build();
+            java.util.Set<magicdosa.protocol.v1.CardCount> main0 = java.util.Set.of(card.apply("Mountain", 34),
+                card.apply("Lightning Bolt", 11), card.apply("Monastery Swiftspear", 15));
+            java.util.Set<magicdosa.protocol.v1.CardCount> main1 = java.util.Set.of(card.apply("Mountain", 44),
+                card.apply("Lightning Bolt", 16));
+            int[] bySeat = new int[2];
+            java.util.List<String> wrong = new java.util.ArrayList<>();
+            synchronized (asked) {
+                for (magicdosa.protocol.v1.DecisionRequest q : asked) {
+                    int seat = (int) q.getSeat();
+                    bySeat[seat]++;
+                    magicdosa.protocol.v1.MatchContext m = q.getObservation().getMatch();
+                    String why = "seat " + seat + ": " + com.google.protobuf.TextFormat.shortDebugString(m);
+                    boolean ok = m.getGameNumber() == 2 && m.getPlayersCount() == 2
+                        && m.getPlayers(0).getGamesWon() == 0 && m.getPlayers(1).getGamesWon() == 1
+                        && new java.util.HashSet<>(m.getPlayers(0).getMainList()).equals(main0)
+                        && new java.util.HashSet<>(m.getPlayers(1).getMainList()).equals(main1)
+                        // the other seat: its own 60 in this game, not the root seat's (the scenario's snapshot sets no
+                        // current deck for the root seat itself)
+                        && (seat == 0 || m.getPlayers(0).getCurrentDeckCount() == 0
+                            && m.getPlayers(1).getCurrentDeckList().stream().mapToInt(magicdosa.protocol.v1.CardCount::getCount).sum() == 60);
+                    if (!ok && wrong.size() < 3) {
+                        wrong.add(why);
+                    }
+                }
+            }
+            String why = "asked by seat " + java.util.Arrays.toString(bySeat) + " " + s.stats.line() + " wrong: " + wrong;
+            System.out.println("copy match context scenario: " + why);
+            assertTrue(bySeat[0] > 0 && bySeat[1] > 0, why);
+            assertTrue(wrong.isEmpty(), why);
+            assertEquals(r.decisions, r.decisionsMatched, why);
+        } finally {
+            magicdosa.agent.search.ForgeSearchGame.COPY_REQUEST_TRACE = null;
+            magicdosa.agent.model.LeafNetwork.use(null, "");
+        }
+    }
+
     /** The problems of the searches after Monumental Henge's look and Arid Mesa's search, both in one priority round. */
     private static java.util.Map<String, Integer> digThenFetch(boolean strict) throws Exception {
         Scenario s = new Scenario("search-dig-then-fetch", 5, 0);
