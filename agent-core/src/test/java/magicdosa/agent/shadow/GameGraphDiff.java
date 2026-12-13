@@ -72,7 +72,7 @@ final class GameGraphDiff {
             }
             if (a == b) {
                 if (gameKind(a) && r.shared.size() < 200) {
-                    r.shared.putIfAbsent(where.replaceAll("\\[\\d+]", "[]"), a.getClass().getName());
+                    r.shared.putIfAbsent(where.replaceAll("\\[\\d+]", "[]"), a.getClass().getName() + ": " + describe(a) + " at " + where);
                 }
                 continue;
             }
@@ -163,6 +163,18 @@ final class GameGraphDiff {
             }
         }
         return r;
+    }
+
+    /** What a shared object is, for finding where the copier took it over (a card state names its card). */
+    private static String describe(Object o) {
+        try {
+            if (o instanceof forge.game.card.CardState cs) {
+                return cs.getCard() + " " + cs.getStateName();
+            }
+            return String.valueOf(o);
+        } catch (RuntimeException e) {
+            return o.getClass().getSimpleName();
+        }
     }
 
     /** An object that belongs to one game: sharing one between two copies means a copy points into its source. */
