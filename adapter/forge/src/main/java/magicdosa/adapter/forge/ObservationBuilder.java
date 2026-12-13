@@ -528,6 +528,9 @@ final class ObservationBuilder {
             if (c.isPlaneswalker()) {
                 b.setLoyaltyActivatedThisTurn(c.getPlaneswalkerAbilityActivated() > 0); // protocol 36 (E7)
             }
+            if (visible) {
+                grants(b, c); // protocol 49 (encoder 12 item 2a)
+            }
             if (c.isCreature()) {
                 b.setAttackedThisTurn(c.getDamageHistory().getCreatureAttacksThisTurn() > 0); // protocol 36 (E5)
                 b.setPower(c.getNetPower()).setToughness(c.getNetToughness());
@@ -540,6 +543,46 @@ final class ObservationBuilder {
             }
         }
         return b.build();
+    }
+
+    /**
+     * Protocol 49 (encoder 12 item 2a): whether an effect removed some of the permanent's own abilities (Blood Moon's
+     * rule 305.7 land type change, "loses all abilities") and which battlefield permanents' static abilities grant it a
+     * non-keyword ability now (layer 6 trait changes; keywords are in the characteristics already).
+     */
+    private void grants(magicdosa.protocol.v1.GameObject.Builder b, Card c) {
+        boolean removed = c.hasRemoveIntrinsic();
+        java.util.Set<Long> granters = new java.util.TreeSet<>();
+        for (var cell : c.getChangedCardTraits().cellSet()) {
+            if (!(cell.getValue() instanceof forge.game.card.CardTraitChanges t)) {
+                continue;
+            }
+            removed |= t.remove() != null;
+            if (t.getAbilities().isEmpty() && t.getTriggers().isEmpty() && t.getReplacements().isEmpty()
+                    && t.getStaticAbilities().isEmpty()) {
+                continue;
+            }
+            Card host = staticHost(c.getGame(), cell.getColumnKey());
+            if (host != null && host != c) {
+                long id = session.ids().idOf(host);
+                if (id != 0) {
+                    granters.add(id);
+                }
+            }
+        }
+        b.setAbilitiesRemoved(removed).addAllGrantedByIds(granters);
+    }
+
+    /** The battlefield permanent whose static ability has this ID, or null (an effect's, or gone). */
+    private static Card staticHost(forge.game.Game game, long staticId) {
+        for (Card p : game.getCardsIn(ZoneType.Battlefield)) {
+            for (forge.game.staticability.StaticAbility st : p.getStaticAbilities()) {
+                if (st.getId() == staticId) {
+                    return p;
+                }
+            }
+        }
+        return null;
     }
 
     /** protocol 25: the values a permanent chose, as its public view shows them (a secret choice is not there yet). */

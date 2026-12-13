@@ -188,7 +188,10 @@ public final class Encoder {
             // E3, E4 (stack items): kicker payments (/3), optional costs paid (/4), can't be countered
             "e11_kicked", "e11_optional_costs", "e11_cant_be_countered",
             // E8 (player tokens): the top cards of the player's library it looked at since the last shuffle (known; /5)
-            "e11_lib_top_known_set", "e11_lib_top_known")));
+            "e11_lib_top_known_set", "e11_lib_top_known",
+            // encoder 12 item 2a (protocol 49): an effect removed some of the permanent's own abilities (Blood Moon);
+            // how many permanents grant it a non-keyword ability now (/3; each related to it as SOURCE)
+            "e12_abilities_removed", "e12_granted")));
 
     /**
      * Candidate columns. pool_* and pool_amount: the mana a POOL_MANA candidate spends or (encoder 7) a MANA_SOURCE
@@ -438,6 +441,8 @@ public final class Encoder {
                 f[T.get("e11_attacked")] = g.getAttackedThisTurn() ? 1 : 0;
             }
             f[T.get("e11_exiled_until")] = g.getExiledUntilLeavesId() != 0 ? 1 : 0; // E6
+            f[T.get("e12_abilities_removed")] = g.getAbilitiesRemoved() ? 1 : 0; // encoder 12 item 2a
+            f[T.get("e12_granted")] = Math.min(3, g.getGrantedByIdsCount()) / 3f;
             if (g.hasLoyaltyActivatedThisTurn()) { // E7
                 f[T.get("e11_loyalty_known")] = 1;
                 f[T.get("e11_loyalty_used")] = g.getLoyaltyActivatedThisTurn() ? 1 : 0;
@@ -593,6 +598,9 @@ public final class Encoder {
             relate(rel, ofEntity, ofPlayer, g.getId(), ObjectRef.newBuilder().setEntityId(g.getAttachedToId()).build(), ATTACHED);
             if (g.getExiledUntilLeavesId() != 0) { // encoder 11 item E6: the exiled card and the host it returns from
                 relate(rel, ofEntity, ofPlayer, g.getId(), ObjectRef.newBuilder().setEntityId(g.getExiledUntilLeavesId()).build(), SOURCE);
+            }
+            for (long granter : g.getGrantedByIdsList()) { // encoder 12 item 2a: the permanent and what grants it an ability
+                relate(rel, ofEntity, ofPlayer, g.getId(), ObjectRef.newBuilder().setEntityId(granter).build(), SOURCE);
             }
         }
         if (o.hasCombat()) {
