@@ -332,6 +332,10 @@ public final class ShardWriter {
         meta.put("token_features", String.join(",", Encoder.TOKEN));
         meta.put("candidate_features", String.join(",", Encoder.CANDIDATE));
         meta.put("oov", String.valueOf(encoder.vocab().oovCountOnThisThread() - oovBefore));
+        // the pregame settings this agent-core ran with (2026-12-13): a self-play run launched without the exploration
+        // mulligan property (hand-made gen1-2x / x4b3 / x4b4 pipelines) is told by its shards, not by its row counts
+        meta.put("pregame_value_network", String.valueOf(Boolean.getBoolean("magicdosa.pregame.valueNetwork")));
+        meta.put("pregame_explore_mulligan", System.getProperty("magicdosa.pregame.exploreMulligan", "0"));
         meta.putAll(extra);
         write(file, rows, meta);
         return file;

@@ -257,6 +257,12 @@ User directive 2026-11-29, item 6.
     refuses it there.
   - The property is also refused in `search.props` and `selfplay.props`, so it cannot reach the holdout through them.
   - 0 turns it off.
+  - Checked on the data (2026-12-13): the self-play runs of 12-09/10 (gen1-2x, gen1-x4b3, gen1-x4b4) were launched
+    by hand from a command line copied before 12-08 and played no exploration mulligan. Shards now record the
+    agent-core's setting (meta `pregame_explore_mulligan`, `pregame_value_network`). The loop's collect step and
+    `finetune --league-config` refuse self-play runs whose shards show another setting, or (older shards of schema
+    15+) no explored mulligan in at least 60 value-network MULLIGAN rows (`pregame_metrics.explore_problems`).
+    `finetune --allow-no-explore-mulligan` trains on them anyway, with a warning.
 - **Cycle check:** every `cycle.every` generations (3, counted in registration order), `plan` adds short matches
   of the new net (B) against the nets `cycle.back` generations earlier (2 and 3, A). Both sides play search, and
   the runs use kind `bench` (100 games).

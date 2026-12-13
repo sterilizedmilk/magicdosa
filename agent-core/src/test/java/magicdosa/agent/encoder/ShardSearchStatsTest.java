@@ -94,6 +94,9 @@ class ShardSearchStatsTest {
              ArrowFileReader r = new ArrowFileReader(FileChannel.open(file), alloc, ZstdCodec.factory(3))) {
             assertEquals(String.valueOf(ShardWriter.SHARD_SCHEMA_VERSION), r.getVectorSchemaRoot().getSchema()
                 .getCustomMetadata().get("shard_schema_version"));
+            // the pregame settings the agent-core ran with (2026-12-13; read by the league's exploration-mulligan check)
+            assertEquals("false", r.getVectorSchemaRoot().getSchema().getCustomMetadata().get("pregame_value_network"));
+            assertEquals("0", r.getVectorSchemaRoot().getSchema().getCustomMetadata().get("pregame_explore_mulligan"));
             r.loadNextBatch();
             VectorSchemaRoot root = r.getVectorSchemaRoot();
             assertEquals(2, root.getRowCount());

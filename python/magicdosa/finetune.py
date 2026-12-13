@@ -38,7 +38,7 @@ import json
 import time
 import zlib
 from pathlib import Path
-from typing import Dict, Iterable, List, Sequence
+from typing import Dict, Iterable, List, Optional, Sequence
 
 import numpy as np
 
@@ -449,6 +449,23 @@ def load_net(path: str | Path, features: Dict[str, Sequence[str]] | None = None)
     return net, ck
 
 
+def check_explore_mulligan(league_config: Optional[str], runs: Sequence[str], allow: bool, eval_only: bool) -> None:
+    """Refuses self-play runs that did not play the league's exploration mulligans (selfplay.explore_mulligan; the
+    2026-12-13 mulligan calibration review found every self-play run of 12-09/10 without them). Only with
+    --league-config (the league's runs); --allow-no-explore-mulligan trains on them anyway, saying so."""
+    if not league_config or eval_only:
+        return
+    from . import league, pregame_metrics
+    cfg = league._merge(league.DEFAULT_CONFIG, json.loads(Path(league_config).read_text(encoding="utf-8")))
+    p = float(cfg["selfplay"].get("explore_mulligan", 0) or 0)
+    problems = pregame_metrics.explore_problems(runs, p)
+    if problems and not allow:
+        raise SystemExit("self-play without the league's exploration mulligans (--allow-no-explore-mulligan to train "
+                         "on it anyway):\n  " + "\n  ".join(problems))
+    for x in problems:
+        print(f"warning: {x}", flush=True)
+
+
 def main(argv: Iterable[str] | None = None) -> None:
     pre = argparse.ArgumentParser(add_help=False)
     pre.add_argument("--league-config")
@@ -502,9 +519,12 @@ def main(argv: Iterable[str] | None = None) -> None:
     p.add_argument("--reset-policy-head", action="store_true",
                    help="keep the init checkpoint's encoder and value head, re-initialize the policy head")
     p.add_argument("--seed", type=int, default=1)
+    p.add_argument("--allow-no-explore-mulligan", action="store_true",
+                   help="train on self-play runs that did not play the league's exploration mulligans (2026-12-13 check)")
     if known.league_config:
         p.set_defaults(**league_defaults(known.league_config))
     a = p.parse_args(argv)
+    check_explore_mulligan(a.league_config, a.runs, a.allow_no_explore_mulligan, a.eval_only)
     from .pretrain import _setup_threads
     _setup_threads(a.threads)
     target = completed_q_target(a.c_visit, a.c_scale, a.q_normalize == "on", a.q_floor) if a.policy_target == "completed-q" else VISITS
