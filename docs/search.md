@@ -1072,7 +1072,7 @@ Kind 3 needed no code beyond the two anchors: SearchReplay (e12 gen0 leaf model)
 27, 70, 87, 88, 89) and fqyawgmoth-0-g1 (138) with its five switches searched every root (24-48 simulations each, all
 backed up, no failures; shadow 0 recoveries, answers as logged).
 
-### Kinds 4 and 5: ordering and mana payment by the policy head (protocol 50)
+### Kinds 4 and 5: ordering and mana payment by the policy head (skip reason NETWORK_BY_KIND)
 
 - `-Dmagicdosa.delegation.order.network=true`: the real game's trigger order and the order of cards put into a
   graveyard, which the shadow handed to its Forge AI, are the policy head's alone, never searched; the steps are marked
