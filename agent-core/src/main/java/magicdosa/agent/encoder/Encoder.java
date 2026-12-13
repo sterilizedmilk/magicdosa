@@ -141,7 +141,7 @@ public final class Encoder {
         "on_the_play", "start_known", "acting_for_other", "effects_provided",
         // encoder 7 (protocol 25): what passing priority now leads to (GameGlobal.pass_outcome)
         "pass_resolves", "pass_opponent", "pass_advances"), "step_", 15, "type_", 15), COMBAT),
-        concat(concat(concat(concat(MANA, OPP_MANA), E10_GLOBAL), E11_GLOBAL), E12_CLOCK));
+        concat(concat(concat(concat(MANA, OPP_MANA), E10_GLOBAL), E11_GLOBAL), concat(E12_CLOCK, HandPrior.GLOBAL)));
 
     /** Mode multi-hot columns: {@code mode_0} .. {@code mode_7}; mode_7 also holds every later mode. */
     static final int MODE_COLUMNS = 8;
@@ -939,6 +939,11 @@ public final class Encoder {
             f[G.get("e11_extra_combats")] = Math.min(4, o.getGame().getExtraCombatsPending()) / 2f;
         }
         clock(f, o, me);
+        // encoder 12 item 3: the opponent's hidden hand against its pool (the per-name prior's placement: Q13)
+        float[] hand = HandPrior.of(o, me, vocab).global();
+        for (int i = 0; i < hand.length; i++) {
+            f[G.get(HandPrior.GLOBAL.get(i))] = hand[i];
+        }
         return f;
     }
 
