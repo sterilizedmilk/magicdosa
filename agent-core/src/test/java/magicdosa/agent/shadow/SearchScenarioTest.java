@@ -132,7 +132,7 @@ class SearchScenarioTest {
                 String why = s.stats.line();
                 System.out.println("order network scenario " + on + ": " + why);
                 assertEquals(r.decisions, r.decisionsMatched, why);
-                int byNetwork = s.stats.search.getOrDefault("policy head: ordering, TRIGGER_ORDER", 0);
+                int byNetwork = s.stats.search.getOrDefault("policy head: by kind, TRIGGER_ORDER", 0);
                 if (on) {
                     assertTrue(byNetwork > 0, why);
                     assertEquals(0, s.sessionStats.delegatedByType().getOrDefault(magicdosa.protocol.v1.DecisionType.DECISION_TYPE_TRIGGER_ORDER, 0),
@@ -145,6 +145,54 @@ class SearchScenarioTest {
             }
         } finally {
             System.clearProperty(key);
+            magicdosa.agent.model.LeafNetwork.use(null, "");
+        }
+    }
+
+    /**
+     * 12-14 delegation removal, kind 5 (switches {@code -Dmagicdosa.delegation.mana.network} for the real game, {@code
+     * -Dmagicdosa.search.manaByNetwork} for copies; default off): with a Mountain and a Steam Vents to pay Lightning
+     * Bolt, the real payment steps are the policy head's, and so are the copies'.
+     */
+    @Test
+    void manaPaymentIsThePolicyHeadsWithTheSwitchesOn() throws Exception {
+        String[] keys = {"magicdosa.delegation.mana.network", "magicdosa.search.manaByNetwork"};
+        magicdosa.agent.model.LeafNetwork.use(new FlatNetwork(), "flat");
+        try {
+            for (boolean on : new boolean[] {false, true}) {
+                for (String k : keys) {
+                    System.setProperty(k, Boolean.toString(on));
+                }
+                Scenario s = new Scenario("search-mana-network-" + on, 5, 0);
+                s.seat(0).deck("Mountain", 30).deck("Lightning Bolt", 26).deck("Steam Vents", 4)
+                    .library("Mountain", "Lightning Bolt", "Mountain", "Mountain")
+                    .hand("Lightning Bolt", "Lightning Bolt")
+                    .battlefield("Mountain", "Steam Vents");
+                s.seat(1).deck("Forest", 60)
+                    .library("Forest", "Forest", "Forest", "Forest")
+                    .hand("Forest")
+                    .battlefield("Forest", "Forest");
+                s.search = SearchConfig.of(12);
+                ShadowGame.Result r = s.play(1);
+                String why = s.stats.line();
+                System.out.println("mana network scenario " + on + ": " + why);
+                assertEquals(r.decisions, r.decisionsMatched, why);
+                int real = s.stats.search.getOrDefault("policy head: by kind, MANA_PAYMENT", 0);
+                int copies = s.stats.search.getOrDefault("network MANA_PAYMENT", 0);
+                int delegated = s.sessionStats.delegatedByType().getOrDefault(magicdosa.protocol.v1.DecisionType.DECISION_TYPE_MANA_PAYMENT, 0);
+                if (on) {
+                    assertTrue(real > 0 && copies > 0, why);
+                    assertEquals(0, delegated, why + " real delegations " + s.sessionStats.delegated());
+                    assertEquals(0, s.stats.search.getOrDefault("delegated MANA_PAYMENT", 0), why);
+                } else {
+                    assertEquals(0, real + copies, why);
+                    assertTrue(delegated > 0, why + " real delegations " + s.sessionStats.delegated());
+                }
+            }
+        } finally {
+            for (String k : keys) {
+                System.clearProperty(k);
+            }
             magicdosa.agent.model.LeafNetwork.use(null, "");
         }
     }

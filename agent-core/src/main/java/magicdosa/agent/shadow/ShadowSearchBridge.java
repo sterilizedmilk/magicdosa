@@ -615,8 +615,15 @@ final class ShadowSearchBridge {
      * order, cards put into a graveyard) is answered by the policy head alone, never searched (the user's design: the
      * real game decides ordering by the network; in copies it is already a tree or playout decision, P3).
      */
-    boolean networkOrder(DecisionRequest real) {
-        if (!Boolean.getBoolean("magicdosa.delegation.order.network") || shadowGame.live.search() == null) {
+    boolean networkByKind(DecisionRequest real) {
+        if (shadowGame.live.search() == null) {
+            return false;
+        }
+        if (real.getType() == magicdosa.protocol.v1.DecisionType.DECISION_TYPE_MANA_PAYMENT) {
+            // kind 5 (switch -Dmagicdosa.delegation.mana.network, default off): the real game's payment steps likewise
+            return Boolean.getBoolean("magicdosa.delegation.mana.network");
+        }
+        if (!Boolean.getBoolean("magicdosa.delegation.order.network")) {
             return false;
         }
         return real.getType() == magicdosa.protocol.v1.DecisionType.DECISION_TYPE_TRIGGER_ORDER

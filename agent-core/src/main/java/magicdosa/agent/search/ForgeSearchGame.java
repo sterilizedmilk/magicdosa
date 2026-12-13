@@ -464,6 +464,15 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
     static final boolean TREE_ORDER_AND_DAMAGE =
         Boolean.parseBoolean(System.getProperty("magicdosa.search.treeOrderAndDamage", "true"));
 
+    /**
+     * 12-14 delegation removal, kind 5 (user decision, from generation 2; {@code -Dmagicdosa.search.manaByNetwork=true},
+     * default off): a copy's payment steps are answered by the policy head instead of the copy's Forge AI. The 12-01
+     * rule keeps whichever of the two is faster in copies; the measurement decides the default.
+     */
+    static boolean manaByNetwork() {
+        return Boolean.getBoolean("magicdosa.search.manaByNetwork");
+    }
+
     static final Set<DecisionType> DELEGATED = TREE_ORDER_AND_DAMAGE
         ? Set.of(DecisionType.DECISION_TYPE_MANA_PAYMENT,
             DecisionType.DECISION_TYPE_MULLIGAN, DecisionType.DECISION_TYPE_BOTTOM_CARDS,
@@ -2557,6 +2566,16 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
                 rootPhaseAt = at.getPhase() == null ? 0 : at.getPhase().ordinal();
             } else if (!isRoot) {
                 requests++;
+            }
+            if (!isRoot && r.getType() == DecisionType.DECISION_TYPE_MANA_PAYMENT && manaByNetwork() && playoutPolicy != null
+                    && r.getCandidatesCount() > 0 && r.getConstraints().getMax() > 0) {
+                // 12-14 delegation removal, kind 5 (switch, default off): a payment step in a copy by the policy head,
+                // never a tree decision (timed apart from the copy's Forge AI, search.forgeAi.MANA_PAYMENT)
+                long tp = magicdosa.agent.Timing.start();
+                List<Integer> chosen = playoutPolicy.decide(r).getChosenList();
+                magicdosa.agent.Timing.addHistogram("search.network.MANA_PAYMENT", tp);
+                count("network MANA_PAYMENT");
+                return out.addAllChosen(chosen).build();
             }
             if (!isRoot && (DELEGATED.contains(r.getType()) || r.getCandidatesCount() == 0)) {
                 count("delegated " + r.getType().name().replace("DECISION_TYPE_", ""));

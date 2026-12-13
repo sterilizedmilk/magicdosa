@@ -629,7 +629,8 @@ enum SearchSkipReason {
   SEARCH_SKIP_REASON_NO_ANCHOR = 9;
   // protocol 50 (2026-12-14 user decision, delegation removal from generation 2): a decision kind the real game answers
   // by the policy head alone, never searched, instead of the shadow's Forge AI (ordering: trigger order, cards put into
-  // a graveyard; switch -Dmagicdosa.delegation.order.network). Value target only, never a policy target.
+  // a graveyard; switch -Dmagicdosa.delegation.order.network; mana payment steps, -Dmagicdosa.delegation.mana.network).
+  // Value target only, never a policy target.
   SEARCH_SKIP_REASON_NETWORK_BY_KIND = 10;
 }
 
