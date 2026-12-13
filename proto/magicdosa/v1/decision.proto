@@ -61,11 +61,15 @@ message CandidateOutlook {
   ChoiceBound bound = 5;              // protocol 49 (encoder 12 item 2b): a later step's bound this choice sets or meets
 }
 
-// protocol 49 (encoder 12 item 2b): choices whose later step checks a bound an earlier step must anticipate.
-// TARGET candidates of Prismatic Ending (mana value <= colours spent) and March of Otherworldly Light (mana value <= X):
-// need = the target's mana value, reachable = the deciding seat can pay that much now. Mystical Dispute's TARGET
-// candidates: cost_after_target, the spell's total mana cost with this target. Chord of Calling's X and Birthing
-// Ritual's sacrifice: hits = cards of the seat's library that the later pick may take with this choice.
+// protocol 49 (encoder 12 item 2b): choices whose later step checks a bound an earlier step must anticipate (casting
+// order 601.2: X before targets, payment last). Prismatic Ending (exiles only a target with mana value <= colours of
+// mana spent): X candidates, hits = nonland permanents it may target within the colours an X+1 payment can have now;
+// TARGET candidates, need = the target's mana value, reachable = the payment can have that many colours. March of
+// Otherworldly Light (mana value <= X) and Chord of Calling (a library creature with mana value <= X): X candidates,
+// hits = the targets or own library creatures X lets it take. X candidates' reachable: the available mana total covers
+// the cost (reductions and convoke not counted). Mystical Dispute's TARGET candidates: cost_after_target, the spell's
+// mana cost with this target. Birthing Ritual's sacrifice: need = the sacrificed creature's mana value + 1, hits =
+// creature cards within it among the seven looked at (known to the seat).
 message ChoiceBound {
   bool known = 1;
   uint32 need = 2;

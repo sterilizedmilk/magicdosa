@@ -216,7 +216,13 @@ public final class Encoder {
         // target (known, removed: dies or exiled, bounced: to hand or library, damage /10, a player's life change /10,
         // stopped, approximate)
         "e10_tgt_known", "e10_tgt_removed", "e10_tgt_bounced", "e10_tgt_damage", "e10_tgt_life", "e10_tgt_stopped",
-        "e10_tgt_approx");
+        "e10_tgt_approx",
+        // encoder 12 item 2b (protocol 49, CandidateOutlook.bound): a later step's bound this choice sets or meets
+        // (known; need /5: the target's mana value or the sacrifice's bound; reachable: the payment can meet it or pay
+        // this X; the spell's mana cost with this target /5; hits /10: what the later step may take with this choice,
+        // and whether hits is set)
+        "e12_bound_known", "e12_bound_need", "e12_bound_reachable", "e12_cost_after_target", "e12_x_hits",
+        "e12_x_hits_known");
 
     /**
      * Token kinds. CONTEXT (encoder 7): the spell or ability the decision is about ({@code DecisionContext}).
@@ -1017,6 +1023,19 @@ public final class Encoder {
             cf[base + C.get("e10_tgt_life")] = t.getLifeChange() / 10f;
             cf[base + C.get("e10_tgt_stopped")] = t.getStopped() ? 1 : 0;
             cf[base + C.get("e10_tgt_approx")] = t.getApproximate() ? 1 : 0;
+        }
+        if (x.hasBound() && x.getBound().getKnown()) { // encoder 12 item 2b
+            var bd = x.getBound();
+            cf[base + C.get("e12_bound_known")] = 1;
+            cf[base + C.get("e12_bound_need")] = Math.min(10, bd.getNeed()) / 5f;
+            cf[base + C.get("e12_bound_reachable")] = bd.getReachable() ? 1 : 0;
+            if (bd.hasCostAfterTarget()) {
+                cf[base + C.get("e12_cost_after_target")] = Math.min(10, bd.getCostAfterTarget()) / 5f;
+            }
+            if (bd.hasHits()) {
+                cf[base + C.get("e12_x_hits_known")] = 1;
+                cf[base + C.get("e12_x_hits")] = Math.min(20, bd.getHits()) / 10f;
+            }
         }
         if (x.hasManaAfter()) {
             AvailableMana m = x.getManaAfter();
