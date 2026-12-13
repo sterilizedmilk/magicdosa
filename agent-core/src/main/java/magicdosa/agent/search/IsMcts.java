@@ -269,6 +269,14 @@ public final class IsMcts {
             if (walk.created != null && game.leafIsNetwork()) {
                 walk.created.netValue = walk.created.seat == root.seat ? v : 1 - v; // the network's value of that node
             }
+            java.util.function.Consumer<SimTrace> simTrace = SIM_TRACE;
+            if (simTrace != null) {
+                List<String> acts = new ArrayList<>();
+                for (Edge e : walk.path) {
+                    acts.add(e.action);
+                }
+                simTrace.accept(new SimTrace(root, List.copyOf(walk.traceKeys), acts, List.copyOf(walk.traceOffered), v));
+            }
             for (int i = 0; i < walk.path.size(); i++) {
                 Node at = walk.pathNodes.get(i);
                 Edge e = walk.path.get(i);
@@ -804,6 +812,16 @@ public final class IsMcts {
 
     static final boolean ARM_TRACE = Boolean.getBoolean("magicdosa.search.armTrace");
 
+    /**
+     * Tests only (lazy hand checks, 12-13): every backed-up simulation of every search, with the node keys and actions
+     * its value went to and how many actions each node offered in that simulation. Null in production.
+     */
+    public static volatile java.util.function.Consumer<SimTrace> SIM_TRACE;
+
+    /** One simulation for {@link #SIM_TRACE}: {@code search} identifies the search (its root node). */
+    public record SimTrace(Object search, List<String> nodeKeys, List<String> actions, List<Integer> offered, double value) {
+    }
+
     private static String abbreviate(String s) {
         return s.length() > 160 ? s.substring(0, 160) + "..." : s;
     }
@@ -816,6 +834,9 @@ public final class IsMcts {
         private final long[] nodes;
         final List<Edge> path = new ArrayList<>();
         final List<Node> pathNodes = new ArrayList<>();
+        /** {@link #SIM_TRACE} only: each path step's node key and the number of actions offered there. */
+        final List<String> traceKeys = new ArrayList<>();
+        final List<Integer> traceOffered = new ArrayList<>();
         private boolean started;
         private boolean outOfTree;
         /** Gumbel: the root action sequential halving gave this simulation. */
@@ -903,6 +924,10 @@ public final class IsMcts {
                 : config.gumbel() != null ? gumbelSelect(node, d) : select(node, d.actions());
             path.add(node.edges.get(d.actions().get(pick)));
             pathNodes.add(node);
+            if (SIM_TRACE != null) {
+                traceKeys.add(node == root ? "root" : d.seat() + "|" + d.infoKey());
+                traceOffered.add(new java.util.HashSet<>(d.actions()).size());
+            }
             return pick;
         }
 
