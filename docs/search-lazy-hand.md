@@ -6,6 +6,26 @@ https://claude.ai/artifact/ExgD1N1n3nTH4wwjjwocxH, sections "무작위로 상상
 it, what it changes and what it does not, and which points are left to the user. Switch: `-Dmagicdosa.search.lazyHand=true`
 (default off: main's search, move for move).
 
+## Status (2026-12-14)
+
+**Merged default off; re-test at generation 2–3 on four decks.** User decision 12-14 ("ㄱㄱ"): merge with
+`-Dmagicdosa.search.lazyHand` default false, then re-measure 2–3 generations into four-deck training, on four-deck
+matchups with the larger cap1 budget.
+- Switch off: main's search move for move (rule ①, SearchReplay main vs branch with identical digests). Nothing in the
+  protocol, encoder, shards or Python changes, so no version bump.
+- Evidence so far (gen1, Izzet mirror, 12 per candidate):
+  - Equal-time h2h: 47.0% at the 200-game cap, so no strength shown either way.
+  - Offline: answers differ from off no more than seed noise, apart from about 1.5% of roots. Arm values move more
+    (see "Where play differs").
+- **What to look at next: the other seat's node bias at low visit counts.** With public keys, the other seat's
+  decisions are tree nodes visited a few times each. Its exploratory moves (a wasted Mutagenic Growth) are averaged into
+  our arm values and push up arms where it has many poor options. Walks also spend simulations adding its pass-only
+  nodes. Candidates, for the user to decide:
+  - more simulations per other-seat node;
+  - valuing other-seat nodes by their best or most-visited action instead of the mean;
+  - collapsing pass-only chains into the next real decision.
+  Measure the bias first: compare other-seat node means with their max-action values on the traced roots.
+
 ## What the search does today (the parts this touches)
 
 - **Deal.** Each simulation copies the shadow (or the anchor) and `ForgeSearchGame.deal` permutes the cards the root seat
