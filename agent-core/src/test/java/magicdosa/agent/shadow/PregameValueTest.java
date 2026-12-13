@@ -155,4 +155,52 @@ class PregameValueTest {
         assertEquals(7, dealt.getPlayers(0).getHandSize());
         assertEquals(53, dealt.getPlayers(1).getLibrarySize());
     }
+
+    /**
+     * The shard row of a pregame decision is the input its recorded keep value was read from (2026-12-13 mulligan
+     * calibration review, defect F): the shadow fills the request with derived fields (CombatFeatures.attach) before
+     * PregameValue values it, and the shards encode the logged engine request plus the fields its answer recorded
+     * (CombatFeatures.asEncoded). Before the fix the pregame answer recorded none, so the rows lacked them.
+     */
+    @Test
+    void theShardRowIsTheInputTheKeepValueWasReadFrom() {
+        MulliganTable.clear();
+        Evaluator net = new Evaluator() {
+            @Override
+            public Evaluation evaluate(DecisionRequest r, List<Integer> candidates, List<Integer> chosen) {
+                int lands = 0;
+                for (GameObject g : r.getObservation().getObjectsList()) {
+                    if (g.getOwnerSeat() == 0 && g.getZone() == Zone.ZONE_HAND && g.getOracleId().equals("land")) {
+                        lands++;
+                    }
+                }
+                Observation o = r.getObservation();
+                return new Evaluation(new float[candidates.size()], lands / 14.0 + (o.hasDerivedInputs() ? 0.3 : 0)
+                    + (o.hasAvailableMana() ? 0.1 : 0) + (o.hasOpponentAvailableMana() ? 0.05 : 0));
+            }
+
+            @Override
+            public void close() {
+            }
+        };
+        DecisionRequest engine = mulligan(observation(0, "land", "land", "spell", "spell", "spell", "spell", "spell"), 3);
+        DecisionRequest.Builder b = engine.toBuilder();
+        b.getObservationBuilder()
+            .setDerivedInputs(magicdosa.protocol.v1.DerivedInputs.newBuilder().setMyLibrary(
+                magicdosa.protocol.v1.LibrarySummary.newBuilder().setCards(53).setLands(22).setNonlands(31).setLandNext(22f / 53)))
+            .setAvailableMana(magicdosa.protocol.v1.AvailableMana.newBuilder().setTotal(0))
+            .setOpponentAvailableMana(magicdosa.protocol.v1.AvailableMana.newBuilder().setTotal(0));
+        DecisionRequest attached = b.build();
+
+        DecisionResponse resp = new PregameValue(net).answer(attached);
+        DecisionRequest row = magicdosa.agent.search.CombatFeatures.asEncoded(engine, resp);
+        assertEquals(attached, row, "the shard row is the request PregameValue valued");
+        double keep = resp.getSteps(0).getDiagnostics().getMulligan().getKeep();
+        assertEquals(keep, net.evaluate(row).value(), 1e-6, "the recorded keep value is the shard row's value");
+
+        // the old path (the answer without the record) left the derived fields out of the row
+        DecisionRequest old = magicdosa.agent.search.CombatFeatures.asEncoded(engine, new PregameValue(net).decide(attached));
+        assertEquals(engine, old);
+        assertTrue(Math.abs(keep - net.evaluate(old).value()) > 0.4, "without the record the row's value differs");
+    }
 }
