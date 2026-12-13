@@ -601,6 +601,12 @@ class Loop:
     # ---------------- training
     def step_collect(self) -> None:
         if not self.dry:
+            # 2026-12-13: the self-play played the exploration mulligans selfplay.explore_mulligan asks for
+            from . import pregame_metrics
+            problems = pregame_metrics.explore_problems([str(self.selfplay_dir())],
+                                                        float(self.lg.config["selfplay"].get("explore_mulligan", 0) or 0))
+            if problems:
+                raise StepFailed("self-play without the league's exploration mulligans: " + "; ".join(problems))
             league.add_selfplay(self.lg, self.champion, [str(self.selfplay_dir())])
         else:
             print(f"  league add-selfplay {self.root} {self.champion} {self.selfplay_dir()}",
