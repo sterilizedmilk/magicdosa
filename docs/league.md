@@ -203,6 +203,9 @@ definition, including its source and seed range, in `state.json`.
   `<selfplay_dir>/holdout-<champion>`. That run never enters the training buffer. Its shards freeze `holdout.txt`
   and its seed range is recorded. `loop run` refuses to start a generation while `holdout.txt` has no shards
   (`loop.require_holdout`).
+- **Settings:** a holdout run plays with the self-play search settings, Gumbel noise on. It is loss data from the
+  training distribution, not an evaluation of strength (audit 1214 D3); only the exploration mulligans and the budget
+  randomization stay off.
 - **Refusal:** `init`, `holdout-add` and `loop holdout` refuse a holdout whose first shard `read_shard` cannot read
   (other encoder, vocabulary or protocol). The old default, gen3-d's test split, is encoder 5 and is no longer the
   default.
