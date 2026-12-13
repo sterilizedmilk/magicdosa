@@ -1280,6 +1280,85 @@ class SearchScenarioTest {
         }
     }
 
+    /**
+     * Audit 12-14 S1: a look only the other seat made at the root seat's library (Mishra's Bauble in response to the
+     * root seat's Thoughtseize) tells the root seat which object is on top, not what it is. The Thoughtseize choice is
+     * searched from the anchor at the cast; its copies must not put that top card back where it really is (that would
+     * fix the real card on top in every copy). With ownLooksOnTop 9ef4c805 it did.
+     */
+    @Test
+    void theOtherSeatsLookAtOurTopCardIsNotPutBackOnTop() throws Exception {
+        Scenario s = new Scenario("search-other-seat-look", 5, 0);
+        s.seat(0).deck("Swamp", 40).deck("Thoughtseize", 20)
+            .library("Thoughtseize", "Swamp", "Swamp", "Swamp", "Swamp")
+            .hand("Thoughtseize")
+            .battlefield("Swamp"); // nothing to do after the cast: seat 0's later priorities pass unasked
+        s.seat(1).deck("Mountain", 46).deck("Mishra's Bauble", 4).deck("Expressive Iteration", 6).deck("Lightning Bolt", 4)
+            .library("Mountain", "Mountain", "Mountain", "Mountain")
+            .hand("Expressive Iteration", "Lightning Bolt") // two to choose from, no land to cast them
+            .battlefield("Mishra's Bauble");
+        s.search = SearchConfig.of(2);
+        s.script = r -> {
+            int pick = -1;
+            if (r.getType() == magicdosa.protocol.v1.DecisionType.DECISION_TYPE_TARGET) {
+                for (int i = 0; i < r.getCandidatesCount() && pick < 0; i++) {
+                    if (r.getCandidates(i).hasTarget() && r.getCandidates(i).getTarget().hasPlayerSeat()
+                            && r.getCandidates(i).getTarget().getPlayerSeat() == 1) {
+                        pick = i;
+                    }
+                }
+            } else if (r.getType() == magicdosa.protocol.v1.DecisionType.DECISION_TYPE_PRIORITY) {
+                for (int i = 0; i < r.getCandidatesCount() && pick < 0; i++) {
+                    if (r.getCandidates(i).hasCastSpell() && r.getObservation().getStackCount() == 0) {
+                        pick = i; // Thoughtseize
+                    }
+                }
+            }
+            return pick < 0 ? null : magicdosa.protocol.v1.DecisionResponse.newBuilder().setGameId(r.getGameId())
+                .setDecisionId(r.getDecisionId()).addChosen(pick).build();
+        };
+        boolean[] looked = {false};
+        s.seat1Script = r -> {
+            int pick = -1;
+            if (r.getType() == magicdosa.protocol.v1.DecisionType.DECISION_TYPE_PRIORITY && !looked[0]
+                    && r.getObservation().getStackCount() > 0) {
+                for (int i = 0; i < r.getCandidatesCount() && pick < 0; i++) {
+                    if (r.getCandidates(i).hasActivateAbility() && !r.getCandidates(i).getActivateAbility().getManaAbility()) {
+                        pick = i; // the Bauble, in response to Thoughtseize
+                        looked[0] = true;
+                    }
+                }
+            } else if (r.getType() == magicdosa.protocol.v1.DecisionType.DECISION_TYPE_TARGET) {
+                for (int i = 0; i < r.getCandidatesCount() && pick < 0; i++) {
+                    if (r.getCandidates(i).hasTarget() && r.getCandidates(i).getTarget().hasPlayerSeat()
+                            && r.getCandidates(i).getTarget().getPlayerSeat() == 0) {
+                        pick = i;
+                    }
+                }
+            }
+            return pick < 0 ? null : magicdosa.protocol.v1.DecisionResponse.newBuilder().setGameId(r.getGameId())
+                .setDecisionId(r.getDecisionId()).addChosen(pick).build();
+        };
+        magicdosa.agent.model.LeafNetwork.use(new FlatNetwork(), "flat");
+        try {
+            ShadowGame.Result r = s.play(1);
+            LiveShadow.Stats st = s.stats;
+            String why = "looked " + looked[0] + " " + st.line() + " counts " + st.search + " samples: " + r.samples;
+            System.out.println("other seat's look scenario: " + why);
+            assertTrue(looked[0], why);
+            // seat 0's stream shows that seat 1 looked at seat 0's top card, unnamed
+            assertTrue(s.events.stream().anyMatch(e -> e.hasCardRevealed()
+                && e.getCardRevealed().getReason() == magicdosa.protocol.v1.RevealReason.REVEAL_REASON_LOOKED_AT
+                && e.getCardRevealed().getZone() == magicdosa.protocol.v1.Zone.ZONE_LIBRARY
+                && e.getCardRevealed().getOracleId().isEmpty()), why);
+            assertTrue(st.search.getOrDefault("root CHOOSE_CARDS", 0) > 0, why);
+            assertEquals(0, st.search.getOrDefault("anchor: own look put back on top", 0), why);
+            assertEquals(r.decisions, r.decisionsMatched, why);
+        } finally {
+            magicdosa.agent.model.LeafNetwork.use(null, "");
+        }
+    }
+
     /** The problems of the searches after Monumental Henge's look and Arid Mesa's search, both in one priority round. */
     private static java.util.Map<String, Integer> digThenFetch(boolean strict) throws Exception {
         Scenario s = new Scenario("search-dig-then-fetch", 5, 0);

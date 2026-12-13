@@ -272,6 +272,26 @@ final class ShadowSearchBridge {
         return out;
     }
 
+    /**
+     * The cards the record shows the root seat itself saw since the anchor (up to the open looks): its stream names them,
+     * or lists the seat among those they were shown to. A look only the other seat made (Mishra's Bauble on the root
+     * seat's library) shows which object, not what it is (audit 12-14 S1). As the shadow's Forge card numbers now.
+     */
+    private Set<Integer> anchorOwnSeen() {
+        long untilSeq = topsUntilSeq();
+        Set<Integer> out = new java.util.HashSet<>();
+        for (Event e : shadowGame.rec.events.subMap(anchorSeq, false, untilSeq, true).values()) {
+            if (e.getBodyCase() == Event.BodyCase.CARD_REVEALED && (!e.getCardRevealed().getOracleId().isEmpty()
+                    || e.getCardRevealed().getRevealedToSeatsList().contains(shadowGame.viewer))) {
+                Card c = shadowGame.session.cardOfFormer(e.getCardRevealed().getId());
+                if (c != null) {
+                    out.add(c.getId());
+                }
+            }
+        }
+        return out;
+    }
+
     private List<Integer> tops(int s, long fromSeq, long untilSeq) {
         List<Integer> top = new ArrayList<>();
         Set<Long> listed = new java.util.HashSet<>();
@@ -676,7 +696,8 @@ final class ShadowSearchBridge {
                 }
             }
             anchor = new magicdosa.agent.search.ForgeSearchGame.Anchor(anchorGame, replay, anchorTops(), others, own,
-                new magicdosa.agent.search.ForgeSearchGame.OtherRecord(choices, triggered, fromHand), anchorAfterShuffles());
+                new magicdosa.agent.search.ForgeSearchGame.OtherRecord(choices, triggered, fromHand), anchorAfterShuffles(),
+                anchorOwnSeen());
         }
         magicdosa.agent.search.ForgeSearchGame g = new magicdosa.agent.search.ForgeSearchGame(shadowGame.game, shadowGame.session, real, shadowGame.keys,
             decks, shadowGame.gamesWon, shadowGame.rec.header.getMatchId(), shadowGame.rec.header.getGameNumber(), anchor).withSettings(shadowGame.live.search())

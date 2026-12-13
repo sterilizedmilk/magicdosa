@@ -146,11 +146,19 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
      * the root seat's stream shows of the other seat since. {@code afterShuffles}: per seat, for each shuffle of its
      * library the record shows since the anchor (in order), the cards taken or looked at from the top after it, as
      * {@code tops} (lh-15-g1 decision 150: a fetch land's shuffle inside the anchored turn, then two surveils and
-     * Expressive Iteration).
+     * Expressive Iteration). {@code ownSeen}: the shadow's Forge card numbers of the cards the record shows the root seat
+     * itself saw since the anchor (its own looks, draws and reveals, named in its stream); a look only the other seat made
+     * at the root seat's library is in {@code tops} (which objects) but not here (what they are; audit 12-14 S1).
      */
     public record Anchor(Game game, List<magicdosa.protocol.v1.DecisionRecord> replay, Map<Integer, List<Integer>> tops,
                          List<magicdosa.protocol.v1.Event> others, List<magicdosa.protocol.v1.Event> own, OtherRecord record,
-                         Map<Integer, List<List<Integer>>> afterShuffles) {
+                         Map<Integer, List<List<Integer>>> afterShuffles, Set<Integer> ownSeen) {
+        public Anchor(Game game, List<magicdosa.protocol.v1.DecisionRecord> replay, Map<Integer, List<Integer>> tops,
+                      List<magicdosa.protocol.v1.Event> others, List<magicdosa.protocol.v1.Event> own, OtherRecord record,
+                      Map<Integer, List<List<Integer>>> afterShuffles) {
+            this(game, replay, tops, others, own, record, afterShuffles, Set.of());
+        }
+
         public Anchor(Game game, List<magicdosa.protocol.v1.DecisionRecord> replay, Map<Integer, List<Integer>> tops,
                       List<magicdosa.protocol.v1.Event> others, List<magicdosa.protocol.v1.Event> own, OtherRecord record) {
             this(game, replay, tops, others, own, record, Map.of());
@@ -864,10 +872,14 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
                 for (int k = 0; k < top.size(); k++) {
                     int n = top.get(k);
                     // a card of the root seat's own block that is in its library now unseen (a dig's look, the library
-                    // shuffled since: sfAzoriousControl-8-g1, Monumental Henge then Arid Mesa) was seen there by the seat
-                    boolean ownLook = OWN_LOOKS_ON_TOP && seat == root.getSeat();
+                    // shuffled since: sfAzoriousControl-8-g1, Monumental Henge then Arid Mesa) was seen there by the seat;
+                    // only a card the seat itself saw: a look only the other seat made (Mishra's Bauble on the root
+                    // seat's library) tells which object, not what it is (audit 12-14 S1)
+                    boolean ownLook = OWN_LOOKS_ON_TOP && seat == root.getSeat() && this.anchor.ownSeen().contains(n);
                     if (n >= 0 && (at.containsKey(n) ? seenNow.contains(n) || ownLook : knownOutside(shadow, n, viewerNow))) {
-                        seen.putIfAbsent(n, k);
+                        if (seen.putIfAbsent(n, k) == null && at.containsKey(n) && !seenNow.contains(n)) {
+                            count("anchor: own look put back on top");
+                        }
                     }
                 }
                 List<Map.Entry<Integer, Integer>> now = new ArrayList<>(at.entrySet());
@@ -1258,9 +1270,10 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
     }
 
     /**
-     * Whether the cards of the root seat's own anchor block ({@link Anchor#tops}: taken or looked at from the top, all seen
-     * by the seat) that are in its library at the root, unseen there, go back to their places in the block (default on,
-     * 12-13). Off ({@code magicdosa.search.ownLooksOnTop=false}): dealt at random, as before.
+     * Whether the cards of the root seat's own anchor block ({@link Anchor#tops}: taken or looked at from the top) that
+     * the seat itself saw ({@link Anchor#ownSeen}) and that are in its library at the root, unseen there, go back to their
+     * places in the block (default on, 12-13; seen by the seat itself, 12-14). Off ({@code
+     * magicdosa.search.ownLooksOnTop=false}): dealt at random, as before.
      */
     public static volatile boolean OWN_LOOKS_ON_TOP = !"false".equals(System.getProperty("magicdosa.search.ownLooksOnTop"));
 
