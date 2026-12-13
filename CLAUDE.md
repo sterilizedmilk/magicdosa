@@ -137,7 +137,7 @@ vocab 3). 최종 게이트 fin4: 16조합×60 네 가지(순수 Forge AI, 결정
 https://claude.ai/artifact/NRbTKugmT5UTSKjephvyod
 
 3단계(탐색, IS-MCTS) 완료(2026-11-29 승인, main 79c26b4, protocol 20 / encoder 5 / vocab 3 / shard schema 3).
-4단계 준비 중 현재 main(12-13): protocol 48(변경 이력은 `Versions.PROTOCOL` 주석) / encoder 11(encoder 10 규칙 계산 입력에 더해 고른 짝의 반대편, 킥커, 추가 전투, 소유자가 본 라이브러리 위 등; `docs/encoder.md`) / vocab 7(12-01, 네 덱 구성) / model 3 / shard schema 16, Forge는 최신 master에
+4단계 준비 중 현재 main(12-14): protocol 49(변경 이력은 `Versions.PROTOCOL` 주석) / encoder 12(encoder 11에 더해 매치 시계, 부여·제거된 능력, 선택 제약, 상대 덱 토큰의 카드별 손패 사전확률; `docs/encoder.md`) / vocab 7(12-01, 네 덱 구성) / model 4 / shard schema 17. encoder 11 모델(gen1)은 거부되며 `magicdosa.widen`으로 넓혀 쓴다, Forge는 최신 master에
 로컬 패치 커밋 bb13cb2(2.0.17-SNAPSHOT, 게임별 ID 카운터·`AiCache`; `forge-patches/`로 재생성, 로컬 전용이라 `git submodule update`만으로는
 못 받는다). Forge 2.0.16 시절의 기준선·시드 결과는 이어지지 않는다. encoder 6은 전투 계산 특징값
 `CombatSummary`(11-29 지시 2번), encoder 7은 입력 보강(결정 맥락 토큰, 쓸 수 있는 마나, 현재 특성, 속성 목록; `docs/encoder.md`),
