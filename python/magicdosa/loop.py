@@ -482,6 +482,14 @@ class Loop:
         # one "matches=N games=M" line per lane: one in processes mode, one per h2hThreads lane in threads mode
         return sum(int(g) for g in re.findall(r"matches=\d+ games=(\d+)", f.read_text(encoding="utf-8", errors="replace")))
 
+    @staticmethod
+    def agent_died(out: str | Path) -> bool:
+        """A unit whose agent-core ended or must be restarted: with several lanes the runner does not restart it, so
+        every later match of the unit failed. It counts as crashed and is replayed on the same seeds (audit 1214 L1)."""
+        f = Path(out) / "summary.txt"
+        return f.exists() and re.search(r"agent-core[^\n]{0,40}?(exited with code|must be restarted)",
+                                        f.read_text(encoding="utf-8", errors="replace")) is not None
+
     def crashed_dir(self) -> Path:
         """Where units without a summary go: next to the run, never inside it, so their shards (complete games of a
         unit that is replayed on the same seeds) are not trained on twice (pre-gen0 audit B2)."""
@@ -521,7 +529,7 @@ class Loop:
         if not self.dry:
             self.lg.save()  # the seed block
         for attempt in range(1, self.cfg["max_unit_tries"] + 1):
-            todo = [u for u in units if self.unit_games(out / u[0]) is None]
+            todo = [u for u in units if self.unit_games(out / u[0]) is None or self.agent_died(out / u[0])]
             if self.dry:
                 todo = units
             if todo:
@@ -540,7 +548,7 @@ class Loop:
             games = sum(self.unit_games(out / u[0]) or 0 for u in units)
             if self.dry:
                 break
-            if all(self.unit_games(out / u[0]) is not None for u in units):
+            if all(self.unit_games(out / u[0]) is not None and not self.agent_died(out / u[0]) for u in units):
                 if games >= plan["games"]:
                     break
                 # short of the target (shorter matches than assumed): one more unit after the last match

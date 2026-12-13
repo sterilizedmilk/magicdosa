@@ -663,6 +663,13 @@ def test_one_jvm_round_splits_into_shuffled_sequential_units_and_mixes_top_ups(r
     assert units[4][:2] == ("u4-mix", last[1] + last[2]) and len(set(sched("u4-mix"))) >= 10
 
 
+def test_a_unit_whose_agent_core_died_is_not_finished(tmp_path):
+    (tmp_path / "summary.txt").write_text("matches=2 games=4\nfailed matches: 1 [s-1: agent-core x1-A exited with code 3]\n")
+    assert loop.Loop.agent_died(tmp_path)
+    (tmp_path / "summary.txt").write_text("agent-core restarts (a stuck Forge thread it could not end): 1\nRESULT PASS\n")
+    assert not loop.Loop.agent_died(tmp_path)
+
+
 def test_switch_to_all_plays_the_multideck_holdout_once_with_the_full_budget(root, monkeypatch):
     # 2026-12-07 item 1: the champion of the switch plays every matchup (weights ignored, 20 games each), full budget,
     # added with holdout-add as "multideck"; the Izzet holdout stays
