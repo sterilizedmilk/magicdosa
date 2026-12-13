@@ -133,7 +133,8 @@ public final class IsMcts {
      * Gumbel with subtree carry-over ({@link SubtreeCarry}): {@code carried} non-null starts the root from the previous
      * tree's subtree; its visits count toward the budget, the search runs max(0, budget - carried) fresh simulations
      * (none when the subtree covers the budget) and sequential halving enters the best k candidates by g + logits +
-     * sigma(q_tilde) of the carried statistics. {@code budgetMultiplier} scales the budget (a search starting afresh
+     * sigma(q_tilde) of the carried statistics. An entrant the subtree never visited gets one fresh simulation first,
+     * beyond that budget if need be, and only visited candidates answer ({@link Halving#warmup}). {@code budgetMultiplier} scales the budget (a search starting afresh
      * while carry-over is on, {@link SubtreeCarry#FIRST_MULTIPLIER}; 1 otherwise). Ignored with UCB1.
      */
     public SearchResult search(SearchGame game, long seed, TreeReuse.Inherited inherited, boolean forceFull,
@@ -195,6 +196,9 @@ public final class IsMcts {
         Halving halving = gumbel == null ? null
             : new Halving(representatives, gumbel, carried == null ? budget : simulations, seed, game.rootValue(),
                 rootLogits, carried == null ? null : root);
+        if (halving != null && carried != null) {
+            simulations = halving.budget; // the carried entrants' warm-up simulations on top
+        }
         boolean commonDeals = halving != null && COMMON_DEALS;
         out.commonDeals = commonDeals;
         Map<String, Integer> dealIndex = new HashMap<>();
@@ -513,6 +517,14 @@ public final class IsMcts {
         long spent;
         /** This round's simulations still to start, as a queue of actions. */
         final java.util.ArrayDeque<String> queue = new java.util.ArrayDeque<>();
+        /**
+         * A carried root's entrants without a visit, one fresh simulation each before the first round (2026-12-13): the
+         * score completes an unvisited arm by v_mix, which can beat every visited arm's Q, so an entrant the carried
+         * subtree never tried could otherwise be the answer on no simulation of its own (a declared attack of 33
+         * visits lost to "no attack" at 0, humanlike-1213). The budget grows to hold them.
+         */
+        final java.util.ArrayDeque<String> warmup = new java.util.ArrayDeque<>();
+        final boolean carried;
 
         /** The network's value of the root (NaN without a network: the visit-weighted mean stands in). */
         final double rootValue;
@@ -531,7 +543,7 @@ public final class IsMcts {
             this.logits = logits;
             this.actions = actions;
             this.gumbel = gumbel;
-            this.budget = budget;
+            this.carried = carried != null;
             SplittableRandom r = new SplittableRandom(seed ^ 0x47756D62656CL);
             for (String a : actions) {
                 double u = r.nextDouble();
@@ -548,6 +560,14 @@ public final class IsMcts {
                 byPrior.sort(order(a -> (logits == null ? g.get(a) : g.get(a) + logits.get(a)) + s.get(a)));
             }
             this.remaining = new ArrayList<>(byPrior.subList(0, k));
+            if (carried != null) {
+                for (String a : remaining) {
+                    if (carried.edges.get(a).visits == 0) {
+                        warmup.add(a);
+                    }
+                }
+            }
+            this.budget = Math.max(budget, warmup.size());
         }
 
         /** Descending by score, ties by the seeded rank (never by candidate order). */
@@ -591,6 +611,10 @@ public final class IsMcts {
         String next(Node root) {
             if (spent >= budget) {
                 return null;
+            }
+            if (!warmup.isEmpty()) {
+                spent++;
+                return warmup.poll();
             }
             while (queue.isEmpty()) {
                 if (round > 0) {
@@ -643,19 +667,39 @@ public final class IsMcts {
             return queue.poll();
         }
 
-        /** The answer: the best remaining candidate by g + logits + sigma(q_hat), ties by the seeded rank. */
+        /**
+         * The answer: the best remaining candidate by g + logits + sigma(q_hat), ties by the seeded rank. On a carried
+         * root only visited candidates answer while any is (a warm-up simulation may fail).
+         */
         String best(Node root) {
-            List<String> sorted = new ArrayList<>(remaining);
+            List<String> sorted = answering(root);
             sorted.sort(order(a -> score(root, a)));
             return sorted.get(0);
         }
 
+        /** The remaining candidates that may answer (see {@link #best}). */
+        private List<String> answering(Node root) {
+            List<String> out = new ArrayList<>(remaining);
+            if (carried) {
+                List<String> visited = new ArrayList<>();
+                for (String a : remaining) {
+                    if (root.edges.get(a).visits > 0) {
+                        visited.add(a);
+                    }
+                }
+                if (!visited.isEmpty()) {
+                    out = visited;
+                }
+            }
+            return out;
+        }
+
         /** Whether the best remaining candidate ties another on the score (broken by the seed). */
         boolean tied(Node root) {
-            if (remaining.size() < 2) {
+            List<String> sorted = answering(root);
+            if (sorted.size() < 2) {
                 return false;
             }
-            List<String> sorted = new ArrayList<>(remaining);
             sorted.sort(order(a -> score(root, a)));
             return score(root, sorted.get(0)) == score(root, sorted.get(1));
         }
