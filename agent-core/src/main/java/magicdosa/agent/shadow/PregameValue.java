@@ -84,6 +84,17 @@ public final class PregameValue {
         .setPrior(magicdosa.protocol.v1.Prior.PRIOR_UNIFORM)
         .setSkipped(magicdosa.protocol.v1.SearchSkipReason.SEARCH_SKIP_REASON_VALUE_NETWORK).build();
 
+    /**
+     * The answer to a request the shadow filled with its derived fields (available mana, derived inputs; CombatFeatures
+     * .attach), with those fields recorded on the answer as on every other answer path (CombatFeatures.record), so the
+     * shard row (CombatFeatures.asEncoded of the logged engine request) is the input the values here were read from.
+     * Before 2026-12-13 this path skipped the record: the pregame rows of the shards lacked the derived fields the live
+     * keep value had (mulligan calibration review, recorded keep vs shard-row value correlation 0.58-0.84).
+     */
+    DecisionResponse answer(DecisionRequest r) {
+        return magicdosa.agent.search.CombatFeatures.record(r, decide(r));
+    }
+
     /** The answer, with one recorded step per choice. */
     DecisionResponse decide(DecisionRequest r) {
         SplittableRandom rng = new SplittableRandom(r.getSeed() ^ 0x6D756C6C6967616EL);
