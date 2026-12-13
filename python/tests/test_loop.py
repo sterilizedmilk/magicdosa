@@ -688,6 +688,37 @@ def test_exploration_mulligans_are_on_self_play_only(root):
         loop.Loop(root, executor=Fake()).selfplay_plan()
 
 
+def test_random_sideboarding_is_on_self_play_only(root, monkeypatch):
+    # audit 1214 D1 (generation 2 on): self-play runs sideboard at random, both seats; the holdout and evaluation runs
+    # never do, and the property is refused in the props lists
+    lp = loop.Loop(root, executor=Fake())
+    assert league.sideboard_props(lp.selfplay_plan()["props"]) == ["-Dmagicdosa.sideboard=random"]
+    holdout = lp.play_plan(10, "holdout-gen0", lp.holdout_dir(), "hgen0-", reserved="holdout")
+    assert not league.sideboard_props(holdout["props"])
+    with pytest.raises(SystemExit, match="random sideboarding is for self-play only"):
+        league.check_full_budget([{"run": "x", "props": ["-Dmagicdosa.sideB.magicdosa.sideboard=random"]}], "gate")
+    cfg = json.loads((root / "league.json").read_text())
+    cfg["selfplay"] = {"sideboard": "none"}
+    (root / "league.json").write_text(json.dumps(cfg))
+    assert not league.sideboard_props(loop.Loop(root, executor=Fake()).selfplay_plan()["props"])
+    cfg["selfplay"] = {"props": ["-Dmagicdosa.sideboard=random"]}
+    (root / "league.json").write_text(json.dumps(cfg))
+    with pytest.raises(loop.StepFailed, match="sideboarding in search.props / selfplay.props is refused"):
+        loop.Loop(root, executor=Fake()).selfplay_plan()
+    cfg["selfplay"] = {"sideboard": "forge"}
+    (root / "league.json").write_text(json.dumps(cfg))
+    with pytest.raises(loop.StepFailed, match="random or none"):
+        loop.Loop(root, executor=Fake()).selfplay_plan()
+    _all_decks(root)
+    f = SeatedFake(seat0=2)
+    monkeypatch.setattr(league, "check_holdout", lambda lg, paths: None)
+    cfg["selfplay"] = {}
+    (root / "league.json").write_text(json.dumps(cfg))
+    loop.Loop(root, executor=f).make_multideck_holdout()
+    hold = [j for k, j in f.calls if k == "selfplay"]
+    assert hold and all(not league.sideboard_props(j["argv"]) for j in hold)
+
+
 def test_multideck_holdout_gets_no_exploration_mulligans(root, monkeypatch):
     # the multi-deck holdout is an evaluation run: no exploration mulligans (2026-12-08), like the Izzet holdout
     monkeypatch.setattr(league, "check_holdout", lambda lg, paths: None)
