@@ -18,6 +18,7 @@ import forge.game.player.Player;
 import forge.game.spellability.SpellAbility;
 import forge.game.zone.ZoneType;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.function.Supplier;
 
@@ -107,7 +108,7 @@ final class AgentCostDecision extends AiCostDecision {
             return super.visit(cost); // no choice
         }
         if (ExileWithTypes.typesNeeded(cost) >= 0) {
-            return delegated(cost, () -> exileWithTypes(cost));
+            return agentChooses("ExileWithTypes") ? exileWithTypesByAgent(cost) : delegated(cost, () -> exileWithTypes(cost));
         }
         if (!plainOrOther(type) || type.contains("FromTopGrave")) {
             return delegated(cost, () -> super.visit(cost));
@@ -117,6 +118,32 @@ final class AgentCostDecision extends AiCostDecision {
         list = CardLists.getValidCards(list, type.split(";"), player, source, ability);
         list = CardLists.filter(list, CardPredicates.canExiledBy(ability, isEffect()));
         return choose(cost, list, cost.getAbilityAmount(ability), () -> super.visit(cost));
+    }
+
+    /**
+     * The agent's answer to an exile cost with N or more card types among the cards (12-14 delegation removal, switch
+     * {@code ExileWithTypes}): one card at a time, each from the cards that still leave the types reachable with the
+     * picks left ({@link ExileWithTypes#feasible}).
+     */
+    private PaymentDecision exileWithTypesByAgent(CostExile cost) {
+        int amount = cost.getAbilityAmount(ability);
+        int needed = ExileWithTypes.typesNeeded(cost);
+        List<Card> left = new ArrayList<>(ExileWithTypes.candidates(cost, ability, player, isEffect()));
+        List<Card> chosen = new ArrayList<>();
+        while (chosen.size() < amount) {
+            CardCollection options = new CardCollection(ExileWithTypes.feasible(chosen, left, needed, amount));
+            if (options.isEmpty()) {
+                return null;
+            }
+            List<Card> pick = options.size() == 1 ? List.of(options.get(0))
+                : agent.costOrder.chooseCostCards("CostExile", options, 1, ability);
+            if (pick == null || pick.size() != 1) {
+                return null;
+            }
+            chosen.add(pick.get(0));
+            left.remove(pick.get(0));
+        }
+        return PaymentDecision.card(new CardCollection(chosen));
     }
 
     /**
@@ -152,11 +179,42 @@ final class AgentCostDecision extends AiCostDecision {
      */
     @Override
     public PaymentDecision visit(CostCollectEvidence cost) {
-        if (cost.getAbilityAmount(ability) <= 0) {
+        int needed = cost.getAbilityAmount(ability);
+        if (needed <= 0) {
             return super.visit(cost);
         }
-        agent.costOrder.costDelegated("CostCollectEvidence");
-        return super.visit(cost);
+        if (!agentChooses("CostCollectEvidence")) {
+            agent.costOrder.costDelegated("CostCollectEvidence");
+            return super.visit(cost);
+        }
+        // 12-14 delegation removal (switch, off by default): one card at a time, until the total mana value reaches N
+        // (the protocol has no "total mana value at least N" constraint; one pick per request states it exactly)
+        CardCollection left = CardLists.filter(player.getCardsIn(ZoneType.Graveyard), CardPredicates.canExiledBy(ability, isEffect()));
+        CardCollection chosen = new CardCollection();
+        int total = 0;
+        while (total < needed) {
+            if (left.isEmpty()) {
+                return null;
+            }
+            List<Card> pick = agent.costOrder.chooseCostCards("CostCollectEvidence", left, 1, ability);
+            if (pick == null || pick.size() != 1) {
+                return null;
+            }
+            chosen.add(pick.get(0));
+            left.remove(pick.get(0));
+            total += pick.get(0).getCMC();
+        }
+        return PaymentDecision.card(chosen);
+    }
+
+    /**
+     * 12-14 delegation removal (user decision, from generation 2): whether the agent chooses this cost's cards, which
+     * Forge AI chose before as an intended delegation. One switch per cost, {@code -Dmagicdosa.delegation.cost.<cost>=true}
+     * (CostCollectEvidence, ExileWithTypes), default off; the runner passes it to agent-core, so the real game and the
+     * shadow ask alike.
+     */
+    static boolean agentChooses(String cost) {
+        return Boolean.getBoolean("magicdosa.delegation.cost." + cost);
     }
 
     @Override
