@@ -411,6 +411,13 @@ public final class ForgeGameSession {
         }
     }
 
+    /**
+     * Search copy (protocol 49): its observations carry the root request's match clock, frozen (a copy charges no clock).
+     */
+    public void fixMatchClock(magicdosa.protocol.v1.MatchClockState clock) {
+        observations.fixMatchClock(clock);
+    }
+
     /** {@link SeatKnowledge#knowsNow}. */
     public boolean knowsNow(int seat, Card c) {
         return knowledge.knowsNow(seat, c);
@@ -737,6 +744,16 @@ public final class ForgeGameSession {
 
     CardKeys keys() {
         return keys;
+    }
+
+    /** {@code c}'s oracle ID, as an observation names a card whose identity the viewer knows. */
+    public String oracleIdOf(forge.game.card.Card c) {
+        return keys.oracleId(c);
+    }
+
+    /** {@code c}'s characteristics, as an observation shows a card whose identity the viewer knows. */
+    public magicdosa.protocol.v1.Characteristics characteristicsOf(forge.game.card.Card c) {
+        return observations.characteristicsOf(c);
     }
 
     /** Sets the check run on every list of agent-seat priority candidates (runner checks). */

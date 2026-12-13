@@ -22,8 +22,11 @@ public final class CopierDeterminismCheck {
     private static int checked;
     private static int twice;
     private static int ofCopy;
+    private static int refsLeft;
+    private static int outside;
     private static final Map<String, Integer> FIRST = new TreeMap<>();
     private static final Map<String, String> SHARED = new TreeMap<>();
+    private static final Map<String, Integer> UNBOUND = new TreeMap<>();
 
     public static void main(String[] args) throws Exception {
         CopyCost.sourceHook = CopierDeterminismCheck::onCopy;
@@ -33,9 +36,11 @@ public final class CopierDeterminismCheck {
 
     private static synchronized void report() {
         System.out.println("copier determinism check: sources " + sources + ", checked " + checked + ", copied twice different "
-            + twice + ", copy of a copy different " + ofCopy);
+            + twice + ", copy of a copy different " + ofCopy + ", references the copier left unbound " + refsLeft
+            + ", card states of cards outside the game kept " + outside);
         FIRST.forEach((k, v) -> System.out.println("  difference " + k + " x" + v));
         SHARED.forEach((k, v) -> System.out.println("  shared source object " + k + " (" + v + ")"));
+        UNBOUND.forEach((k, v) -> System.out.println("  unbound " + k + " x" + v));
     }
 
     private static synchronized void onCopy(Game source) {
@@ -49,7 +54,11 @@ public final class CopierDeterminismCheck {
         }
         muted[0] = true;
         try {
-            Game a = new GameCopier(source).withStack(true).withSideboards(true).makeCopy();
+            GameCopier ca = new GameCopier(source).withStack(true).withSideboards(true);
+            Game a = ca.makeCopy();
+            refsLeft += ca.sourceRefsLeft();
+            outside += ca.outsideGameStates();
+            ca.sourceRefsSample().forEach(x -> UNBOUND.merge(x.replaceAll("\\(\\d+\\)", "(n)"), 1, Integer::sum));
             Game b = new GameCopier(source).withStack(true).withSideboards(true).makeCopy();
             GameGraphDiff.Result ab = GameGraphDiff.games(a, b, 20);
             // a copy of the copy: the ability ID counters start where the copy's build left them (not the source's),

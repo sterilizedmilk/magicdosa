@@ -2,7 +2,7 @@
 compared with the baseline row. No third-party modules (runs with any python 3).
 
 usage: speed_regress.py <SearchReplay output> <speed-regress.tsv> --build <label> [--vocab N] [--forge <jar sha>]
-       [--others N] [--roots <name>] [--baseline] [--note <text>]
+       [--others N] [--loaded] [--roots <name>] [--baseline] [--note <text>]
        speed_regress.py --compare <speed-regress.tsv>       (the last row against the baseline)
 """
 import argparse
@@ -23,6 +23,16 @@ COLUMNS = ["date", "build", "baseline", "roots", "vocab", "forge_jar", "other_jo
 HEADLINE = ["ms_per_decision", "ms_per_sim", "thread_cpu_ms_per_sim", "process_cpu_ms_per_sim", "copy_ms_per_sim",
             "observation_ms"]
 SLOWER = 0.10
+# a loaded row (measured beside other jobs: --loaded, or other_jobs > 0) is judged on thread CPU per simulation alone,
+# 30% or more slower: load inflates wall times most but thread CPU too (2026-12-14: up to +100% on unchanged code with
+# five or more other jobs), so a loaded flag only says "measure again on a quiet machine"
+LOADED_HEADLINE = ["thread_cpu_ms_per_sim"]
+LOADED_SLOWER = 0.30
+LOADED_MARK = "[loaded]"
+
+
+def loaded(row):
+    return LOADED_MARK in row.get("note", "") or row.get("other_jobs", "") not in ("0", "")
 
 
 def replay_problems(text):
@@ -157,6 +167,8 @@ def compare(rows):
     b = base[-1]
     out = [f"{last['build']} against baseline {b['build']} ({b['date']}):"]
     slow = []
+    heavy = loaded(last)
+    judged, limit = (LOADED_HEADLINE, LOADED_SLOWER) if heavy else (HEADLINE, SLOWER)
     for k in HEADLINE:
         try:
             x, y = float(last[k]), float(b[k])
@@ -164,18 +176,23 @@ def compare(rows):
             out.append(f"  {k}: {last[k] or '-'} (baseline {b[k] or '-'})")
             continue
         d = x / y - 1 if y else 0.0
-        mark = "  SLOWER" if d >= SLOWER else ""
+        mark = ("  SLOWER" if d >= limit else "") if k in judged else ("  (not judged: loaded)" if d >= SLOWER else "")
         out.append(f"  {k}: {x:.3f} vs {y:.3f} ({d:+.1%}){mark}")
-        if mark:
+        if mark == "  SLOWER":
             slow.append(k)
     out.append(f"  searches: {'same' if last['search_digest'] == b['search_digest'] else 'DIFFERENT'} results "
                f"(digest {last['search_digest']} vs {b['search_digest']})")
     if last["forge_jar"] != b["forge_jar"]:
         out.append(f"  Forge jar differs ({last['forge_jar']} vs {b['forge_jar']}): a Forge change may explain a difference")
-    if last["other_jobs"] not in ("0", ""):
-        out.append(f"  {last['other_jobs']} other java/python processes were running: CPU times are less affected than wall times")
-    out.append(("REGRESSION: " + ", ".join(slow) + f" at least {SLOWER:.0%} slower; find the cause at this step")
-               if slow else "no headline number 10% or more slower")
+    if heavy:
+        out.append(f"  LOADED: {last['other_jobs'] or '?'} other java/python processes at the start; judged on thread CPU per "
+                   f"simulation only, {LOADED_SLOWER:.0%} or more slower (load alone has doubled it on unchanged code)")
+        out.append(("POSSIBLE REGRESSION (loaded): " + ", ".join(slow) + f" at least {LOADED_SLOWER:.0%} slower; measure "
+                    "again on a quiet machine before looking for a cause")
+                   if slow else f"loaded run: thread CPU per simulation within {LOADED_SLOWER:.0%}; the other numbers are not judged")
+    else:
+        out.append(("REGRESSION: " + ", ".join(slow) + f" at least {SLOWER:.0%} slower; find the cause at this step")
+                   if slow else "no headline number 10% or more slower")
     return "\n".join(out)
 
 
@@ -190,6 +207,7 @@ def main(argv):
     p.add_argument("--others", default="")
     p.add_argument("--roots", default="roots-v1")
     p.add_argument("--baseline", action="store_true")
+    p.add_argument("--loaded", action="store_true", help="measured beside other jobs: marks the note, thread CPU judged only")
     p.add_argument("--note", default="")
     a = p.parse_args(argv)
     if a.compare:
@@ -198,7 +216,8 @@ def main(argv):
     row = parse(a.log)
     row.update({"date": datetime.datetime.now().strftime("%Y-%m-%d %H:%M"), "build": a.build,
                 "baseline": "1" if a.baseline else "0", "roots": a.roots, "vocab": a.vocab, "forge_jar": a.forge,
-                "other_jobs": a.others, "log": a.log, "note": a.note.replace("\t", " ")})
+                "other_jobs": a.others, "log": a.log,
+                "note": ((LOADED_MARK + " ") if a.loaded else "") + a.note.replace("\t", " ")})
     new = not read(a.tsv) and not _exists(a.tsv)
     with open(a.tsv, "a", encoding="utf-8") as f:
         if new:

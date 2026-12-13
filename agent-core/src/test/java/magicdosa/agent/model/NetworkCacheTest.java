@@ -17,7 +17,7 @@ class NetworkCacheTest {
     private static NetworkInput input(int[] tokens, int candidates) {
         int[] none = new int[0];
         return new NetworkInput(new float[] {1f}, tokens, none, none, new float[0], none, none, new float[0], none, none,
-            none, none, none, none, DecisionType.DECISION_TYPE_PRIORITY_VALUE, candidates, none, none, none, none, none,
+            none, none, none, none, new float[0], DecisionType.DECISION_TYPE_PRIORITY_VALUE, candidates, none, none, none, none, none,
             none, new float[0]);
     }
 

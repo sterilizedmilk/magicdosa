@@ -108,6 +108,11 @@ public final class MulliganTable {
 
     /** The seat's table for {@code r} (a MULLIGAN request): from the cache, or computed now from {@code r}'s seed. */
     public static Values values(Evaluator net, String model, DecisionRequest r) {
+        return values(new PregameValue(net), model, r);
+    }
+
+    /** {@link #values}, the hands dealt with {@code pv}'s cards ({@link PregameValue#deal}). */
+    static Values values(PregameValue pv, String model, DecisionRequest r) {
         String key = key(r, model);
         synchronized (MulliganTable.class) {
             Values v = CACHE.get(key);
@@ -116,7 +121,7 @@ public final class MulliganTable {
             }
         }
         long t = magicdosa.agent.Timing.start(); // measurement only
-        Values v = compute(net, r);
+        Values v = compute(pv, r);
         magicdosa.agent.Timing.addHistogram("pregame.table", t);
         synchronized (MulliganTable.class) {
             CACHE.putIfAbsent(key, v);
@@ -126,16 +131,23 @@ public final class MulliganTable {
 
     /** A dealt hand: its own seed (drawn in order from the table's seed) and the mulligans it is dealt after. */
     private record Hand(long seed, int mulligans) {
-        /** The decision state after the mulligan: seven cards, before the bottom cards (built when valued, never kept). */
-        DecisionRequest state(DecisionRequest r, int seat) {
-            Observation dealt = PregameValue.deal(r.getObservation(), seat, new SplittableRandom(seed), mulligans);
+        /**
+         * The decision state after the mulligan: seven cards, before the bottom cards (built when valued, never kept).
+         * The dealt cards carry their own characteristics and the position its own library summary (2026-12-13).
+         */
+        DecisionRequest state(PregameValue pv, DecisionRequest r, int seat) {
+            Observation dealt = PregameValue.deal(r.getObservation(), seat, new SplittableRandom(seed), mulligans,
+                pv.cards());
             return PregameValue.bottomState(r, dealt, seat, mulligans);
         }
     }
 
     static Values compute(Evaluator net, DecisionRequest r) {
+        return compute(new PregameValue(net), r);
+    }
+
+    static Values compute(PregameValue pv, DecisionRequest r) {
         SplittableRandom rng = new SplittableRandom(r.getSeed() ^ 0x6D756C7461626C65L);
-        PregameValue pv = new PregameValue(net);
         int seat = r.getSeat();
         // the hands' seeds first, in a fixed order from the request's seed: the values never depend on the threads
         List<Hand> h6 = hands(rng, 1, HANDS);
@@ -181,7 +193,7 @@ public final class MulliganTable {
                     int end = Math.min(to, i + BATCH);
                     List<DecisionRequest> batch = new ArrayList<>(end - i);
                     for (int h = i; h < end; h++) {
-                        batch.add(hands.get(h).state(r, seat));
+                        batch.add(hands.get(h).state(pv, r, seat));
                     }
                     List<Double> v = pv.values(batch);
                     for (int h = i; h < end; h++) {

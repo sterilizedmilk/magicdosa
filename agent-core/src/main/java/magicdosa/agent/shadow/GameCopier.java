@@ -205,6 +205,10 @@ public class GameCopier {
 
         pt = CopyCost.t(); pb = CopyCost.b();
         copyGameState(newGame, aiPlayer);
+        for (Card[] pair : traitCards) {
+            rebindCardTraits(pair[0], pair[1]);
+        }
+        traitCards.clear();
         // Zone.add counts a nontoken permanent card put into a graveyard as descended; the copy's graveyards are
         // filled after the count was copied, so each copy (and each copy of a copy) counted them again
         for (Map.Entry<Player, Player> e : playerMap.entrySet()) {
@@ -368,6 +372,7 @@ public class GameCopier {
                     // copy's card for the copy's player
                     newSa = origSa.copy(newCard, map.map(origSa.getActivatingPlayer()), false);
                     newSa.resetTargets(); // the original's targets: mapped to the copy below
+                    rebind(newSa, null, null);
                 }
             }
             if (newSa != null && triggered) {
@@ -815,7 +820,8 @@ public class GameCopier {
                 try {
                     final Card now = origGame.findById(lki.getId());
                     Card base = now == null ? null : cardMap.get(now);
-                    if (base == null) {
+                    final boolean rebuilt = base == null;
+                    if (rebuilt) {
                         // a token (it ceased to exist): rebuild it from the last known information
                         final Player owner = playerMap.get(lki.getOwner());
                         if (owner == null) {
@@ -824,6 +830,10 @@ public class GameCopier {
                         base = createCardCopy(newGame, owner, lki, aiPlayer);
                     }
                     final Card copy = CardCopyService.getLKICopy(base);
+                    if (rebuilt) {
+                        // made from the rebuilt token before its abilities were bound to the copy (see traitCards)
+                        traitCards.add(new Card[] {lki, copy});
+                    }
                     final Player controller = lki.getController() == null ? null : playerMap.get(lki.getController());
                     if (controller != null && !controller.equals(copy.getController())) {
                         copy.setController(controller, copy.getGameTimestamp());
@@ -875,6 +885,7 @@ public class GameCopier {
                 }
             }
             result.setBackSide(c.isBackSide());
+            traitCards.add(new Card[] {c, result}); // its characteristics were copied from the original's
             return result;
         }
         if (USE_FROM_PAPER_CARD && !c.isImmutable() && c.getPaperCard() != null) {
@@ -927,6 +938,7 @@ public class GameCopier {
                 newCard.addReplacementEffect(keepOverridingState(re, () -> re.copy(effect, false)));
             }
         }
+        traitCards.add(new Card[] {c, newCard}); // its abilities were copied from the original's
 
         return newCard;
     }
@@ -968,6 +980,11 @@ public class GameCopier {
 
             newCard.copyFrom(c);
             newCard.updateKeywordsCache();
+            if (!c.getChangedCardTraits().isEmpty() || !c.getChangedCardKeywords().isEmpty()
+                    || !c.getChangedCardTraitsByText().isEmpty() || !c.getChangedCardKeywordsByText().isEmpty()
+                    || !c.getCloneStates().isEmpty() || !c.getCounters().isEmpty()) {
+                traitCards.add(new Card[] {c, newCard}); // granted abilities, keywords, clone states copied from c
+            }
 
             if (c.isTapped()) {
                 newCard.setTapped(true);
@@ -1172,7 +1189,9 @@ public class GameCopier {
         }
         Card lki = CardCopyService.getLKICopy(mapped);
         Player activator = sa.getActivatingPlayer() == null ? null : playerMap.get(sa.getActivatingPlayer());
-        return activator == null ? sa.copy(lki, true) : sa.copy(lki, activator, true);
+        SpellAbility out = activator == null ? sa.copy(lki, true) : sa.copy(lki, activator, true);
+        rebind(out, null, null);
+        return out;
     }
 
     /** The copy's card for {@code c} (an object of the original game or a last-known copy of one), or null. */
@@ -1510,6 +1529,320 @@ public class GameCopier {
         }
     }
 
+    private static final java.lang.reflect.Field CARD_CONTROLLERS =
+        declared(forge.game.spellability.TargetChoices.class, "cardControllers");
+    private static final java.lang.reflect.Field DIVIDED = declared(forge.game.spellability.TargetChoices.class, "dividedMap");
+
+    /** Card states, targets and players of the original game a copied ability could not be bound to; diagnostics. */
+    private int sourceRefsLeft;
+
+    public int sourceRefsLeft() {
+        return sourceRefsLeft;
+    }
+
+    /** Card states of cards outside the original game (token prototypes) left as they are; diagnostics. */
+    private int outsideGameStates;
+
+    public int outsideGameStates() {
+        return outsideGameStates;
+    }
+
+    /** The first unbound references, for diagnostics. */
+    private final List<String> sourceRefsSample = new ArrayList<>();
+
+    public List<String> sourceRefsSample() {
+        return sourceRefsSample;
+    }
+
+    private void leftUnbound(Object what) {
+        sourceRefsLeft++;
+        if (sourceRefsSample.size() < 5) {
+            sourceRefsSample.add(String.valueOf(what));
+        }
+    }
+
+    private boolean ofOrigin(Card c) {
+        return c != null && c.getGame() == origGame;
+    }
+
+    /**
+     * The copy's counterpart of a card state of the original game: the same state (by name; the original state when it
+     * was the card's original one) of the copy's card. Forge's ability and trigger copies keep the original's card
+     * state, so a copy's {@code getOriginalHost} ("Defined$ OriginalHost", exiled-with, copied-trait checks) was a
+     * card of the original game (2026-12-13). {@code self}, when given, is the original card being copied as {@code
+     * selfCopy} (not in the card map yet, or gone from the original game).
+     */
+    private forge.game.card.CardState mapState(forge.game.card.CardState cs, Card self, Card selfCopy) {
+        if (cs == null || !ofOrigin(cs.getCard())) {
+            return cs;
+        }
+        Card c = cs.getCard();
+        // the card being copied, or another object of it (a token that left the game: its last-known information)
+        Card m = self != null && (c == self || c.getId() == self.getId()) ? selfCopy : currentCopy(c);
+        if (m == null && c.getZone() == null && origGame.findById(c.getId()) == null) {
+            // a card that is no object of the game: the prototype a token was made from (Forge's
+            // resetOriginalHost leaves a token's keyword traits, a Monk's prowess, on it). It never changes, and
+            // the original's traits point at it too, so the copy keeps it.
+            outsideGameStates++;
+            return cs;
+        }
+        if (m == null) {
+            leftUnbound("card state of " + c + " in " + c.getZone());
+            return cs;
+        }
+        CardStateName name = cs.getStateName();
+        forge.game.card.CardState out = null;
+        if (c.getOriginalState(name) == cs && m.hasState(name)) {
+            out = m.getOriginalState(name);
+        } else if (m.hasState(name)) {
+            out = m.getState(name);
+        }
+        return out == null ? m.getCurrentState() : out;
+    }
+
+    private Player mapPlayer(Player p) {
+        if (p == null || p.getGame() != origGame) {
+            return p;
+        }
+        Player m = playerMap.get(p);
+        if (m == null) {
+            leftUnbound("player " + p);
+            return p;
+        }
+        return m;
+    }
+
+    private GameObject mapTarget(GameObject o) {
+        if (o instanceof Player p) {
+            return mapPlayer(p);
+        }
+        if (o instanceof Card c && ofOrigin(c)) {
+            Card m = currentCopy(c);
+            if (m == null) {
+                leftUnbound("target " + c);
+                return c;
+            }
+            return m;
+        }
+        if (o instanceof SpellAbility sa) {
+            SpellAbility m = stackMap.get(sa);
+            return m == null ? sa : m;
+        }
+        return o;
+    }
+
+    /**
+     * Binds a copied ability (with its sub-abilities and additional abilities) to the copy: its card state, targets
+     * (with the controllers and divisions recorded for them), targeting player and granting ability. Forge's {@code
+     * SpellAbility.copy} keeps all of these from the original, so copies of history entries, delayed triggers and
+     * effects pointed into the game they were copied from.
+     */
+    @SuppressWarnings("unchecked")
+    private void rebind(SpellAbility sa, Card self, Card selfCopy) {
+        java.util.Set<SpellAbility> seen = Collections.newSetFromMap(new java.util.IdentityHashMap<>());
+        java.util.ArrayDeque<SpellAbility> todo = new java.util.ArrayDeque<>();
+        if (sa != null) {
+            todo.add(sa);
+        }
+        while (!todo.isEmpty()) {
+            SpellAbility x = todo.poll();
+            if (!seen.add(x)) {
+                continue;
+            }
+            x.setCardState(mapState(x.getCardState(), self, selfCopy));
+            Player activator = x.getActivatingPlayer();
+            if (activator != null && activator.getGame() == origGame) {
+                try {
+                    // the field itself: setActivatingPlayer passes the player down to every sub-ability
+                    ACTIVATING.set(x, mapPlayer(activator));
+                } catch (IllegalAccessException e) {
+                    throw new IllegalStateException(e);
+                }
+            }
+            if (x.getTargetingPlayer() != null) {
+                x.setTargetingPlayer(mapPlayer(x.getTargetingPlayer()));
+            }
+            forge.game.spellability.TargetChoices tc = x.getTargets();
+            if (tc != null && !tc.isEmpty()) {
+                try {
+                    forge.game.spellability.TargetChoices out = new forge.game.spellability.TargetChoices();
+                    for (GameObject o : tc) {
+                        out.add(mapTarget(o));
+                    }
+                    Map<Card, Player> controllers = (Map<Card, Player>) CARD_CONTROLLERS.get(out);
+                    controllers.clear();
+                    for (Map.Entry<Card, Player> e : ((Map<Card, Player>) CARD_CONTROLLERS.get(tc)).entrySet()) {
+                        controllers.put((Card) mapTarget(e.getKey()), mapPlayer(e.getValue()));
+                    }
+                    Map<GameObject, Integer> divided = (Map<GameObject, Integer>) DIVIDED.get(out);
+                    for (Map.Entry<GameObject, Integer> e : ((Map<GameObject, Integer>) DIVIDED.get(tc)).entrySet()) {
+                        divided.put(mapTarget(e.getKey()), e.getValue());
+                    }
+                    x.setTargets(out);
+                } catch (IllegalAccessException e) {
+                    throw new IllegalStateException(e);
+                }
+            }
+            SpellAbility grantor = x.getOriginalAbility() == null ? null : grantorOriginal(x);
+            if (grantor != null && grantor.getHostCard() != null && ofOrigin(grantor.getHostCard())) {
+                Card host = currentCopy(grantor.getHostCard());
+                SpellAbility m = host == null ? null : findSAInCard(grantor, host);
+                if (m == null) {
+                    leftUnbound("granting ability " + grantor);
+                } else {
+                    x.setOriginalAbility(m);
+                }
+            }
+            if (x.getSubAbility() != null) {
+                todo.add(x.getSubAbility());
+            }
+            for (String k : new java.util.TreeSet<>(x.getAdditionalAbilities().keySet())) {
+                todo.add(x.getAdditionalAbilities().get(k));
+            }
+            for (String k : new java.util.TreeSet<>(x.getAdditionalAbilityLists().keySet())) {
+                todo.addAll(x.getAdditionalAbilityLists().get(k));
+            }
+        }
+    }
+
+    private static final java.lang.reflect.Field GRANTOR_ORIGINAL = declared(SpellAbility.class, "grantorOriginal");
+    private static final java.lang.reflect.Field ACTIVATING = declared(SpellAbility.class, "activatingPlayer");
+
+    private static SpellAbility grantorOriginal(SpellAbility sa) {
+        try {
+            return (SpellAbility) GRANTOR_ORIGINAL.get(sa);
+        } catch (IllegalAccessException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    /**
+     * Binds a copied trigger or replacement effect to the copy: its own card state (set without passing it on to its
+     * overriding ability, which keeps its own) and its overriding ability.
+     */
+    private void rebindTrait(forge.game.TriggerReplacementBase t, Card self, Card selfCopy) {
+        SpellAbility over = t.getOverridingAbility();
+        forge.game.card.CardState overState = over == null ? null : over.getCardState();
+        t.setCardState(mapState(t.getCardState(), self, selfCopy));
+        if (over != null) {
+            over.setCardState(overState);
+            rebind(over, self, selfCopy);
+        }
+    }
+
+    /** Copied cards whose abilities may still hold the original's card states (original, copy); bound after the cards. */
+    private final List<Card[]> traitCards = new ArrayList<>();
+
+    /**
+     * Binds the abilities of a card copied from the original's characteristics (a token, an effect, a permanent's
+     * granted abilities, keywords and clone states, which {@code Card.copyFrom} copies) to the copy: Forge's trait copies
+     * keep the original's card state (a Monk token's prowess trigger pointed at the original token's state).
+     */
+    private void rebindCardTraits(Card orig, Card copy) {
+        java.util.Set<Object> traits = Collections.newSetFromMap(new java.util.IdentityHashMap<>());
+        for (CardStateName n : copy.getStates()) {
+            forge.game.card.CardState st = copy.getState(n);
+            if (st == null) {
+                continue;
+            }
+            traits.addAll(st.getTriggers());
+            traits.addAll(st.getReplacementEffects());
+            traits.addAll(st.getStaticAbilities());
+            traits.addAll(st.getSpellAbilities());
+            // the keywords the state's keyword cache is rebuilt from (a token's prowess)
+            for (forge.game.keyword.KeywordInterface k : st.getIntrinsicKeywords()) {
+                keywordTraits(k, traits);
+            }
+        }
+        // granted abilities and keywords, as kept in the change tables the views are built from
+        java.util.List<forge.game.card.ICardTraitChanges> changes = new ArrayList<>(copy.getChangedCardTraits().values());
+        changes.addAll(copy.getChangedCardTraitsByText().values());
+        for (forge.game.card.ICardTraitChanges ch : changes) {
+            traits.addAll(ch.applyTrigger(new ArrayList<>()));
+            traits.addAll(ch.applyReplacementEffect(new ArrayList<>()));
+            traits.addAll(ch.applyStaticAbility(new ArrayList<>()));
+            traits.addAll(ch.applySpellAbility(new ArrayList<>()));
+        }
+        java.util.List<forge.game.keyword.IKeywordsChange> kwChanges = new ArrayList<>(copy.getChangedCardKeywords().values());
+        kwChanges.addAll(copy.getChangedCardKeywordsByText().values());
+        for (forge.game.keyword.IKeywordsChange ch : kwChanges) {
+            forge.game.keyword.KeywordCollection kws = new forge.game.keyword.KeywordCollection();
+            ch.applyKeywords(kws);
+            for (forge.game.keyword.KeywordInterface k : kws) {
+                keywordTraits(k, traits);
+            }
+        }
+        for (Object t : traits) {
+            if (t instanceof forge.game.TriggerReplacementBase tr) {
+                rebindTrait(tr, orig, copy);
+            } else if (t instanceof SpellAbility sa) {
+                rebind(sa, orig, copy);
+            } else if (t instanceof StaticAbility sa) {
+                sa.setCardState(mapState(sa.getCardState(), orig, copy));
+            }
+        }
+    }
+
+    private static void keywordTraits(forge.game.keyword.KeywordInterface k, java.util.Set<Object> traits) {
+        traits.addAll(k.getTriggers());
+        traits.addAll(k.getReplacements());
+        traits.addAll(k.getStaticAbilities());
+        traits.addAll(k.getAbilities());
+    }
+
+    /**
+     * A copy of a delayed trigger's spawning ability. Forge's is a last-known copy of the ability that made the trigger
+     * (DelayedTriggerEffect), whose parent is still that ability's parent: the copy's gets the copy of that parent,
+     * found in a copy of the root ability (a copy of the sub-ability alone kept the original's parent).
+     */
+    private SpellAbility copySpawning(SpellAbility spawning, Card newHost) {
+        SpellAbility spawn = spawning.copy(newHost, true);
+        rebind(spawn, null, null);
+        SpellAbility parent = spawning.getParent();
+        if (parent != null && spawn instanceof forge.game.spellability.AbilitySub sub) {
+            SpellAbility root = parent.getRootAbility();
+            SpellAbility rootCopy = root.copy(newHost, true);
+            rebind(rootCopy, null, null);
+            SpellAbility parentCopy = counterpart(parent, root, rootCopy);
+            if (parentCopy == null) {
+                leftUnbound("parent of " + spawning);
+            } else {
+                sub.setParent(parentCopy);
+            }
+        }
+        return spawn;
+    }
+
+    /** The ability at the place in {@code toRoot}'s tree where {@code from} is in {@code fromRoot}'s; null if none. */
+    private static SpellAbility counterpart(SpellAbility from, SpellAbility fromRoot, SpellAbility toRoot) {
+        if (fromRoot == from) {
+            return toRoot;
+        }
+        if (fromRoot == null || toRoot == null) {
+            return null;
+        }
+        SpellAbility m = fromRoot.getSubAbility() == null ? null : counterpart(from, fromRoot.getSubAbility(), toRoot.getSubAbility());
+        if (m != null) {
+            return m;
+        }
+        for (Map.Entry<String, SpellAbility> e : fromRoot.getAdditionalAbilities().entrySet()) {
+            m = counterpart(from, e.getValue(), toRoot.getAdditionalAbilities().get(e.getKey()));
+            if (m != null) {
+                return m;
+            }
+        }
+        for (Map.Entry<String, List<forge.game.spellability.AbilitySub>> e : fromRoot.getAdditionalAbilityLists().entrySet()) {
+            List<forge.game.spellability.AbilitySub> to = toRoot.getAdditionalAbilityLists().get(e.getKey());
+            for (int i = 0; to != null && i < e.getValue().size() && i < to.size(); i++) {
+                m = counterpart(from, e.getValue().get(i), to.get(i));
+                if (m != null) {
+                    return m;
+                }
+            }
+        }
+        return null;
+    }
+
     /** A copy of a delayed trigger bound to the copy's source card and players; null when its source has no copy. */
     private forge.game.trigger.Trigger copyTrigger(forge.game.trigger.Trigger t) {
         Card host = t.getHostCard();
@@ -1531,8 +1864,9 @@ public class GameCopier {
         final Card host0 = newHost;
         final SpellAbility over0 = newOver;
         forge.game.trigger.Trigger c = keepOverridingState(t, () -> t.copy(host0, true, false, over0));
+        rebindTrait(c, null, null);
         if (t.getSpawningAbility() != null) {
-            SpellAbility spawn = t.getSpawningAbility().copy(newHost, true);
+            SpellAbility spawn = copySpawning(t.getSpawningAbility(), newHost);
             Player activator = spawn.getActivatingPlayer() == null ? null : playerMap.get(spawn.getActivatingPlayer());
             if (activator != null) {
                 spawn.setActivatingPlayer(activator);
@@ -1713,6 +2047,10 @@ public class GameCopier {
                 lki.setController(playerMap.get(k.getController()), 0);
             }
             lki.setLKICMC(k.getCMC());
+            for (Card[] pair : traitCards) {
+                rebindCardTraits(pair[0], pair[1]);
+            }
+            traitCards.clear();
             goneSourceCopies++;
             return lki;
         });
@@ -1799,6 +2137,8 @@ public class GameCopier {
             : over.getActivatingPlayer() == null ? over.copy(newHost, true)
             : over.copy(newHost, playerMap.get(over.getActivatingPlayer()), true);
         forge.game.trigger.Trigger newTrigger = keepOverridingState(t, () -> t.copy(newHost, true, false, newOver));
+        rebind(newInner, null, null);
+        rebindTrait(newTrigger, null, null);
         Player decider = w.getDecider() == null ? null : playerMap.get(w.getDecider());
         forge.game.trigger.WrappedAbility out = new forge.game.trigger.WrappedAbility(newTrigger, newInner, decider);
         out.setActivatingPlayer(activator);

@@ -126,12 +126,22 @@ public final class Encoder {
     static final List<String> E11_GLOBAL = List.of("e11_extra_combats_known", "e11_extra_combats",
         "e11_my_reach_margin_min", "e11_my_reach_margin_max", "e11_opp_reach_margin_min", "e11_opp_reach_margin_max");
 
+    /**
+     * Encoder 12 (protocol 49) item 1, global: the match clock (MatchContext.clock: known; used share of the limit; this
+     * turn's charge over the turn cap; ran out in this game; turns left before a time draw, 1 before it ran out; the
+     * deciding seat's match result if this game ends drawn on time: 1 / 0.5 / 0) and the score's consequences (winning
+     * this game wins the match; losing it loses the match; no game follows this one: game 3 or the clock ran out).
+     */
+    static final List<String> E12_CLOCK = List.of("e12_clock_known", "e12_clock_used", "e12_clock_turn_used",
+        "e12_clock_expired", "e12_clock_turns_left", "e12_time_draw_value", "e12_match_point_me", "e12_match_point_opp",
+        "e12_last_game");
+
     public static final List<String> GLOBAL = concat(concat(names(List.of("turn", "my_turn", "my_priority",
         "nobody_priority", "day", "night", "sel_min", "sel_max", "ordered", "game_number", "my_games_won", "opp_games_won",
         "on_the_play", "start_known", "acting_for_other", "effects_provided",
         // encoder 7 (protocol 25): what passing priority now leads to (GameGlobal.pass_outcome)
         "pass_resolves", "pass_opponent", "pass_advances"), "step_", 15, "type_", 15), COMBAT),
-        concat(concat(concat(MANA, OPP_MANA), E10_GLOBAL), E11_GLOBAL));
+        concat(concat(concat(concat(MANA, OPP_MANA), E10_GLOBAL), E11_GLOBAL), concat(E12_CLOCK, HandPrior.GLOBAL)));
 
     /** Mode multi-hot columns: {@code mode_0} .. {@code mode_7}; mode_7 also holds every later mode. */
     static final int MODE_COLUMNS = 8;
@@ -178,7 +188,10 @@ public final class Encoder {
             // E3, E4 (stack items): kicker payments (/3), optional costs paid (/4), can't be countered
             "e11_kicked", "e11_optional_costs", "e11_cant_be_countered",
             // E8 (player tokens): the top cards of the player's library it looked at since the last shuffle (known; /5)
-            "e11_lib_top_known_set", "e11_lib_top_known")));
+            "e11_lib_top_known_set", "e11_lib_top_known",
+            // encoder 12 item 2a (protocol 49): an effect removed some of the permanent's own abilities (Blood Moon);
+            // how many permanents grant it a non-keyword ability now (/3; each related to it as SOURCE)
+            "e12_abilities_removed", "e12_granted")));
 
     /**
      * Candidate columns. pool_* and pool_amount: the mana a POOL_MANA candidate spends or (encoder 7) a MANA_SOURCE
@@ -203,7 +216,13 @@ public final class Encoder {
         // target (known, removed: dies or exiled, bounced: to hand or library, damage /10, a player's life change /10,
         // stopped, approximate)
         "e10_tgt_known", "e10_tgt_removed", "e10_tgt_bounced", "e10_tgt_damage", "e10_tgt_life", "e10_tgt_stopped",
-        "e10_tgt_approx");
+        "e10_tgt_approx",
+        // encoder 12 item 2b (protocol 49, CandidateOutlook.bound): a later step's bound this choice sets or meets
+        // (known; need /5: the target's mana value or the sacrifice's bound; reachable: the payment can meet it or pay
+        // this X; the spell's mana cost with this target /5; hits /10: what the later step may take with this choice,
+        // and whether hits is set)
+        "e12_bound_known", "e12_bound_need", "e12_bound_reachable", "e12_cost_after_target", "e12_x_hits",
+        "e12_x_hits_known");
 
     /**
      * Token kinds. CONTEXT (encoder 7): the spell or ability the decision is about ({@code DecisionContext}).
@@ -218,6 +237,13 @@ public final class Encoder {
     /** Deck token groups (E3). */
     public static final int MY_CURRENT = 1, MY_SIDEBOARD = 2, OPP_MAIN = 3, OPP_SIDEBOARD = 4, OPP_SEEN_EARLIER = 5,
         MY_REMAINING = 6, OPP_REMAINING = 7;
+    /**
+     * Encoder 12 item 3, placement B (user 12-13): the opponent's hand prior, one deck token per card name it may still
+     * hold (card index = the name, count = the copies not yet seen), its {@link HandPrior#COLUMNS} in {@code deckFeat}.
+     */
+    public static final int OPP_HAND_PRIOR = 8;
+    /** Feature columns of a deck token ({@code deck_feat}; zero for every group but {@link #OPP_HAND_PRIOR}). */
+    public static final List<String> DECK = HandPrior.COLUMNS;
     /** Candidate kind of the "done" step candidate (Q9); others are Candidate.ActionCase numbers. */
     public static final int DONE = 31;
 
@@ -253,7 +279,7 @@ public final class Encoder {
     /** One request, encoded; a training sample adds the step (candidates, chosen, selected tokens) and labels. */
     public record Encoded(float[] global, int[] tokenKind, int[] tokenCard, int[] tokenKey, float[] tokenFeat,
                           int[] attrToken, int[] attrString, float[] attrValue, int[] relSrc, int[] relDst, int[] relKind, int[] deckCard, int[] deckCount, int[] deckGroup,
-                          int[] candKind, int[] candRef0, int[] candRef1, int[] candCard, int[] candKey, int[] candString,
+                          float[] deckFeat, int[] candKind, int[] candRef0, int[] candRef1, int[] candCard, int[] candKey, int[] candString,
                           float[] candFeat, Map<Long, Integer> tokenOfEntity, Map<Integer, Integer> tokenOfPlayer) {}
 
     private final Vocab vocab;
@@ -428,6 +454,8 @@ public final class Encoder {
                 f[T.get("e11_attacked")] = g.getAttackedThisTurn() ? 1 : 0;
             }
             f[T.get("e11_exiled_until")] = g.getExiledUntilLeavesId() != 0 ? 1 : 0; // E6
+            f[T.get("e12_abilities_removed")] = g.getAbilitiesRemoved() ? 1 : 0; // encoder 12 item 2a
+            f[T.get("e12_granted")] = Math.min(3, g.getGrantedByIdsCount()) / 3f;
             if (g.hasLoyaltyActivatedThisTurn()) { // E7
                 f[T.get("e11_loyalty_known")] = 1;
                 f[T.get("e11_loyalty_used")] = g.getLoyaltyActivatedThisTurn() ? 1 : 0;
@@ -584,6 +612,9 @@ public final class Encoder {
             if (g.getExiledUntilLeavesId() != 0) { // encoder 11 item E6: the exiled card and the host it returns from
                 relate(rel, ofEntity, ofPlayer, g.getId(), ObjectRef.newBuilder().setEntityId(g.getExiledUntilLeavesId()).build(), SOURCE);
             }
+            for (long granter : g.getGrantedByIdsList()) { // encoder 12 item 2a: the permanent and what grants it an ability
+                relate(rel, ofEntity, ofPlayer, g.getId(), ObjectRef.newBuilder().setEntityId(granter).build(), SOURCE);
+            }
         }
         if (o.hasCombat()) {
             for (var a : o.getCombat().getAttacksList()) {
@@ -632,9 +663,18 @@ public final class Encoder {
                 }
             }
         }
-        // deck tokens (E3)
+        // deck tokens (E3), then the opponent's hand prior per name (encoder 12 item 3, placement B)
         List<int[]> deck = new ArrayList<>();
         decks(o, me, deck);
+        HandPrior.Prior prior = HandPrior.of(o, me, vocab);
+        int plain = deck.size();
+        for (HandPrior.Name nm : prior.names()) {
+            deck.add(new int[] {nm.card(), Math.round(nm.feat()[0] * 4), OPP_HAND_PRIOR});
+        }
+        float[] deckFeat = new float[deck.size() * DECK.size()];
+        for (int i = 0; i < prior.names().size(); i++) {
+            System.arraycopy(prior.names().get(i).feat(), 0, deckFeat, (plain + i) * DECK.size(), DECK.size());
+        }
         // candidates
         int n = q.getCandidatesCount();
         int[] ck = new int[n], r0 = new int[n], r1 = new int[n], cc = new int[n], ckey = new int[n], cs = new int[n];
@@ -651,9 +691,9 @@ public final class Encoder {
         for (int i = 0; i < av.length; i++) {
             av[i] = attrVal.get(i);
         }
-        return new Encoded(global(q), ints(kind), ints(card), ints(key), floats(feat, TOKEN.size()),
+        return new Encoded(global(q, prior), ints(kind), ints(card), ints(key), floats(feat, TOKEN.size()),
             ints(attrTok), ints(attrStr), av, col(rel, 0), col(rel, 1), col(rel, 2), col(deck, 0), col(deck, 1), col(deck, 2),
-            ck, r0, r1, cc, ckey, cs, cf, ofEntity, ofPlayer);
+            deckFeat, ck, r0, r1, cc, ckey, cs, cf, ofEntity, ofPlayer);
     }
 
     /** Card types delirium counts (CR 205.2a; Forge's type words). */
@@ -847,7 +887,7 @@ public final class Encoder {
         }
     }
 
-    private float[] global(DecisionRequest q) {
+    private float[] global(DecisionRequest q, HandPrior.Prior prior) {
         Observation o = q.getObservation();
         int me = q.getSeat();
         float[] f = new float[GLOBAL.size()];
@@ -914,7 +954,45 @@ public final class Encoder {
             f[G.get("e11_extra_combats_known")] = 1;
             f[G.get("e11_extra_combats")] = Math.min(4, o.getGame().getExtraCombatsPending()) / 2f;
         }
+        clock(f, o, me);
+        // encoder 12 item 3: the opponent's hidden hand against its pool (the per-name rows are deck tokens)
+        float[] hand = prior.global();
+        for (int i = 0; i < hand.length; i++) {
+            f[G.get(HandPrior.GLOBAL.get(i))] = hand[i];
+        }
         return f;
+    }
+
+    /** Encoder 12 item 1: the match clock and what the score makes of this game (docs/match-clock.md). */
+    private static void clock(float[] f, Observation o, int me) {
+        int mine = 0;
+        int theirs = 0;
+        for (MatchPlayer p : o.getMatch().getPlayersList()) {
+            if (p.getSeat() == me) {
+                mine = p.getGamesWon();
+            } else {
+                theirs = Math.max(theirs, p.getGamesWon());
+            }
+        }
+        f[G.get("e12_match_point_me")] = mine == 1 ? 1 : 0;
+        f[G.get("e12_match_point_opp")] = theirs == 1 ? 1 : 0;
+        boolean expired = false;
+        if (o.getMatch().hasClock()) {
+            magicdosa.protocol.v1.MatchClockState c = o.getMatch().getClock();
+            expired = c.hasExpiredTurn();
+            f[G.get("e12_clock_known")] = 1;
+            f[G.get("e12_clock_used")] = c.getLimitSeconds() > 0 ? (float) Math.min(1, c.getUsedSeconds() / c.getLimitSeconds()) : 0;
+            f[G.get("e12_clock_turn_used")] = c.getTurnCapSeconds() > 0 ? (float) Math.min(1, c.getTurnSeconds() / c.getTurnCapSeconds()) : 0;
+            f[G.get("e12_clock_expired")] = expired ? 1 : 0;
+            float left = 1;
+            if (expired) {
+                int extra = c.getExtraTurns();
+                left = Math.max(0, Math.min(1, (c.getExpiredTurn() + extra - o.getGame().getTurn() + 1) / (float) (extra + 1)));
+            }
+            f[G.get("e12_clock_turns_left")] = left;
+            f[G.get("e12_time_draw_value")] = mine > theirs ? 1 : mine == theirs ? 0.5f : 0;
+        }
+        f[G.get("e12_last_game")] = o.getMatch().getGameNumber() >= 3 || expired ? 1 : 0;
     }
 
     private static void reach(float[] f, String p, magicdosa.protocol.v1.DamageReach r) {
@@ -966,6 +1044,19 @@ public final class Encoder {
             cf[base + C.get("e10_tgt_life")] = t.getLifeChange() / 10f;
             cf[base + C.get("e10_tgt_stopped")] = t.getStopped() ? 1 : 0;
             cf[base + C.get("e10_tgt_approx")] = t.getApproximate() ? 1 : 0;
+        }
+        if (x.hasBound() && x.getBound().getKnown()) { // encoder 12 item 2b
+            var bd = x.getBound();
+            cf[base + C.get("e12_bound_known")] = 1;
+            cf[base + C.get("e12_bound_need")] = Math.min(10, bd.getNeed()) / 5f;
+            cf[base + C.get("e12_bound_reachable")] = bd.getReachable() ? 1 : 0;
+            if (bd.hasCostAfterTarget()) {
+                cf[base + C.get("e12_cost_after_target")] = Math.min(10, bd.getCostAfterTarget()) / 5f;
+            }
+            if (bd.hasHits()) {
+                cf[base + C.get("e12_x_hits_known")] = 1;
+                cf[base + C.get("e12_x_hits")] = Math.min(20, bd.getHits()) / 10f;
+            }
         }
         if (x.hasManaAfter()) {
             AvailableMana m = x.getManaAfter();

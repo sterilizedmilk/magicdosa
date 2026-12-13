@@ -3,6 +3,7 @@ package magicdosa.agent.shadow;
 import magicdosa.agent.model.Evaluator;
 import magicdosa.protocol.v1.Candidate;
 import magicdosa.protocol.v1.CardCount;
+import magicdosa.protocol.v1.Characteristics;
 import magicdosa.protocol.v1.DecisionRequest;
 import magicdosa.protocol.v1.DecisionResponse;
 import magicdosa.protocol.v1.DecisionType;
@@ -32,8 +33,9 @@ import java.util.TreeMap;
  *   <li><b>Mulligan:</b> keep is valued as the hand now (Forge asks for the bottom cards right after each mulligan,
  *       so the hand is already reduced; an engine that asks after keeping gets the hand after its best bottom cards);
  *       mulligan is the next level's mean value of {@link MulliganTable} (2026-12-07: V(6), V(5), V(4) computed backwards
- *       once per seat and match, hands dealt from the seat's own 60). Keep when keep &ge; mulligan; at four cards
- *       keep.</li>
+ *       once per seat and match, hands dealt from the seat's own 60; 2026-12-13: each level the mean keep value of the
+ *       dealt hands after their best bottom cards, the same state as the keep value). Keep when keep &ge; mulligan; at
+ *       four cards keep.</li>
  *   <li><b>Play or draw:</b> the mean value over {@link #SAMPLES} dealt hands (both seats get 7, the other seat's hidden),
  *       with the seat starting and with the other seat starting; the higher is chosen.</li>
  * </ul>
@@ -66,11 +68,45 @@ public final class PregameValue {
     static final int HAND = 7;
 
     private final Evaluator net;
+    /**
+     * The seat's cards by oracle ID: their characteristics as an observation shows a known card (the shadow game's
+     * cards, {@link #cardsOf}). A dealt hand's cards carry them and the library summary of a dealt or bottomed
+     * position is computed with their types (2026-12-13, mulligan calibration review: before, a dealt card kept the
+     * characteristics of the real hand card in its slot and every dealt position the real hand's library summary).
+     * Empty: dealt cards go without characteristics and library summaries are left as they are.
+     */
+    private final Map<String, Characteristics> cards;
     /** What the decisions did, for the shadow's counts. */
     final Map<String, Integer> counts = new TreeMap<>();
 
     PregameValue(Evaluator net) {
+        this(net, Map.of());
+    }
+
+    PregameValue(Evaluator net, Map<String, Characteristics> cards) {
         this.net = net;
+        this.cards = cards;
+    }
+
+    /** The cards of {@code seat} in {@code game} (every zone) by oracle ID, with their characteristics. */
+    static Map<String, Characteristics> cardsOf(forge.game.Game game, magicdosa.adapter.forge.ForgeGameSession session,
+                                                int seat) {
+        Map<String, Characteristics> out = new TreeMap<>();
+        List<forge.game.player.Player> players = game.getRegisteredPlayers();
+        if (session == null || seat < 0 || seat >= players.size()) {
+            return out;
+        }
+        for (forge.game.card.Card c : players.get(seat).getAllCards()) {
+            String oracle = session.oracleIdOf(c);
+            if (oracle != null && !oracle.isEmpty() && !c.isToken()) {
+                out.putIfAbsent(oracle, session.characteristicsOf(c));
+            }
+        }
+        return out;
+    }
+
+    Map<String, Characteristics> cards() {
+        return cards;
     }
 
     /** Whether the switch is on, a leaf network is loaded and this is a decision of the module. */
@@ -83,6 +119,17 @@ public final class PregameValue {
     static final magicdosa.protocol.v1.Method METHOD = magicdosa.protocol.v1.Method.newBuilder()
         .setPrior(magicdosa.protocol.v1.Prior.PRIOR_UNIFORM)
         .setSkipped(magicdosa.protocol.v1.SearchSkipReason.SEARCH_SKIP_REASON_VALUE_NETWORK).build();
+
+    /**
+     * The answer to a request the shadow filled with its derived fields (available mana, derived inputs; CombatFeatures
+     * .attach), with those fields recorded on the answer as on every other answer path (CombatFeatures.record), so the
+     * shard row (CombatFeatures.asEncoded of the logged engine request) is the input the values here were read from.
+     * Before 2026-12-13 this path skipped the record: the pregame rows of the shards lacked the derived fields the live
+     * keep value had (mulligan calibration review, recorded keep vs shard-row value correlation 0.58-0.84).
+     */
+    DecisionResponse answer(DecisionRequest r) {
+        return magicdosa.agent.search.CombatFeatures.record(r, decide(r));
+    }
 
     /** The answer, with one recorded step per choice. */
     DecisionResponse decide(DecisionRequest r) {
@@ -114,8 +161,13 @@ public final class PregameValue {
                 double keep = bestBottom(r, r.getObservation(), seat, hand, owed).value;
                 // the mulligan's value: the per-match mean of the next level (MulliganTable, 2026-12-07), computed
                 // once per seat, match and key; at four cards the seat keeps
-                MulliganTable.Values t = MulliganTable.values(net, magicdosa.agent.model.LeafNetwork.fileName() + "@"
+                MulliganTable.Values t = MulliganTable.values(this, magicdosa.agent.model.LeafNetwork.fileName() + "@"
                     + magicdosa.agent.model.LeafNetwork.sha256(), r);
+                // the library summary computed here for dealt and bottomed positions, checked on the real one
+                Observation again = library(r.getObservation(), seat, cards);
+                if (again != r.getObservation()) {
+                    count("pregame value: library summary " + (again.equals(r.getObservation()) ? "agrees" : "differs"));
+                }
                 double mull = t.mulligan(m);
                 boolean keepIt = Double.isNaN(mull) || keep >= mull;
                 // exploration mulligan (2026-12-08 user decision, self-play only): with probability EXPLORE, drawn
@@ -296,7 +348,7 @@ public final class PregameValue {
             for (int i : idx) {
                 bottom.add(hand.get(i));
             }
-            double v = value(r, bottomed(o, seat, bottom));
+            double v = value(r, bottomed(o, seat, bottom, cards));
             tried++;
             if (v > bestValue) {
                 bestValue = v;
@@ -343,6 +395,14 @@ public final class PregameValue {
             }
         }
         return out;
+    }
+
+    /**
+     * {@code bottom} put on the seat's library bottom in that order (known to the seat), the sizes adjusted and the
+     * library summary computed again ({@link #library}).
+     */
+    static Observation bottomed(Observation o, int seat, List<Long> bottom, Map<String, Characteristics> cards) {
+        return library(bottomed(o, seat, bottom), seat, cards);
     }
 
     /** {@code bottom} put on the seat's library bottom in that order (known to the seat), the sizes adjusted. */
@@ -392,8 +452,13 @@ public final class PregameValue {
      * become one hidden library, then 7 of those objects (the hand's own first) are the hand with dealt cards.
      */
     static Observation deal(Observation o, int seat, SplittableRandom rng, int mulligans) {
-        List<String> cards = deck(o, seat);
-        shuffle(cards, rng);
+        return deal(o, seat, rng, mulligans, Map.of());
+    }
+
+    /** {@link #deal}, the dealt cards with their characteristics from {@code cards}, the library summary recomputed. */
+    static Observation deal(Observation o, int seat, SplittableRandom rng, int mulligans, Map<String, Characteristics> cards) {
+        List<String> dealt = deck(o, seat);
+        shuffle(dealt, rng);
         Observation.Builder b = o.toBuilder();
         List<Integer> slots = new ArrayList<>();
         for (int i = 0; i < b.getObjectsCount(); i++) {
@@ -410,10 +475,81 @@ public final class PregameValue {
         int n = Math.min(HAND, slots.size());
         for (int k = 0; k < n; k++) {
             int i = slots.get(k);
-            b.setObjects(i, b.getObjects(i).toBuilder().setZone(Zone.ZONE_HAND).setOracleId(cards.get(k)).setFace(1));
+            GameObject.Builder g = b.getObjects(i).toBuilder().setZone(Zone.ZONE_HAND).setOracleId(dealt.get(k)).setFace(1);
+            Characteristics ch = cards.get(dealt.get(k));
+            if (ch != null) {
+                g.setCharacteristics(ch);
+            }
+            b.setObjects(i, g);
         }
         setPlayer(b, seat, n, slots.size() - n, mulligans);
+        return library(b.build(), seat, cards);
+    }
+
+    /**
+     * {@code o} with the seat's library summary (derived inputs, DerivedFeatures.library) computed from the position
+     * itself: library size, lands (the 60's lands less those outside the library), and the chance the next draw is a
+     * land (the cards whose place is known left out; a known top card decides it). Unchanged when {@code o} has no
+     * library summary or a card's type is unknown (not in {@code cards}, or a hidden card outside the library).
+     */
+    static Observation library(Observation o, int seat, Map<String, Characteristics> cards) {
+        if (cards.isEmpty() || !o.getDerivedInputs().hasMyLibrary()) {
+            return o;
+        }
+        int lands = 0;
+        for (String c : deck(o, seat)) {
+            Characteristics ch = cards.get(c);
+            if (ch == null) {
+                return o;
+            }
+            lands += isLand(ch) ? 1 : 0;
+        }
+        int size = 0;
+        int placed = 0;
+        int placedLands = 0;
+        Boolean top = null;
+        for (GameObject g : o.getObjectsList()) {
+            if (g.getOwnerSeat() != seat || g.getToken()) {
+                continue;
+            }
+            boolean inLibrary = g.getZone() == Zone.ZONE_LIBRARY;
+            Characteristics ch = g.getOracleId().isEmpty() ? null : cards.get(g.getOracleId());
+            if (!inLibrary) {
+                if (ch == null) {
+                    return o;
+                }
+                lands -= isLand(ch) ? 1 : 0;
+                continue;
+            }
+            size++;
+            if (g.hasLibraryPosition()) {
+                if (ch == null) {
+                    return o;
+                }
+                placed++;
+                placedLands += isLand(ch) ? 1 : 0;
+                if (g.getLibraryPosition().hasFromTop() && g.getLibraryPosition().getFromTop() == 0) {
+                    top = isLand(ch);
+                }
+            }
+        }
+        magicdosa.protocol.v1.LibrarySummary.Builder lib = magicdosa.protocol.v1.LibrarySummary.newBuilder().setCards(size)
+            .setLands(lands).setNonlands(size - lands);
+        if (size > 0) {
+            if (top != null) {
+                lib.setNextKnown(true).setLandNext(top ? 1f : 0f);
+            } else {
+                int pool = size - placed;
+                lib.setLandNext(pool == 0 ? 0f : (float) (lands - placedLands) / pool);
+            }
+        }
+        Observation.Builder b = o.toBuilder();
+        b.getDerivedInputsBuilder().setMyLibrary(lib);
         return b.build();
+    }
+
+    private static boolean isLand(Characteristics ch) {
+        return ch.getTypesList().contains("Land");
     }
 
     /** Both seats dealt 7 (the other seat's hidden) for a play-or-draw choice, before the game start. */
@@ -444,7 +580,8 @@ public final class PregameValue {
     }
 
     private static GameObject hidden(GameObject g, Zone z) {
-        return g.toBuilder().setZone(z).clearOracleId().setFace(0).clearLibraryPosition().clearPosition().build();
+        return g.toBuilder().setZone(z).clearOracleId().setFace(0).clearLibraryPosition().clearPosition()
+            .clearCharacteristics().build();
     }
 
     private static void setPlayer(Observation.Builder b, int seat, int hand, int library, int mulligans) {

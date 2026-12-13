@@ -140,6 +140,42 @@ class EncoderTest {
         }
     }
 
+    /** Encoder 12 item 1: the match clock and the score's consequences. */
+    @Test
+    void encoderTwelveClock() throws Exception {
+        Vocab v = vocab();
+        // game 2, I won game 1; the clock ran out on turn 2, we are on turn 3 (5 extra turns: 4 turns left of 6)
+        DecisionRequest.Builder b = request(2).toBuilder();
+        MatchContext.Builder m = b.getObservationBuilder().getMatchBuilder();
+        m.setPlayers(0, m.getPlayers(0).toBuilder().setGamesWon(1));
+        m.setClock(magicdosa.protocol.v1.MatchClockState.newBuilder().setLimitSeconds(3000).setUsedSeconds(3001.5)
+            .setTurnSeconds(45).setTurnCapSeconds(180).setExpiredTurn(2).setExtraTurns(5));
+        float[] g = new Encoder(v).encode(b.build()).global();
+        assertEquals(1f, g[Encoder.globalColumn("e12_clock_known")]);
+        assertEquals(1f, g[Encoder.globalColumn("e12_clock_used")]);
+        assertEquals(0.25f, g[Encoder.globalColumn("e12_clock_turn_used")], 1e-6f);
+        assertEquals(1f, g[Encoder.globalColumn("e12_clock_expired")]);
+        assertEquals(5 / 6f, g[Encoder.globalColumn("e12_clock_turns_left")], 1e-6f);
+        assertEquals(1f, g[Encoder.globalColumn("e12_time_draw_value")], "1-0 up: a time draw wins the match");
+        assertEquals(1f, g[Encoder.globalColumn("e12_match_point_me")]);
+        assertEquals(0f, g[Encoder.globalColumn("e12_match_point_opp")]);
+        assertEquals(1f, g[Encoder.globalColumn("e12_last_game")], "the clock ran out: no game after this one");
+        // no clock (an external engine, a log before protocol 46): known 0, the score's columns still set
+        float[] plain = new Encoder(v).encode(request(3)).global();
+        assertEquals(0f, plain[Encoder.globalColumn("e12_clock_known")]);
+        assertEquals(0f, plain[Encoder.globalColumn("e12_time_draw_value")]);
+        assertEquals(1f, plain[Encoder.globalColumn("e12_last_game")], "game 3");
+        // a running clock, level score: a time draw draws the match
+        DecisionRequest.Builder c = request(1).toBuilder();
+        c.getObservationBuilder().getMatchBuilder().setClock(magicdosa.protocol.v1.MatchClockState.newBuilder()
+            .setLimitSeconds(3000).setUsedSeconds(1500).setTurnCapSeconds(180).setExtraTurns(5));
+        float[] running = new Encoder(v).encode(c.build()).global();
+        assertEquals(0.5f, running[Encoder.globalColumn("e12_clock_used")], 1e-6f);
+        assertEquals(1f, running[Encoder.globalColumn("e12_clock_turns_left")]);
+        assertEquals(0.5f, running[Encoder.globalColumn("e12_time_draw_value")], 1e-6f);
+        assertEquals(0f, running[Encoder.globalColumn("e12_last_game")]);
+    }
+
     /** Encoder 11: the observation facts' and reach margins' columns. */
     @Test
     void encoderElevenColumns() throws Exception {

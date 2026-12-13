@@ -46,6 +46,6 @@
 확정 정보	카드별 공개 여부와 알려진 위치	observation.objects.oracle_id,observation.objects.library_position
 확정 정보	미지 카드 풀(멀티셋)	observation.match.players.current_deck	the encoder derives the remaining composition (deck tokens) from it
 확정 정보	다음 드로우 확률, N턴 내 드로우 확률	-	not in the protocol: agent-core derivable from the remaining composition; not computed yet
-확정 정보	상대 손패의 카드별 사전확률	-	deferred: 5단계 belief
+확정 정보	상대 손패의 카드별 사전확률	observation.match.players.main,observation.match.players.sideboard,observation.objects.oracle_id,observation.opponent_available_mana.color_sets	encoder 12 (2026-12-13): the uniform prior computed by the encoder (HandPrior, deck group 8); belief (5단계) replaces its values in the same slots
 확정 정보	현재 보드 기준 치명타 여부, 블록 조합별 결과	observation.combat_summary,candidate_outlooks.combat	the combat summary (encoder 6); per attack and block candidate (encoder 8)
 확정 정보	Forge AI 평가값	-	out (망 입력 목록: 뺀)

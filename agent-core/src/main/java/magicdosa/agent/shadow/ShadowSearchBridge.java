@@ -227,11 +227,14 @@ final class ShadowSearchBridge {
             && anchorGame.getPhaseHandler().getPhase() == shadowGame.game.getPhaseHandler().getPhase();
     }
 
-    private java.util.Map<Integer, List<Integer>> anchorTops() {
-        // the looks still open at the root (the run of looked-at library cards at the end of the record, and the root's
-        // own request) are left out: whether they are a dig's top cards or a search's (whose shuffle comes after the
-        // choice) is not known yet; those cards are seen now, where they are now (trig2-1-g1: a fetch land's search
-        // listed its lands as top cards, and a land known at the bottom moved to the top in every copy)
+    /**
+     * The last event the anchor's library tops are taken from. The looks still open at the root (the run of looked-at
+     * library cards at the end of the record, and the root's own request) are left out: whether they are a dig's top
+     * cards or a search's (whose shuffle comes after the choice) is not known yet; those cards are seen now, where they
+     * are now (trig2-1-g1: a fetch land's search listed its lands as top cards, and a land known at the bottom moved to
+     * the top in every copy).
+     */
+    private long topsUntilSeq() {
         long untilSeq = ShadowGame.OPEN_LOOKS_OUT ? anchorSeq : Long.MAX_VALUE;
         for (Event e : ShadowGame.OPEN_LOOKS_OUT ? shadowGame.rec.events.tailMap(anchorSeq, false).values() : List.<Event>of()) {
             boolean look = e.getBodyCase() == Event.BodyCase.CARD_REVEALED
@@ -240,20 +243,46 @@ final class ShadowSearchBridge {
                 untilSeq = e.getSeq();
             }
         }
+        return untilSeq;
+    }
+
+    private java.util.Map<Integer, List<Integer>> anchorTops() {
+        long untilSeq = topsUntilSeq();
         java.util.Map<Integer, List<Integer>> out = new java.util.HashMap<>();
         for (int s = 0; s < shadowGame.game.getRegisteredPlayers().size(); s++) {
-            List<Integer> top = new ArrayList<>();
-            Set<Long> listed = new java.util.HashSet<>();
-            for (long id : shadowGame.shadowLibrary.departures(s, anchorSeq, untilSeq)) {
-                if (id != ShadowLibrary.UNKNOWN && !listed.add(id)) {
-                    continue; // looked at again (a dig shows its cards at each of its choices): one place
-                }
-                Card c = id == ShadowLibrary.UNKNOWN ? null : shadowGame.session.cardOfFormer(id);
-                top.add(c == null ? -1 : c.getId());
-            }
-            out.put(s, top);
+            out.put(s, tops(s, anchorSeq, untilSeq));
         }
         return out;
+    }
+
+    /**
+     * Per seat, for each shuffle of its library the root seat's record shows since the anchor (up to the open looks), the
+     * cards taken or looked at from the top after it, as {@link #anchorTops} ({@link ShadowLibrary#departures} stops at
+     * the next shuffle). Only what the record shows the root seat: the shadow's cards under the IDs it saw.
+     */
+    private java.util.Map<Integer, List<List<Integer>>> anchorAfterShuffles() {
+        long untilSeq = topsUntilSeq();
+        java.util.Map<Integer, List<List<Integer>>> out = new java.util.HashMap<>();
+        for (Event e : shadowGame.rec.events.subMap(anchorSeq, false, untilSeq, true).values()) {
+            if (e.getBodyCase() == Event.BodyCase.LIBRARY_SHUFFLED) {
+                int s = (int) e.getLibraryShuffled().getSeat();
+                out.computeIfAbsent(s, k -> new ArrayList<>()).add(tops(s, e.getSeq(), untilSeq));
+            }
+        }
+        return out;
+    }
+
+    private List<Integer> tops(int s, long fromSeq, long untilSeq) {
+        List<Integer> top = new ArrayList<>();
+        Set<Long> listed = new java.util.HashSet<>();
+        for (long id : shadowGame.shadowLibrary.departures(s, fromSeq, untilSeq)) {
+            if (id != ShadowLibrary.UNKNOWN && !listed.add(id)) {
+                continue; // looked at again (a dig shows its cards at each of its choices): one place
+            }
+            Card c = id == ShadowLibrary.UNKNOWN ? null : shadowGame.session.cardOfFormer(id);
+            top.add(c == null ? -1 : c.getId());
+        }
+        return top;
     }
 
     /** Tree reuse ({@link magicdosa.agent.search.TreeReuse}): the seat's previous search, and where it stood. */
@@ -647,7 +676,7 @@ final class ShadowSearchBridge {
                 }
             }
             anchor = new magicdosa.agent.search.ForgeSearchGame.Anchor(anchorGame, replay, anchorTops(), others, own,
-                new magicdosa.agent.search.ForgeSearchGame.OtherRecord(choices, triggered, fromHand));
+                new magicdosa.agent.search.ForgeSearchGame.OtherRecord(choices, triggered, fromHand), anchorAfterShuffles());
         }
         magicdosa.agent.search.ForgeSearchGame g = new magicdosa.agent.search.ForgeSearchGame(shadowGame.game, shadowGame.session, real, shadowGame.keys,
             decks, shadowGame.gamesWon, shadowGame.rec.header.getMatchId(), shadowGame.rec.header.getGameNumber(), anchor).withSettings(shadowGame.live.search())

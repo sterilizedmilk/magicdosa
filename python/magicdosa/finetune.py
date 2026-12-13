@@ -38,7 +38,7 @@ import json
 import time
 import zlib
 from pathlib import Path
-from typing import Dict, Iterable, List, Sequence
+from typing import Dict, Iterable, List, Optional, Sequence
 
 import numpy as np
 
@@ -47,6 +47,26 @@ def match_key(path: Path, run: Path) -> str:
     """`<run>/<match>`: the file name without its `-g<n>` suffix (`n00-g1` → `n00`), so both seats of a head-to-head
     game (`shards-x1/n00-g1`, `shards-x4/n00-g1`) and both games of a match share a key."""
     return f"{run.name}/{path.stem.rsplit('-g', 1)[0]}"
+
+
+def match_key_of(path: Path, runs: Sequence[Path | str]) -> str:
+    """match_key with the run the shard lies under (the deepest of `runs` containing it; else its own folder)."""
+    best = None
+    for r in runs:
+        r = Path(r)
+        try:
+            path.resolve().relative_to(r.resolve())
+        except ValueError:
+            continue
+        if best is None or len(r.resolve().parts) > len(best.resolve().parts):
+            best = r
+    return match_key(path, best if best is not None else path.parent)
+
+
+def aux_targets(table, keys: Sequence[str]) -> Dict[str, np.ndarray]:
+    """Encoder 12 item 4 labels of every row of `table` (magicdosa.aux_labels): life [rows, 4] and match result."""
+    from . import aux_labels
+    return {"life": aux_labels.life_targets(table), "match": aux_labels.match_results(table, keys)}
 
 
 def not_training_data(parts: Sequence[str]) -> bool:
@@ -99,7 +119,8 @@ def matchup(table) -> str:
 
 
 def load(paths: Sequence[Path], protocols: Sequence[int], mix: Dict[str, int] | None = None,
-         matchups: List[str] | None = None, games: List[int] | None = None):
+         matchups: List[str] | None = None, games: List[int] | None = None, keys: List[str] | None = None,
+         runs: Sequence[Path | str] = ()):
     """One table of the given games. Columns that only some shards carry (protocol 15 added the search's horizon and
     leaf evaluation, which training does not read) are dropped; the model's input and target columns are in all.
     `matchups`, if given, gets each row's matchup label; `games` each row's shard index (one shard = one game seen by
@@ -115,6 +136,9 @@ def load(paths: Sequence[Path], protocols: Sequence[int], mix: Dict[str, int] | 
     if games is not None:
         for i, t in enumerate(tables):
             games.extend([i] * t.num_rows)
+    if keys is not None:   # each row's match key (encoder 12 item 4: the match result label groups by it)
+        for path, t in zip(paths, tables):
+            keys.extend([match_key_of(Path(path), runs)] * t.num_rows)
     common = [c for c in tables[0].column_names if all(c in t.column_names for t in tables)]
     return imitation.concat([t.select(common) for t in tables])
 
@@ -189,7 +213,8 @@ def policy_mask(table, rows: np.ndarray, target: Dict[str, object] | None = None
 
 
 def batch(table, rows: np.ndarray, value_only: bool = False,
-          target: Dict[str, object] | None = None, vt=None) -> Dict[str, Dict[str, np.ndarray]]:
+          target: Dict[str, object] | None = None, vt=None,
+          aux: Dict[str, np.ndarray] | None = None) -> Dict[str, Dict[str, np.ndarray]]:
     """Model inputs and targets, padded to the candidate width. Nothing privileged. `policy_target` is the visit
     ratios or the completed-Q distribution (targets.completed_q) per `target`; `visit_ratio` is kept for diagnostics."""
     from . import shards, targets
@@ -222,16 +247,20 @@ def batch(table, rows: np.ndarray, value_only: bool = False,
     result, vmask = y["result"], y["value_mask"]
     if vt is not None:   # (result per row, value mask per row) of the table under a value_target.Spec (training)
         result, vmask = vt[0][rows], vt[1][rows]
-    return {"inputs": b["inputs"], "targets": {"policy_target": pt, "visit_ratio": vr, "policy_mask": pm,
-                                                "result": result, "value_mask": vmask, "turn": turn}}
+    out = {"policy_target": pt, "visit_ratio": vr, "policy_mask": pm, "result": result, "value_mask": vmask,
+           "turn": turn}
+    if aux is not None:   # encoder 12 item 4 (aux_targets of the whole table)
+        out["aux_life"] = aux["life"][rows]
+        out["aux_match"] = aux["match"][rows]
+    return {"inputs": b["inputs"], "targets": out}
 
 
 def batches(table, rows: np.ndarray, size: int, rng, shuffle: bool, value_only: bool = False,
-            target: Dict[str, object] | None = None, vt=None):
+            target: Dict[str, object] | None = None, vt=None, aux: Dict[str, np.ndarray] | None = None):
     from . import shards
     if not shuffle:
         for j in range(0, len(rows), size):
-            b = batch(table, rows[j:j + size], value_only, target, vt)
+            b = batch(table, rows[j:j + size], value_only, target, vt, aux)
             b["rows"] = rows[j:j + size]
             yield b
         return
@@ -241,7 +270,7 @@ def batches(table, rows: np.ndarray, size: int, rng, shuffle: bool, value_only: 
     rng.shuffle(starts)
     for j in starts:
         r = np.sort(order[j:j + size])
-        b = batch(table, r, value_only, target, vt)
+        b = batch(table, r, value_only, target, vt, aux)
         b["rows"] = r
         yield b
 
@@ -250,7 +279,7 @@ def losses(net, b):
     import torch
     import torch.nn.functional as F
     from .model import to_tensors
-    logits, value, _ = net(to_tensors(b["inputs"]))
+    logits, value, pooled = net(to_tensors(b["inputs"]))
     y = b["targets"]
     pm = torch.from_numpy(y["policy_mask"])
     vm = torch.from_numpy(y["value_mask"])
@@ -259,8 +288,30 @@ def losses(net, b):
     policy = (ce * pm).sum() / pm.sum().clamp(min=1)
     bce = F.binary_cross_entropy(value, torch.from_numpy(y["result"]), reduction="none")
     value_loss = (bce * vm).sum() / vm.sum().clamp(min=1)
-    return {"policy": policy, "value": value_loss, "logits": logits, "value_out": value,
-            "n_policy": int(pm.sum()), "n_value": int(vm.sum())}
+    out = {"policy": policy, "value": value_loss, "logits": logits, "value_out": value,
+           "n_policy": int(pm.sum()), "n_value": int(vm.sum())}
+    out.update(aux_losses(net, pooled, y))
+    return out
+
+
+def aux_losses(net, pooled, y) -> Dict[str, object]:
+    """Encoder 12 item 4 (training only): smooth L1 of the life head on life /20 (masked where NaN) and BCE of the
+    match head on the match result (draws 0.5, masked where NaN), for the heads the network has and the targets the
+    batch carries."""
+    import torch
+    import torch.nn.functional as F
+    out = {}
+    if getattr(net.config, "aux_life", False) and "aux_life" in y:
+        t = torch.from_numpy(y["aux_life"])
+        m = ~torch.isnan(t)
+        err = F.smooth_l1_loss(net.life_out(pooled), torch.nan_to_num(t), reduction="none")
+        out["aux_life"] = (err * m).sum() / m.sum().clamp(min=1)
+    if getattr(net.config, "aux_match", False) and "aux_match" in y:
+        t = torch.from_numpy(y["aux_match"])
+        m = ~torch.isnan(t)
+        bce = F.binary_cross_entropy_with_logits(net.match_logit(pooled), torch.nan_to_num(t), reduction="none")
+        out["aux_match"] = (bce * m).sum() / m.sum().clamp(min=1)
+    return out
 
 
 def auc(score: np.ndarray, label: np.ndarray) -> float:
@@ -449,6 +500,23 @@ def load_net(path: str | Path, features: Dict[str, Sequence[str]] | None = None)
     return net, ck
 
 
+def check_explore_mulligan(league_config: Optional[str], runs: Sequence[str], allow: bool, eval_only: bool) -> None:
+    """Refuses self-play runs that did not play the league's exploration mulligans (selfplay.explore_mulligan; the
+    2026-12-13 mulligan calibration review found every self-play run of 12-09/10 without them). Only with
+    --league-config (the league's runs); --allow-no-explore-mulligan trains on them anyway, saying so."""
+    if not league_config or eval_only:
+        return
+    from . import league, pregame_metrics
+    cfg = league._merge(league.DEFAULT_CONFIG, json.loads(Path(league_config).read_text(encoding="utf-8")))
+    p = float(cfg["selfplay"].get("explore_mulligan", 0) or 0)
+    problems = pregame_metrics.explore_problems(runs, p)
+    if problems and not allow:
+        raise SystemExit("self-play without the league's exploration mulligans (--allow-no-explore-mulligan to train "
+                         "on it anyway):\n  " + "\n  ".join(problems))
+    for x in problems:
+        print(f"warning: {x}", flush=True)
+
+
 def main(argv: Iterable[str] | None = None) -> None:
     pre = argparse.ArgumentParser(add_help=False)
     pre.add_argument("--league-config")
@@ -501,10 +569,18 @@ def main(argv: Iterable[str] | None = None) -> None:
                    help="floor on the min-max normalizer (targets.Q_FLOOR when not given; 0 = plain min-max)")
     p.add_argument("--reset-policy-head", action="store_true",
                    help="keep the init checkpoint's encoder and value head, re-initialize the policy head")
+    p.add_argument("--aux-life-weight", type=float, default=0.0,
+                   help="encoder 12 item 4: weight of the training-only life head (proposal 0.1; 0: no head); kept only "
+                        "after a with/without comparison (plan Q9)")
+    p.add_argument("--aux-match-weight", type=float, default=0.0,
+                   help="encoder 12 item 4: weight of the training-only match-result head (proposal 0.25; 0: no head)")
     p.add_argument("--seed", type=int, default=1)
+    p.add_argument("--allow-no-explore-mulligan", action="store_true",
+                   help="train on self-play runs that did not play the league's exploration mulligans (2026-12-13 check)")
     if known.league_config:
         p.set_defaults(**league_defaults(known.league_config))
     a = p.parse_args(argv)
+    check_explore_mulligan(a.league_config, a.runs, a.allow_no_explore_mulligan, a.eval_only)
     from .pretrain import _setup_threads
     _setup_threads(a.threads)
     target = completed_q_target(a.c_visit, a.c_scale, a.q_normalize == "on", a.q_floor) if a.policy_target == "completed-q" else VISITS
@@ -534,8 +610,12 @@ def main(argv: Iterable[str] | None = None) -> None:
     mix: Dict[str, int] = {}
     labels: List[str] = []
     game_of: List[int] = []
-    tables = {k: load(v, a.protocols, mix, labels if k == "train" else None, game_of if k == "train" else None)
+    keys: List[str] = []
+    tables = {k: load(v, a.protocols, mix, labels if k == "train" else None, game_of if k == "train" else None,
+                      keys if k == "train" else None, a.runs)
               for k, v in split.items()}
+    use_aux = a.aux_life_weight > 0 or a.aux_match_weight > 0
+    aux = aux_targets(tables["train"], keys) if use_aux else None
     labels_arr = np.array(labels)
     games_arr = np.array(game_of)
     imit = imitation.concat([imitation.read_imitation_shard(q, a.protocols) for q in imit_paths]) if imit_paths \
@@ -581,6 +661,11 @@ def main(argv: Iterable[str] | None = None) -> None:
     write({"event": "value_target", **spec.to_json(), "target_net": vt_net if vprime is not None else None,
            "boundary_rows": int(shards.boundary_rows(tables["train"]).sum())})
     net, _ = load_net(a.init, features)
+    if use_aux:
+        from .model import add_aux_heads
+        add_aux_heads(net, a.aux_life_weight > 0, a.aux_match_weight > 0)
+        write({"event": "aux", "life_rows": int((~np.isnan(aux["life"][:, 0])).sum()),
+               "match_rows": int((~np.isnan(aux["match"])).sum()), "rows": int(tables["train"].num_rows)})
     if a.reset_policy_head:
         from .model import reset_policy_head
         reset_policy_head(net, a.seed)
@@ -591,7 +676,8 @@ def main(argv: Iterable[str] | None = None) -> None:
     sched = torch.optim.lr_scheduler.OneCycleLR(opt, max_lr=a.lr, total_steps=total_steps, pct_start=0.1)
 
     def save(name, epoch):
-        torch.save({"config": ck["config"], "state": net.state_dict(), "epoch": epoch, "init": a.init,
+        torch.save({"config": {**ck["config"], "aux_life": net.config.aux_life, "aux_match": net.config.aux_match},
+                    "state": net.state_dict(), "epoch": epoch, "init": a.init,
                     "model_version": versions.MODEL_VERSION, "encoder_version": versions.ENCODER_VERSION,
                     "vocab_version": versions.VOCAB_VERSION, "features": features,
                     "value_target": spec.to_json(), "policy_target": target}, out / name)
@@ -613,7 +699,7 @@ def main(argv: Iterable[str] | None = None) -> None:
             rows = balanced_rows(train_rows, labels_arr, rng) if a.balance_matchups else train_rows
             keep = value_subsample(train_rows, games_arr, a.value_positions_per_game, rng) \
                 if a.value_positions_per_game > 0 else None
-            for b in batches(tables["train"], rows, a.batch, rng, shuffle=True, target=target, vt=vt):
+            for b in batches(tables["train"], rows, a.batch, rng, shuffle=True, target=target, vt=vt, aux=aux):
                 if keep is not None:
                     b["targets"]["value_mask"] = b["targets"]["value_mask"] & keep[b["rows"]]
                 yield b
@@ -624,6 +710,12 @@ def main(argv: Iterable[str] | None = None) -> None:
         net.train()
         terms = losses(net, b)
         loss = a.policy_weight * terms["policy"] + a.value_weight * terms["value"]
+        if "aux_life" in terms:
+            loss = loss + a.aux_life_weight * terms["aux_life"]
+            sums["aux_life"] = sums.get("aux_life", 0.0) + float(terms["aux_life"].detach())
+        if "aux_match" in terms:
+            loss = loss + a.aux_match_weight * terms["aux_match"]
+            sums["aux_match"] = sums.get("aux_match", 0.0) + float(terms["aux_match"].detach())
         if imit is not None:
             rows = np.sort(rng.choice(imit.num_rows, size=a.imitation_batch, replace=False))
             it = losses(net, batch(imit, rows, value_only=True))
@@ -655,7 +747,8 @@ def main(argv: Iterable[str] | None = None) -> None:
                  "val_auc": ev["auc"], "val_ece": ev["ece"], "elapsed_s": round(time.time() - t0, 1)}
         curves.append(point)
         write({"event": "epoch", **point, "train_policy": point["train_running_policy"],
-               "train_value": point["train_running_value"], "train_imit_value": sums["imit_value"] / k})
+               "train_value": point["train_running_value"], "train_imit_value": sums["imit_value"] / k,
+               **{f"train_{t}": sums[t] / k for t in ("aux_life", "aux_match") if t in sums}})
         sums = {"policy": 0.0, "value": 0.0, "imit_value": 0.0, "n": 0}
         if ev["value_bce"] < best:
             best, best_epoch, best_step = ev["value_bce"], epoch, step

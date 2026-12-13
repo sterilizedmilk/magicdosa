@@ -42,6 +42,7 @@ import datetime as _dt
 import json
 import math
 import os
+import random
 import re
 import shlex
 import subprocess
@@ -78,7 +79,7 @@ DEFAULT_LOOP: Dict = {
     # with holdout-add; the Izzet holdout stays. `one_jvm` (threads mode): one HeadToHead JVM plays all matchups of a
     # budget setting through -Dmagicdosa.h2hSchedule, its lanes busy until the end, instead of one small unit per
     # seated matchup.
-    "selfplay_matchups": {**league.MATCHUPS_DEFAULT, "one_jvm": True},
+    "selfplay_matchups": {**league.MATCHUPS_DEFAULT, "one_jvm": True, "units": 1},
     "selfplay_dir": "E:/magicdosa-runs/league-selfplay",
     "train_dir": "E:/magicdosa-runs/league-train",
     "runs": "E:/magicdosa-runs/league-runs",
@@ -165,6 +166,9 @@ class Loop:
         self.ex = executor or (DryRun() if dry_run else Executor())
         self.dry = dry_run
         self.gen = gen or self._current_or_next()
+        # without --gen an unfinished generation is never resumed (it may have been stopped with --until on purpose)
+        sf = self.root / "loop" / self.gen / "state.json"
+        self.unnamed_resume = gen is None and sf.exists()
         self.dir = self.root / "loop" / self.gen
         sf = self.dir / "state.json"
         self.state = json.loads(sf.read_text(encoding="utf-8")) if sf.exists() else {
@@ -231,6 +235,9 @@ class Loop:
     # run
     def run(self, until: Optional[str] = None) -> str:
         """Runs the remaining steps; returns "finished", "stopped" or the step it stopped before (--until)."""
+        if self.unnamed_resume:
+            raise StepFailed(f"generation {self.gen} is unfinished: pass --gen {self.gen} to resume it, "
+                             "or --gen <name> to start another")
         if self.lg.state["champion"] is None:
             raise StepFailed("the league has no champion: register the first generation with --bootstrap")
         now = self.lg.state["champion"]
@@ -313,16 +320,8 @@ class Loop:
             groups = sorted(groups, key=lambda g: sig[self.side_budget(g[0], g[1], holdout)])  # stable: seeded order kept
             for k, budget in enumerate(sig):
                 part = [g for g in groups if self.side_budget(g[0], g[1], holdout) == budget]
-                n = sum(g[2] for g in part)
-                name = f"u{k}-mix"
-                sched = [(d0, d1) for d0, d1, c in part for _ in range(c)]
-                f = league.write_schedule(out / f"{name}.schedule.txt", sched, first) if not self.dry \
-                    else str(out / f"{name}.schedule.txt")
-                units.append((name, first, n))
-                decks_of[name] = part[0][:2]
-                unit_props[name] = list(budget) + [f"-Dmagicdosa.h2hThreads={max(1, min(par['threads'], n))}",
-                                                   f"-Dmagicdosa.h2hSchedule={f}"]
-                first += n
+                first = self.mixed_units(part, budget, k, first, self.cfg["selfplay_matchups"].get("units", 1),
+                                         plan["seed"], out, units, decks_of, unit_props)
             jobs = 1
         else:
             for i, (d0, d1, n) in enumerate(groups):
@@ -333,8 +332,48 @@ class Loop:
                 first += n
             jobs = 1 if par["mode"] == "threads" else max(1, par["workers"])
         return {**plan, "units": units, "props": shared + ["-Dmagicdosa.h2hFixedSeats=true"], "decks": decks_of,
-                "unit_props": unit_props, "matchups": {"decks": decks, "weights": weights, "holdout": holdout},
+                "unit_props": unit_props, "matchups": {"decks": decks, "weights": weights, "holdout": holdout,
+                                                       "mixed": par["mode"] == "threads" and one_jvm},
                 "jobs": jobs}
+
+    def mixed_units(self, groups: List, budget: tuple, part: int, first: int, chunks: int, seed: int, out: Path,
+                    units: List, decks_of: Dict, unit_props: Dict) -> int:
+        """Appends the one-JVM units of one budget setting from match key `first`: the groups' matches shuffled (the
+        lanes take contiguous match ranges, so grouped by matchup one lane would get all of the slow ones) and cut
+        into `chunks` units played one after another (a unit that dies loses and replays only its share; audit 1214
+        L1). Returns the next free match key."""
+        sched = [(d0, d1) for d0, d1, c in groups for _ in range(c)]
+        random.Random(f"selfplay-schedule:{seed}:{part}").shuffle(sched)
+        chunks = max(1, min(int(chunks), len(sched)))
+        done = 0
+        for i in range(chunks):
+            piece = sched[done:len(sched) * (i + 1) // chunks]
+            done += len(piece)
+            name = f"u{len(units)}-mix"
+            f = league.write_schedule(out / f"{name}.schedule.txt", piece, first) if not self.dry \
+                else str(out / f"{name}.schedule.txt")
+            units.append((name, first, len(piece)))
+            decks_of[name] = groups[0][:2]
+            unit_props[name] = list(budget) + [
+                f"-Dmagicdosa.h2hThreads={max(1, min(self.cfg['parallel']['threads'], len(piece)))}",
+                f"-Dmagicdosa.h2hSchedule={f}"]
+            first += len(piece)
+        return first
+
+    def top_up(self, plan: Dict, units: List, first: int, matches: int) -> None:
+        """Extra matches of a short run, from match key `first`: in a mixed one-JVM run a shuffled schedule over all
+        the matchups (not one matchup drawn for the whole unit; audit 1214 P4), else one more unit."""
+        mu = plan.get("matchups")
+        if not (mu and mu.get("mixed")):
+            units.append((f"u{len(units)}", first, matches))
+            return
+        groups = league.matchup_layout(mu["decks"], mu["weights"], matches, plan["seed"] + first)
+        sig = {}
+        for d0, d1, n in groups:
+            sig.setdefault(self.side_budget(d0, d1, mu.get("holdout", False)), []).append((d0, d1, n))
+        for k, (budget, part) in enumerate(sig.items()):
+            first = self.mixed_units(part, budget, first + k, first, 1, plan["seed"], Path(plan["out"]), units,
+                                     plan["decks"], plan["unit_props"])
 
     def side_budget(self, d0: str, d1: str, holdout: bool = False) -> tuple:
         """Both sides' budget-randomization properties of a seated matchup (none for the holdout)."""
@@ -449,6 +488,14 @@ class Loop:
         # one "matches=N games=M" line per lane: one in processes mode, one per h2hThreads lane in threads mode
         return sum(int(g) for g in re.findall(r"matches=\d+ games=(\d+)", f.read_text(encoding="utf-8", errors="replace")))
 
+    @staticmethod
+    def agent_died(out: str | Path) -> bool:
+        """A unit whose agent-core ended or must be restarted: with several lanes the runner does not restart it, so
+        every later match of the unit failed. It counts as crashed and is replayed on the same seeds (audit 1214 L1)."""
+        f = Path(out) / "summary.txt"
+        return f.exists() and re.search(r"agent-core[^\n]{0,40}?(exited with code|must be restarted)",
+                                        f.read_text(encoding="utf-8", errors="replace")) is not None
+
     def crashed_dir(self) -> Path:
         """Where units without a summary go: next to the run, never inside it, so their shards (complete games of a
         unit that is replayed on the same seeds) are not trained on twice (pre-gen0 audit B2)."""
@@ -488,7 +535,7 @@ class Loop:
         if not self.dry:
             self.lg.save()  # the seed block
         for attempt in range(1, self.cfg["max_unit_tries"] + 1):
-            todo = [u for u in units if self.unit_games(out / u[0]) is None]
+            todo = [u for u in units if self.unit_games(out / u[0]) is None or self.agent_died(out / u[0])]
             if self.dry:
                 todo = units
             if todo:
@@ -507,13 +554,13 @@ class Loop:
             games = sum(self.unit_games(out / u[0]) or 0 for u in units)
             if self.dry:
                 break
-            if all(self.unit_games(out / u[0]) is not None for u in units):
+            if all(self.unit_games(out / u[0]) is not None and not self.agent_died(out / u[0]) for u in units):
                 if games >= plan["games"]:
                     break
                 # short of the target (shorter matches than assumed): one more unit after the last match
                 last = max(units, key=lambda u: u[1] + u[2])
                 more = math.ceil((plan["games"] - games) / self.cfg["games_per_match"])
-                units.append((f"u{len(units)}", last[1] + last[2], more))
+                self.top_up(plan, units, last[1] + last[2], more)
         else:
             raise StepFailed(f"{what}: units without a summary after {self.cfg['max_unit_tries']} tries")
         if not self.dry:
@@ -601,6 +648,12 @@ class Loop:
     # ---------------- training
     def step_collect(self) -> None:
         if not self.dry:
+            # 2026-12-13: the self-play played the exploration mulligans selfplay.explore_mulligan asks for
+            from . import pregame_metrics
+            problems = pregame_metrics.explore_problems([str(self.selfplay_dir())],
+                                                        float(self.lg.config["selfplay"].get("explore_mulligan", 0) or 0))
+            if problems:
+                raise StepFailed("self-play without the league's exploration mulligans: " + "; ".join(problems))
             league.add_selfplay(self.lg, self.champion, [str(self.selfplay_dir())])
         else:
             print(f"  league add-selfplay {self.root} {self.champion} {self.selfplay_dir()}",

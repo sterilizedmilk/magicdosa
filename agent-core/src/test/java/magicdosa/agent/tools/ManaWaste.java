@@ -65,7 +65,33 @@ public final class ManaWaste {
     }
 
     /** One card face from the card scripts: type line, Forge mana cost ("1 R", "no cost"), flash. */
-    public record Face(String types, String manaCost, boolean flash) {
+    public record Face(String types, String manaCost, boolean flash, String produced) {
+        /** A face whose mana abilities are not known. */
+        public Face(String types, String manaCost, boolean flash) {
+            this(types, manaCost, flash, "");
+        }
+
+        /**
+         * ⑭ The colours (of WUBRG) this face can make: its basic land types plus its scripts' {@code Produced$} values
+         * ("Any" for all five).
+         */
+        String colours() {
+            StringBuilder c = new StringBuilder();
+            for (String t : List.of("Plains:W", "Island:U", "Swamp:B", "Mountain:R", "Forest:G")) {
+                if (is(t.substring(0, t.indexOf(':')))) {
+                    c.append(t.charAt(t.length() - 1));
+                }
+            }
+            String p = produced == null ? "" : produced.contains("Any") ? "WUBRG" : produced;
+            StringBuilder out = new StringBuilder();
+            for (char x : "WUBRG".toCharArray()) {
+                if (c.indexOf(String.valueOf(x)) >= 0 || p.indexOf(x) >= 0) {
+                    out.append(x);
+                }
+            }
+            return out.toString();
+        }
+
         boolean is(String type) {
             return Set.of(types.split(" ")).contains(type);
         }

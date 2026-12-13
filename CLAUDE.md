@@ -137,7 +137,7 @@ vocab 3). 최종 게이트 fin4: 16조합×60 네 가지(순수 Forge AI, 결정
 https://claude.ai/artifact/NRbTKugmT5UTSKjephvyod
 
 3단계(탐색, IS-MCTS) 완료(2026-11-29 승인, main 79c26b4, protocol 20 / encoder 5 / vocab 3 / shard schema 3).
-4단계 준비 중 현재 main(12-13): protocol 48(변경 이력은 `Versions.PROTOCOL` 주석) / encoder 11(encoder 10 규칙 계산 입력에 더해 고른 짝의 반대편, 킥커, 추가 전투, 소유자가 본 라이브러리 위 등; `docs/encoder.md`) / vocab 7(12-01, 네 덱 구성) / model 3 / shard schema 16, Forge는 최신 master에
+4단계 준비 중 현재 main(12-14): protocol 49(변경 이력은 `Versions.PROTOCOL` 주석) / encoder 12(encoder 11에 더해 매치 시계, 부여·제거된 능력, 선택 제약, 상대 덱 토큰의 카드별 손패 사전확률; `docs/encoder.md`) / vocab 7(12-01, 네 덱 구성) / model 4 / shard schema 17. encoder 11 모델(gen1)은 거부되며 `magicdosa.widen`으로 넓혀 쓴다, Forge는 최신 master에
 로컬 패치 커밋 bb13cb2(2.0.17-SNAPSHOT, 게임별 ID 카운터·`AiCache`; `forge-patches/`로 재생성, 로컬 전용이라 `git submodule update`만으로는
 못 받는다). Forge 2.0.16 시절의 기준선·시드 결과는 이어지지 않는다. encoder 6은 전투 계산 특징값
 `CombatSummary`(11-29 지시 2번), encoder 7은 입력 보강(결정 맥락 토큰, 쓸 수 있는 마나, 현재 특성, 속성 목록; `docs/encoder.md`),
@@ -153,6 +153,9 @@ https://claude.ai/artifact/X9GiZ2yndHnp2bYKHTea1i
   같은 카드 후보는 루트에서 한 팔로 묶는다(끄기 `-Dmagicdosa.search.rootArms=false`). 한 반감 라운드의 팔들은 같은 딜(숨은 카드)로 비교한다
   (common deals, 12-13 결정, 끄기 `-Dmagicdosa.search.commonDeals=false`). 게이트·평가는 Gumbel 노이즈 끔,
   자가 대국은 `-Dmagicdosa.search.gumbelNoise=true`. UCB1은 비교용 스위치.
+- 사전확률은 정책 헤드(`search.prior=policy`)에 균등 혼합 0.2, 루트 Q 정규화 바닥 `qFloor` 0.05(12-05, 12-13부터 모든 탐색 실행).
+  턴 안 트리 출구는 정책 헤드로 턴 끝까지 두고 평가한다(턴 플레이아웃, 12-05 F4 수정). 플레이아웃은 임시 보조 장치로,
+  학습하면서 끈다(12-14: 끈 쪽 같은 시간·같은 예산 h2h 모두 실패, 짧은 플레이아웃 비교 중). 보조 장치는 세대마다 다시 잰다.
 - 구현 메모는 `docs/search.md`, 성능은 `docs/search-perf.md`, 신경망 추론은 `docs/inference.md`.
 - 실행: `--policy search --budget-per-candidate 12 --budget-multiplier 1|2|4`(예산은 시뮬레이션 수, 시간 아님).
 - 지평선(다음 턴 시작)은 실행 속도를 위한 임시 설정이다(2026-11-26 사용자 결정). 플레이 성능을 해치므로 영구 정책으로
@@ -164,10 +167,10 @@ https://claude.ai/artifact/X9GiZ2yndHnp2bYKHTea1i
 
 - **덱 (2026-12-01 확정):** 학습 덱은 이젯 프로우스(어그로), 아조리우스 컨트롤(컨트롤), 야그모스(콤보, Samwise Gamgee 콤보), 락도스 미드레인지 네 개다. 에스퍼 블링크와 브루드스케일은 학습에서 빠져 `decks/retired/`로 옮겼다(사유는 그 폴더의 README). 회귀 기준선(재현 하네스 등)은 연속성을 위해 `retired/EsperBlink.dck`를 계속 쓴다. 학습 일정은 그대로다(0세대는 이젯 미러).
 
-**다음: 4단계.** 아직 시작하지 않았다. 방침은 기획 대화에서 정한다. 기획에 올릴 미결 사항: 확정 킬을 끝내지 않는 문제
-(전투를 끝까지 둔 뒤 리프 평가, 빨리 이기기 할인, 킬 판정기를 종결로 쓰기 중 무엇을 할지; 로그 검토
-`E:/magicdosa-runs/metrics/log-review-2026-11-29.md`), 퇴화 방지 골격은 완료(`docs/league.md`, 승격은 SPRT 45% 대 55%),
-퇴화 방지 장치 경보 기본값 검토(`docs/league.md`). 0세대·기준선·모방 데이터·117국면 재분석 세트는 새 Forge 빌드로 새로 만든다(11-29 결정).
+**지금: 4단계, 네 덱 학습 1세대 (2026-12-14 시작).** 리그 `league-e12`, encoder 12 출발 모델, 10개 대진(미러 4 + 교차 6)
+자가 대국 2,000판(1,000판 두 라운드, 첫 라운드 뒤 중간 학습 점검). 12-07(덱마다 Forge AI 상대 우위)·12-09(사람 같은 플레이)
+시작 조건은 세대마다 추적하는 지표로 바뀌었다. 플레이 실수(땅 없는 패 유지, 페치 색, 야그모스 콤보 등)는 손 규칙으로 막지 않고
+학습으로 고친다(12-13). 퇴화 방지 골격은 `docs/league.md`(승격은 SPRT 45% 대 55%), 경보 기본값 검토는 미결.
 
 - 게이트(AllPairings)는 병렬로 돌린다. 재현 하네스와 로그 재연만 순차로 돌린다.
 - **병렬은 JVM 하나에 여러 게임 (2026-11-29 결정, 11-11 "프로세스 단위" 대체):** Forge 전역 능력·트리거 ID 카운터와

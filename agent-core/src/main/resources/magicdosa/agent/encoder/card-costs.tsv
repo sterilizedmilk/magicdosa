@@ -1,0 +1,151 @@
+# agent-core printed costs (encoder 12 item 3): oracle_id<TAB>name<TAB>land<TAB>cost<TAB>alt<TAB>flags
+# built by runner/forge tools.CardCostBuilder from Forge's card rules; do not edit by hand
+0230de18-8d15-4cfa-9d42-7ccddd9f9570	Supreme Verdict	0	{1}{W}{W}{U}		
+026f4a4b-eedd-44e1-9d37-ca4fb8d6db98	Fiery Islet	1			
+040cbd8a-a9e5-454b-a5ae-9b66bb66b8e9	Nethergoyf	0	{B}		
+04e5e84f-8fd4-43ab-8f9d-5b24646f7ae5	Raucous Theater	1			
+08d80efc-9542-4ba2-824c-c8615d8d07f2	Undercity Sewers	1			
+09dd85aa-47bc-4713-a9b9-8b52ff2285ed	Misty Rainforest	1			
+0c016ccc-a341-4b76-87ba-69c639d2746d	Dragon's Rage Channeler	0	{R}		
+0ef80a38-f464-4d1f-9e81-d4087d6ecc9b	Violent Urge	0	{R}		
+0fd57894-b917-41c8-a394-360d1d31b236	Ephemerate	0	{W}		
+127795e6-3f0e-4318-95ad-ccb1912580ac	Ingot Chewer	0	{4}{R}	mana:{R}	
+1573f7f9-672c-421a-b1ac-3d0d8aea59ca	Tormod's Crypt	0	{0}		
+16052b52-ade1-406f-a06b-ce7ea607fb63	Stomping Ground	1			
+16437a83-be52-44cd-a768-a767c9347eb2	Fatal Push	0	{B}		
+16c39265-72d9-4c86-a961-8dd38ff9adcd	Consign to Memory	0	{U}		
+17039058-822d-409f-938c-b727a366ba63	Steam Vents	1			
+1b5e6560-ff2e-4475-96cb-63f64c8a86db	Soul-Guide Lantern	0	{1}		
+216a2a92-9ca3-4ca3-8af7-686c13b04290	Shadowy Backstreet	1			
+21efa6f2-3e7c-4576-b5a3-0b75b2843442	Wrath of the Skies	0	{X}{W}{W}		x
+222fd9fc-7af4-4269-bbb9-cd7b8ac029bd	Troll of Khazad-dûm	0	{5}{B}		
+236ce592-1321-4a7c-b695-fd84496f8924	Fear of Missing Out	0	{1}{R}		
+2588f348-d7a3-46c8-9ace-dca53ed5ef99	Ajani, Nacatl Pariah	0	{1}{W}		
+26d3a818-7faf-443a-a6bd-9773edaedf17	Orim's Chant	0	{W}		
+29737a60-3ebd-40d9-b935-c4f54b90d45d	Windswept Heath	1			
+2b8144a0-08d2-4c28-9fd7-5d90f90105e4	Bleachbone Verge	1			
+2cb98ca9-d7bb-416b-a17e-ee5f8e4d78f2	Prismatic Ending	0	{X}{W}		x
+2e467fab-e808-44d3-99bf-e3621baeb7cb	Erode	0	{W}		
+2f2c549d-0293-4b9d-b9a8-ff392800f3a5	Kozilek's Command	0	{X}{C}{C}		x
+35428c77-9731-4d4d-8f75-e939a491cf86	Kaheera, the Orphanguard	0	{1}{G/W}{G/W}		
+37513bd8-7303-4ac6-a7a7-224184faf758	Theorist's Sanctum	1			
+37a5ab64-12e4-4aad-9a09-46a26fe9953b	Birthing Ritual	0	{1}{G}		
+38877c68-b69b-4ee1-8e8f-5137a184a8f7	Spell Snare	0	{U}		
+395611fa-aec2-4c9e-92c3-70cf95cc00f4	Inquisition of Kozilek	0	{B}		
+3bfa088c-9a47-4123-aee5-4de44e355bef	Surgical Extraction	0	{B/P}		
+3c8cbf0f-0288-4b5e-bd4f-0f208670b6b5	High Noon	0	{1}{W}		
+42b8aa14-10bc-4bd6-88d9-4bb287eadd19	Talisman of Resilience	0	{2}		
+43985bbc-a0f6-4812-984e-392bc8562633	Blood Crypt	1			
+4457ed35-7c10-48c8-9776-456485fdf070	Lightning Bolt	0	{R}		
+4514777d-0589-4631-978b-ff244167c176	Vexing Bauble	0	{1}		
+46b1a169-bc32-47bf-b379-fa0c3d13878f	Cori-Steel Cutter	0	{1}{R}		
+48390b8d-db41-48a5-9bac-316660ab7252	Mystical Dispute	0	{2}{U}		reduce
+4c6a0c30-b547-4eff-8ff4-0ca25803c076	Urza's Saga	1			
+4e7a8817-1a66-45c3-ade9-eac79b40b89f	Emrakul, the Promised End	0	{13}		reduce
+52c3fe55-74ee-44cb-b62b-dc6c5dfdc33e	Detective's Phoenix	0	{2}{R}		
+56719f6a-1a6c-4c0a-8d21-18f7d7350b68	Swamp	1			
+58582fac-4c42-4a1c-9ab1-4a892b500da4	Quantum Riddler	0	{3}{U}{U}		
+5ad94412-6f79-4c5d-bbd4-4ef5779a7b6d	Blackcleave Cliffs	1			
+5f627e45-deee-4a4f-8128-57b0d8ebc553	Force of Vigor	0	{2}{G}{G}	pitch	
+63a19c7c-49d7-4b75-aac8-d0ff36c45fb8	Sowing Mycospawn	0	{3}{G}		
+63afc3d1-7653-476e-838f-fc18d4a62a21	Mishra's Bauble	0	{0}		
+6519dc16-4960-4220-aaa8-7e4279743714	Pia, Aether Ascetic	0	{2}{G}		
+6789a170-f2c5-4fc0-8a45-2b2361e67410	Chord of Calling	0	{X}{G}{G}{G}		x,convoke
+67d60b24-d429-4ded-90d9-06e49f28c396	Verdant Catacombs	1			
+69d994f2-b8f6-425f-9655-977c2144d40c	Trinisphere	0	{3}		
+6a3862f0-8dfc-4ac9-8eb9-faefcad685d4	Dark Matter Manipulator	0	{B}		
+6a9c3401-570c-41cb-a605-75dfa57d6ab7	Relic of Progenitus	0	{1}		
+6d4e558e-9109-4918-a082-fdcbaffd516b	Nature's Claim	0	{G}		
+706833f7-af50-45bf-8f1d-d3a5a31cf2c8	Glistening Deluge	0	{1}{B}{B}		
+73864fcc-1bde-4bc0-831e-2b93e546e417	Godless Shrine	1			
+749d2994-44e7-40d3-8630-7bebed239e9e	Haywire Mite	0	{1}		
+74c7a029-59aa-4511-8e4c-f8f167cda4e2	Slickshot Show-Off	0	{1}{R}		
+753cb2b2-24ce-484f-a2d0-be6fd2c67ebd	Grafdigger's Cage	0	{1}		
+7abbd5af-a04b-476d-aee5-2b2f5114b019	Thief of Existence	0	{1}{C}{G}		
+7b9fafe7-d26a-4ed5-b4c4-ce13763770b5	Geier Reach Sanitarium	1			
+7c2a4fe5-43e8-4e20-bef2-0278d18afc4b	Shifting Woodland	1			
+7ce37c26-91ea-493f-bfc3-a890d4538bc1	Samwise Gamgee	0	{G}{W}		
+7f993ac7-c2cd-413c-a106-2c051a77ebf6	Murktide Regent	0	{5}{U}{U}		delve
+7fab8d65-af51-47d3-8f10-2676bf6e8ba3	Eldrazi Temple	1			
+810a6cf5-e9f4-48e1-8e06-3e0af85633ce	Day's Undoing	0	{2}{U}		
+810d3afe-c644-444f-a4d9-88b323f0b581	Sanctifier en-Vec	0	{W}{W}		
+82f18e7d-5c42-47c4-8e74-3fccc9b7b1f0	Ancient Stirrings	0	{G}		
+89215e6d-ebe7-4eb0-9999-11ee2e6eb1d2	Devourer of Destiny	0	{5}{C}{C}		
+8985e545-07c3-45f9-9058-fe3c1f50de04	Blade of the Bloodchief	0	{1}		
+89ca686a-7c72-4d8f-9290-e89635624a83	Cavern of Souls	1			
+8a76a9b9-3127-45fe-b20f-a8f643276281	Containment Priest	0	{1}{W}		
+8a83d284-75a0-4901-b7d9-c4b7586ee327	River of Tears	1			
+8aed54cb-d1bb-45ad-adbe-38e55d84ff31	Silence	0	{W}		
+8b492764-10b6-4506-be11-22daa9220a91	Young Wolf	0	{G}		
+8fd85a54-f0c7-4e9f-a4b4-b9b513b98d95	Meltdown	0	{X}{R}		x
+94fac5fe-97d5-4c12-a80c-8efff9d853ae	Blood Moon	0	{2}{R}		
+975ec9a3-6f20-4177-8211-82526e092538	Overgrown Tomb	1			
+98dd6d43-cc56-4656-9e0c-240d0679b404	Gaddock Teeg	0	{G}{W}		
+a15547d0-bbcb-41ee-a9ae-8325a9e7fe1f	Sire of Seven Deaths	0	{7}		
+a1cc5e37-b09a-4b7f-afd5-77c1c35aa425	Carrion Feeder	0	{B}		
+a1e232c0-dc38-47be-a5a0-f68bc1d86a29	Yawgmoth, Thran Physician	0	{2}{B}{B}		
+a3635b3f-839c-4fe5-83a5-7c70e8630184	Moonshadow	0	{B}		
+a3fb7228-e76b-4e96-a40e-20b5fed75685	Mountain	1			
+a6abb6af-7ea2-43f3-8718-2a077ad0c947	Ob Nixilis, the Adversary	0	{1}{B}{R}		
+a7c69802-99c4-4778-934e-cc09ba58c267	Basking Broodscale	0	{1}{G}		
+a7dc2e62-1c50-4ed7-b71f-2d782a447a5e	Cauldron Familiar	0	{B}		
+ab26fbe2-e808-48b9-8d0d-3fbb6c3d554f	Narset, Parter of Veils	0	{1}{U}{U}		
+ac2173f9-f223-440a-9231-fd98762bdc6f	Force of Negation	0	{1}{U}{U}	pitch	
+ac641490-ca14-48d7-8cc4-b69ce984befa	Preordain	0	{U}		
+ae7604bb-4818-45a3-960c-cf3d83f15964	Teferi, Time Raveler	0	{1}{W}{U}		
+b12cbda1-ac09-49eb-96b3-a4df27bc37ea	Voice of Victory	0	{1}{W}		
+b23cba46-6ed2-442d-bc39-7c4933f6b083	Unholy Heat	0	{R}		
+b2c6aa39-2d2a-459c-a555-fb48ba993373	Island	1			
+b34bb2dc-c1af-4d77-b0b3-a0fb342a5fc6	Forest	1			
+b713e49f-1b13-42d1-91f2-cc7a579e7614	Nihil Spellbomb	0	{1}		
+bc71ebf6-2056-41f7-be35-b2e5c34afa99	Plains	1			
+bcc6eece-75ea-494c-b33a-d4477d504e0b	Sink into Stupor	0	{1}{U}{U}		
+bd7867f4-4f58-49c2-9c24-a124dfdb506d	Street Wraith	0	{3}{B}{B}		
+bdeb440d-a714-40e8-9038-f651e6ae45fb	Springleaf Drum	0	{1}		
+bf1341dd-41a3-49f6-87ec-63170dde4324	Boseiju, Who Endures	1			
+c0adbddc-b070-4c5f-afe0-0474c72a9251	Gemstone Caverns	1			
+c17b9e5b-58b6-4ccf-8283-945ba77429e7	Mutagenic Growth	0	{G/P}		
+c48df45c-3513-4d56-aed6-30c2f3a759cd	Monumental Henge	1			
+c5acf2a5-40f4-433d-a74d-1cb56c521464	Arid Mesa	1			
+c7aecca5-2f67-4245-ab2d-e723d8b23a67	Expressive Iteration	0	{U}{R}		
+c7b044c3-3cfa-407e-bf20-2875e8e04b7b	Brazen Borrower	0	{1}{U}{U}|{1}{U}		
+c85d824b-c190-4d04-ab99-918ad0e6516c	Endurance	0	{1}{G}{G}	pitch	
+c8b9fa02-0a0c-4a87-9a00-3c1c7e2f4bfd	Warping Wail	0	{1}{C}		
+c995bc01-f278-4088-9ae2-1b50f87b2a61	Obsidian Charmaw	0	{3}{R}{R}		reduce
+cb027150-848c-4a66-88ad-e20222304dd8	Scalding Tarn	1			
+ccfb8b4d-651c-418a-aa19-cb23105b3f2f	Meticulous Archive	1			
+cef7396d-2168-4282-bf38-670ca9eebd91	Thought-Knot Seer	0	{3}{C}		
+d2bcff58-7a8a-46ef-b6b3-39501d4c8e6e	Thundering Falls	1			
+d30d8968-ec24-4155-97e2-28efd52c8810	Malevolent Rumble	0	{1}{G}		
+d51831b1-7394-456e-a1de-6787a59f5932	Lush Portico	1			
+d565cd3d-68d4-4039-9e45-7e69e31d0ffb	Ugin's Labyrinth	1			
+d64b0848-0193-4025-ba62-63ecd8fb9f50	Spell Pierce	0	{U}		
+d6c46906-1339-4440-8cd0-2bb9890d4975	Disruptor Flute	0	{2}		
+d71bda4c-3dee-4398-8fd0-f77d8743b887	Gloomlake Verge	1			
+dab520d0-20b4-4273-ba6b-eb07f85ea433	Marsh Flats	1			
+dafd2713-d1bc-474b-b390-d2ff20b5375e	Monastery Swiftspear	0	{R}		
+dcb9c2a7-ae54-4ddc-a567-640bf4bf4366	Solitude	0	{3}{W}{W}	pitch	
+de41ad94-b9d7-4c2b-bfa6-394d18737228	Ketramose, the New Dawn	0	{1}{W}{B}		
+dfd5939e-a71a-4e16-9b93-752162be4ccd	Seam Rip	0	{W}		
+e157ad1e-be35-47f3-92db-01799f8fb6a5	Psychic Frog	0	{U}{B}		
+e48891e3-30a2-4fc8-a858-cec33c6e4ab5	Lava Dart	0	{R}		
+e921839f-9d91-41a9-bc89-016af3c757aa	Consult the Star Charts	0	{1}{U}		
+e996cd67-739c-40f4-b276-0042acf26c71	Dryad Arbor	1			
+e9b6a394-691c-425a-9307-76d8edc7375e	Otawara, Soaring City	1			
+e9f5feb2-2c1a-46ce-885a-4f378d7d10af	Mystic Gate	1			
+ead1ee6a-e0da-46d5-89e8-31e8c0270bc2	No More Lies	0	{W}{U}		
+ed06e421-480c-40c8-8c3e-1e466e5327b2	March of Otherworldly Light	0	{X}{W}		x,reduce
+edad60c6-80de-4033-af1b-a703ac332983	Goblin Bombardment	0	{1}{R}		
+edd8d1e8-be43-4c38-bb3a-83081fbaf0b5	Thoughtseize	0	{B}		
+ef86989d-ce80-4e55-aece-7d11710eeffa	Polluted Delta	1			
+f1750962-a87c-49f6-b731-02ae971ac6ea	Hallowed Fountain	1			
+f1e9abfb-c3c8-483e-b446-5c2afc9f6394	Floodfarm Verge	1			
+f25351e3-539b-4bbc-b92d-6480acf4d722	City of Brass	1			
+f2f09757-1931-47c0-a5f0-39280445489d	Gilded Goose	0	{G}		
+f3c7af78-a77d-4134-82a2-a5ce84285a84	Flooded Strand	1			
+f413a83d-a40d-434c-b20a-4c707c0527fa	Temple Garden	1			
+f82a4e85-526d-4456-b700-7760043a31be	Viscera Seer	0	{B}		
+f9d3b046-0b95-4103-a630-4b3fb88bb60b	Delighted Halfling	0	{G}		
+fc0707c7-d504-4ccf-a0d2-3eb6e26e7a57	Bloodstained Mire	1			
+fc9ec820-4245-4a96-b009-5308a818ca58	Watery Grave	1			
+fd74f8eb-0253-42dd-8277-186d4934da38	Dismember	0	{1}{B/P}{B/P}		

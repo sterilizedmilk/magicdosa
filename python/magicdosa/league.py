@@ -275,6 +275,9 @@ class League:
             if had and "holdout" in r:
                 r["holdout"] = had[0]
             self.state["reserved_seed_blocks"] = r
+        # a name added to league.json later (a block another run took from the same ledger) is reserved too
+        for k, v in (self.config["seeds"].get("reserved") or {}).items():
+            r.setdefault(k, int(v))
         return r
 
     def seeds_for(self, run: str, reserved: Optional[str] = None) -> int:

@@ -202,7 +202,9 @@ def test_failure_then_resume_skips_finished_steps(root):
     st = json.loads((root / "loop" / "gen1" / "state.json").read_text())
     assert list(st["steps"]) == ["selfplay", "collect", "input-coverage"]
     f2 = Fake()
-    assert loop.Loop(root, executor=f2).run() == "finished"  # picks up the unfinished gen1
+    with pytest.raises(loop.StepFailed, match="--gen gen1"):  # never resumed unnamed (audit 1214 P13)
+        loop.Loop(root, executor=f2).run()
+    assert loop.Loop(root, gen="gen1", executor=f2).run() == "finished"
     assert [k for k, _ in f2.calls][0] == "magicdosa.finetune"
     assert len(league.League(root).state["selfplay"]) == 1  # collect not repeated
 
@@ -210,13 +212,13 @@ def test_failure_then_resume_skips_finished_steps(root):
 @needs_torch
 def test_stop_file_halts_at_the_next_step_boundary(root):
     f = Fake()
-    lp = loop.Loop(root, executor=f)
+    lp = loop.Loop(root, gen="gen1", executor=f)
     assert lp.run(until="train") == "export"
     (root / "STOP").write_text("")
-    assert loop.Loop(root, executor=f).run() == "stopped"
+    assert loop.Loop(root, gen="gen1", executor=f).run() == "stopped"
     assert "export" not in json.loads((root / "loop" / "gen1" / "state.json").read_text())["steps"]
     (root / "STOP").unlink()
-    assert loop.Loop(root, executor=f).run() == "finished"
+    assert loop.Loop(root, gen="gen1", executor=f).run() == "finished"
 
 
 def test_crashed_unit_is_moved_aside_and_retried(root, tmp_path):
@@ -322,9 +324,9 @@ def test_holdout_refuses_unreadable_shards(root):
 def test_selfplay_units_with_problems_hold_the_step(root):
     f = Fake(unit_tail="unintended fallbacks: 2 {x=2}\nRESULT FAIL\n")
     with pytest.raises(loop.StepFailed, match="not accepted .*unintended fallbacks 2, RESULT FAIL"):
-        loop.Loop(root, executor=f).run(until="selfplay")
+        loop.Loop(root, gen="gen1", executor=f).run(until="selfplay")
     assert "selfplay" not in json.loads((root / "loop" / "gen1" / "state.json").read_text())["steps"]
-    lp = loop.Loop(root, executor=Fake(), accept_selfplay="looked at the two fallbacks")
+    lp = loop.Loop(root, gen="gen1", executor=Fake(), accept_selfplay="looked at the two fallbacks")
     lp.run(until="selfplay")  # the finished units are kept; accepted with the reason recorded
     st = json.loads((root / "loop" / "gen1" / "state.json").read_text())
     assert "selfplay" in st["steps"] and st["accepted"][0]["reason"] == "looked at the two fallbacks"
@@ -333,20 +335,20 @@ def test_selfplay_units_with_problems_hold_the_step(root):
 @needs_torch
 def test_promote_step_after_an_applied_promotion_is_not_repeated(root):
     f = Fake()
-    lp = loop.Loop(root, executor=f)
+    lp = loop.Loop(root, gen="gen1", executor=f)
     lp.run(until="promote")
     st = json.loads((root / "loop" / "gen1" / "state.json").read_text())
     del st["steps"]["promote"]  # the loop died after league promote, before its mark
     (root / "loop" / "gen1" / "state.json").write_text(json.dumps(st))
     f2 = Fake()
-    assert loop.Loop(root, executor=f2).run() == "finished"
+    assert loop.Loop(root, gen="gen1", executor=f2).run() == "finished"
     assert not any("promote" in j["argv"] for _, j in f2.calls)  # no second league promote
     st = json.loads((root / "loop" / "gen1" / "state.json").read_text())
     assert st["steps"]["promote"]["outcome"] == "promoted" and st["steps"]["promote"]["recorded"]
 
 
 def test_champion_change_mid_generation_is_refused(root, tmp_path):
-    lp = loop.Loop(root, executor=Fake())
+    lp = loop.Loop(root, gen="gen1", executor=Fake())
     lp.run(until="train")
     lg = league.League(root)
     pt, onnx = tmp_path / "x.pt", tmp_path / "x.onnx"
@@ -358,7 +360,7 @@ def test_champion_change_mid_generation_is_refused(root, tmp_path):
     lg.state["champion"] = "other"
     lg.save()
     with pytest.raises(loop.StepFailed, match="started with champion gen0, the league's champion is now other"):
-        loop.Loop(root, executor=Fake()).run()
+        loop.Loop(root, gen="gen1", executor=Fake()).run()
 
 
 def test_selfplay_randomizes_only_the_seats_whose_deck_is_on(root):
@@ -580,7 +582,9 @@ def test_threads_mode_one_jvm_plays_every_matchup_of_a_budget_setting_on_its_lan
     rows = [ln.split() for ln in f.read_text().splitlines()]
     assert [int(r[0]) for r in rows] == list(range(417))
     same = league.matchup_layout(FOUR, {}, 417, plan["seed"])  # the processes-mode layout, in one file
-    assert [tuple(r[1:]) for r in rows] == [(d0, d1) for d0, d1, n in same for _ in range(n)]
+    laid = [(d0, d1) for d0, d1, n in same for _ in range(n)]
+    got = [tuple(r[1:]) for r in rows]
+    assert sorted(got) == sorted(laid) and got != laid  # the same matches, shuffled (audit 1214 P1)
     # a deck on with its ratio: its matchups split by both sides' budget settings, one unit each, keys contiguous
     cfg["budget_random"] = {"on": ["RakdosMidrange.dck"],
                             "settings": {"RakdosMidrange.dck": {"full_budget_p": 0.5, "reduced_budget_fraction": 0.25}}}
@@ -640,6 +644,40 @@ def test_one_jvm_selfplay_records_each_matchup_from_the_match_lines(root):
     mu = json.loads((root / "loop" / "gen1" / "state.json").read_text())["steps"]["selfplay"]["matchups"]
     assert len(mu) == 10 and sum(m["matches"] for m in mu.values()) == 417
     assert all(abs(m["seat0_rate"] - 2 / 3) < 1e-9 for m in mu.values())
+
+
+def test_one_jvm_round_splits_into_shuffled_sequential_units_and_mixes_top_ups(root):
+    # audit 1214 L1/P1/P4
+    _all_decks(root)
+    cfg = json.loads((root / "league.json").read_text())
+    cfg["loop"]["parallel"] = {"mode": "threads", "workers": 1, "threads": 8}
+    cfg["loop"]["selfplay_matchups"]["units"] = 4
+    (root / "league.json").write_text(json.dumps(cfg))
+    lp = loop.Loop(root, executor=Fake())
+    plan = lp.selfplay_plan()
+    assert [u[0] for u in plan["units"]] == ["u0-mix", "u1-mix", "u2-mix", "u3-mix"] and plan["jobs"] == 1
+    assert [u[1] for u in plan["units"]][1:] == [u[1] + u[2] for u in plan["units"]][:-1]
+    sched = lambda name: [tuple(l.split()[1:]) for l in (Path(plan["out"]) / f"{name}.schedule.txt").read_text().splitlines()]
+    assert all(len(set(sched(u[0]))) >= 10 for u in plan["units"])  # every unit mixes the matchups
+    units = list(plan["units"])
+    last = units[-1]
+    lp.top_up(plan, units, last[1] + last[2], 40)
+    assert units[4][:2] == ("u4-mix", last[1] + last[2]) and len(set(sched("u4-mix"))) >= 10
+
+
+def test_a_unit_whose_agent_core_died_is_not_finished(tmp_path):
+    (tmp_path / "summary.txt").write_text("matches=2 games=4\nfailed matches: 1 [s-1: agent-core x1-A exited with code 3]\n")
+    assert loop.Loop.agent_died(tmp_path)
+    (tmp_path / "summary.txt").write_text("agent-core restarts (a stuck Forge thread it could not end): 1\nRESULT PASS\n")
+    assert not loop.Loop.agent_died(tmp_path)
+
+
+def test_blocks_reserved_later_are_skipped_by_the_allocator(root):
+    lg = league.League(root)
+    nxt = lg.state["next_seed"]
+    lg.reserved_blocks()
+    lg.config["seeds"].setdefault("reserved", {})["priorcheck"] = nxt
+    assert lg.seeds_for("a-new-run") == nxt + lg.config["seeds"]["block"]
 
 
 def test_switch_to_all_plays_the_multideck_holdout_once_with_the_full_budget(root, monkeypatch):

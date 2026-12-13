@@ -241,7 +241,7 @@ def search_health(table: pa.Table) -> Dict[str, object]:
 
 
 def feature_names(table: pa.Table, group: str) -> List[str]:
-    """Feature names of 'global', 'token' or 'candidate' rows, in column order."""
+    """Feature names of 'global', 'token', 'candidate' or 'deck' (encoder 12) rows, in column order."""
     return metadata(table)[group + "_features"].split(",")
 
 
@@ -305,6 +305,11 @@ def make_batch(table: pa.Table, rows: Optional[Sequence[int]] = None) -> Dict[st
     batch["deck_card"], batch["deck_mask"] = _padded(table, "deck_card", rows, 1, 0, np.int64)
     for name in ("deck_count", "deck_group"):
         batch[name], _ = _padded(table, name, rows, 1, 0, np.int64)
+    # encoder 12 item 3 (placement B): per deck token the hand prior's features, zero for the other groups
+    d_width = len(feature_names(table, "deck"))
+    batch["deck_feat"], _ = _padded(table, "deck_feat", rows, d_width, 0.0, np.float32)
+    if batch["deck_feat"].shape[1] != batch["deck_card"].shape[1]:
+        raise ValueError("deck_feat and deck_card differ in length")
     batch["cand_feat"], batch["cand_mask"] = _padded(table, "cand_feat", rows, c_width, 0.0, np.float32)
     for name in ("cand_kind", "cand_card", "cand_key", "cand_string"):
         batch[name], _ = _padded(table, name, rows, 1, 0, np.int64)
@@ -339,7 +344,7 @@ NOT_PLAY_VALUE = (DECISION_SIDEBOARD,)
 # Observation tensors the play module reads, in ONNX input order. Nothing privileged is here.
 MODEL_INPUTS = ("global", "token_kind", "token_card", "token_key", "token_feat", "token_mask", "attr_token",
                 "attr_string", "attr_value", "attr_mask", "rel_src", "rel_dst",
-                "rel_kind", "rel_mask", "deck_card", "deck_count", "deck_group", "deck_mask", "decision_type",
+                "rel_kind", "rel_mask", "deck_card", "deck_count", "deck_group", "deck_mask", "deck_feat", "decision_type",
                 "cand_kind", "cand_ref0", "cand_ref1", "cand_card", "cand_key", "cand_string", "cand_feat", "cand_mask")
 # Training-only columns (privileged record, Q11): critic and belief labels only.
 PRIVILEGED = ("priv_opp_hand", "priv_opp_hand_mask", "priv_my_library", "priv_my_library_mask", "priv_opp_library",

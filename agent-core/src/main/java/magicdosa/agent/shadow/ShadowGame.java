@@ -847,6 +847,16 @@ public final class ShadowGame {
         }
     }
 
+    /**
+     * Protocol 49: the shadow cannot count the runner's match clock (its context is its turn start's), so its
+     * observations carry the clock of the newest real request it follows.
+     */
+    private void adoptClock(DecisionRequest real) {
+        if (real.getObservation().getMatch().hasClock()) {
+            session.fixMatchClock(real.getObservation().getMatch().getClock());
+        }
+    }
+
     /** Builds after every turn change; off for measurement ({@code -Dmagicdosa.shadow.boundaryRows=false}). */
     private static final boolean BOUNDARY_ROWS = Boolean.parseBoolean(
         System.getProperty("magicdosa.shadow.boundaryRows", "true"));
@@ -862,6 +872,13 @@ public final class ShadowGame {
             return;
         }
         DecisionRequest h = magicdosa.agent.search.BoundaryHeader.turnStart(session, game, rec.header.getGameId(), viewer);
+        if (h.getObservation().getMatch().hasClock()) {
+            // the last real request's clock (adoptClock), in a turn that has charged nothing yet: approximate, the
+            // charges after that request are not counted
+            DecisionRequest.Builder b = h.toBuilder();
+            b.getObservationBuilder().getMatchBuilder().getClockBuilder().setTurnSeconds(0);
+            h = b.build();
+        }
         result.boundaryHeaders.put(game.getPhaseHandler().getTurn(), h.toByteArray());
         if (live != null) {
             live.boundary(game.getPhaseHandler().getTurn(), h);
@@ -1194,10 +1211,12 @@ public final class ShadowGame {
                 var d = rec.decisions.get(decisionIdx++).record();
                 real = d.getRequest();
                 recorded = d.getResponse();
+                adoptClock(real);
             } else if (live != null && live.pending() != null) {
                 // live: the newest real request, not answered yet
                 real = live.pending();
                 recorded = null;
+                adoptClock(real);
             } else {
                 throw new Unwind("the record has no more decisions", Unwind.Kind.END);
             }
@@ -1360,8 +1379,9 @@ public final class ShadowGame {
                 } else if (shadowRecovery.stage != 3 && PregameValue.applies(real)) {
                     // 2026-11-29 directive item 4: the value network decides the mulligan and the bottom cards (never
                     // a search root: the answer goes to the real game and, below, to the shadow)
-                    PregameValue pv = new PregameValue(magicdosa.agent.model.LeafNetwork.get());
-                    resp = pv.decide(real);
+                    PregameValue pv = new PregameValue(magicdosa.agent.model.LeafNetwork.get(),
+                        PregameValue.cardsOf(game, session, real.getSeat()));
+                    resp = pv.answer(real);
                     live.searched(null, pv.counts);
                     live.answer(resp, "pregame value");
                 } else if (shadowRecovery.stage != 3 && unsearchable != null) {

@@ -297,4 +297,81 @@ class SubtreeCarryTest {
         assertEquals(24, r.budget, "the multiplier is Gumbel's too");
         assertEquals(24, r.iterations);
     }
+
+    /**
+     * humanlike-1213, izzet fdazorius-0-g1 turn 4 decision 17: a carried declare-attackers root where the subtree had
+     * 33 visits on the attack (Q 0.405) and none on "no attack". The carried visits covered the budget, so no fresh
+     * simulation ran; v_mix completed "no attack" at about 0.409 (root value 0.540), above the attack's Q, and with
+     * qFloor 0 the normalized score gave it the whole bonus over a prior of -2.26 against -0.11: it answered on 0
+     * visits. Now the unvisited entrant gets a simulation of its own first, and only visited candidates answer.
+     */
+    @Test
+    void aCarriedEntrantWithoutVisitsGetsASimulationBeforeItCanAnswer() {
+        final class Attack implements SearchGame, SubtreeCarry.Root {
+            final AtomicInteger asked = new AtomicInteger();
+
+            @Override
+            public int rootSeat() {
+                return ME;
+            }
+
+            @Override
+            public List<String> rootActions() {
+                return List.of("attack", "done");
+            }
+
+            @Override
+            public double rootValue() {
+                return 0.540;
+            }
+
+            @Override
+            public float[] rootPriors() {
+                return new float[] {(float) Math.exp(-0.11), (float) Math.exp(-2.26)};
+            }
+
+            @Override
+            public Simulation determinize(SplittableRandom rng) {
+                return chooser -> {
+                    int c = chooser.choose(new Decision(ME, "declare", rootActions()));
+                    if (c == 1) {
+                        asked.incrementAndGet();
+                    }
+                    return c == 1 ? 0.30 : 0.405;
+                };
+            }
+
+            @Override
+            public String rootNodeKey() {
+                return "declare";
+            }
+
+            @Override
+            public String rootNodeSignature() {
+                return "DECLARE_ATTACKERS|attack,done";
+            }
+
+            @Override
+            public String rootNodeName(String rootAction) {
+                return rootAction;
+            }
+        }
+        IsMcts.Node merged = new IsMcts.Node(ME);
+        IsMcts.Edge attack = new IsMcts.Edge("attack", 1);
+        attack.visits = 33;
+        attack.reward = 33 * 0.405;
+        merged.edges.put("attack", attack);
+        merged.edges.put("done", new IsMcts.Edge("done", 2));
+        merged.visits = 33;
+        Attack game = new Attack();
+        SearchConfig.Gumbel baseline = new SearchConfig.Gumbel(false, 16, 50, 0.1, true, true, 0, 0);
+        SearchResult r = new IsMcts(SearchConfig.of(1).perCandidate(12, 1).withGumbel(baseline))
+            .search(game, 3, null, false, new SubtreeCarry.Carried(merged, game), 1.0);
+        assertTrue(r.carried);
+        assertEquals(33, r.inheritedVisits);
+        assertEquals(0, r.chosen(), "the attack: " + r);
+        assertEquals(1, r.iterations, "the carried visits cover the budget of 24; the warm-up runs on top");
+        assertEquals(1, game.asked.get());
+        assertEquals(1, r.visits(1));
+    }
 }

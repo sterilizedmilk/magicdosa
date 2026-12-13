@@ -105,6 +105,23 @@ public final class MatchClock {
         return used;
     }
 
+    /**
+     * Protocol 49 (encoder 12 item 1): the clock as an observation of turn {@code turn} of game {@code gameNumber} sees
+     * it, before the decision being asked is charged.
+     */
+    public magicdosa.protocol.v1.MatchClockState state(int gameNumber, int turn) {
+        magicdosa.protocol.v1.MatchClockState.Builder b = magicdosa.protocol.v1.MatchClockState.newBuilder()
+            .setLimitSeconds(limitSeconds)
+            .setUsedSeconds(used)
+            .setTurnSeconds(gameNumber == game && turn == this.turn ? turnCharged : 0)
+            .setTurnCapSeconds(turnCapSeconds)
+            .setExtraTurns(extraTurns);
+        if (limitGame == gameNumber) {
+            b.setExpiredTurn(limitTurn);
+        }
+        return b.build();
+    }
+
     /** Game and turn in which the clock passed the limit, or "-". */
     public String limitAt() {
         return limitGame < 0 ? "-" : "game " + limitGame + " turn " + limitTurn;

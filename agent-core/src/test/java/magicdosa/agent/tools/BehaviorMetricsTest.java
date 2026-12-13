@@ -5,6 +5,7 @@ import magicdosa.agent.tools.BehaviorMetrics.Tally;
 import magicdosa.protocol.v1.ActivateAbilityCandidate;
 import magicdosa.protocol.v1.Attack;
 import magicdosa.protocol.v1.Candidate;
+import magicdosa.protocol.v1.CardFaceKey;
 import magicdosa.protocol.v1.Characteristics;
 import magicdosa.protocol.v1.DecisionRecord;
 import magicdosa.protocol.v1.DecisionRequest;
@@ -26,6 +27,7 @@ import magicdosa.protocol.v1.Observation;
 import magicdosa.protocol.v1.PassCandidate;
 import magicdosa.protocol.v1.PlayLand;
 import magicdosa.protocol.v1.PlayLandCandidate;
+import magicdosa.protocol.v1.PlayerState;
 import magicdosa.protocol.v1.Prior;
 import magicdosa.protocol.v1.SearchRun;
 import magicdosa.protocol.v1.SearchSkipReason;
@@ -116,7 +118,7 @@ class BehaviorMetricsTest {
         assertEquals(5, t.turns);
         assertEquals(1, t.confidentGames);
         assertEquals(2, t.confidentTurnsToEnd); // first root value >= 0.9 on turn 3, game ends turn 5
-        assertEquals("| A vs B | search | 1 | 100.0 | 50.0% (1/2) | 100.0% (1/1) | 50.0% (1/2) | 75.0% (3/4) | 5.0 | 2.0 (1, 100%) | 0.000 (0.00/game) | n/a (protocol < 25) | - | - | n/a (no win-condition list) | n/a (not Yawgmoth) | n/a (not Rakdos) | n/a (not Rakdos) |",
+        assertEquals("| A vs B | search | 1 | 100.0 | 50.0% (1/2) | 100.0% (1/1) | 50.0% (1/2) | 75.0% (3/4) | 5.0 | 2.0 (1, 100%) | 0.000 (0.00/game) | n/a (protocol < 25) | - | - | n/a (no win-condition list) | n/a (not Yawgmoth) | n/a (not Rakdos) | n/a (not Rakdos) | - |",
             BehaviorMetrics.row("A vs B", "search", t));
     }
 
@@ -140,7 +142,7 @@ class BehaviorMetricsTest {
     @Test
     void killCheckNotAvailableBeforeProtocol17() {
         Tally t = BehaviorMetrics.game(game(16), TYPES).get(0).tally();
-        assertEquals("| x | search | 1 | 100.0 | n/a (protocol < 17) | 100.0% (1/1) | 50.0% (1/2) | 75.0% (3/4) | 5.0 | 2.0 (1, 100%) | 0.000 (0.00/game) | n/a (protocol < 25) | - | - | n/a (no win-condition list) | n/a (not Yawgmoth) | n/a (not Rakdos) | n/a (not Rakdos) |",
+        assertEquals("| x | search | 1 | 100.0 | n/a (protocol < 17) | 100.0% (1/1) | 50.0% (1/2) | 75.0% (3/4) | 5.0 | 2.0 (1, 100%) | 0.000 (0.00/game) | n/a (protocol < 25) | - | - | n/a (no win-condition list) | n/a (not Yawgmoth) | n/a (not Rakdos) | n/a (not Rakdos) | - |",
             BehaviorMetrics.row("x", "search", t));
     }
 
@@ -436,5 +438,55 @@ class BehaviorMetricsTest {
         Tally t = BehaviorMetrics.game(g, DECK_NAMES).get(0).tally();
         assertEquals("2 payments (3 life) at life <= 8 in 1 of 1 games; those lost by damage 100.0% (1/1)",
             DeckMetrics.lifeCell(t));
+    }
+
+    /**
+     * humanlike-1213: a modal spell's land back alone (Sink into Stupor) and a land used from the hand by its own
+     * ability (Otawara's channel) leave no land drop to miss; a free combat in a lost or crack-back position is counted
+     * apart.
+     */
+    @Test
+    void noLandDropToMissAndLostPositionsApart() {
+        DecisionStep net = DecisionStep.newBuilder().setMethod(Method.newBuilder().setPrior(Prior.PRIOR_LEARNED_HEAD)
+            .setSkipped(SearchSkipReason.SEARCH_SKIP_REASON_NOT_AVAILABLE)).build();
+        KillCheckOutcome none = KillCheckOutcome.KILL_CHECK_OUTCOME_NONE;
+        Candidate back = Candidate.newBuilder().setPlayLand(PlayLandCandidate.newBuilder().setCardId(11)
+            .setLand(CardFaceKey.newBuilder().setOracleId("sink").setFace(2))).build();
+        Candidate otawara = Candidate.newBuilder().setPlayLand(PlayLandCandidate.newBuilder().setCardId(12)
+            .setLand(CardFaceKey.newBuilder().setOracleId("otawara").setFace(1))).build();
+        Candidate channel = Candidate.newBuilder()
+            .setActivateAbility(ActivateAbilityCandidate.newBuilder().setSourceId(12)).build();
+        List<LogRecord> r = new ArrayList<>();
+        r.add(LogRecord.newBuilder().setHeader(LogHeader.newBuilder().setProtocolVersion(17).addAgentSeats(0)
+            .addPlayers(MatchPlayer.newBuilder().setSeat(0).setDeckName("A"))
+            .addPlayers(MatchPlayer.newBuilder().setSeat(1).setDeckName("B"))).build());
+        // turn 1: only the back face offered, not played -> not counted
+        r.add(decision(1, 0, DecisionType.DECISION_TYPE_PRIORITY, List.of(), List.of(PASS, back), List.of(0), net, none));
+        // turn 3: Otawara offered, channelled -> not counted
+        r.add(decision(3, 0, DecisionType.DECISION_TYPE_PRIORITY, List.of(), List.of(PASS, otawara, channel), List.of(2), net, none));
+        // turn 5: the back face and a front-face land offered, nothing played -> missed
+        r.add(decision(5, 0, DecisionType.DECISION_TYPE_PRIORITY, List.of(), List.of(PASS, back, LAND), List.of(0), net, none));
+        // turn 7: free combat, root value 0.02 -> lost; turn 9: tapped 5-power creature against life 4 -> crack-back
+        r.add(decision(7, 0, DecisionType.DECISION_TYPE_DECLARE_ATTACKERS, List.of(creature(1, true)), List.of(ATTACK),
+            List.of(), search(0.02f), none));
+        LogRecord crack = decision(9, 0, DecisionType.DECISION_TYPE_DECLARE_ATTACKERS,
+            List.of(creature(1, true).toBuilder().setPower(5).build()), List.of(ATTACK), List.of(), search(0.4f), none);
+        crack = crack.toBuilder().setDecision(crack.getDecision().toBuilder().setRequest(crack.getDecision().getRequest()
+            .toBuilder().setObservation(crack.getDecision().getRequest().getObservation().toBuilder()
+                .addPlayers(PlayerState.newBuilder().setSeat(0).setLife(4))
+                .addPlayers(PlayerState.newBuilder().setSeat(1).setLife(20))))).build();
+        r.add(crack);
+        // turn 11: free combat at an even position, attacked
+        r.add(decision(11, 0, DecisionType.DECISION_TYPE_DECLARE_ATTACKERS, List.of(creature(1, true)), List.of(ATTACK),
+            List.of(0), search(0.5f), none));
+        r.add(LogRecord.newBuilder().setGameOver(GameOver.newBuilder().setWinnerSeat(0).setTurns(13)
+            .setReason(GameEndReason.GAME_END_REASON_LIFE)).build());
+        Tally t = BehaviorMetrics.game(r, TYPES).get(0).tally();
+        assertEquals(1, t.landTurns);
+        assertEquals(1, t.landMissed);
+        assertEquals(1, t.freeCombats);
+        assertEquals(0, t.freeMissed);
+        assertEquals(2, t.freeLostCombats);
+        assertEquals(2, t.freeLostMissed);
     }
 }

@@ -15,6 +15,8 @@ public final class NetworkInput {
     final int[] attrToken, attrString;
     final float[] attrValue;
     final int[] relSrc, relDst, relKind, deckCard, deckCount, deckGroup;
+    /** Encoder 12 item 3 (placement B): Encoder.DECK per deck token. */
+    final float[] deckFeat;
     final int decisionType;
     final int candidates;
     final int[] candKind, candRef0, candRef1, candCard, candKey, candString;
@@ -23,7 +25,7 @@ public final class NetworkInput {
 
     NetworkInput(float[] global, int[] tokenKind, int[] tokenCard, int[] tokenKey, float[] tokenFeat, int[] attrToken,
                  int[] attrString, float[] attrValue, int[] relSrc, int[] relDst, int[] relKind, int[] deckCard,
-                 int[] deckCount, int[] deckGroup, int decisionType, int candidates, int[] candKind, int[] candRef0,
+                 int[] deckCount, int[] deckGroup, float[] deckFeat, int decisionType, int candidates, int[] candKind, int[] candRef0,
                  int[] candRef1, int[] candCard, int[] candKey, int[] candString, float[] candFeat) {
         this.global = global;
         this.tokenKind = tokenKind;
@@ -39,6 +41,7 @@ public final class NetworkInput {
         this.deckCard = deckCard;
         this.deckCount = deckCount;
         this.deckGroup = deckGroup;
+        this.deckFeat = deckFeat;
         this.decisionType = decisionType;
         this.candidates = candidates;
         this.candKind = candKind;
@@ -56,6 +59,7 @@ public final class NetworkInput {
         h = 31 * h + Arrays.hashCode(tokenFeat);
         h = 31 * h + Arrays.hashCode(attrValue);
         h = 31 * h + Arrays.hashCode(candFeat);
+        h = 31 * h + Arrays.hashCode(deckFeat);
         hash = h;
     }
 
@@ -66,7 +70,7 @@ public final class NetworkInput {
 
     /** The bytes the arrays hold (measurement: a cache's memory). */
     public long bytes() {
-        long n = 4L * (global.length + tokenFeat.length + attrValue.length + candFeat.length);
+        long n = 4L * (global.length + tokenFeat.length + attrValue.length + candFeat.length + deckFeat.length);
         for (int[] a : ints()) {
             n += 4L * a.length;
         }
@@ -88,7 +92,8 @@ public final class NetworkInput {
         }
         // Arrays.equals on float[] compares bits (floatToIntBits): exact, NaN equal to NaN
         if (!Arrays.equals(global, x.global) || !Arrays.equals(tokenFeat, x.tokenFeat)
-                || !Arrays.equals(attrValue, x.attrValue) || !Arrays.equals(candFeat, x.candFeat)) {
+                || !Arrays.equals(attrValue, x.attrValue) || !Arrays.equals(candFeat, x.candFeat)
+                || !Arrays.equals(deckFeat, x.deckFeat)) {
             return false;
         }
         int[][] a = ints(), b = x.ints();
