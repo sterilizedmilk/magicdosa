@@ -1097,8 +1097,20 @@ public class ObservedAiController extends PlayerControllerAi {
         } finally {
             answering--;
         }
-        objects("chooseCardsToDelve", DecisionType.DECISION_TYPE_CHOOSE_CARDS, r);
+        if (!checkingCostsOnly()) {
+            objects("chooseCardsToDelve", DecisionType.DECISION_TYPE_CHOOSE_CARDS, r);
+        }
         return r;
+    }
+
+    /**
+     * Whether this answer only checks whether a cost can be paid (an agent seat's castability checks), not a payment:
+     * such answers are not choices and are not recorded. Recorded, a castability check's delve answer (the first
+     * graveyard cards) could sit between a cast and its real delve choice, and a replay paid the cast with it (random
+     * sideboarding smoke 2026-12-14, Murktide Regent, rsbI-0-g3 / rsbI-2-g2).
+     */
+    protected boolean checkingCostsOnly() {
+        return false;
     }
 
     @Override

@@ -607,6 +607,11 @@ public class AgentPlayerController extends ObservedAiController {
     }
 
     @Override
+    protected boolean checkingCostsOnly() {
+        return checkingCosts;
+    }
+
+    @Override
     protected CardCollectionView answerChooseCardsToDelve(int genericAmount, CardCollection grave) {
         int max = Math.min(genericAmount, grave.size());
         if (checkingCosts || max == 0) {

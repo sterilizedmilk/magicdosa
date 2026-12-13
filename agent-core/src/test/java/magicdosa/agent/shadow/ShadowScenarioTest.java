@@ -657,6 +657,81 @@ class ShadowScenarioTest {
     }
 
     /**
+     * 2026-12-14 (random sideboarding smoke, rsbI-0-g3 and rsbI-2-g2, recovery 2 failed): the other seat is an agent and
+     * casts Murktide Regent (delve). The adapter's castability checks answer delve with the first graveyard cards and
+     * recorded that answer as a chooseCardsToDelve choice too, one of them between the cast and the real choice; the
+     * shadow paid the cast with that check's cards and exiled the wrong ones. Cost-check answers are no longer recorded.
+     */
+    @Test
+    void theOtherSeatsDelveIsTheRecordedChoiceNotACostCheck() throws Exception {
+        String[] grave = {"Lightning Bolt", "Preordain", "Mishra's Bauble", "Lava Dart", "Expressive Iteration",
+            "Consign to Memory", "Spell Pierce"};
+        Scenario s = new Scenario("delve-0", 5, 1);
+        s.seat(0).deck("Island", 30).deck("Mountain", 26).deck("Lightning Bolt", 4)
+            .library("Island", "Mountain", "Island", "Mountain")
+            .hand("Lightning Bolt") // an instant: seat 0 is asked again after the other seat's cast
+            .battlefield("Island", "Mountain");
+        s.seat(1).deck("Island", 14).deck("Steam Vents", 14).deck("Murktide Regent", 4).deck("Lightning Bolt", 4)
+            .deck("Preordain", 4).deck("Mishra's Bauble", 4).deck("Lava Dart", 4).deck("Expressive Iteration", 4)
+            .deck("Consign to Memory", 4).deck("Spell Pierce", 4)
+            .library("Island", "Island", "Island", "Island")
+            .hand("Murktide Regent")
+            .battlefield("Island", "Island", "Steam Vents")
+            .graveyard(grave);
+        s.script = r -> {
+            for (int i = 0; i < r.getCandidatesCount(); i++) {
+                if (r.getType() == magicdosa.protocol.v1.DecisionType.DECISION_TYPE_PRIORITY && r.getCandidates(i).hasPass()) {
+                    return magicdosa.protocol.v1.DecisionResponse.newBuilder().setGameId(r.getGameId())
+                        .setDecisionId(r.getDecisionId()).addChosen(i).build();
+                }
+            }
+            return null;
+        };
+        boolean[] cast = {false};
+        java.util.List<Long> delved = new java.util.ArrayList<>();
+        String murktide = Scenario.keys().oracleIdByName("Murktide Regent");
+        s.seat1Script = r -> {
+            magicdosa.protocol.v1.DecisionResponse.Builder out = magicdosa.protocol.v1.DecisionResponse.newBuilder()
+                .setGameId(r.getGameId()).setDecisionId(r.getDecisionId());
+            if (r.getType() == magicdosa.protocol.v1.DecisionType.DECISION_TYPE_PRIORITY && !cast[0]
+                    && r.getObservation().getGame().getStep() == magicdosa.protocol.v1.Step.STEP_MAIN1) {
+                for (int i = 0; i < r.getCandidatesCount(); i++) {
+                    if (r.getCandidates(i).hasCastSpell()) {
+                        long id = r.getCandidates(i).getCastSpell().getCardId();
+                        if (r.getObservation().getObjectsList().stream()
+                                .anyMatch(o -> o.getId() == id && o.getOracleId().equals(murktide))) {
+                            cast[0] = true;
+                            return out.addChosen(i).build();
+                        }
+                    }
+                }
+            }
+            if (r.getType() == magicdosa.protocol.v1.DecisionType.DECISION_TYPE_CHOOSE_CARDS
+                    && r.getContext().getEnginePrompt().equals("delve")) {
+                // the last cards: a castability check takes the first ones
+                int n = r.getConstraints().getMin();
+                for (int i = r.getCandidatesCount() - n; i < r.getCandidatesCount(); i++) {
+                    out.addChosen(i);
+                    delved.add(r.getCandidates(i).getCardId());
+                }
+                return out.build();
+            }
+            return null;
+        };
+        ShadowGame.Result r = s.play(2);
+        assertTrue(cast[0], "seat 1 did not cast Murktide Regent");
+        assertTrue(!delved.isEmpty(), "seat 1 was not asked to delve");
+        for (long id : delved) {
+            assertTrue(s.events.stream().anyMatch(e -> e.hasZoneMove() && e.getZoneMove().getPrevId() == id
+                && e.getZoneMove().getTo() == magicdosa.protocol.v1.Zone.ZONE_EXILE), "card " + id + " was not exiled");
+        }
+        assertEquals(1, s.events.stream().filter(e -> e.getViewerSeat() == 0 && e.hasResolutionChoice()
+            && e.getResolutionChoice().getEnginePrompt().equals("chooseCardsToDelve")).count(),
+            "one recorded delve choice: the cast's");
+        clean(r);
+    }
+
+    /**
      * 2026-11-30 (sf8 rerun, sf-4-g1 D101 and sf-2-g3 D257, recovery 3): the other seat is an agent and casts Lava Dart
      * by flashback, sacrificing a basic Mountain where Forge AI would sacrifice its Steam Vents. The shadow plays a
      * recorded action Forge AI also chose Forge AI's own way, and Forge AI picked the cost's card itself: the shadow
