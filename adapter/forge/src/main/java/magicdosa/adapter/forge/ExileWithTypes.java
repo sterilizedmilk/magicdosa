@@ -88,6 +88,33 @@ final class ExileWithTypes {
         return chosen.size() == amount && Integer.bitCount(union) >= needed ? chosen : null;
     }
 
+    /**
+     * The cards of {@code left} that can be the next pick: with {@code chosen} and the picks after it ({@code amount} in
+     * all), the {@code needed} types stay reachable.
+     */
+    static List<Card> feasible(List<Card> chosen, List<Card> left, int needed, int amount) {
+        int have = 0;
+        for (int m : masks(chosen)) {
+            have |= m;
+        }
+        int[] lm = masks(left);
+        int slots = amount - chosen.size() - 1;
+        List<Card> out = new ArrayList<>();
+        for (int i = 0; i < lm.length; i++) {
+            int[] rest = new int[lm.length - 1];
+            for (int j = 0, k = 0; j < lm.length; j++) {
+                if (j != i) {
+                    rest[k++] = lm[j];
+                }
+            }
+            int more = fewestCards(rest, have | lm[i], needed);
+            if (more >= 0 && more <= slots && rest.length >= slots) {
+                out.add(left.get(i));
+            }
+        }
+        return out;
+    }
+
     private static int[] masks(List<Card> cards) {
         int[] out = new int[cards.size()];
         for (int i = 0; i < out.length; i++) {

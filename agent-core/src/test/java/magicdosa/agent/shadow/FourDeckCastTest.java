@@ -98,6 +98,30 @@ class FourDeckCastTest {
             "evidence choice not recorded as an intended delegation: " + s.sessionStats.delegated());
     }
 
+    /**
+     * 12-14 delegation removal, kind 2 (switch {@code -Dmagicdosa.delegation.cost.CostCollectEvidence}): the agent
+     * chooses the evidence, one card at a time until the total mana value reaches 6; no intended delegation.
+     */
+    @Test
+    void phoenixEvidenceIsTheAgentsChoiceWithTheSwitchOn() throws Exception {
+        String key = "magicdosa.delegation.cost.CostCollectEvidence";
+        System.setProperty(key, "true");
+        try {
+            Scenario s = phoenix("fourdeck-phoenix-agent-0", "Detective's Phoenix", "Lightning Bolt", "Lightning Bolt",
+                "Lightning Bolt", "Lightning Bolt", "Lightning Bolt", "Lightning Bolt", "Young Wolf");
+            assertTrue(castPhoenix(s), "not offered with 6 evidence besides itself");
+            assertEquals(0, s.sessionStats.delegated().getOrDefault("cost:CostCollectEvidence", 0),
+                "evidence still delegated: " + s.sessionStats.delegated());
+            assertEquals(0, s.stats.shadowErrors, s.stats.line());
+            long exiled = s.events.stream().filter(e -> e.hasZoneMove() && e.getViewerSeat() == 0
+                && e.getZoneMove().getFrom() == magicdosa.protocol.v1.Zone.ZONE_GRAVEYARD
+                && e.getZoneMove().getTo() == magicdosa.protocol.v1.Zone.ZONE_EXILE).count();
+            assertTrue(exiled >= 3 && exiled <= 6, "cards exiled as evidence: " + exiled);
+        } finally {
+            System.clearProperty(key);
+        }
+    }
+
     /** Seat 0 can pay Nethergoyf's escape ({2}{B}); its graveyard as given. */
     private static Scenario nethergoyf(String name, String... graveyard) {
         Scenario s = new Scenario(name, 5, 0);
@@ -120,6 +144,25 @@ class FourDeckCastTest {
      */
     @Test
     void nethergoyfEscapeOffersOnlyXThatReachFourTypesAndIsCast() throws Exception {
+        nethergoyfEscape(false);
+    }
+
+    /**
+     * 12-14 delegation removal, kind 2 (switch {@code -Dmagicdosa.delegation.cost.ExileWithTypes}): the agent chooses
+     * the escape's cards, one at a time among those that keep four types reachable; no intended delegation.
+     */
+    @Test
+    void nethergoyfEscapeCardsAreTheAgentsChoiceWithTheSwitchOn() throws Exception {
+        String key = "magicdosa.delegation.cost.ExileWithTypes";
+        System.setProperty(key, "true");
+        try {
+            nethergoyfEscape(true);
+        } finally {
+            System.clearProperty(key);
+        }
+    }
+
+    private void nethergoyfEscape(boolean agentChooses) throws Exception {
         // other cards: land, artifact, enchantment creature, instant: four types take three cards (FOMO gives two)
         Scenario s = nethergoyf("fourdeck-nethergoyf-0", "Nethergoyf", "Swamp", "Mishra's Bauble", "Fear of Missing Out",
             "Lightning Bolt");
@@ -149,8 +192,9 @@ class FourDeckCastTest {
         assertEquals(java.util.List.of(3L, 4L), xs, "X offered");
         assertEquals(0, s.sessionStats.rejected().size(), "refusals: " + s.sessionStats.rejected() + " notes: " + s.sessionStats.notes());
         assertEquals(0, s.sessionStats.fallbacks().size(), "fallbacks: " + s.sessionStats.fallbacks());
-        assertEquals(1, s.sessionStats.delegated().getOrDefault("cost:CostExile(Card.Other+withTypesGE4)", 0),
-            "exile choice not recorded as an intended delegation: " + s.sessionStats.delegated());
+        assertEquals(agentChooses ? 0 : 1, s.sessionStats.delegated().getOrDefault("cost:CostExile(Card.Other+withTypesGE4)", 0),
+            "exile choice delegation: " + s.sessionStats.delegated());
+        assertEquals(0, s.stats.shadowErrors, s.stats.line());
         long exiled = s.events.stream().filter(e -> e.hasZoneMove() && e.getViewerSeat() == 0
             && e.getZoneMove().getFrom() == magicdosa.protocol.v1.Zone.ZONE_GRAVEYARD
             && e.getZoneMove().getTo() == magicdosa.protocol.v1.Zone.ZONE_EXILE).count();
