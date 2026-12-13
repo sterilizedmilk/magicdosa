@@ -122,6 +122,52 @@ class FourDeckCastTest {
         }
     }
 
+    /**
+     * The same switch on a seat whose policy is Forge AI (seat 1, every request but the cast delegated): each one-card
+     * request takes Forge AI's next card of its whole answer, so the delegated answer maps (an unmapped answer throws).
+     */
+    @Test
+    void phoenixEvidenceOfAForgeAiSeatMapsWithTheSwitchOn() throws Exception {
+        String key = "magicdosa.delegation.cost.CostCollectEvidence";
+        System.setProperty(key, "true");
+        try {
+            Scenario s = new Scenario("fourdeck-phoenix-forgeai-1", 5, 1);
+            s.seat(1).deck("Mountain", 40).deck("Detective's Phoenix", 4).deck("Lightning Bolt", 8).deck("Young Wolf", 8)
+                .library("Mountain", "Mountain", "Mountain")
+                .hand("Mountain")
+                .battlefield("Mountain", "Mountain", "Young Wolf")
+                .graveyard("Detective's Phoenix", "Lightning Bolt", "Lightning Bolt", "Lightning Bolt", "Lightning Bolt",
+                    "Lightning Bolt", "Lightning Bolt", "Young Wolf");
+            s.seat(0).deck("Swamp", 60).library("Swamp", "Swamp", "Swamp").hand("Swamp");
+            boolean[] offered = {false};
+            int[] evidenceAsks = {0};
+            s.seat1Script = r -> {
+                if (r.getType() == DecisionType.DECISION_TYPE_PRIORITY && !offered[0]
+                    && r.getObservation().getGame().getStep() == Step.STEP_MAIN1) {
+                    int c = find(r, x -> x.hasCastSpell() && isCard(r, x.getCastSpell().getCardId(), "Detective's Phoenix")
+                        && x.getCastSpell().getSpell().hasCastMethod());
+                    if (c >= 0) {
+                        offered[0] = true;
+                        return pick(r, c);
+                    }
+                }
+                if (r.getType() == DecisionType.DECISION_TYPE_CHOOSE_CARDS && r.getContext().getEnginePrompt().equals("CostCollectEvidence")) {
+                    evidenceAsks[0]++;
+                }
+                return null; // Forge AI's
+            };
+            s.play(1);
+            assertTrue(offered[0], "not offered");
+            assertTrue(evidenceAsks[0] >= 1, "evidence not asked card by card");
+            long exiled = s.events.stream().filter(e -> e.hasZoneMove()
+                && e.getZoneMove().getFrom() == magicdosa.protocol.v1.Zone.ZONE_GRAVEYARD
+                && e.getZoneMove().getTo() == magicdosa.protocol.v1.Zone.ZONE_EXILE).count();
+            assertTrue(exiled >= 3, "cards exiled as evidence: " + exiled + ", asked " + evidenceAsks[0]);
+        } finally {
+            System.clearProperty(key);
+        }
+    }
+
     /** Seat 0 can pay Nethergoyf's escape ({2}{B}); its graveyard as given. */
     private static Scenario nethergoyf(String name, String... graveyard) {
         Scenario s = new Scenario(name, 5, 0);
