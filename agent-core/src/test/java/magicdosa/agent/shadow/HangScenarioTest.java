@@ -106,6 +106,42 @@ class HangScenarioTest {
     }
 
     /**
+     * A search that keeps finishing simulations is not a hang, however long the whole search takes (fourdeck-q005-1213
+     * fqyawgmoth-16-g2 turn 28: a 132-simulation search on a Yawgmoth board, about a minute alone, ran past the 10-minute
+     * safeguard with four games in one agent-core, and the safeguard stopped it as hung). Here the safeguard is 10 s (a cold start stays below it) and one search of the
+     * game takes well over that, each simulation 1.5 s: no hang, and the decision is searched.
+     */
+    @Test
+    void aLongSearchThatKeepsFinishingSimulationsIsNotAHang() throws Exception {
+        Scenario s = scenario("slow-search-0");
+        s.search = magicdosa.agent.search.SearchConfig.of(16);
+        String before = System.getProperty("magicdosa.shadowHangMs");
+        System.setProperty("magicdosa.shadowHangMs", "10000");
+        long at = ShadowGame.SLOW_SEARCH_TEST_AT;
+        long ms = ShadowGame.SLOW_SEARCH_TEST_MS;
+        ShadowGame.SLOW_SEARCH_TEST_AT = 4;
+        ShadowGame.SLOW_SEARCH_TEST_MS = 1500;
+        long t0 = System.nanoTime();
+        ShadowGame.Result r;
+        try {
+            r = s.play(2);
+        } finally {
+            ShadowGame.SLOW_SEARCH_TEST_AT = at;
+            ShadowGame.SLOW_SEARCH_TEST_MS = ms;
+            restore("magicdosa.shadowHangMs", before);
+        }
+        long seconds = (System.nanoTime() - t0) / 1_000_000_000L;
+        LiveShadow.Stats st = s.stats;
+        String why = st.line() + " seconds: " + seconds + " samples: " + (r == null ? "none" : r.samples);
+        System.out.println("slow search scenario: " + why);
+        assertTrue(seconds > 12, "the slow search ran past the safeguard's limit: " + why);
+        assertEquals(0, st.hangs, why);
+        assertEquals(0, st.shadowErrors, why);
+        assertEquals(0, st.withoutShadow.getOrDefault("search skipped: shadow stop: hung", 0), why);
+        assertTrue(r != null && r.error == null && r.decisions == r.decisionsMatched, why);
+    }
+
+    /**
      * A shadow that ends in an error starts again once per game (audit-adapter S1 item 2): tracking resumes from the real
      * snapshot after the turn of the error, and the shadow answers again from there. The error is counted and logged once.
      */

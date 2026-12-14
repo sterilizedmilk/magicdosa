@@ -179,7 +179,11 @@ This file records how the code does it and what is not done yet. It changes no d
 
 ## Hang safeguard (2026-11-24 directive)
 
-`magicdosa.shadowHangMs` stays a wall-clock safeguard that never picks a decision. When it fires: the decision is
+`magicdosa.shadowHangMs` stays a wall-clock safeguard that never picks a decision. It measures time without progress:
+each simulation a search finishes restarts the limit (`SearchProgress`, 2026-12-15), so a long search that keeps
+moving is never cut, while a simulation or a Forge loop that stops moving still is (fourdeck-q005-1213
+fqyawgmoth-16-g2 turn 28: a 132-simulation search on a Yawgmoth board, about a minute alone, ran past 10 minutes with
+four games in one agent-core and was stopped as hung). When it fires: the decision is
 search skipped (`SHADOW_STOPPED`, uniform random), every thread running Forge code is dumped (stderr, shadowStats
 `hangDump=`), the threads are ended (`Thread.stop`, JDK 17) and, when all are gone, a new shadow replays the record
 from the game start at the next decision. The game is marked outside the reproducibility guarantee (shadowStats
