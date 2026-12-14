@@ -839,6 +839,9 @@ public class ReplayAiController extends ObservedAiController {
         int max = Math.max(1, currentAbility.getMaxTargets());
         while (!recordedTargets.isEmpty() && currentAbility.getTargets().size() < max) {
             GameObject o = targetOf(recordedTargets.get(0));
+            if (o == null) {
+                o = costCardTargeted(recordedTargets.get(0));
+            }
             if (o == null || (o instanceof GameEntity ge && !currentAbility.canTarget(ge))) {
                 break;
             }
@@ -846,6 +849,20 @@ public class ReplayAiController extends ObservedAiController {
             recordedTargets.remove(0);
         }
         return currentAbility.isTargetNumberValid();
+    }
+
+    /**
+     * A recorded target the record names by the ID it got as the action's own cost moved it: targets are chosen before
+     * costs are paid, and the action reports them after. Yawgmoth, Thran Physician targeting the creature it then
+     * sacrifices (cover2 ShadowCheck 12-14, cov7-3-g2 turn 12): the shadow found no such target, so its ability resolved
+     * without one and drew a card where the real one, its only target gone, did nothing. Null if it is not that card.
+     */
+    private GameObject costCardTargeted(ObjectRef r) {
+        if (r.hasPlayerSeat()) {
+            return null;
+        }
+        long prev = source.recordedPrevId(r.getEntityId());
+        return prev != 0 && recordedCosts.contains(prev) ? card(prev) : null;
     }
 
     @Override

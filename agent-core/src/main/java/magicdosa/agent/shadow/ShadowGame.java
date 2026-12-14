@@ -1695,6 +1695,16 @@ public final class ShadowGame {
         }
 
         @Override
+        public long recordedPrevId(long id) {
+            for (Event e : rec.events.values()) {
+                if (e.hasZoneMove() && e.getZoneMove().getId() == id) {
+                    return e.getZoneMove().getPrevId();
+                }
+            }
+            return 0;
+        }
+
+        @Override
         public List<Long> libraryAfter(int seat, long seq) {
             if (beliefSamples) {
                 // verification ②: the order the real stream later takes cards from the top is public (which
