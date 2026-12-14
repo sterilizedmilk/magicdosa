@@ -860,24 +860,27 @@ public final class ForgeGameSession {
         }
         return agent.checkingCosts(() -> IdCounters.keeping(game, () -> {
             List<magicdosa.protocol.v1.PotentialCast> out = new ArrayList<>();
-            for (Card c : castableZones(p)) {
-                for (SpellAbility sa : castsOf(c, p)) {
-                    Player was = sa.getActivatingPlayer();
-                    try {
-                        sa.setActivatingPlayer(p);
-                        // encoder 10 item 5 (12-02): the zone the cast may come from (flashback, escape, a "may cast
-                        // from the graveyard" bestow), then every cost part: mana with the sources a payment may
-                        // activate, and the others (exile from the graveyard, collect evidence, sacrifice, discard)
-                        if (sa.getRestrictions().checkZoneRestrictions(c, sa) && !CastLocks.locked(p, c, sa)
-                                && ManaPayments.payableNow(p, sa)) {
-                            out.add(magicdosa.protocol.v1.PotentialCast.newBuilder().setSourceId(ids.idOf(c))
-                                .setSpell(keys.spellKey(sa)).build());
-                            break;
+            // 12-15 perf: the battlefield's mana abilities are read once for all the casts judged here (ManaSources.scope)
+            try (ManaSources.Scope cache = ManaSources.scope(p)) {
+                for (Card c : castableZones(p)) {
+                    for (SpellAbility sa : castsOf(c, p)) {
+                        Player was = sa.getActivatingPlayer();
+                        try {
+                            sa.setActivatingPlayer(p);
+                            // encoder 10 item 5 (12-02): the zone the cast may come from (flashback, escape, a "may cast
+                            // from the graveyard" bestow), then every cost part: mana with the sources a payment may
+                            // activate, and the others (exile from the graveyard, collect evidence, sacrifice, discard)
+                            if (sa.getRestrictions().checkZoneRestrictions(c, sa) && !CastLocks.locked(p, c, sa)
+                                    && ManaPayments.payableNow(p, sa)) {
+                                out.add(magicdosa.protocol.v1.PotentialCast.newBuilder().setSourceId(ids.idOf(c))
+                                    .setSpell(keys.spellKey(sa)).build());
+                                break;
+                            }
+                        } catch (RuntimeException e) {
+                            stats.note("potential casts: check failed: " + e.getClass().getSimpleName());
+                        } finally {
+                            sa.setActivatingPlayer(was);
                         }
-                    } catch (RuntimeException e) {
-                        stats.note("potential casts: check failed: " + e.getClass().getSimpleName());
-                    } finally {
-                        sa.setActivatingPlayer(was);
                     }
                 }
             }

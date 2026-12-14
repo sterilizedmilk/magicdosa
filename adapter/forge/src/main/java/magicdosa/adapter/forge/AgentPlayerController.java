@@ -917,7 +917,7 @@ public class AgentPlayerController extends ObservedAiController {
         }
         List<SpellAbility> payable = new ArrayList<>();
         checkingCosts = true;
-        try {
+        try (ManaSources.Scope cache = ManaSources.scope(player)) { // 12-15 perf: mana abilities read once
             for (SpellAbility sa : abilities) {
                 sa.setActivatingPlayer(player);
                 if (ManaPayments.payableNow(player, sa)) {
