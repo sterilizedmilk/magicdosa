@@ -557,6 +557,14 @@ public class ReplayAiController extends ObservedAiController {
     @Override
     public boolean payManaCost(forge.card.mana.ManaCost toPay, forge.game.cost.CostPartMana costPartMana, SpellAbility sa,
                                String prompt, forge.game.mana.ManaConversionMatrix matrix, boolean effect) {
+        if (effect && !scripted && answering == 0 && costsMana(toPay)) {
+            // a cost of mana alone paid while something resolves, outside an unless cost's answer: an agent seat's
+            // "payOrNot" (protocol 50), declined: not paid
+            Event e = source.takeChoice(seat, "payOrNot");
+            if (e != null && !flag(e.getResolutionChoice(), true)) {
+                return false;
+            }
+        }
         List<magicdosa.protocol.v1.ManaPayment> payment = null;
         if (scripted && recordedPayment != null) {
             payment = recordedPayment;
@@ -790,6 +798,10 @@ public class ReplayAiController extends ObservedAiController {
     @Override
     public void playSpellAbilityNoStack(SpellAbility effectSA, boolean canSetupTargets) {
         forge.game.cost.Cost cost = effectSA.getPayCosts();
+        if (!canSetupTargets && !scripted && cost != null && cost.hasManaCost() && costsMana(cost.getTotalMana())
+                && Boolean.FALSE.equals(recordedPayOrNot())) {
+            return; // the seat declined to pay (Nihil Spellbomb's {B}): nothing is paid, the ability does nothing
+        }
         if (canSetupTargets || cost == null || !usesCards(cost)) {
             super.playSpellAbilityNoStack(effectSA, canSetupTargets);
             return;
@@ -805,6 +817,21 @@ public class ReplayAiController extends ObservedAiController {
     }
 
     /**
+     * Whether the seat paid a cost of mana alone asked while something resolves ("payOrNot", protocol 50), or null when
+     * the record does not say: nothing was asked (the seat could not pay), or a Forge AI seat paid it its own way. A
+     * record from before protocol 50 does not hold the answer: the seat paid when the record spends its mana before the
+     * seat's next action (random-sideboard coverage 12-14: Nihil Spellbomb's {B} declined, the replay's Forge AI paid it
+     * and drew).
+     */
+    private Boolean recordedPayOrNot() {
+        Event e = source.takeChoice(seat, "payOrNot");
+        if (e != null) {
+            return flag(e.getResolutionChoice(), true);
+        }
+        return session.recordsPayOrNot() ? null : source.spendsManaAhead(seat);
+    }
+
+    /**
      * A cost's card type without the conditions on the whole set of cards (CostExile.canPay strips them the same way):
      * Nethergoyf's escape exiles "Card.Other+withTypesGE4", other cards with four or more card types among them. As a
      * per-card property no card matched, so the recorded cards were not taken and Forge AI found none either: the
@@ -812,6 +839,11 @@ public class ReplayAiController extends ObservedAiController {
      */
     static String perCard(String type) {
         return type.replaceAll("\\+with(TypesGE|TotalCMCEQ|TotalCMCGE)[^;+]*", "").replace("+withSharedCardType", "");
+    }
+
+    /** Whether a mana cost asks for any mana: not {0} (a delayed trigger's free draw, Mishra's Bauble) or no cost. */
+    private static boolean costsMana(forge.card.mana.ManaCost m) {
+        return m != null && !m.isNoCost() && !m.isZero();
     }
 
     private static boolean usesCards(forge.game.cost.Cost cost) {

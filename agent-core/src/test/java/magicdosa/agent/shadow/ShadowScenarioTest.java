@@ -1679,6 +1679,66 @@ class ShadowScenarioTest {
     }
 
     /**
+     * Random-sideboard coverage 12-14 (Rakdos, 29 decisions without search): Nihil Spellbomb's "you may pay {B}. If you
+     * do, draw a card" is the trigger's own cost, asked "payOrNot" while it resolves. The other seat declined; nothing in
+     * the record said so, and the shadow's Forge AI paid and drew (hand and library one card off, a land tapped). The
+     * answer is now a public choice (protocol 50) the replay follows. Seat 1 exiles seat 0's graveyard with the
+     * Spellbomb and declines, then pays, the {B}.
+     */
+    @Test
+    void theOtherSeatsDeclinedSpellbombDrawIsNotDrawn() throws Exception {
+        String spellbomb = Scenario.keys().oracleIdByName("Nihil Spellbomb");
+        for (boolean pays : new boolean[] {false, true}) {
+            Scenario s = new Scenario("spellbomb-" + pays, 5, 1);
+            s.seat(0).deck("Mountain", 56).deck("Lightning Bolt", 4)
+                .library("Mountain", "Mountain", "Mountain").hand("Mountain")
+                .battlefield("Mountain", "Mountain")
+                .graveyard("Lightning Bolt", "Mountain");
+            s.seat(1).deck("Swamp", 56).deck("Nihil Spellbomb", 4)
+                .library("Swamp", "Swamp", "Swamp", "Swamp").hand("Swamp")
+                .battlefield("Swamp", "Swamp", "Nihil Spellbomb");
+            boolean[] activated = {false};
+            int[] asked = {0};
+            s.seat1Script = r -> {
+                int pick = -1;
+                if (r.getType() == magicdosa.protocol.v1.DecisionType.DECISION_TYPE_PRIORITY && !activated[0]
+                        && r.getObservation().getGame().getStep() == magicdosa.protocol.v1.Step.STEP_MAIN1) {
+                    for (int i = 0; i < r.getCandidatesCount() && pick < 0; i++) {
+                        var c = r.getCandidates(i);
+                        if (c.hasActivateAbility() && c.getActivateAbility().getAbility().getPrinted().getOracleId().equals(spellbomb)
+                                && c.getActivateAbility().getAbility().getPrinted().getIndex() == 1) {
+                            pick = i;
+                            activated[0] = true;
+                        }
+                    }
+                } else if (r.getType() == magicdosa.protocol.v1.DecisionType.DECISION_TYPE_TARGET) {
+                    for (int i = 0; i < r.getCandidatesCount() && pick < 0; i++) {
+                        if (r.getCandidates(i).getTarget().hasPlayerSeat() && r.getCandidates(i).getTarget().getPlayerSeat() == 0) {
+                            pick = i;
+                        }
+                    }
+                } else if (r.getType() == magicdosa.protocol.v1.DecisionType.DECISION_TYPE_CHOOSE_OPTION
+                        && !r.getContext().getManaCost().isEmpty()) {
+                    asked[0]++;
+                    for (int i = 0; i < r.getCandidatesCount() && pick < 0; i++) {
+                        if (r.getCandidates(i).getOption().getIndex() == (pays ? 1 : 0)) {
+                            pick = i;
+                        }
+                    }
+                }
+                return pick(r, pick);
+            };
+            ShadowGame.Result r = s.play(2);
+            assertTrue(activated[0], s.name + ": seat 1 did not activate Nihil Spellbomb");
+            assertEquals(1, asked[0], s.name + ": pay {B} asked");
+            assertTrue(s.events.stream().anyMatch(e -> e.hasResolutionChoice() && e.getResolutionChoice().getSeat() == 1
+                && e.getResolutionChoice().getEnginePrompt().equals("payOrNot")
+                && e.getResolutionChoice().getValues(0).getFlag() == pays), s.name + ": the answer is not public");
+            clean(r);
+        }
+    }
+
+    /**
      * Random-sideboard coverage 12-14 (Rakdos, 13 decisions without search): Nethergoyf's escape exiles "other cards
      * from your graveyard with four or more card types among them" (Card.Other+withTypesGE4). The replay took the
      * recorded cost cards only where each card itself matched that type, which none did, and Forge AI found none

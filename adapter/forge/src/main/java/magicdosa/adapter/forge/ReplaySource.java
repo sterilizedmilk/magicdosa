@@ -54,6 +54,15 @@ public interface ReplaySource {
     }
 
     /**
+     * Whether the record has {@code seat} spend mana before its next action, after the last of its record entries taken
+     * (a cost paid while something resolves); null when unknown. Used for records that do not hold the seat's
+     * "payOrNot" answer (before protocol 50).
+     */
+    default Boolean spendsManaAhead(int seat) {
+        return null;
+    }
+
+    /**
      * Whether a choice the record does not hold means "the seat chose nothing" where nothing may be chosen: true where
      * the replayed seat's hidden cards are a sample (verification 2), so Forge AI's own answer would weigh the sample
      * (it may see a card the real game did not have, as in "look at the top five, you may take a historic card").

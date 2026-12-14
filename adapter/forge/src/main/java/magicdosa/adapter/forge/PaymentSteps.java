@@ -611,6 +611,10 @@ final class PaymentSteps {
                 if (pay == null) {
                     return ComputerUtilMana.payManaCost(toPay, ability, owner.getPlayer(), effect);
                 }
+                // public (protocol 50): whether the cost was paid shows. A trigger's own cost (Nihil Spellbomb's "you may
+                // pay {B}. If you do, draw a card") has no other record of it, and a replay's Forge AI paid what the
+                // seat declined (random-sideboard coverage 12-14)
+                owner.reportFlag("payOrNot", pay.get(0) == 1);
                 if (pay.get(0) == 0) {
                     completed = true;
                     return false;

@@ -2024,7 +2024,7 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
                 // a yes / no question: the recorded flag (option 1 is yes, pay; chooseBinary's first option is index 0)
                 String prompt = base.equals("payUnlessCost") ? "payCostToPreventEffect" : base;
                 if (Set.of("confirmAction", "confirmTrigger", "confirmReplacementEffect", "confirmPayment", "chooseBinary",
-                        "payCostToPreventEffect").contains(prompt)) {
+                        "payCostToPreventEffect", "payOrNot").contains(prompt)) {
                     magicdosa.protocol.v1.ResolutionChoice c = takeResolution(prompt);
                     if (c == null || c.getValuesCount() != 1
                             || c.getValues(0).getValueCase() != magicdosa.protocol.v1.ChoiceValue.ValueCase.FLAG) {
