@@ -115,4 +115,72 @@ class ValueShapeTest {
     void ucb1RecordsTheDealValues() {
         check(SearchConfig.of(1).perCandidate(12, 1));
     }
+    /** A root offering the same move several times, or one move only (a pass-only root). */
+    private static final class Narrow implements SearchGame {
+        final List<String> actions;
+        final Map<String, String> arms;
+        final List<Double> all = new ArrayList<>();
+
+        Narrow(List<String> actions, Map<String, String> arms) {
+            this.actions = actions;
+            this.arms = arms;
+        }
+
+        @Override
+        public int rootSeat() {
+            return 0;
+        }
+
+        @Override
+        public List<String> rootActions() {
+            return actions;
+        }
+
+        @Override
+        public Map<String, String> rootArms() {
+            return arms;
+        }
+
+        @Override
+        public Simulation determinize(SplittableRandom rng) {
+            double v = rng.nextBoolean() ? 0.9 : 0.2;
+            return chooser -> {
+                chooser.choose(new Decision(0, "root", actions));
+                all.add(v);
+                return v;
+            };
+        }
+    }
+
+    private static final SearchConfig GUMBEL =
+        SearchConfig.of(1).perCandidate(12, 1).withGumbel(new SearchConfig.Gumbel(false, 16, 50, 0.1, true));
+
+    @Test
+    void aPassOnlyRootRecordsEverySimulationOnItsOneArm() {
+        for (SearchConfig c : List.of(GUMBEL, SearchConfig.of(1).perCandidate(12, 1))) {
+            Narrow g = new Narrow(List.of("pass"), Map.of());
+            SearchResult r = new IsMcts(c).search(g, 7);
+            assertTrue(r.determinizations > 0);
+            assertShape(g.all, r.method().getRan().getDealValues());
+            List<CandidateStats> stats = r.stepCandidateStats(r.steps.get(0));
+            assertEquals(1, stats.size());
+            assertShape(g.all, stats.get(0).getDealValues());
+        }
+    }
+
+    @Test
+    void identicalCandidatesShareTheirArmsDealValues() {
+        for (SearchConfig c : List.of(GUMBEL, SearchConfig.of(1).perCandidate(12, 1))) {
+            // "b" and "c" are the same move as "a" (SearchGame.rootArms: member -> representative)
+            Narrow g = new Narrow(List.of("a", "b", "c"), Map.of("b", "a", "c", "a"));
+            SearchResult r = new IsMcts(c).search(g, 11);
+            assertTrue(r.determinizations > 0);
+            assertShape(g.all, r.method().getRan().getDealValues());
+            List<CandidateStats> stats = r.stepCandidateStats(r.steps.get(0));
+            assertEquals(r.steps.get(0).actions().size(), stats.size());
+            for (CandidateStats s : stats) {
+                assertShape(g.all, s.getDealValues()); // every member reports the one arm's statistics
+            }
+        }
+    }
 }
