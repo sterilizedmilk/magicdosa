@@ -100,8 +100,10 @@ final class LibraryIdentity {
                     ca.set(ca.indexOf(a), c);
                     List<Card> cs = new ArrayList<>(sb.getCards());
                     cs.set(cs.indexOf(c), a);
-                    za.setCards(ca);
-                    sb.setCards(cs);
+                    session.asOneChange(() -> {
+                        za.setCards(ca);
+                        sb.setCards(cs);
+                    });
                     swapRemembered(a, c);
                     return 2;
                 }
@@ -130,8 +132,11 @@ final class LibraryIdentity {
             int ib = cb.indexOf(b);
             ca.set(ia, b);
             cb.set(ib, a);
-            za.setCards(ca);
-            zb.setCards(cb);
+            // one change: the session handles the zone events once both lists are rewritten (asOneChange)
+            session.asOneChange(() -> {
+                za.setCards(ca);
+                zb.setCards(cb);
+            });
         }
         swapRemembered(a, b);
         return 1;

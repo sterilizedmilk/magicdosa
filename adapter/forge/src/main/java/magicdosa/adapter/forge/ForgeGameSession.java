@@ -1239,9 +1239,43 @@ public final class ForgeGameSession {
         translator.endStacking(entries);
     }
 
+    /** Game events held while {@link #asOneChange} runs (null: none held). */
+    private List<GameEvent> held;
+
+    /**
+     * Runs {@code change} (zone lists rewritten one after another) as one change: the game events it fires are handled
+     * after it, in order. Each Zone.setCards fires its event at once, and handling one between two rewrites saw a card
+     * listed in both zones: 2026-12-14 e12 heap run heap-2-g1 turn 17, an identity swap between the battlefield and a
+     * library. The battlefield's event reported a tap change, the shadow took the next reveals' identities from it, and
+     * a swap inside the library rewrote it from its list, which still held the card already put on the battlefield; the
+     * second rewrite then left that card on the battlefield with the library as its zone, and the next observation
+     * threw (GameFacts.position).
+     */
+    void asOneChange(Runnable change) {
+        if (held != null) {
+            change.run();
+            return;
+        }
+        held = new ArrayList<>();
+        List<GameEvent> events;
+        try {
+            change.run();
+        } finally {
+            events = held;
+            held = null;
+        }
+        for (GameEvent e : events) {
+            onEvent(e);
+        }
+    }
+
     @Subscribe
     public void onEvent(GameEvent event) {
         if (stream.deaf) {
+            return;
+        }
+        if (held != null) {
+            held.add(event);
             return;
         }
         try {
