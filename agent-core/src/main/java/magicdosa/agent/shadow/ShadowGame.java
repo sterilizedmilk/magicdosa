@@ -1202,6 +1202,11 @@ public final class ShadowGame {
                     }
                 }
             }
+            if (beliefSamples && real != null) {
+                // the reveals from the turn start up to our next decision (a decision's reveals ahead stop at the turn
+                // start: ShadowIdentity.revealsAhead)
+                shadowIdentity.revealsAhead(real.snapshot().getSeq());
+            }
             if (forcedRegeneration && real != null && turn > shadowRecovery.rebuiltTurn) {
                 throw new Unwind("regenerate at turn " + turn, Unwind.Kind.REBUILD);
             }
