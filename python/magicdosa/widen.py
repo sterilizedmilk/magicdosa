@@ -151,7 +151,7 @@ def main(argv=None) -> None:
     a = p.parse_args(argv)
     if a.vocab:
         ck = torch.load(a.init, map_location="cpu")
-        if ck.get("model_version") != versions.MODEL_VERSION:
+        if ck.get("model_version") not in versions.SAME_WEIGHTS_MODELS:
             raise SystemExit(f"{a.init}: model_version {ck.get('model_version')}, expected {versions.MODEL_VERSION}")
         new_vocab = shards.vocab_sizes(a.vocab)  # checks the file's version is versions.VOCAB_VERSION
         state = {k: v for k, v in ck["state"].items()}
