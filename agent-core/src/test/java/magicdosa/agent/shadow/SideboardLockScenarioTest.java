@@ -413,4 +413,54 @@ class SideboardLockScenarioTest {
         assertTrue(seen.contains("t7 [Lightning Bolt]"), "the next turn's Bolt: " + seen);
         clean(r);
     }
+
+    /**
+     * cover2 cov7-2-g2 turn 17 (12-14): Chord of Calling ({X}{G}{G}{G}, convoke) dropped out of the potential casts once
+     * its own Gaddock Teeg was cast (no noncreature spells with {X}). With two Forests alone it is not castable; with
+     * Gilded Goose to convoke it is (X = 0), as a candidate and a potential cast; with Teeg too it is neither. The shadow
+     * matches every decision (L1 potential casts, L3 legal actions). The Goose has no Food: its mana ability cannot be
+     * activated, so it convokes (the cost check had skipped every card with a mana ability, and read Chord uncastable).
+     */
+    @Test
+    void chordOfCallingConvokesAndTeegLocksIt() throws Exception {
+        assertEquals("[] []", chordCastable(false, false), "two Forests");
+        assertEquals("[Chord of Calling] [Chord of Calling]", chordCastable(true, false), "Goose to convoke");
+        assertEquals("[] []", chordCastable(true, true), "Goose and Teeg");
+    }
+
+    /** Seat 0's first main-phase request: "candidates potential-casts", the Chord among each. */
+    private static String chordCastable(boolean goose, boolean teeg) throws Exception {
+        Scenario s = new Scenario("chord-" + goose + "-" + teeg, 5, 0);
+        List<String> field = new ArrayList<>(List.of("Forest", "Forest"));
+        if (goose) {
+            field.add("Gilded Goose");
+        }
+        if (teeg) {
+            field.add("Gaddock Teeg");
+        }
+        s.search = magicdosa.agent.search.SearchConfig.of(2);
+        s.seat(0).deck("Forest", 40).deck("Chord of Calling", 8).deck("Gilded Goose", 6).deck("Gaddock Teeg", 6)
+            .library("Forest", "Forest", "Forest").hand("Chord of Calling")
+            .battlefield(field.toArray(String[]::new));
+        s.seat(1).deck("Forest", 60).library("Forest", "Forest", "Forest").hand("Forest");
+        String chord = oracle("Chord of Calling");
+        String[] seen = {null};
+        s.script = r -> {
+            if (r.getType() == DecisionType.DECISION_TYPE_PRIORITY && r.getObservation().getGame().getActiveSeat() == 0
+                    && r.getObservation().getGame().getStep() == Step.STEP_MAIN1) {
+                if (seen[0] == null) {
+                    Set<String> potential = new TreeSet<>();
+                    r.getObservation().getPotentialCastsList().stream()
+                        .filter(p -> p.getSpell().getCard().getOracleId().equals(chord)).forEach(p -> potential.add("Chord of Calling"));
+                    seen[0] = castable(r, "Chord of Calling") + " " + potential;
+                }
+                return pick(r, passIndex(r));
+            }
+            return r.getType() == DecisionType.DECISION_TYPE_PRIORITY && passIndex(r) >= 0 ? pick(r, passIndex(r)) : null;
+        };
+        ShadowGame.Result r = s.play(1);
+        clean(r);
+        assertTrue(seen[0] != null, "no main-phase request");
+        return seen[0];
+    }
 }

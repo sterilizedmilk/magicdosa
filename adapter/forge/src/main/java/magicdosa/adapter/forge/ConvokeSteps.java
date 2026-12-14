@@ -25,8 +25,10 @@ import java.util.Map;
  * sources the tapped cards leave ({@link ManaSources}). The shard a card pays is not asked: a coloured shard of the
  * card's colour when one is left (convoke), else generic, the first that keeps the rest payable. A cost check (Forge's
  * test mode: castability, potential casts, X bounds) is no decision: it assumes the largest reduction from the cards
- * without a mana ability (a creature tapped for convoke makes no mana, so those are counted as mana sources instead),
- * as delve's checks do.
+ * that are not mana sources now (a creature tapped for convoke makes no mana, so those are counted as mana sources
+ * instead), as delve's checks do. A card whose mana ability cannot be activated now (summoning sick, Gilded Goose
+ * without a Food) is not a mana source and convokes (12-14: two Forests and a Goose without a Food read Chord of
+ * Calling uncastable).
  */
 final class ConvokeSteps {
     static final String METHOD = "chooseCardsForConvokeOrImprovise";
@@ -42,16 +44,17 @@ final class ConvokeSteps {
         this.owner = owner;
     }
 
-    /** A cost check's answer: the largest reduction, cards without a mana ability in entity ID order. */
-    Map<Card, ManaCostShard> largest(ManaCost manaCost, CardCollectionView untapped, boolean artifacts, boolean creatures,
-                                     Integer maxReduction) {
+    /** A cost check's answer: the largest reduction, cards that are not mana sources now in entity ID order. */
+    Map<Card, ManaCostShard> largest(SpellAbility sa, ManaCost manaCost, CardCollectionView untapped, boolean artifacts,
+                                     boolean creatures, Integer maxReduction) {
         ManaCostBeingPaid rest = new ManaCostBeingPaid(manaCost);
         Map<Card, ManaCostShard> out = new LinkedHashMap<>();
+        java.util.Set<Card> sources = manaSources(owner.getPlayer(), sa);
         for (Card c : owner.byEntityId(untapped)) {
             if (full(out, maxReduction)) {
                 break;
             }
-            if (!c.getManaAbilities().isEmpty()) {
+            if (sources.contains(c)) {
                 continue;
             }
             List<ManaCostShard> shards = shardsFor(c, rest, artifacts, creatures);
@@ -185,9 +188,18 @@ final class ConvokeSteps {
         return ManaSources.payable(p, rest, sa, List.of(), List.of(), uses, ManaSources.lifeBudget(p, sa, false));
     }
 
+    /** The cards {@code p} may pay {@code sa} with as mana sources now ({@link ManaSources#uses}). */
+    static java.util.Set<Card> manaSources(Player p, SpellAbility sa) {
+        java.util.Set<Card> out = new java.util.HashSet<>();
+        for (ManaSources.Use u : ManaSources.uses(p, sa)) {
+            out.add(u.card);
+        }
+        return out;
+    }
+
     /**
      * Whether {@code rest} can still be paid after tapping {@code tapped}: as it is, or after tapping more of the cards
-     * without a mana ability (their first shard each, entity ID order).
+     * that are not mana sources now (their first shard each, entity ID order).
      */
     private static boolean completable(Player p, SpellAbility sa, ManaCostBeingPaid rest, List<Card> tapped, List<Card> cards,
                                        boolean artifacts, boolean creatures, Integer maxReduction) {
@@ -196,11 +208,12 @@ final class ConvokeSteps {
         }
         ManaCostBeingPaid r = new ManaCostBeingPaid(rest);
         List<Card> more = new ArrayList<>(tapped);
+        java.util.Set<Card> sources = manaSources(p, sa);
         for (Card c : cards) {
             if (maxReduction != null && more.size() >= maxReduction) {
                 break;
             }
-            if (more.contains(c) || !c.getManaAbilities().isEmpty()) {
+            if (more.contains(c) || sources.contains(c)) {
                 continue;
             }
             List<ManaCostShard> shards = shardsFor(c, r, artifacts, creatures);
