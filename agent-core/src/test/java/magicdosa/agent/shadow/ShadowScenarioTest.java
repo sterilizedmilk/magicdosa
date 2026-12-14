@@ -2161,4 +2161,46 @@ class ShadowScenarioTest {
             clean(r);
         }
     }
+
+    /**
+     * Random-sideboard cover2 12-14 (Yawgmoth, 2 streams): Carrion Feeder's "Sacrifice a creature" with Carrion Feeder
+     * itself chosen. The replay left a cost on the action's own source to Forge AI (a fetch land's), which sacrificed
+     * Cauldron Familiar instead.
+     */
+    @Test
+    void theOtherSeatsSourceSacrificedForItsOwnCostIsTheRecordedOne() throws Exception {
+        String feeder = Scenario.keys().oracleIdByName("Carrion Feeder");
+        for (String name : new String[] {"feeder-0", "feeder-1"}) { // names seed the games
+            Scenario s = new Scenario(name, 5, 1);
+            s.seat(0).deck("Mountain", 56).deck("Lightning Bolt", 4)
+                .library("Mountain", "Mountain", "Mountain").hand("Lightning Bolt")
+                .battlefield("Mountain", "Mountain");
+            s.seat(1).deck("Swamp", 52).deck("Carrion Feeder", 4).deck("Cauldron Familiar", 4)
+                .library("Swamp", "Swamp", "Swamp", "Swamp").hand("Swamp")
+                .battlefield("Carrion Feeder", "Cauldron Familiar", "Swamp", "Swamp", "Swamp");
+            boolean[] done = {false};
+            s.seat1Script = r -> {
+                int pick = -1;
+                if (r.getType() == magicdosa.protocol.v1.DecisionType.DECISION_TYPE_PRIORITY && !done[0]
+                        && r.getObservation().getGame().getStep() == magicdosa.protocol.v1.Step.STEP_MAIN1) {
+                    for (int index = 1; index <= 3 && pick < 0; index++) {
+                        int a = activation(r, feeder, index);
+                        if (a >= 0 && r.getCandidates(a).getActivateAbility().getAbility().getPrinted().getIndex() > 0) {
+                            pick = a;
+                        }
+                    }
+                    done[0] = pick >= 0;
+                } else if (r.getType() == magicdosa.protocol.v1.DecisionType.DECISION_TYPE_CHOOSE_CARDS && done[0]) {
+                    pick = object(r, "Carrion Feeder", 0);
+                }
+                return pick(r, pick);
+            };
+            ShadowGame.Result r = s.play(2);
+            assertTrue(done[0], name + ": seat 1 did not activate Carrion Feeder");
+            assertTrue(s.events.stream().anyMatch(e -> e.hasActivateAbility() && e.getActivateAbility().getSeat() == 1
+                && e.getActivateAbility().getCostIdsList().contains(e.getActivateAbility().getSourceId())),
+                name + ": Carrion Feeder not sacrificed for its own cost");
+            clean(r);
+        }
+    }
 }

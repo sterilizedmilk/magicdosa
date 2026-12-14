@@ -143,7 +143,8 @@ public class ReplayAiController extends ObservedAiController {
                         // Forge AI first: in the same state it chooses the same action, prepared its own way (costs it
                         // chose while weighing it); otherwise the recorded action is set up here
                         List<SpellAbility> own = forgeAiAction();
-                        if (own != null && own.size() == 1 && sameAction(own.get(0), e)) {
+                        if (own != null && own.size() == 1 && sameAction(own.get(0), e)
+                                && !(costIds.contains(sourceId) && choosesCards(own.get(0).getPayCosts()))) {
                             source.consume(seat);
                             // the modes Forge AI chose while weighing are the recorded ones (sameAction): their
                             // recorded choice belongs to this cast
@@ -928,6 +929,24 @@ public class ReplayAiController extends ObservedAiController {
     /** Whether a mana cost asks for any mana: not {0} (a delayed trigger's free draw, Mishra's Bauble) or no cost. */
     private static boolean costsMana(forge.card.mana.ManaCost m) {
         return m != null && !m.isNoCost() && !m.isZero();
+    }
+
+    /**
+     * Whether a cost chooses its cards (a sacrifice, exile or discard that is not of the source itself): its own source
+     * chosen for "sacrifice a creature" (Carrion Feeder sacrificing itself) is the seat's choice, where Forge AI picked
+     * another creature (Cauldron Familiar; random-sideboard cover2 12-14, Yawgmoth).
+     */
+    private static boolean choosesCards(forge.game.cost.Cost cost) {
+        if (cost == null) {
+            return false;
+        }
+        for (forge.game.cost.CostPart part : cost.getCostParts()) {
+            if ((part instanceof forge.game.cost.CostDiscard || part instanceof forge.game.cost.CostExile
+                    || part instanceof forge.game.cost.CostSacrifice) && !part.payCostFromSource()) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static boolean usesCards(forge.game.cost.Cost cost) {
