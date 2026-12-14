@@ -285,6 +285,14 @@ public class AgentPlayerController extends ObservedAiController {
             try {
                 sa.setActivatingPlayer(p);
                 if (candidateOf(session, sa).equals(c)) {
+                    // a read: cost callbacks (delve) are answered without asking, as in the castability checks. Asked,
+                    // the shadow's seat was sent a delve choice of its own while the features of a priority request were
+                    // read (final four-deck test 12-14 cover3 c3-6-3-g2 seat 0 turn 9, Murktide Regent in hand: the
+                    // request did not match the real priority, and the turn went on without search)
+                    if (p.getController() instanceof AgentPlayerController agent) {
+                        SpellAbility found = sa;
+                        return agent.checkingCosts(() -> use.apply(found));
+                    }
                     return use.apply(sa);
                 }
             } finally {

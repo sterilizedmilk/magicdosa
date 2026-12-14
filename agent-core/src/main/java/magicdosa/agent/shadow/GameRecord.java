@@ -31,12 +31,25 @@ public final class GameRecord {
     public final int viewer;
     /** Events of the viewer's stream by sequence number. */
     public final TreeMap<Long, Event> events = new TreeMap<>();
+    /**
+     * The viewer's zone moves by the ID the moved object takes ({@link #addEvent}): the shadow finds the real move of an
+     * object by its ID, as its own stream's sequence numbers drift from the real ones.
+     */
+    public final java.util.Map<Long, Event> movesTo = new java.util.HashMap<>();
     public final List<Snapshot> snapshots = new ArrayList<>();
     /**
      * Decisions agent-core answered for the viewer, in the order they were asked (decision ID). The log writes a
      * priority decision only once its action was played, after the decisions asked while playing it.
      */
     public final List<Decision> decisions = new ArrayList<>();
+    /** An event of the viewer's stream, by sequence number and, for a zone move, by the moved object's new ID. */
+    public void addEvent(Event e) {
+        events.put(e.getSeq(), e);
+        if (e.getBodyCase() == Event.BodyCase.ZONE_MOVE) {
+            movesTo.put(e.getZoneMove().getId(), e);
+        }
+    }
+
     /** The viewer's hidden-state records in log order. */
     public final List<PrivilegedRecord> privileged = new ArrayList<>();
     /** The game end of the log (winner, reason, turns), or null when the log has none. */
@@ -73,7 +86,7 @@ public final class GameRecord {
             switch (r.getRecordCase()) {
                 case EVENT -> {
                     if (r.getEvent().getViewerSeat() == viewer) {
-                        g.events.put(r.getEvent().getSeq(), r.getEvent());
+                        g.addEvent(r.getEvent());
                     }
                 }
                 case SNAPSHOT -> {

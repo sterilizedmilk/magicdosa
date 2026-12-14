@@ -478,6 +478,17 @@ final class ShadowIdentity {
         if (shadowGame.decisionIdx < shadowGame.rec.decisions.size()) {
             to = shadowGame.rec.decisions.get(shadowGame.decisionIdx).record().getRequest().getAppliedSeq();
         }
+        // not past the next turn start: its comparison sees the state of then, and a card the other seat shows later
+        // would already be seen there (final four-deck test 12-14 cover3 c3-3-3-g1 seat 0: after its last decision in
+        // turn 9 the reveals ran to the end of the record, and the other seat's hand cards shown in turn 10's main phase
+        // were seen at turn 10 start); the turn start takes the reveals after it (ShadowGame's turn-start comparison)
+        for (GameRecord.Snapshot s : shadowGame.rec.snapshots) {
+            long at = s.snapshot().getSeq();
+            if (at > fromSeq && at < to) {
+                to = at;
+                break;
+            }
+        }
         // live, the record had only reached the decision itself the last time: the reveals after it come in now
         revealsBetween(revealedThrough >= 0 ? Math.min(fromSeq, revealedThrough) : fromSeq, to);
     }

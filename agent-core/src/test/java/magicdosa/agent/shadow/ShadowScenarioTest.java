@@ -2412,4 +2412,26 @@ class ShadowScenarioTest {
             clean(r);
         }
     }
+
+    /**
+     * Final four-deck test 12-14, cover3 c3-6-3-g2 seat 0 (14 decisions without search in turn 9): with Murktide Regent
+     * in hand, the shadow reads each priority request's candidate features (the mana left after each cast), and the
+     * cost check of Murktide's delve asked the shadow's seat which graveyard cards to exile: the shadow's request was
+     * that choice, not the real priority, and the turn went on without search. Offline verification does not read the
+     * features (the recorded answer is followed), so only a live shadow showed it. The read answers delve without asking.
+     */
+    @Test
+    void delveInHandIsNotAskedWhileTheFeaturesAreRead() throws Exception {
+        for (String name : new String[] {"delve-0", "delve-1"}) { // names seed the games
+            Scenario s = new Scenario(name, 5, 0);
+            s.seat(0).deck("Island", 30).deck("Murktide Regent", 4).deck("Preordain", 26)
+                .library("Island", "Preordain", "Island", "Island", "Preordain", "Island")
+                .hand("Murktide Regent", "Preordain")
+                .graveyard("Preordain", "Island", "Preordain", "Island", "Preordain")
+                .battlefield("Island", "Island");
+            s.seat(1).deck("Forest", 60).library("Forest", "Forest", "Forest").hand("Forest");
+            ShadowGame.Result r = s.play(2);
+            clean(r);
+        }
+    }
 }

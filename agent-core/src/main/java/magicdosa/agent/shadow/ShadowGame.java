@@ -1041,18 +1041,33 @@ public final class ShadowGame {
             if (beliefSamples && !shadowIdentity.pendingReveals.isEmpty() && e.getBodyCase() == Event.BodyCase.ZONE_MOVE) {
                 shadowIdentity.applyPendingReveals(false);
             }
+            // the real move of the object this move makes, found by its ID: the shadow's stream may hold a different
+            // number of events before it (mana spent, passes), so the same sequence number is often another event
+            // (final four-deck test 12-14 cover3 c3-6-3-g1 seat 1 turn 17, c3-9-1-g1 seat 1 turn 18: the cards
+            // drawn kept their sampled identities, and the request built next offered a sampled spell)
+            Event realMove = e.getBodyCase() == Event.BodyCase.ZONE_MOVE ? rec.movesTo.get(e.getZoneMove().getId()) : null;
+            if (beliefSamples && realMove != null) {
+                // a card the real game shows as it moves takes that identity at once (design: 턴 중에 카드가 공개되면
+                // 손패·라이브러리 사이에서 카드 정체를 교환), before the next request is built; a shown card put into a
+                // library (Endurance's random order: G5) takes its identity from the shown library cards only, once the
+                // whole group is there (ShadowIdentity.libraryGroup, at the next decision or turn start): a trade now
+                // would take a hidden library card's sampled identity
+                if (ShadowIdentity.shownIntoLibrary(realMove.getZoneMove()) || realMove.getZoneMove().getOracleId().isEmpty()) {
+                    // nothing to take now
+                } else if (real != null && real.getBodyCase() == Event.BodyCase.ZONE_MOVE
+                        && real.getZoneMove().getId() == e.getZoneMove().getId() || !game.getStack().isResolving()
+                        || realMove.getZoneMove().getTo() == magicdosa.protocol.v1.Zone.ZONE_HAND) {
+                    shadowIdentity.identity(realMove.getZoneMove().getId(), realMove.getZoneMove().getOracleId(), false);
+                } else {
+                    // inside an effect, found by ID only (the streams drifted), to a zone other than the hand (a
+                    // card drawn, Day's Undoing's seven, takes its identity at once): the effect may hold the card it
+                    // moved (Expressive Iteration's exiled card, ExiledCardIdentityLogTest); it waits as a reveal does
+                    shadowIdentity.pendingReveals.add(magicdosa.protocol.v1.CardRevealed.newBuilder()
+                        .setId(realMove.getZoneMove().getId()).setOracleId(realMove.getZoneMove().getOracleId()).build());
+                }
+            }
             if (beliefSamples && real != null) {
-                // a card the real game shows as it moves or is revealed takes that identity at once (design: 턴 중에
-                //카드가 공개되면 손패·라이브러리 사이에서 카드 정체를 교환), before the next request is built
-                if (real.getBodyCase() == Event.BodyCase.ZONE_MOVE && e.getBodyCase() == Event.BodyCase.ZONE_MOVE
-                        && real.getZoneMove().getId() == e.getZoneMove().getId()) {
-                    // a shown card put into a library (Endurance's random order: G5) takes its identity from the
-                    // shown library cards only, once the whole group is there (ShadowIdentity.libraryGroup, at the next
-                    // decision or turn start): a trade now would take a hidden library card's sampled identity
-                    if (!ShadowIdentity.shownIntoLibrary(real.getZoneMove())) {
-                        shadowIdentity.identity(real.getZoneMove().getId(), real.getZoneMove().getOracleId(), false);
-                    }
-                } else if (real.getBodyCase() == Event.BodyCase.CARD_REVEALED) {
+                if (real.getBodyCase() == Event.BodyCase.CARD_REVEALED) {
                     // also when the shadow revealed another card at this point (a search shows the searcher the
                     // library: the real cards get their identities before the choice is asked); the whole run of
                     // real reveals from here, as the shadow may reveal fewer cards than the real game did
@@ -1186,6 +1201,11 @@ public final class ShadowGame {
                         sample(result.samples, "search skipped for turn " + turn + ": the rebuilt turn start differs");
                     }
                 }
+            }
+            if (beliefSamples && real != null) {
+                // the reveals from the turn start up to our next decision (a decision's reveals ahead stop at the turn
+                // start: ShadowIdentity.revealsAhead)
+                shadowIdentity.revealsAhead(real.snapshot().getSeq());
             }
             if (forcedRegeneration && real != null && turn > shadowRecovery.rebuiltTurn) {
                 throw new Unwind("regenerate at turn " + turn, Unwind.Kind.REBUILD);
