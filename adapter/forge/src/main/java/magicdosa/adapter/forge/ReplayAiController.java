@@ -367,9 +367,11 @@ public class ReplayAiController extends ObservedAiController {
             }
             return played;
         }
-        if (sa.isLandAbility() || sa.isManaAbility()) {
+        if (sa.isLandAbility() || sa.isManaAbility() && (sa.getPayCosts() == null || !usesCards(sa.getPayCosts()))) {
             return super.playChosenSpellAbility(sa);
         }
+        // a mana ability whose cost uses cards (Gilded Goose's Food) goes the human way: its cost cards are the ones
+        // the record moves next (getCostDecisionMaker)
         List<ObjectRef> targets = pendingCast != null ? pendingCast.getTargetsList()
             : pendingActivation != null ? pendingActivation.getTargetsList() : List.of();
         List<magicdosa.protocol.v1.ManaPayment> payment = pendingCast != null ? pendingCast.getPaymentList()
@@ -518,6 +520,27 @@ public class ReplayAiController extends ObservedAiController {
         }
     }
 
+    /**
+     * Plays a mana ability as Forge AI does (ComputerUtil.playNoStack), its cost cards (Gilded Goose's Food) taken from
+     * the record's next moves: the record names the ability, not the Food it sacrificed, and Forge AI sacrificed another
+     * one (random-sideboard cover2 12-14, Yawgmoth: the newer Food gone instead of the older).
+     */
+    private boolean playMana(SpellAbility m) {
+        forge.game.cost.Cost cost = m.getPayCosts();
+        if (cost == null || !usesCards(cost)) {
+            return forge.ai.ComputerUtil.playNoStack(player, m, player.getGame(), false);
+        }
+        if (!forge.ai.ComputerUtilCost.canPayCost(m, player, false)) {
+            return false;
+        }
+        forge.game.cost.CostPayment pay = new forge.game.cost.CostPayment(cost, m);
+        if (pay.payComputerCosts(new RecordedCost(player, m, false, true))) {
+            forge.game.ability.AbilityUtils.resolve(m);
+            return true;
+        }
+        return false;
+    }
+
     /** Activates the recorded mana ability of a source for the recorded mana (it goes to the pool). */
     private void makeMana(magicdosa.protocol.v1.ManaAbilityUse use) {
         Card c = card(use.getSourceId());
@@ -556,7 +579,7 @@ public class ReplayAiController extends ObservedAiController {
             boolean made;
             makingColors = new java.util.ArrayDeque<>(units);
             try {
-                made = forge.ai.ComputerUtil.playNoStack(player, m, player.getGame(), false);
+                made = playMana(m);
             } finally {
                 makingColors = null;
                 aside.forEach(player.getManaPool()::addManaNoEvent);
@@ -838,6 +861,12 @@ public class ReplayAiController extends ObservedAiController {
 
     @Override
     public forge.game.cost.CostDecisionMakerBase getCostDecisionMaker(Player p, SpellAbility ability, boolean effect, String prompt) {
+        if (recordedCosts.isEmpty() && ability != null && ability.isManaAbility() && ability.getPayCosts() != null
+                && usesCards(ability.getPayCosts())) {
+            // a mana ability played as a recorded action or within a payment (Gilded Goose): its cost cards (the Food)
+            // are the ones the record moves next, not Forge AI's pick (random-sideboard cover2 12-14, Yawgmoth)
+            return new RecordedCost(p, ability, effect, true);
+        }
         if (!scripted || recordedCosts.isEmpty()) {
             return super.getCostDecisionMaker(p, ability, effect, prompt);
         }

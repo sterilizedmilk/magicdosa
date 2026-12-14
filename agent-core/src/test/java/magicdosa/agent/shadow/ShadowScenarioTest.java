@@ -2076,4 +2076,89 @@ class ShadowScenarioTest {
             clean(r);
         }
     }
+
+    /** Seat 1's priority candidate activating the printed ability {@code index} of {@code oracle}, or -1. */
+    private static int activation(magicdosa.protocol.v1.DecisionRequest r, String oracle, int index) {
+        for (int i = 0; i < r.getCandidatesCount(); i++) {
+            var c = r.getCandidates(i);
+            if (c.hasActivateAbility() && c.getActivateAbility().getAbility().getPrinted().getOracleId().equals(oracle)
+                    && c.getActivateAbility().getAbility().getPrinted().getIndex() == index) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    /** Seat 1's priority candidate casting {@code oracle}, or -1. */
+    private static int cast(magicdosa.protocol.v1.DecisionRequest r, String oracle) {
+        for (int i = 0; i < r.getCandidatesCount(); i++) {
+            var c = r.getCandidates(i);
+            if (c.hasCastSpell() && c.getCastSpell().getSpell().getCard().getOracleId().equals(oracle)) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    /** The candidate naming the object named {@code name} {@code nth} in ID order (a card or a target), or -1. */
+    private static int object(magicdosa.protocol.v1.DecisionRequest r, String name, int nth) {
+        List<long[]> found = new java.util.ArrayList<>();
+        for (int i = 0; i < r.getCandidatesCount(); i++) {
+            var c = r.getCandidates(i);
+            long id = c.hasTarget() ? c.getTarget().getEntityId() : c.getCardId();
+            if (id != 0 && r.getObservation().getObjectsList().stream().anyMatch(g -> g.getId() == id
+                    && g.getCharacteristics().getName().equals(name))) {
+                found.add(new long[] {id, i});
+            }
+        }
+        found.sort(java.util.Comparator.comparingLong(a -> a[0]));
+        return found.size() > nth ? (int) found.get(nth)[1] : -1;
+    }
+
+    /**
+     * Random-sideboard cover2 12-14 (Yawgmoth, 4 streams): Gilded Goose's "{T}, Sacrifice a Food: Add one mana", played
+     * at priority or for a payment. The record names the ability, not the Food the seat sacrificed, and the replay's
+     * Forge AI sacrificed another one. Seat 1 makes two Foods (two more Geese) and taps the first Goose for mana,
+     * sacrificing the older Food, then the newer one.
+     */
+    @Test
+    void theOtherSeatsGooseSacrificesTheRecordedFood() throws Exception {
+        String goose = Scenario.keys().oracleIdByName("Gilded Goose");
+        for (int which = 0; which < 2; which++) {
+            final int nth = which;
+            Scenario s = new Scenario("goose-food-" + which, 5, 1);
+            s.seat(0).deck("Island", 56).deck("Spell Pierce", 4) // an instant that cannot kill the Goose
+                .library("Island", "Island", "Island").hand("Spell Pierce")
+                .battlefield("Island", "Island");
+            s.seat(1).deck("Forest", 52).deck("Gilded Goose", 8)
+                .library("Forest", "Forest", "Forest", "Forest").hand("Gilded Goose", "Gilded Goose")
+                .battlefield("Gilded Goose", "Forest", "Forest", "Forest", "Forest");
+            int[] step = {0};
+            s.seat1Script = r -> {
+                int pick = -1;
+                if (r.getType() == magicdosa.protocol.v1.DecisionType.DECISION_TYPE_PRIORITY
+                        && r.getObservation().getGame().getStep() == magicdosa.protocol.v1.Step.STEP_MAIN1
+                        && r.getObservation().getStackCount() == 0) {
+                    if (step[0] < 2) {
+                        pick = cast(r, goose);
+                        step[0] += pick >= 0 ? 1 : 0;
+                    } else if (step[0] == 2) {
+                        pick = activation(r, goose, 3);
+                        step[0] += pick >= 0 ? 1 : 0;
+                    }
+                } else if (r.getType() == magicdosa.protocol.v1.DecisionType.DECISION_TYPE_CHOOSE_CARDS && step[0] == 3) {
+                    pick = object(r, "Food Token", nth);
+                }
+                return pick(r, pick);
+            };
+            ShadowGame.Result r = s.play(2);
+            assertEquals(3, step[0], s.name + ": seat 1 did not tap the Goose for mana");
+            long sacrificed = s.events.stream().filter(e -> e.hasZoneMove() && e.getZoneMove().getTo() == magicdosa.protocol.v1.Zone.ZONE_NONE)
+                .mapToLong(e -> e.getZoneMove().getPrevId()).findFirst().orElse(0);
+            long[] foods = s.events.stream().filter(e -> e.hasObjectCreated()).mapToLong(e -> e.getObjectCreated().getId()).toArray();
+            assertEquals(foods[nth], sacrificed, s.name + ": the chosen Food");
+            assertEquals(2, s.events.stream().filter(e -> e.hasObjectCreated()).count(), s.name + ": two Foods");
+            clean(r);
+        }
+    }
 }
