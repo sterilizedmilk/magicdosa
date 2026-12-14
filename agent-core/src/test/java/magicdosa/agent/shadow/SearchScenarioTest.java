@@ -446,6 +446,98 @@ class SearchScenarioTest {
         }
     }
 
+    /**
+     * cover3 #2 (c3-6-1-g1 decision 50, 2026-12-14): a root target made since the anchor. Seat 0 evokes Solitude in seat
+     * 1's upkeep; seat 1 answers with two Lightning Bolts, the second making a Cori-Steel Cutter Monk, and seat 0 is not
+     * asked again (nothing to do) until Solitude's trigger targets, the Monk among the creatures. In the shadow, Forge AI
+     * ordering seat 1's prowess and Cutter triggers weighs the token trigger and makes a token card for it (TokenAi.
+     * spawnToken); the copies, replaying from seat 0's last priority with the record's order, make no such card. The
+     * Monk then had another Forge card number in every copy (c155 in the shadow, c154 in the copies) and the root names
+     * differed. Cards made since the anchor are now named by their place among those cards.
+     */
+    @Test
+    void aTokenMadeSinceTheAnchorIsSearched() throws Exception {
+        Scenario s = new Scenario("search-token-since-anchor", 6, 1);
+        s.seat(0).deck("Plains", 30).deck("Solitude", 30)
+            .library("Plains", "Plains", "Plains", "Plains")
+            .hand("Solitude", "Solitude")
+            .battlefield();
+        s.seat(1).deck("Mountain", 30).deck("Lightning Bolt", 26).deck("Cori-Steel Cutter", 2).deck("Monastery Swiftspear", 2)
+            .library("Mountain", "Mountain", "Mountain", "Mountain")
+            .hand("Lightning Bolt", "Lightning Bolt")
+            .battlefield("Mountain", "Mountain", "Mountain", "Cori-Steel Cutter", "Monastery Swiftspear");
+        s.search = SearchConfig.of(6);
+        int[] bolts = {0};
+        s.seat1Script = q -> {
+            if (q.getType() == magicdosa.protocol.v1.DecisionType.DECISION_TYPE_PRIORITY && bolts[0] < 2
+                    && q.getObservation().getStackCount() > 0) {
+                for (int i = 0; i < q.getCandidatesCount(); i++) {
+                    var c = q.getCandidates(i);
+                    if (c.hasCastSpell() && cardName(q, c.getCastSpell().getCardId()).equals("Lightning Bolt")) {
+                        bolts[0]++;
+                        return pick(q, i); // the second spell: Cori-Steel Cutter makes a Monk
+                    }
+                }
+            }
+            if (q.getType() == magicdosa.protocol.v1.DecisionType.DECISION_TYPE_TARGET) {
+                for (int i = 0; i < q.getCandidatesCount(); i++) {
+                    if (q.getCandidates(i).getTarget().hasPlayerSeat() && q.getCandidates(i).getTarget().getPlayerSeat() == 0) {
+                        return pick(q, i);
+                    }
+                }
+            }
+            if (q.getType() == magicdosa.protocol.v1.DecisionType.DECISION_TYPE_CHOOSE_OPTION && q.getCandidatesCount() == 2) {
+                return pick(q, 1); // yes: the Cutter is attached to the Monk (as in c3-6-1-g1)
+            }
+            if (q.getType() == magicdosa.protocol.v1.DecisionType.DECISION_TYPE_PRIORITY) {
+                for (int i = 0; i < q.getCandidatesCount(); i++) {
+                    if (q.getCandidates(i).hasPass()) {
+                        return pick(q, i);
+                    }
+                }
+            }
+            return null; // Forge AI's own (the trigger order, the Monk to attach to)
+        };
+        boolean[] evoked = {false};
+        boolean[] monkTarget = {false};
+        s.script = q -> {
+            if (q.getType() == magicdosa.protocol.v1.DecisionType.DECISION_TYPE_PRIORITY) {
+                for (int i = 0; i < q.getCandidatesCount(); i++) {
+                    var c = q.getCandidates(i);
+                    if (!evoked[0] && c.hasCastSpell() && cardName(q, c.getCastSpell().getCardId()).equals("Solitude")) {
+                        evoked[0] = true;
+                        return pick(q, i); // evoked, the other Solitude exiled
+                    }
+                }
+                for (int i = 0; i < q.getCandidatesCount(); i++) {
+                    if (q.getCandidates(i).hasPass()) {
+                        return pick(q, i);
+                    }
+                }
+            }
+            if (q.getType() == magicdosa.protocol.v1.DecisionType.DECISION_TYPE_TARGET) {
+                java.util.Set<Long> tokens = new java.util.HashSet<>();
+                q.getObservation().getObjectsList().stream().filter(g -> g.getToken()).forEach(g -> tokens.add(g.getId()));
+                monkTarget[0] |= q.getCandidatesList().stream().anyMatch(c -> tokens.contains(c.getTarget().getEntityId()));
+            }
+            return null;
+        };
+        magicdosa.agent.model.LeafNetwork.use(new FlatNetwork(), "flat");
+        try {
+            ShadowGame.Result r = s.play(1);
+            LiveShadow.Stats st = s.stats;
+            String why = st.line() + " counts " + new java.util.TreeMap<>(st.search) + " samples: " + r.samples;
+            System.out.println("token since anchor scenario: " + why);
+            assertTrue(evoked[0] && bolts[0] == 2, "Solitude evoked " + evoked[0] + ", Bolts " + bolts[0] + ": " + why);
+            assertTrue(monkTarget[0], "no target request naming the Monk: " + why);
+            assertTrue(st.search.getOrDefault("root TARGET", 0) > 0, why);
+            assertTrue(st.withoutShadow.keySet().stream().noneMatch(k -> k.contains("search failed")), why);
+            assertEquals(r.decisions, r.decisionsMatched, why);
+        } finally {
+            magicdosa.agent.model.LeafNetwork.use(null, "");
+        }
+    }
+
     private static magicdosa.protocol.v1.DecisionResponse pick(magicdosa.protocol.v1.DecisionRequest q, int i) {
         return magicdosa.protocol.v1.DecisionResponse.newBuilder().setGameId(q.getGameId()).setDecisionId(q.getDecisionId())
             .addChosen(i).build();
