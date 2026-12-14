@@ -1597,6 +1597,61 @@ class ShadowScenarioTest {
     }
 
     /**
+     * cover2 ShadowCheck 12-14 (Yawgmoth, three streams): the other seat is an agent and sacrifices Carrion Feeder to its
+     * own "Sacrifice a creature". The replay took a cost card that is the action's own source for a cost of the source
+     * itself (a fetch land) and let Forge AI pay it: the shadow's Forge AI sacrificed Cauldron Familiar, and the seat's
+     * later Familiar activation was not found. The recorded card is now the cost whenever the cost chooses among cards.
+     */
+    @Test
+    void theOtherSeatsCarrionFeederSacrificesItselfAsRecorded() throws Exception {
+        String feeder = Scenario.keys().oracleIdByName("Carrion Feeder");
+        for (String name : new String[] {"feeder-0", "feeder-1", "feeder-2"}) { // names seed the games
+            Scenario s = new Scenario(name, 5, 1);
+            s.seat(0).deck("Island", 30).deck("Plains", 30)
+                .library("Island", "Plains", "Island", "Plains").hand("Island")
+                .battlefield("Island", "Plains");
+            s.seat(1).deck("Swamp", 30).deck("Carrion Feeder", 4).deck("Cauldron Familiar", 4)
+                .library("Swamp", "Swamp", "Swamp", "Swamp", "Swamp", "Swamp").hand("Swamp")
+                .battlefield("Swamp", "Swamp", "Carrion Feeder", "Cauldron Familiar");
+            boolean[] activated = {false};
+            s.seat1Script = r -> {
+                int pick = -1;
+                switch (r.getType()) {
+                    case DECISION_TYPE_PRIORITY -> {
+                        for (int i = 0; i < r.getCandidatesCount() && !activated[0]; i++) {
+                            long source = r.getCandidates(i).hasActivateAbility() ? r.getCandidates(i).getActivateAbility().getSourceId() : -1;
+                            if (r.getObservation().getObjectsList().stream()
+                                    .anyMatch(o -> o.getId() == source && o.getOracleId().equals(feeder))) {
+                                pick = i;
+                                activated[0] = true;
+                            }
+                        }
+                    }
+                    case DECISION_TYPE_CHOOSE_CARDS -> {
+                        for (int i = 0; i < r.getCandidatesCount() && pick < 0; i++) {
+                            long id = r.getCandidates(i).getCardId();
+                            if (r.getObservation().getObjectsList().stream()
+                                    .anyMatch(o -> o.getId() == id && o.getOracleId().equals(feeder))) {
+                                pick = i;
+                            }
+                        }
+                    }
+                    default -> { }
+                }
+                return pick < 0 ? null : magicdosa.protocol.v1.DecisionResponse.newBuilder().setGameId(r.getGameId())
+                    .setDecisionId(r.getDecisionId()).addChosen(pick).build();
+            };
+            ShadowGame.Result r = s.play(2);
+            assertTrue(activated[0], name + ": seat 1 did not activate Carrion Feeder");
+            assertTrue(s.events.stream().anyMatch(e -> e.hasZoneMove() && e.getZoneMove().getOwnerSeat() == 1
+                && e.getZoneMove().getFrom() == magicdosa.protocol.v1.Zone.ZONE_BATTLEFIELD
+                && e.getZoneMove().getTo() == magicdosa.protocol.v1.Zone.ZONE_GRAVEYARD
+                && e.getZoneMove().getOracleId().equals(feeder)), name + ": seat 1 did not sacrifice Carrion Feeder");
+            clean(r);
+        }
+    }
+
+    /**
      * 2026-12-08 Yawgmoth mirror (m0-g2 turn 14, m1-g3 turns 12-15, a whole turn without search): Endurance put the
      * seat's graveyard on the bottom of its library, under a dig's bottom group holding a card of the same name. The
      * shadow's identity swap traded the two cards' IDs and places but left what the seat knew of each place (exact from
