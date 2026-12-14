@@ -1,6 +1,12 @@
-"""Widen an encoder-11 checkpoint (model 3) to encoder 12 (model 4), user decision 2026-12-13 (Q11).
+"""Widen an encoder-11 checkpoint (model 3) to encoder 12 (model 4), user decision 2026-12-13 (Q11), or a model-4
+checkpoint to a newer vocabulary (`--vocab`, vocabulary 7 -> 8, user 2026-12-14 "사이드 능력키 다 넣어").
 
     python -m magicdosa.widen --init <gen1 model.pt> --shard <an encoder-12 shard> --out <widened.pt>
+    python -m magicdosa.widen --vocab <agent-core vocab.tsv> --init <model-4 .pt> --out <widened.pt>
+
+Vocabulary widening: an entry the old vocabulary lacked was encoded as "not in the vocabulary" (index 2), so its new
+row in each embedding table starts as a copy of that table's row 2: every old input encodes to the same vectors and
+the outputs are exactly the old net's. Tables grow when the counts pass the headroom; other weights are copied.
 
 The widened net computes exactly the old net's outputs at the start:
 - the input layers `global_in`, `token_feat`, `cand_feat` gain zero columns for every feature the old net did not have
@@ -84,15 +90,81 @@ def widen(ck: Mapping[str, object], new_features: Mapping[str, Sequence[str]], d
     return net, asdict(net.config)
 
 
+# embedding tables by vocabulary kind (model.py): the last-but-one name part of the weight
+VOCAB_TABLES = {"card": ("card",), "key": ("ability",), "attr": ("string",), "cand_string": ("string", "card")}
+OOV = 2
+
+
+def widen_vocab_state(old: Mapping[str, object], old_vocab: Mapping[str, int], new_vocab: Mapping[str, int],
+                      net) -> Dict[str, object]:
+    """The state dict of `net` (built with the new vocabulary counts) from `old`: new entries' rows copy row 2."""
+    import torch
+    state = net.state_dict()
+    out = {}
+    for k, v in state.items():
+        parts = k.split(".")
+        kinds = VOCAB_TABLES.get(parts[-2]) if len(parts) >= 2 and parts[-1] == "weight" else None
+        if k not in old:
+            raise ValueError(f"{k}: not in the old checkpoint")
+        if kinds is None:
+            if tuple(old[k].shape) != tuple(v.shape):
+                raise ValueError(f"{k}: shape {tuple(old[k].shape)} vs {tuple(v.shape)}")
+            out[k] = old[k]
+            continue
+        o = old[k]
+        w = v.clone()
+        n = min(o.shape[0], w.shape[0])
+        w[:n] = o[:n]
+        used = max(old_vocab[kd] for kd in kinds)  # rows an old input can index
+        for kd in kinds:
+            if new_vocab[kd] < old_vocab[kd]:
+                raise ValueError(f"vocabulary kind {kd} shrank: {old_vocab[kd]} -> {new_vocab[kd]}")
+            if new_vocab[kd] > old_vocab[kd] and old_vocab[kd] < used:
+                # a shared table (cand_string): this kind's new rows are another kind's old rows
+                raise ValueError(f"{k}: new {kd} entries would reuse rows of another kind (old {old_vocab}, "
+                                 f"new {new_vocab}); not an exact widening")
+            w[old_vocab[kd]:new_vocab[kd]] = o[OOV]
+        out[k] = w
+    return out
+
+
+def widen_vocab(ck: Mapping[str, object], new_vocab: Mapping[str, int]):
+    """(net, config dict) of checkpoint `ck` (model 4) on the vocabulary counts `new_vocab` (shards.vocab_sizes)."""
+    from .model import ModelConfig, PlayNet
+    cfg = dict(ck["config"])
+    old_vocab = dict(cfg["vocab"])
+    cfg["vocab"] = dict(new_vocab)
+    net = PlayNet(ModelConfig(**cfg))
+    net.load_state_dict(widen_vocab_state(ck["state"], old_vocab, new_vocab, net))
+    return net, asdict(net.config)
+
+
 def main(argv=None) -> None:
     import torch
     from . import shards, versions
     p = argparse.ArgumentParser()
     p.add_argument("--init", required=True, help="encoder-11 / model-3 checkpoint (.pt) with feature names")
-    p.add_argument("--shard", required=True, help="an encoder-12 shard: the new feature names")
+    p.add_argument("--shard", help="an encoder-12 shard: the new feature names")
+    p.add_argument("--vocab", help="agent-core's vocab.tsv: widen a model-4 checkpoint to this vocabulary")
     p.add_argument("--out", required=True)
     p.add_argument("--seed", type=int, default=0)
     a = p.parse_args(argv)
+    if a.vocab:
+        ck = torch.load(a.init, map_location="cpu")
+        if ck.get("model_version") != versions.MODEL_VERSION:
+            raise SystemExit(f"{a.init}: model_version {ck.get('model_version')}, expected {versions.MODEL_VERSION}")
+        new_vocab = shards.vocab_sizes(a.vocab)  # checks the file's version is versions.VOCAB_VERSION
+        state = {k: v for k, v in ck["state"].items()}
+        net, cfg = widen_vocab({**ck, "state": state}, new_vocab)
+        out = {k: v for k, v in ck.items() if k not in ("config", "state", "vocab_version")}
+        out.update(config=cfg, state=net.state_dict(), vocab_version=versions.VOCAB_VERSION,
+                   vocab_widened_from=a.init)
+        torch.save(out, a.out)
+        print(f"widened {a.init} -> {a.out}: vocabulary " + ", ".join(
+            f"{k} {ck['config']['vocab'][k]}->{new_vocab[k]}" for k in new_vocab))
+        return
+    if not a.shard:
+        raise SystemExit("--shard is required without --vocab")
     ck = torch.load(a.init, map_location="cpu")
     if ck.get("model_version") != 3 or "features" not in ck:
         raise SystemExit(f"{a.init}: expected a model-3 checkpoint with feature names")

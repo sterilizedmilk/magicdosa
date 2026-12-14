@@ -1,4 +1,4 @@
-#version 7
+#version 8
 # agent-core vocabulary (encoder E1): kind<TAB>value, indices in file order per kind from 3
 # (0 padding, 1 hidden card, 2 not in the vocabulary). Append only. Built by tools.VocabBuilder.
 ability	k:basic_land_mana:{B}
@@ -1566,3 +1566,20 @@ ability	p:f413a83d-a40d-434c-b20a-4c707c0527fa:1:1
 ability	p:f82a4e85-526d-4456-b700-7760043a31be:1:1
 card	02d1dc2f-625e-4be3-9daf-e48c44bc9bf7
 card	7217090a-e420-4c17-ad47-f92cc3ae9190
+ability	k:casualty:{X}|NonLegendary$ True | SetLoyalty$ Casualty|The copy isn't legendary and has starting loyalty X.
+ability	p:02d1dc2f-625e-4be3-9daf-e48c44bc9bf7:1:1
+keyword	casualty
+ability	k:etbcounter:M1M1|{6}
+ability	k:etbcounter:{0}|{X}|no Condition|CARDNAME enters with a +1/+1 counter on it for each instant and sorcery card exiled with it.
+ability	k:flying:
+ability	k:landwalk:Swamp
+ability	k:mobilize:{2}
+ability	k:protection:
+ability	k:protection:Human
+ability	k:vigilance:
+keyword	etbcounter
+keyword	flying
+keyword	landwalk
+keyword	mobilize
+keyword	protection
+keyword	vigilance
