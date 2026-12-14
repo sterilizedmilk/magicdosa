@@ -119,7 +119,8 @@ message LibrarySummary {
 message OpponentCastable {
   uint64 id = 1;                      // the card in the opponent's hand, graveyard or exile
   bool castable = 2;                  // hand: its mana cost (printed, X at 0) is payable from the opponent's public mana;
-                                      // graveyard and exile: one of the ways is payable now (timing ignored)
+                                      // graveyard and exile: one of the ways is payable now (timing ignored);
+                                      // encoder 13: false while a static forbids the cast (Gaddock Teeg, High Noon)
   bool approximate = 3;               // cost changes left out (delve, convoke, affinity, cost-changing statics), or a
                                       // cost part that depends on hidden cards
   oneof key {                         // protocol 36, graveyard and exile: the first payable way, else the first way

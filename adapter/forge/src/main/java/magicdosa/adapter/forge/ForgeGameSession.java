@@ -815,7 +815,8 @@ public final class ForgeGameSession {
                         // encoder 10 item 5 (12-02): the zone the cast may come from (flashback, escape, a "may cast
                         // from the graveyard" bestow), then every cost part: mana with the sources a payment may
                         // activate, and the others (exile from the graveyard, collect evidence, sacrifice, discard)
-                        if (sa.getRestrictions().checkZoneRestrictions(c, sa) && ManaPayments.payableNow(p, sa)) {
+                        if (sa.getRestrictions().checkZoneRestrictions(c, sa) && !CastLocks.locked(p, c, sa)
+                                && ManaPayments.payableNow(p, sa)) {
                             out.add(magicdosa.protocol.v1.PotentialCast.newBuilder().setSourceId(ids.idOf(c))
                                 .setSpell(keys.spellKey(sa)).build());
                             break;
@@ -836,8 +837,8 @@ public final class ForgeGameSession {
      * public resources only, for the other seat's derived inputs: one entry per face-up card with a way the rules give
      * there (flashback, escape, a "may cast from the graveyard" bestow, a plotted card from a later turn, an exiled card
      * an effect lets it play, an adventurer on an adventure, an activated ability that works from the graveyard).
-     * {@code castable}: one way's every cost part is payable from its battlefield, graveyard, exile and pool (timing
-     * ignored); {@code approximate}: a way's cost changes were left out ({@code costChanges}: a cost-changing static on
+     * {@code castable}: one way's every cost part is payable from its battlefield, graveyard, exile and pool and no
+     * static forbids it now ({@link CastLocks}, encoder 13; timing ignored); {@code approximate}: a way's cost changes were left out ({@code costChanges}: a cost-changing static on
      * the battlefield; delve, convoke, improvise, affinity, assist, offering, emerge, X) or a cost part depends on
      * hidden cards (discard, reveal or exile from the hand). Forge's cost adjustment is skipped where it would ask the
      * controller (a shadow's opponent answers from the record). The key: the first payable way, else the first way.
@@ -877,7 +878,7 @@ public final class ForgeGameSession {
                         if (first == null) {
                             first = sa;
                         }
-                        if (payable == null && ManaPayments.payableFromPublic(p, sa, approx)) {
+                        if (payable == null && !CastLocks.locked(p, c, sa) && ManaPayments.payableFromPublic(p, sa, approx)) {
                             payable = sa;
                         }
                     } catch (RuntimeException e) {
