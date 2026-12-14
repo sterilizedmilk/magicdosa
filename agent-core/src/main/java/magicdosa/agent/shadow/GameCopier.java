@@ -441,6 +441,10 @@ public class GameCopier {
      * a Chord of Calling cast for X=1 resolved in every copy with X=0 and offered only the mana value 0 creatures, so
      * the search root never matched (gen1 Yawgmoth search cell, 2026-12-12: all 10 "search failed").
      */
+    /** What a spell paid for its optional keywords (replicate, multikicker, casualty): no public getter for the whole table. */
+    private static final java.lang.reflect.Field OPTIONAL_KEYWORD_AMOUNT = declared(SpellAbility.class, "optionalKeywordAmount");
+
+    @SuppressWarnings("unchecked")
     private static void castChoices(SpellAbility origSa, SpellAbility newSa) {
         if (origSa.getXManaCostPaid() != null) {
             newSa.setXManaCostPaid(origSa.getXManaCostPaid());
@@ -449,6 +453,22 @@ public class GameCopier {
             if (!newSa.isOptionalCostPaid(c)) {
                 newSa.addOptionalCost(c);
             }
+        }
+        // the times an optional keyword cost was paid (cover3 c3-5-2-g2 decision 175: a Consign to Memory replicated
+        // twice, on the stack at the anchor, was copied as replicated 0 times, so its replicate trigger made no copies and
+        // the copies' new targets, the root, were never asked). Keyed by keyword and (instance index, static ability id):
+        // an intrinsic keyword's key (-1, 0) is the same on the copied card.
+        try {
+            var from = (com.google.common.collect.Table<forge.game.keyword.Keyword, ?, Integer>) OPTIONAL_KEYWORD_AMOUNT.get(origSa);
+            var to = (com.google.common.collect.Table<forge.game.keyword.Keyword, Object, Integer>) OPTIONAL_KEYWORD_AMOUNT.get(newSa);
+            if (from != null && to != null && !from.isEmpty()) {
+                to.clear();
+                for (var cell : from.cellSet()) {
+                    to.put(cell.getRowKey(), cell.getColumnKey(), cell.getValue());
+                }
+            }
+        } catch (IllegalAccessException e) {
+            throw new IllegalStateException(e);
         }
     }
 

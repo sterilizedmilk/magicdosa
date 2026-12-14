@@ -343,6 +343,77 @@ class SearchScenarioTest {
         }
     }
 
+    /**
+     * Cover3 12-14 (c3-5-2-g2 decisions 175-176): Consign to Memory replicated twice was on the stack at the anchor (the
+     * root seat's priority after the cast), so the copy rebuilt it there, without the times its replicate cost was paid:
+     * the replicate trigger made no copies and the copies' new targets, the root, were never asked. Seat 0 holds a second
+     * Lightning Bolt so that it is asked (and passes) with Consign on the stack.
+     */
+    @Test
+    void newTargetsOfAReplicatedSpellOnTheStackAtTheAnchorAreSearched() throws Exception {
+        Scenario s = new Scenario("search-replicate-on-stack", 5, 0);
+        s.seat(0).deck("Island", 15).deck("Mountain", 15).deck("Lightning Bolt", 26).deck("Monastery Swiftspear", 2)
+            .deck("Consign to Memory", 2)
+            .library("Island", "Mountain", "Island", "Mountain")
+            .hand("Lightning Bolt", "Lightning Bolt", "Consign to Memory")
+            .battlefield("Island", "Island", "Island", "Mountain", "Mountain", "Mountain", "Mountain", "Monastery Swiftspear");
+        s.seat(1).deck("Forest", 60)
+            .library("Forest", "Forest", "Forest", "Forest")
+            .hand("Forest")
+            .battlefield("Forest", "Forest");
+        s.search = SearchConfig.of(6);
+        boolean[] bolted = {false};
+        boolean[] consigned = {false};
+        boolean[] passedOverConsign = {false};
+        s.script = q -> {
+            var type = q.getType();
+            if (type == magicdosa.protocol.v1.DecisionType.DECISION_TYPE_PRIORITY && consigned[0]) {
+                for (int i = 0; i < q.getCandidatesCount(); i++) {
+                    if (q.getCandidates(i).hasPass()) {
+                        passedOverConsign[0] |= q.getObservation().getStackCount() > 0;
+                        return pick(q, i);
+                    }
+                }
+            }
+            if (type == magicdosa.protocol.v1.DecisionType.DECISION_TYPE_PRIORITY) {
+                String want = bolted[0] ? "Consign to Memory" : "Lightning Bolt";
+                for (int i = 0; i < q.getCandidatesCount(); i++) {
+                    var c = q.getCandidates(i);
+                    if (c.hasCastSpell() && cardName(q, c.getCastSpell().getCardId()).equals(want)) {
+                        if (bolted[0]) {
+                            consigned[0] = true;
+                        }
+                        bolted[0] = true;
+                        return pick(q, i);
+                    }
+                }
+            }
+            if (type == magicdosa.protocol.v1.DecisionType.DECISION_TYPE_CHOOSE_OPTION
+                    && q.getContext().getEnginePrompt().equals("chooseNumberForKeywordCost")) {
+                for (int i = 0; i < q.getCandidatesCount(); i++) {
+                    if (q.getCandidates(i).getOption().getX() == 2) {
+                        return pick(q, i); // replicate twice
+                    }
+                }
+            }
+            return null;
+        };
+        magicdosa.agent.model.LeafNetwork.use(new FlatNetwork(), "flat");
+        try {
+            ShadowGame.Result r = s.play(1);
+            LiveShadow.Stats st = s.stats;
+            String why = st.line() + " counts " + new java.util.TreeMap<>(st.search) + " samples: " + r.samples;
+            System.out.println("replicate on the stack scenario: " + why);
+            assertTrue(consigned[0], "Consign to Memory was not cast: " + why);
+            assertTrue(passedOverConsign[0], "seat 0 was not asked with Consign on the stack: " + why);
+            assertTrue(st.search.getOrDefault("root TARGET", 0) > 0, why);
+            assertTrue(st.withoutShadow.keySet().stream().noneMatch(k -> k.contains("search failed")), why);
+            assertEquals(r.decisions, r.decisionsMatched, why);
+        } finally {
+            magicdosa.agent.model.LeafNetwork.use(null, "");
+        }
+    }
+
     private static magicdosa.protocol.v1.DecisionResponse pick(magicdosa.protocol.v1.DecisionRequest q, int i) {
         return magicdosa.protocol.v1.DecisionResponse.newBuilder().setGameId(q.getGameId()).setDecisionId(q.getDecisionId())
             .addChosen(i).build();
