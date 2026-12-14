@@ -335,14 +335,16 @@ final class PriorityWindow {
         String foreign = !CHECK_SKIP ? "" : "legalActions skip check: " + SKIP_CHECKS.sum() + " requests, " + SKIP_MISMATCHES.sum() + " different";
         String mana = !CHECK_MANA_SKIP ? "" : "legalActions mana-only skip check: " + MANA_SKIP_CHECKS.sum() + " requests, "
             + MANA_SKIP_MISMATCHES.sum() + " different";
-        return foreign.isEmpty() ? mana : mana.isEmpty() ? foreign : foreign + "; " + mana;
+        String both = foreign.isEmpty() ? mana : mana.isEmpty() ? foreign : foreign + "; " + mana;
+        String uses = ManaSources.cacheCheckLine();
+        return both.isEmpty() ? uses : uses.isEmpty() ? both : both + "; " + uses;
     }
 
     /** The playable actions of {@code cards} into {@code out}, and every action that could be played but for its cost. */
     void playable(CardCollection cards, List<SpellAbility> out, List<SpellAbility> considered) {
         List<SpellAbility> all = ComputerUtilAbility.getSpellAbilities(cards, owner.getPlayer());
         owner.checkingCosts = true;
-        try {
+        try (ManaSources.Scope cache = ManaSources.scope(owner.getPlayer())) {
             for (SpellAbility sa : ComputerUtilAbility.getOriginalAndAltCostAbilities(all, owner.getPlayer())) {
                 sa.setActivatingPlayer(owner.getPlayer());
                 if (!sa.checkRestrictions(sa.getHostCard(), owner.getPlayer())) {
