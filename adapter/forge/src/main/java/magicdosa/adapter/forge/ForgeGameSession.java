@@ -642,6 +642,23 @@ public final class ForgeGameSession {
     }
 
     /**
+     * The place, counted from the bottom (0), of the ability on the stack this session names {@code id}, or -1 (no such
+     * ability on the stack now). A copy of the game holds the same stack under its own IDs: the place names the same
+     * ability in both.
+     */
+    public int stackPlaceOf(long id) {
+        List<SpellAbilityStackInstance> stack = new ArrayList<>();
+        game.getStack().forEach(stack::add); // top first
+        for (int i = 0; i < stack.size(); i++) {
+            SpellAbilityStackInstance si = stack.get(stack.size() - 1 - i);
+            if (ids.hasAbilityId(si) && ids.abilityId(si) == id) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    /**
      * The card the stream named {@code id} at any time: the card with that ID now, else the object it has become since
      * (followed through its zone changes), or null (shadow game).
      */
