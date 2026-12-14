@@ -170,6 +170,35 @@ class SwapIdentityTest {
         assertEquals(List.of(), wrong, "every card lists in the zone it says it is in");
     }
 
+    /**
+     * 2026-12-14 heap-2-g1 turn 17: the real game surveilled a Birthing Ritual into the graveyard, and its ID was a Food
+     * token in the shadow, which was out of step. The identity swap traded the token with a library Birthing Ritual:
+     * the token went into the library. A token never was a hidden card: the swap now fails (-1, counted by the caller).
+     */
+    @Test
+    void aTokenNeverTradesIdentities() throws Exception {
+        int[] result = new int[1];
+        boolean[] stays = new boolean[1];
+        onGameThread(() -> {
+            Game game = game();
+            ForgeGameSession session = session(game);
+            Player human = game.getPlayers().get(0);
+            Card food = null;
+            for (Card c : human.getCardsIn(ZoneType.Battlefield)) {
+                if (c.isToken()) {
+                    food = c;
+                }
+            }
+            session.syncZones();
+            long id = session.ids().idOf(food);
+            result[0] = session.swapIdentity(id, session.keys().oracleIdByName("Island"), Set.of(), false);
+            stays[0] = session.cardOf(id) == food && food.isInZone(ZoneType.Battlefield)
+                && human.getCardsIn(ZoneType.Library).stream().noneMatch(Card::isToken);
+        });
+        assertEquals(-1, result[0], "a swap failure");
+        assertTrue(stays[0], "the token stays on the battlefield under its ID, no token in the library");
+    }
+
     private static Game game() throws Exception {
         Deck deck = DeckFiles.load(new File(System.getProperty("magicdosa.decks", "../../decks"), "IzzetProwess.dck"));
         List<RegisteredPlayer> ps = new ArrayList<>();
@@ -183,7 +212,7 @@ class SwapIdentityTest {
         game.setNoGUIUser();
         forge.game.GameState st = new forge.game.GameState() { };
         st.parse(Arrays.asList("turn=3", "activeplayer=ai", "activephase=MAIN1", "humanlife=20", "ailife=20",
-            "humanlibrary=Island;Mountain;Island", "ailibrary=Island;Mountain", "humanbattlefield=Mountain;Island|Tapped",
+            "humanlibrary=Island;Mountain;Island", "ailibrary=Island;Mountain", "humanbattlefield=Mountain;Island|Tapped;T:c_a_food_sac",
             "aibattlefield=Island"));
         st.applyToGame(game);
         return game;

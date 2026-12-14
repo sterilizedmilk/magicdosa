@@ -60,6 +60,12 @@ final class LibraryIdentity {
         if (a == null || oracle.isEmpty() || oracle.equals(session.keys.oracleId(a))) {
             return 0;
         }
+        if (a.isToken()) {
+            // a token was never a hidden card: a reveal naming another card under its ID means the shadow is out of step
+            // (2026-12-14 heap-2-g1 turn 17: the real Birthing Ritual surveilled into the graveyard had the ID of a Food
+            // token in the shadow, and the trade put the token into the library); a swap failure, counted by the caller
+            return -1;
+        }
         Player owner = a.getOwner();
         Card b = null;
         // a card of the same zone first: an effect under way holds the cards it looks at (a surveil), and a card
