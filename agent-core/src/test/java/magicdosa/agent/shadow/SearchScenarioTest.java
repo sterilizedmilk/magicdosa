@@ -198,6 +198,71 @@ class SearchScenarioTest {
     }
 
     /**
+     * cover3 c3-4-2-g2 (12-14): in game 2 Thoughtseize shows a card the other seat sided in. The shadow's sampled 60 did
+     * not have it: the reveal brought it in from the sideboard after the anchor (the cast), so the anchor holds it there.
+     * Every copy deals it into the hand the root shows (before, every copy kept it in the sideboard and dealt another card
+     * to its hand slot: the root decision differed in every simulation and the search failed).
+     */
+    @Test
+    void aSidedInCardADiscardSpellShowsIsInTheHandOfEveryCopy() throws Exception {
+        boolean check = magicdosa.agent.search.ForgeSearchGame.CHECK_ROOT_OBSERVATION;
+        try {
+            magicdosa.agent.search.ForgeSearchGame.CHECK_ROOT_OBSERVATION = true;
+            // the name seeds the shadow's sample: this one leaves the sided-in card out of the sampled 60
+            Scenario s = new Scenario("search-discard-reveal-sided-in-1", 5, 0);
+            s.gameNumber = 2;
+            s.gamesWon = new int[] {1, 0};
+            s.seat(0).deck("Swamp", 40).deck("Thoughtseize", 20)
+                .library("Swamp", "Swamp", "Swamp", "Swamp")
+                .hand("Thoughtseize")
+                .battlefield("Swamp");
+            // seat 1 sided its one Swiftspear in for a Mountain after game 1; it is in its hand. The shadow's sampled 60
+            // (drawn from the 75) leaves it out here, so the reveal brings it in from the sideboard
+            s.seat(1).deck("Mountain", 43).deck("Lightning Bolt", 16).deck("Monastery Swiftspear", 1)
+                .registeredMain("Mountain", 44).registeredMain("Lightning Bolt", 16)
+                .sideboard("Monastery Swiftspear", 1).sideboard("Mountain", 14)
+                .library("Mountain", "Mountain", "Mountain", "Mountain")
+                .hand("Monastery Swiftspear", "Lightning Bolt", "Mountain")
+                .battlefield("Mountain", "Mountain");
+            s.search = SearchConfig.of(4);
+            s.script = r -> { // seat 0 casts Thoughtseize at seat 1
+                int pick = -1;
+                for (int i = 0; i < r.getCandidatesCount() && pick < 0; i++) {
+                    var c = r.getCandidates(i);
+                    if (r.getType() == magicdosa.protocol.v1.DecisionType.DECISION_TYPE_TARGET ? c.hasTarget()
+                            && c.getTarget().hasPlayerSeat() && c.getTarget().getPlayerSeat() == 1
+                            : r.getType() == magicdosa.protocol.v1.DecisionType.DECISION_TYPE_PRIORITY && c.hasCastSpell()
+                            && r.getObservation().getStackCount() == 0) {
+                        pick = i;
+                    }
+                }
+                return pick < 0 ? null : magicdosa.protocol.v1.DecisionResponse.newBuilder().setGameId(r.getGameId())
+                    .setDecisionId(r.getDecisionId()).addChosen(pick).build();
+            };
+            magicdosa.agent.model.LeafNetwork.use(new FlatNetwork(), "flat");
+            ShadowGame.Result r = s.play(1);
+            LiveShadow.Stats st = s.stats;
+            java.util.Map<String, Integer> diffs = new java.util.TreeMap<>();
+            st.search.forEach((k, v) -> {
+                if (k.startsWith("root observation content diff") || k.startsWith("deal:") || k.startsWith("root ")
+                        || k.startsWith("problem")) {
+                    diffs.put(k, v);
+                }
+            });
+            String why = "60 changes " + r.sixtyChanges + " " + st.line() + " counts " + diffs + " samples: " + r.samples;
+            System.out.println("sided-in discard reveal scenario: " + why);
+            assertTrue(r.sixtyChanges > 0, why);
+            assertTrue(st.search.getOrDefault("root CHOOSE_CARDS", 0) > 0, why);
+            assertTrue(st.search.getOrDefault("deal: a card shown since the anchor taken from the copy's sideboard", 0) > 0, why);
+            assertTrue(diffs.keySet().stream().noneMatch(k -> k.contains("root decision differs") || k.contains("only in")), why);
+            assertEquals(r.decisions, r.decisionsMatched, why);
+        } finally {
+            magicdosa.agent.search.ForgeSearchGame.CHECK_ROOT_OBSERVATION = check;
+            magicdosa.agent.model.LeafNetwork.use(null, "");
+        }
+    }
+
+    /**
      * 2026-12-02 (copy fidelity): a token made from a token script (Cori-Steel Cutter's Monk) is the same token in a
      * search copy: its oracle_id, face and fallback key as the real game shows them.
      */

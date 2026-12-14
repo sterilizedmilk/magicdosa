@@ -1166,6 +1166,10 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
 
     private Boolean fromSideboard;
 
+    private boolean seenInHand(int n) {
+        return seenInHandNow.values().stream().anyMatch(h -> h.contains(n));
+    }
+
     /** Whether the anchor holds a card in a sideboard that the copy must deal (shown by the record since; see deal). */
     private boolean fromSideboard() {
         if (fromSideboard == null) {
@@ -1173,7 +1177,7 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
             if (anchor != null) {
                 for (Card c : anchor.game().getCardsIn(ZoneType.Sideboard)) {
                     Card now = shadow.findById(c.getId()); // null while it is in a sideboard
-                    any |= now != null && (playedSinceAnchor.contains(c.getId())
+                    any |= now != null && (playedSinceAnchor.contains(c.getId()) || seenInHand(c.getId())
                         || seenLibraryPositions.values().stream().anyMatch(m -> m.containsKey(c.getId())));
                 }
             }
@@ -1271,7 +1275,10 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
                 for (int i = 0; i < side.size(); i++) {
                     Card in = side.get(i);
                     Card inNow = shadow.findById(in.getId());
-                    boolean wanted = libraryAt.containsKey(in.getId()) || playedSinceAnchor.contains(in.getId());
+                    // or one the root seat sees in that hand now (a discard spell's reveal: c3-4-2-g2, a sided-in Meltdown
+                    // Thoughtseize showed was in the sideboard of every copy)
+                    boolean wanted = libraryAt.containsKey(in.getId()) || playedSinceAnchor.contains(in.getId())
+                        || seenInHandNow.getOrDefault(seat, Set.of()).contains(in.getId());
                     if (!wanted || inNow == null || inNow.isInZone(ZoneType.Sideboard)) {
                         continue;
                     }
@@ -1317,10 +1324,12 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
                     count("deal: a card seen in a hand now taken from the copy's library");
                 }
             }
-            // a card the other seat played since the anchor that the deal would put anywhere: into a dealt hand slot
+            // a card the other seat played since the anchor that the deal would put anywhere: into a dealt hand slot; so
+            // does a card seen in the hand now that the deal holds (taken from the copy's sideboard above), unless the
+            // record places it in the library (drawn since the anchor)
             if (lists.containsKey(ZoneType.Hand)) {
                 for (Card y : new ArrayList<>(pool)) {
-                    if (!playedSinceAnchor.contains(y.getId())) {
+                    if (!playedSinceAnchor.contains(y.getId()) && !(toHand.contains(y.getId()) && !libraryAt.containsKey(y.getId()))) {
                         continue;
                     }
                     int k = slotZone.indexOf(ZoneType.Hand);
