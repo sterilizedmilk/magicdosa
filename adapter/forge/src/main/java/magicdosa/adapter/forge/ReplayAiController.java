@@ -1404,6 +1404,12 @@ public class ReplayAiController extends ObservedAiController {
 
     @Override
     protected CardCollectionView answerChooseCardsToDelve(int genericAmount, CardCollection grave) {
+        if (isWeighing()) {
+            // Forge AI weighing the recorded cast checks whether it can pay (CostAdjustment in a test): not the cast's
+            // delve, which the record holds after the cast. Asked for the record, the check found the cast next and
+            // counted a replay mismatch (cover2 12-14, Murktide Regent: cov0-1-g2, cov6-0-g2, cov6-1-g2)
+            return super.answerChooseCardsToDelve(genericAmount, grave);
+        }
         ResolutionChoice r = choice("chooseCardsToDelve");
         return r == null ? super.answerChooseCardsToDelve(genericAmount, grave) : new CardCollection(cards(r));
     }
