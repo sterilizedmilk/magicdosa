@@ -1,6 +1,8 @@
 package magicdosa.runner.forge.harness;
 
 import com.google.common.eventbus.Subscribe;
+import forge.deck.Deck;
+import forge.deck.DeckSection;
 import forge.game.Game;
 import forge.game.card.Card;
 import forge.game.event.GameEventGameStarted;
@@ -8,6 +10,7 @@ import forge.game.event.GameEventShuffle;
 import forge.game.player.Player;
 import forge.game.zone.PlayerZone;
 import forge.game.zone.ZoneType;
+import forge.item.PaperCard;
 import magicdosa.adapter.forge.ForgeGameSession;
 
 import java.nio.file.Files;
@@ -36,8 +39,8 @@ import java.util.TreeMap;
  * </pre>
  * Every named card is one of that seat's dealt cards: taken from its library, or, when the 60 of this game has no copy
  * left (a sideboard card in game 1), from its sideboard, with a library card that no line names going to the sideboard in
- * exchange (so the 75 stays the deck's 75 and the 60 a sideboarded 60). A card that is in neither is reported and left
- * out. Hand cards go on top of the library in the order given, so the opening seven draws them. A mulligan's shuffle
+ * exchange (so the 75 stays the deck's 75 and the 60 a sideboarded 60), and the seat's current deck (the 60 and 15 it
+ * is told it plays) takes the same exchange. A card that is in neither is reported and left out. Hand cards go on top of the library in the order given, so the opening seven draws them. A mulligan's shuffle
  * (before turn 1) ends with them on top again, so every new seven has them too; which cards a London mulligan puts
  * back stays the seat's own choice. Battlefield cards enter untapped and without summoning sickness; graveyard cards
  * are put there.
@@ -178,6 +181,15 @@ public final class CardWorkout {
                         sideboard.remove(in);
                         library.remove(out);
                         sideboard.add(out);
+                        // the same exchange in the seat's current deck (the 60 and 15 the agent is told it plays, and
+                        // what the shadow builds from), as sideboarding between games does
+                        Deck deck = p.getRegisteredPlayer().getDeck();
+                        deck.getMain().remove((PaperCard) out.getPaperCard());
+                        deck.getMain().add((PaperCard) in.getPaperCard());
+                        if (deck.has(DeckSection.Sideboard)) {
+                            deck.get(DeckSection.Sideboard).remove((PaperCard) in.getPaperCard());
+                            deck.get(DeckSection.Sideboard).add((PaperCard) out.getPaperCard());
+                        }
                         swapped.add(n + " for " + out.getName());
                         c = in;
                     } else {
