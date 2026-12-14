@@ -63,6 +63,15 @@ public interface ReplaySource {
     }
 
     /**
+     * The mana the record has {@code seat} add to its pool before its next action, after the last of its record entries
+     * taken, in record order: with an action just taken, the mana its payment made (a filter's own cost paid by a source
+     * the payment does not name). Empty when unknown.
+     */
+    default List<magicdosa.protocol.v1.PoolMana> manaAddedAhead(int seat) {
+        return List.of();
+    }
+
+    /**
      * Whether a choice the record does not hold means "the seat chose nothing" where nothing may be chosen: true where
      * the replayed seat's hidden cards are a sample (verification 2), so Forge AI's own answer would weigh the sample
      * (it may see a card the real game did not have, as in "look at the top five, you may take a historic card").

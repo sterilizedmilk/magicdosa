@@ -470,6 +470,54 @@ public class ReplayAiController extends ObservedAiController {
         return out;
     }
 
+    /**
+     * The mana that paid the filters' own costs in this payment, in record order: the record names a filter (Mystic
+     * Gate's {W/U}, {T}: Add two) among the payment's sources, not the source that paid its cost, which shows only as
+     * mana the seat added. Forge AI chose another source for it (a Plains for the {W/U} the real game paid with
+     * Theorist's Sanctum's {U}; random-sideboard coverage 12-14, Azorius).
+     */
+    private java.util.ArrayDeque<magicdosa.protocol.v1.PoolMana> filterMana = new java.util.ArrayDeque<>();
+
+    private void filterMana(List<magicdosa.protocol.v1.ManaPayment> payment) {
+        java.util.Set<Long> named = new java.util.HashSet<>();
+        for (magicdosa.protocol.v1.ManaPayment piece : payment) {
+            if (piece.hasAbility()) {
+                named.add(piece.getAbility().getSourceId());
+            } else if (piece.hasPool()) {
+                named.add(piece.getPool().getSourceId());
+            }
+        }
+        filterMana = new java.util.ArrayDeque<>();
+        for (magicdosa.protocol.v1.PoolMana m : source.manaAddedAhead(seat)) {
+            if (!named.contains(m.getSourceId())) {
+                filterMana.add(m);
+            }
+        }
+    }
+
+    /** Makes the recorded mana that paid a filter's own cost ({@link #filterMana}), as many units as the cost has. */
+    private void makeFilterCostMana(SpellAbility filter) {
+        int units = filter.getPayCosts().getTotalMana().getCMC();
+        for (int i = 0; i < units && !filterMana.isEmpty(); i++) {
+            magicdosa.protocol.v1.PoolMana m = filterMana.poll();
+            Card c = card(m.getSourceId());
+            if (c == null || c.isTapped()) {
+                continue;
+            }
+            List<magicdosa.protocol.v1.ManaUnit> unit = List.of(magicdosa.protocol.v1.ManaUnit.newBuilder()
+                .setColor(m.getColor()).setAmount(1).build());
+            for (SpellAbility a : c.getManaAbilities()) {
+                a.setActivatingPlayer(player);
+                if (a.canPlay() && (a.getPayCosts() == null || !a.getPayCosts().hasManaCost()) && makes(a, List.of(m.getColor()))) {
+                    expressChoice(a, unit);
+                    if (forge.ai.ComputerUtil.playNoStack(player, a, player.getGame(), false)) {
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
     /** Activates the recorded mana ability of a source for the recorded mana (it goes to the pool). */
     private void makeMana(magicdosa.protocol.v1.ManaAbilityUse use) {
         Card c = card(use.getSourceId());
@@ -503,6 +551,7 @@ public class ReplayAiController extends ObservedAiController {
                     aside.add(it.next());
                     it.remove();
                 }
+                makeFilterCostMana(m); // the recorded source pays the filter's cost from the pool
             }
             boolean made;
             makingColors = new java.util.ArrayDeque<>(units);
@@ -573,6 +622,7 @@ public class ReplayAiController extends ObservedAiController {
         if (scripted && recordedPayment != null) {
             payment = recordedPayment;
             recordedPayment = null; // taken first: making the mana pays the mana abilities' own costs here too
+            filterMana(payment);
             mergedUses(payment).forEach(this::makeMana);
             // also with no recorded mana: a cost paid with life alone (Mutagenic Growth's {G/P} at 2 life, where Forge
             // AI gives up on it; 2026-12-03 audit G5) is paid with life as recorded
@@ -584,6 +634,7 @@ public class ReplayAiController extends ObservedAiController {
             // abilities' own costs through here too (a second pass would sacrifice an Eldrazi Spawn already gone)
             List<magicdosa.protocol.v1.ManaPayment> prepared = preparedPaying;
             preparedPaying = null;
+            filterMana(prepared);
             mergedUses(prepared).forEach(this::makeMana);
             // the same phyrexian shards are paid with life first (Forge AI would give up on them, the pool's mana being
             // made already: Dismember paid {B}, {G}, 2 life)

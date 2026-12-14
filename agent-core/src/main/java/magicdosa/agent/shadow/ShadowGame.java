@@ -1629,6 +1629,20 @@ public final class ShadowGame {
             return false;
         }
 
+        @Override
+        public List<magicdosa.protocol.v1.PoolMana> manaAddedAhead(int seat) {
+            long[] w = window(seat);
+            List<magicdosa.protocol.v1.PoolMana> out = new ArrayList<>();
+            if (w != null) {
+                for (Event e : rec.events.subMap(w[0], false, w[1], false).values()) {
+                    if (e.getBodyCase() == Event.BodyCase.MANA_ADDED && e.getManaAdded().getSeat() == seat) {
+                        out.addAll(e.getManaAdded().getManaList());
+                    }
+                }
+            }
+            return out;
+        }
+
         /** {@link #movesAhead}'s record window: after the seat's last entry taken, before its next action; null if none. */
         private long[] window(int seat) {
             peek(seat);

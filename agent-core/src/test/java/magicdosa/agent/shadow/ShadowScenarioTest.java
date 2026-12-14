@@ -1882,4 +1882,62 @@ class ShadowScenarioTest {
             clean(r);
         }
     }
+
+    /**
+     * Random-sideboard coverage 12-14 (Azorius, 3 decisions without search): High Noon paid with Mystic Gate's {U}{U},
+     * the Gate's own {W/U} paid with an Island, then a Plains for the {W}. The record's payment names the Gate and the
+     * Plains, not the Island (its mana goes to the Gate): the replay's Forge AI paid the Gate's cost with the Plains and
+     * the {W} with another, leaving the Island untapped.
+     */
+    @Test
+    void theOtherSeatsFilterCostIsPaidByTheRecordedSource() throws Exception {
+        String noon = Scenario.keys().oracleIdByName("High Noon");
+        for (String name : new String[] {"gate-0", "gate-1"}) { // names seed the games
+            Scenario s = new Scenario(name, 5, 1);
+            s.seat(0).deck("Mountain", 56).deck("Lightning Bolt", 4)
+                .library("Mountain", "Mountain", "Mountain").hand("Lightning Bolt")
+                .battlefield("Mountain", "Mountain");
+            s.seat(1).deck("Plains", 48).deck("Island", 4).deck("High Noon", 4).deck("Mystic Gate", 4)
+                .library("Plains", "Plains", "Plains", "Plains").hand("High Noon")
+                .battlefield("Mystic Gate", "Island", "Plains", "Plains");
+            boolean[] cast = {false};
+            s.seat1Script = r -> {
+                int pick = -1;
+                if (r.getType() == magicdosa.protocol.v1.DecisionType.DECISION_TYPE_PRIORITY && !cast[0]
+                        && r.getObservation().getGame().getStep() == magicdosa.protocol.v1.Step.STEP_MAIN1) {
+                    for (int i = 0; i < r.getCandidatesCount() && pick < 0; i++) {
+                        var c = r.getCandidates(i);
+                        if (c.hasCastSpell() && c.getCastSpell().getSpell().getCard().getOracleId().equals(noon)) {
+                            pick = i;
+                            cast[0] = true;
+                        }
+                    }
+                } else if (r.getType() == magicdosa.protocol.v1.DecisionType.DECISION_TYPE_MANA_PAYMENT) {
+                    // the Gate for {U}{U} first, its {W/U} with the Island, then a Plains
+                    String want = r.getContext().getManaCost().contains("W/U") ? "U" : "UU";
+                    for (String w : new String[] {want, "W"}) {
+                        for (int i = 0; i < r.getCandidatesCount() && pick < 0; i++) {
+                            var c = r.getCandidates(i);
+                            if (!c.hasManaSource()) {
+                                continue;
+                            }
+                            StringBuilder made = new StringBuilder();
+                            for (var u : c.getManaSource().getProducedList()) {
+                                made.append(u.getColor().repeat(Math.max(1, u.getAmount())));
+                            }
+                            if (made.toString().equals(w)) {
+                                pick = i;
+                            }
+                        }
+                    }
+                }
+                return pick(r, pick);
+            };
+            ShadowGame.Result r = s.play(2);
+            assertTrue(cast[0], name + ": seat 1 did not cast High Noon");
+            assertTrue(s.events.stream().anyMatch(e -> e.hasManaAdded() && e.getManaAdded().getSeat() == 1
+                && e.getManaAdded().getManaCount() == 2), name + ": Mystic Gate did not make two");
+            clean(r);
+        }
+    }
 }
