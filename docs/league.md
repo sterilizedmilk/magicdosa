@@ -266,6 +266,19 @@ User directive 2026-11-29, item 6.
     `finetune --league-config` refuse self-play runs whose shards show another setting, or (older shards of schema
     15+) no explored mulligan in at least 60 value-network MULLIGAN rows (`pregame_metrics.explore_problems`).
     `finetune --allow-no-explore-mulligan` trains on them anyway, with a warning.
+- **Random sideboarding** (audit 1214 D1; design 학습·평가 "Bo3 매치 처리와 사이드보딩": the match module starts from
+  random swaps; user decision 12-14: from generation 1, "1세대부터 무작위로 사이드보딩해"): `selfplay.sideboard` (default
+  `random`) becomes `-Dmagicdosa.sideboard=random` on self-play runs only, for both seats.
+  - Before games 2 and 3 each agent seat draws a plan from its registered 75 (`magicdosa.agent.policy.RandomSideboard`):
+    k swaps, uniform in [0, 15] (`-Dmagicdosa.sideboard.maxSwaps`), k sideboard cards and k main-deck cards chosen
+    uniformly. Every game draws anew against the registered main. One-for-one swaps of a legal 75 always give a legal
+    60. Seeded from the bundle's first request seed (reproducible from the match seed).
+  - Recorded as the model's decision with a uniform prior and no search (`SEARCH_SKIP_REASON_NOT_AVAILABLE`), as the
+    random policy records its own; no protocol change. Sideboard rows are neither policy nor value targets
+    (`shards.NOT_PLAY_POLICY` / `NOT_PLAY_VALUE`).
+  - agent-core's default is `none` (the main 60, the pregame rule's pass, an intended delegation as before), so the
+    holdout and every evaluation run keep the main 60. `check_full_budget` refuses the property there, and it is
+    refused in `search.props` and `selfplay.props`. `none` turns it off.
 - **Cycle check:** every `cycle.every` generations (3, counted in registration order), `plan` adds short matches
   of the new net (B) against the nets `cycle.back` generations earlier (2 and 3, A). Both sides play search, and
   the runs use kind `bench` (100 games).

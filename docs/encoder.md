@@ -8,7 +8,7 @@ only in agent-core; Python reads the shards and batches them without computing f
 
 | Where | Role |
 | --- | --- |
-| `agent-core/.../encoder/Vocab` | Vocabulary (E1): `vocab.tsv` in agent-core's resources, `kind<TAB>value`, indices in file order per kind from 3; 0 padding, 1 hidden card, 2 not in the vocabulary (counted). `#version` header = vocabulary version, separate from the encoder version (3 since 2026-11-10: ward and the adventure rule key from the 2026-11-08 run, the Eldrazi Scion token ability from the 2026-11-10 run; 4 since 2026-11-29: `keyword:`, `counter:` and `type:` strings for every Forge keyword, counter kind and type word, for encoder 7's attributes; 5 since 2026-11-30: `keyword:` strings for Forge's internal keywords too, i.e. every name the card scripts can give (`adapter/.../KeywordNames`: a non-enum keyword is named by its text before the first colon, e.g. `chapter`, `etbcounter`, `etbreplacement`, `mayeffectfromopeninghand`, rule sentences; taken from every script's `K:` lines and keyword-granting parameters; `KeywordVocabTest` fails on any such name, or any keyword of the decks' cards, missing from the vocabulary; 6 since 2026-11-30: the names Forge 2.0.17 (pin bb13cb2) adds, `keyword:prismatic` and 21 creature type words; 7 since 2026-12-01: the four-deck lineup's cards (Yawgmoth, Rakdos Midrange), their ability keys, tokens and strings, from the decks and the logs of AllPairings 16x5 random (`E:/magicdosa-runs/deck-intro-1201/ap-random`) and test-runner's `checks/deck-decisions-1201`, appended: earlier indices unchanged, but the embedding tables grow, so a vocabulary 6 model or shard is refused by the version check) |
+| `agent-core/.../encoder/Vocab` | Vocabulary (E1): `vocab.tsv` in agent-core's resources, `kind<TAB>value`, indices in file order per kind from 3; 0 padding, 1 hidden card, 2 not in the vocabulary (counted). `#version` header = vocabulary version, separate from the encoder version (3 since 2026-11-10: ward and the adventure rule key from the 2026-11-08 run, the Eldrazi Scion token ability from the 2026-11-10 run; 4 since 2026-11-29: `keyword:`, `counter:` and `type:` strings for every Forge keyword, counter kind and type word, for encoder 7's attributes; 5 since 2026-11-30: `keyword:` strings for Forge's internal keywords too, i.e. every name the card scripts can give (`adapter/.../KeywordNames`: a non-enum keyword is named by its text before the first colon, e.g. `chapter`, `etbcounter`, `etbreplacement`, `mayeffectfromopeninghand`, rule sentences; taken from every script's `K:` lines and keyword-granting parameters; `KeywordVocabTest` fails on any such name, or any keyword of the decks' cards, missing from the vocabulary; 6 since 2026-11-30: the names Forge 2.0.17 (pin bb13cb2) adds, `keyword:prismatic` and 21 creature type words; 7 since 2026-12-01: the four-deck lineup's cards (Yawgmoth, Rakdos Midrange), their ability keys, tokens and strings, from the decks and the logs of AllPairings 16x5 random (`E:/magicdosa-runs/deck-intro-1201/ap-random`) and test-runner's `checks/deck-decisions-1201`, appended: earlier indices unchanged, but the embedding tables grow, so a vocabulary 6 model or shard is refused by the version check; 8 since 2026-12-14 (user "사이드 능력키 다 넣어", random sideboarding): the four 75s' keys `VocabCoverage` and the random-sideboarding coverage run's logs found missing (Ob Nixilis's casualty, the Devil token's ability, Voice of Victory's mobilize, Murktide's and Moonshadow's etbcounter, keyword statics; with encoder 13 the protection keys with what they are from, `k:protection:black` / `red`, and the `keyword:protection:<from>` strings; the first, unmerged vocabulary 8 had `k:protection:` where `black` is now, so the coverage runs' shards of 12-14 are not training data), appended; shards of vocabulary 7 still read (`versions.COMPATIBLE_VOCABS`), and a vocabulary 7 model is widened with `magicdosa.widen --vocab`: each new row copies its table's "not in the vocabulary" row 2, so the outputs stay bit-identical) |
 | `agent-core/.../encoder/Encoder` | One decision request as tensors: global vector, tokens (players, objects, stack items, effects, the decision context), token attributes, relations, deck tokens, candidates |
 | `agent-core/.../encoder/InputCoverage` (test sources) | Which request fields reach the encoder; run once per generation (section "Input coverage") |
 | `agent-core/.../encoder/ShardWriter` | One Arrow IPC file per game (`<game_id>.arrow`), one row per decision step, written when GameOver arrives |
@@ -51,6 +51,30 @@ vocabulary misses.
   pair limits), pool mana restrictions and persistence, designation kinds, belief, strategy labels, refusal counts;
   Forge AI evaluation values are out (design 관측·행동 "망 입력 목록").
 
+## Encoder 13 (protocol 49, 2026-12-14)
+
+Same tensors as encoder 12; two inputs mean more (user 12-14 "그렇게해", after the random-sideboarding coverage run).
+
+- **Castable under cast locks**: `e10_castable` (the opponent's known hand cards and its graveyard / exile ways) and
+  the own potential casts are false while a static ability forbids the cast now. The check is Forge's own
+  (`SpellAbility.checkRestrictions`: the `CantBeCast` / `CantBeActivated` statics), through `adapter.CastLocks`: Gaddock
+  Teeg, Voice of Victory (on its controller's turn), High Noon's one spell a turn, Silence and Orim's Chant, and any
+  other such static. Timing is still left out. Before, a known Supreme Verdict under Teeg read castable
+  (`OpponentCastableScenarioTest.gaddockTeegMakesAKnownSupremeVerdictUncastable`). The engine's own candidates were
+  already right (`SideboardLockScenarioTest`).
+- **Protection from what**: Forge writes printed colour protection without a colon ("Protection from black"), so its
+  key lost the colour (`k:protection:`). `CardKeys.keywordKey` keeps it (`k:protection:black`, `k:protection:red`;
+  "from everything" and "from each color" the same way), and the encoder adds the attribute
+  `keyword:protection:<from>` next to `keyword:protection` (Sanctifier en-Vec's black and red, Yawgmoth's Humans).
+  No other keyword loses its parameter this way: every other one in the card scripts writes it after a colon
+  (`Hexproof:Black`, `Landwalk:Swamp`, `Ward:PayLife<7>`).
+- **Models**: encoder 12 models load as encoder 13 without retraining (same layout): the checkpoint's
+  `encoder_version` is relabelled (`encoder_relabelled_from` 12) and the model re-exported. The start models
+  `encoder13-start/start-noaux-e13-v8` and `gen1-widened-e13-v8` (widened from the vocabulary 7 checkpoints to the
+  final vocabulary 8) and the leaves `perf/leaf/gen0-c305-e13-v8.onnx` and `g1k-off-e13-v8.onnx` give outputs equal to
+  the encoder 12 / vocabulary 7 exports on 122 coverage shards (19,633 rows); exporting a relabelled checkpoint gives
+  the same graph as relabelling the export. The sample shard's metadata says encoder 13 (data unchanged).
+
 ## Encoder 12 (protocol 49, 2026-12-13)
 
 User request 12-13 ("4번까지해버리자"), plan `metrics/encoder12-plan-1213.md` with the user's answers (Q1-Q5, Q11).
@@ -90,7 +114,7 @@ input `deck_feat` and deck group 8).
 - **Widening (Q11)**: `python -m magicdosa.widen --init <model-3 .pt> --shard <encoder-12 shard> --out` loads an
   encoder-11 checkpoint into model 4 with every new input weight, `deck_feat` and `hand_mix`'s output layer at zero:
   the widened net computes the old outputs exactly (`tests/test_widen.py`). `scripts/perf/bench_leaf.py` does the
-  same for the bench and test leaf (`gen0-c305-e12-v7.onnx`).
+  same for the bench and test leaf (`gen0-c305-e12-v8.onnx`; vocabulary 8 re-exports with the same weights, `g1k-off-e12-v8.onnx` too; encoder 13: `-e13-v8`).
 - **Item 4, training-only labels** (shard schema 17): `lbl_life_my_1` / `_opp_1` / `_my_2` / `_opp_2` (life /20 at the
   start of game turn +1 and +2; the last observed life when the game ended first, 0 for a loser on life; NaN unknown),
   `lbl_life_ended_1` / `_2`. The match result is derived in Python by match (`magicdosa.aux_labels`). Heads:
@@ -451,6 +475,8 @@ Rows of the phase-1 random policy have a uniform prior and no search: `policy_ro
 The encoder version is raised whenever what the encoder is given changes, also when the tensors' layout stays the
 same: a model trained on shards of one version is not fed observations of another.
 
+- **13 (2026-12-14, protocol 49, vocabulary 8, model 4, shard schema 17)**: section "Encoder 13". Same layout; the sample
+  shard's metadata was relabelled, and the export golden values re-anchored for the final vocabulary 8.
 - **12 (2026-12-13, protocol 49, vocabulary 7, model 4, shard schema 17)**: section "Encoder 12". The sample shard was
   converted from the encoder 11 one (columns appended, new ones zero); the export golden values were re-anchored on it.
 - **11 (2026-12-04, protocol 36, vocabulary 7, model 3)**: section "Encoder 11". The sample shard was converted from
@@ -494,6 +520,10 @@ same: a model trained on shards of one version is not fed observations of anothe
 ```powershell
 # vocabulary: extend agent-core's vocab.tsv from the decks and some game logs (working directory forge/forge-gui)
 mvn -pl runner/forge exec:exec "-Dexec.mainClass=magicdosa.runner.forge.tools.VocabBuilder" "-Dexec.args=<abs decks> <abs vocab.tsv> <abs vocab.tsv> <version> <abs log dir>..."
+# vocabulary coverage of the decks' 75s (main and sideboard): every card's keys looked up (working directory forge/forge-gui)
+mvn -pl agent-core exec:exec "-Dexec.mainClass=magicdosa.agent.encoder.VocabCoverage" "-Dexec.args=<abs decks>"
+# a model of an older vocabulary on the current one (outputs unchanged), then export
+python -m magicdosa.widen --vocab <agent-core vocab.tsv> --init <model.pt> --out <widened.pt>
 # input coverage, once per generation (unread request fields; logs of that generation)
 mvn -pl agent-core exec:exec "-Djvm.args=-Xmx1g" "-Dexec.mainClass=magicdosa.agent.encoder.InputCoverage" "-Dexec.args=<abs log dir>..."
 # RandomGames with shards (fails on a vocabulary miss)

@@ -189,8 +189,9 @@ final class AgentConnection implements AutoCloseable, RandomGames.Agents {
         for (String k : keys) {
             if (k.startsWith("magicdosa.shadow") || k.startsWith("magicdosa.search") || k.startsWith("magicdosa.network.")
                     || k.startsWith("magicdosa.pregame.") || k.startsWith("magicdosa.forgeAi.")
+                    || k.equals("magicdosa.sideboard") || k.startsWith("magicdosa.sideboard.")
                     || k.equals("magicdosa.timing")) {
-                // shadowStats, shadowDump, network.temperature, ...; an override (one side's leaf model) replaces the
+                // shadowStats, shadowDump, network.temperature, sideboard (random sideboarding), ...; an override (one side's leaf model) replaces the
                 // run's value
                 cmd.add(cmd.indexOf("-cp"), "-D" + k + "=" + prop(overrides, k));
             }

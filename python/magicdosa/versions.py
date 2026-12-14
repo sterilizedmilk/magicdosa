@@ -125,13 +125,23 @@ SHARD_SCHEMA_VERSION = 17
 # Encoder 12 (2026-12-13, protocol 49): match clock and score globals (e12_clock_*, e12_time_draw_value,
 # e12_match_point_*, e12_last_game), abilities removed / granted-by tokens, choice-bound candidate columns, the
 # opponent hand prior's globals (e12_hand_*; docs/encoder.md "Encoder 12").
-ENCODER_VERSION = 12
+# Encoder 13 (2026-12-14, user "그렇게해"): same layout; castable inputs (e10_castable, potential casts) respect static
+# cast locks through Forge's own CantBeCast check, and protection adds the attribute keyword:protection:<from>.
+ENCODER_VERSION = 13
 # 4 (2026-11-29): keyword:, counter: and type: strings for every Forge keyword, counter kind and type word.
 # 5 (2026-11-30): keyword: strings for Forge's internal keywords too (Chapter, etbCounter, ETBReplacement,
 # MayEffectFromOpeningHand, rule sentences): every name the card scripts can give (adapter KeywordNames).
 # 6 (2026-11-30): Forge 2.0.17 (pin bb13cb2): keyword:prismatic and 21 new creature type words.
 # 7 (2026-12-01): the four-deck lineup (Yawgmoth, Rakdos Midrange): their cards, ability keys, tokens and strings.
-VOCAB_VERSION = 7
+# 8 (2026-12-14, user "사이드 능력키 다 넣어"): the four 75s' sideboard keys found missing by random sideboarding
+# (Ob Nixilis's casualty, the Devil token's ability, Voice of Victory's mobilize, keyword statics of deck cards;
+# agent-core VocabCoverage and the coverage run's logs; protection keys with what they are from and the
+# keyword:protection:<from> strings, encoder 13). Models widen with `magicdosa.widen --vocab`.
+VOCAB_VERSION = 8
+# Older vocabularies whose shards read as is: the vocabulary is append-only, so their indices mean the same entries
+# (a key a shard of vocabulary 7 recorded as "not in the vocabulary" stays 2, whose row is where vocab 8's new rows
+# start from).
+COMPATIBLE_VOCABS = (7,)
 # Play-network structure (inputs, layers, heads, outputs). Raise it whenever a checkpoint of the old structure can no
 # longer be loaded or the ONNX contract changes. 1: generation-0 placeholder network (2026-11-26).
 # 2 (2026-11-29, planning issue 4): one shared candidate-scoring head given the decision type, instead of 15 heads.

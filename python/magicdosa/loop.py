@@ -430,11 +430,17 @@ class Loop:
             # 2026-12-08: self-play only, from selfplay.explore_mulligan, so the holdout never gets it
             raise StepFailed("exploration mulligans in search.props / selfplay.props are refused; they are set by "
                              "league.json selfplay.explore_mulligan for self-play only: " + " ".join(explore))
+        sideboard = league.sideboard_props(search + list(sp.get("props", [])))
+        if sideboard:
+            # audit 1214 D1: self-play only, from selfplay.sideboard, so the holdout never gets it
+            raise StepFailed("sideboarding in search.props / selfplay.props is refused; it is set by league.json "
+                             "selfplay.sideboard for self-play only: " + " ".join(sideboard))
         props = league.COMMON + league.side_props("A", "search", model, search) \
             + league.side_props("B", "search", model, search) + list(sp.get("props", []))
         if reserved is None and not evaluation:
             try:
                 props += league.explore_mulligan_prop(self.lg)   # self-play: both seats (user decision 2026-12-08)
+                props += league.sideboard_prop(self.lg)   # self-play: both seats (audit 1214 D1, user 12-14: from generation 1)
             except SystemExit as e:
                 raise StepFailed(str(e))
             # each side is its own agent-core: a side randomizes when its deck is on and has its p / f (self-play is

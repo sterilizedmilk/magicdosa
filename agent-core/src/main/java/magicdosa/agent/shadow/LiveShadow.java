@@ -117,6 +117,8 @@ public final class LiveShadow implements ShadowGame.Live {
     private final magicdosa.agent.search.SearchConfig searchConfig;
     private final GameRecord rec;
     private final Stats stats = new Stats();
+    /** Random sideboarding's plan for this game (-Dmagicdosa.sideboard=random). */
+    private final magicdosa.agent.policy.RandomSideboard sideboard = new magicdosa.agent.policy.RandomSideboard();
 
     private final Object lock = new Object();
     /** Position of the next message in the game's stream (GameRecord's {@code at}). */
@@ -564,7 +566,8 @@ public final class LiveShadow implements ShadowGame.Live {
 
     /**
      * Before the game start there is no shadow game: Forge AI's own rules answer (PlayerControllerAi plays first;
-     * Forge AI seats keep their main deck between games, 2026-11-06). Null for any other request.
+     * Forge AI seats keep their main deck between games, 2026-11-06), except sideboarding under
+     * -Dmagicdosa.sideboard=random (a random plan, decided by the model). Null for any other request.
      */
     private DecisionResponse pregame(DecisionRequest r) {
         if (r.getType() == DecisionType.DECISION_TYPE_PLAY_OR_DRAW && PregameValue.applies(r)) {
@@ -573,6 +576,15 @@ public final class LiveShadow implements ShadowGame.Live {
             PregameValue pv = new PregameValue(magicdosa.agent.model.LeafNetwork.get());
             DecisionResponse resp = pv.decide(r);
             pv.counts.forEach((k, v) -> stats.search.merge(k, v, Integer::sum));
+            return resp;
+        }
+        if (r.getType() == DecisionType.DECISION_TYPE_SIDEBOARD
+                && magicdosa.agent.policy.RandomSideboard.MODE == magicdosa.agent.policy.RandomSideboard.Mode.RANDOM) {
+            // self-play (audit 1214 D1, design 학습·평가 Bo3·사이드보딩): a random plan from the seat's 75, decided by
+            // the model with a uniform prior, not delegated
+            DecisionResponse resp = sideboard.decide(r);
+            boolean pass = r.getCandidates(resp.getChosen(0)).hasPass();
+            stats.withoutShadow.merge(pass ? "random sideboard: done" : "random sideboard: swap", 1, Integer::sum);
             return resp;
         }
         int pick = -1;

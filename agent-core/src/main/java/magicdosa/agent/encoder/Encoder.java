@@ -417,6 +417,10 @@ public final class Encoder {
                 }
                 for (KeywordAbility kw : ch.getKeywordsList()) {
                     attr(attrTok, attrStr, attrVal, self, "keyword:" + kw.getName(), 1f);
+                    if (kw.getName().equals("protection") && kw.getParamsCount() > 0) {
+                        // encoder 13: what it is protected from (Sanctifier en-Vec's black and red, Yawgmoth's Humans)
+                        attr(attrTok, attrStr, attrVal, self, "keyword:protection:" + String.join(":", kw.getParamsList()), 1f);
+                    }
                 }
             }
             int objKey = Vocab.PAD;

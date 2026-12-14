@@ -87,3 +87,62 @@ def test_hand_prior_tokens_reach_the_value_once_trained(table, config):
         _, s_prior, _ = net(to_tensors(with_prior))
     assert not np.allclose(v_base.numpy(), v_prior.numpy())
     np.testing.assert_allclose(s_prior.numpy(), s_base.numpy(), rtol=1e-5, atol=1e-6)
+
+
+def _vocab_old_new(config):
+    """An older vocabulary (fewer ability and string entries) and the current one."""
+    new = dict(config.vocab)
+    old = dict(new, ability=new["ability"] - 9, string=new["string"] - 2)
+    return old, new
+
+
+@pytest.mark.parametrize("headroom", [64, 0])
+def test_vocab_widening_keeps_old_inputs_bit_identical(table, config, headroom):
+    """Vocabulary 7 -> 8 (user 12-14): an entry the old vocabulary lacked was read as "not in the vocabulary" (2); its
+    new row copies that table's row 2, so old inputs give the same outputs, bit for bit (headroom 0: the tables grow)."""
+    from magicdosa.model import PlayNet, to_tensors
+    from magicdosa.widen import widen_vocab
+    old_vocab, new_vocab = _vocab_old_new(config)
+    cfg = dataclasses.replace(config, vocab=old_vocab, vocab_headroom=headroom)
+    torch.manual_seed(5)
+    net = PlayNet(cfg).eval()
+    ck = {"config": dataclasses.asdict(cfg), "state": net.state_dict()}
+    wide, wide_cfg = widen_vocab(ck, new_vocab)
+    wide.eval()
+    assert wide_cfg["vocab"] == new_vocab
+    b = shards.training_batch(table)["inputs"]
+    # old inputs: indices the old vocabulary knows, with OOV (2) where an entry is new
+    old_b = {k: v.copy() for k, v in b.items()}
+    for key, kind in (("token_key", "ability"), ("attr_string", "string")):
+        v = old_b[key]
+        v[v >= old_vocab[kind]] = 2
+        v.flat[:: 7] = 2  # some explicit misses
+    old_b["cand_string"] = np.minimum(old_b["cand_string"], max(old_vocab["string"], old_vocab["card"]) - 1)
+    # the same rows read with the new vocabulary: what was a miss now names a new entry
+    new_b = {k: v.copy() for k, v in old_b.items()}
+    for key, kind in (("token_key", "ability"), ("attr_string", "string")):
+        v = new_b[key]
+        miss = v == 2
+        v[miss] = np.random.default_rng(0).integers(old_vocab[kind], new_vocab[kind], miss.sum())
+    with torch.no_grad():
+        l0, v0, _ = net(to_tensors(old_b))
+        l1, v1, _ = wide(to_tensors(old_b))
+        l2, v2, _ = wide(to_tensors(new_b))
+    for a, c in ((l0, l1), (v0, v1), (l0, l2), (v0, v2)):
+        assert torch.equal(a, c)
+    # and the new rows can then be trained apart from the miss row
+    assert wide.encoder.key.weight.shape[0] == new_vocab["ability"] + headroom
+
+
+def test_vocab_widening_refuses_a_shared_table_overlap(config):
+    """cand_string holds string and card indices: new card entries inside the string range are not exact."""
+    from magicdosa.model import PlayNet
+    from magicdosa.widen import widen_vocab
+    new = dict(config.vocab)
+    if new["card"] >= new["string"]:
+        pytest.skip("the sample vocabulary has more cards than strings")
+    old = dict(new, card=new["card"] - 1)
+    cfg = dataclasses.replace(config, vocab=old)
+    net = PlayNet(cfg)
+    with pytest.raises(ValueError, match="reuse rows"):
+        widen_vocab({"config": dataclasses.asdict(cfg), "state": net.state_dict()}, new)

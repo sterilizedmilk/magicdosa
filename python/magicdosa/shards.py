@@ -37,7 +37,8 @@ def metadata(table: pa.Table) -> Dict[str, str]:
 def read_shard(path: Path | str, protocols: Optional[Sequence[int]] = None) -> pa.Table:
     """One game's samples; refuses a shard whose versions differ from versions.py (design: 버전 검증).
     `protocols` lists further accepted protocol versions, for training on older shards whose tensors are the same
-    (versions.COMPATIBLE_PROTOCOLS are always accepted): the encoder and vocabulary versions must still match exactly
+    (versions.COMPATIBLE_PROTOCOLS are always accepted): the encoder version must still match exactly, the vocabulary
+    version too or be one of versions.COMPATIBLE_VOCABS (append-only)
     (the encoder version is what fixes the tensors)."""
     with open(str(path), "rb") as f:          # read fully: a memory map keeps the file locked on Windows
         table = ipc.open_file(pa.BufferReader(f.read())).read_all()
@@ -47,10 +48,11 @@ def read_shard(path: Path | str, protocols: Optional[Sequence[int]] = None) -> p
     if meta.get("protocol_version") not in accepted:
         raise VersionMismatch(f"{path}: protocol_version {meta.get('protocol_version')}, expected one of "
                               f"{sorted(accepted)}")
-    expected = {"encoder_version": versions.ENCODER_VERSION, "vocab_version": versions.VOCAB_VERSION}
-    for key, value in expected.items():
-        if meta.get(key) != str(value):
-            raise VersionMismatch(f"{path}: {key} {meta.get(key)}, expected {value}")
+    if meta.get("encoder_version") != str(versions.ENCODER_VERSION):
+        raise VersionMismatch(f"{path}: encoder_version {meta.get('encoder_version')}, expected {versions.ENCODER_VERSION}")
+    vocabs = {str(versions.VOCAB_VERSION)} | {str(v) for v in versions.COMPATIBLE_VOCABS}
+    if meta.get("vocab_version") not in vocabs:
+        raise VersionMismatch(f"{path}: vocab_version {meta.get('vocab_version')}, expected one of {sorted(vocabs)}")
     schema = int(meta.get("shard_schema_version", "1"))
     if schema > versions.SHARD_SCHEMA_VERSION:
         raise VersionMismatch(f"{path}: shard_schema_version {schema}, newer than {versions.SHARD_SCHEMA_VERSION}")

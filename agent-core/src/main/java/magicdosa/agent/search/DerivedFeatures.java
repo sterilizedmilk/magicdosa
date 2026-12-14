@@ -179,6 +179,9 @@ public final class DerivedFeatures {
         Player was = sa.getActivatingPlayer();
         try {
             sa.setActivatingPlayer(p);
+            if (magicdosa.adapter.forge.CastLocks.locked(p, c, sa)) {
+                return false; // encoder 13: a static forbids the cast now (Gaddock Teeg, Voice of Victory, High Noon)
+            }
             forge.game.mana.ManaCostBeingPaid cost = new forge.game.mana.ManaCostBeingPaid(c.getManaCost());
             if (cost.isPaid()) {
                 return true;
