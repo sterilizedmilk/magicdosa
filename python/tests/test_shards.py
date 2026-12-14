@@ -129,6 +129,14 @@ def test_older_shards_read_no_normalizer_floor():
         assert (floor[~np.isnan(floor)] == 0).all()
 
 
+def test_filled_list_columns_have_the_writers_types():
+    """A column filled for an older shard must concatenate with the same column of a newer shard: not null."""
+    table = shards.read_shard(SAMPLE)
+    for name in ("cand_deals_n", "cand_deals_mean", "cand_deals_var"):
+        field = table.schema.field(name)
+        assert not field.nullable and not field.type.value_field.nullable
+
+
 def test_older_shards_read_no_node_key():
     """Shard schema 9 (protocol 35): search_node_key; an older shard did not record it and reads 0 everywhere."""
     table = shards.read_shard(SAMPLE)
