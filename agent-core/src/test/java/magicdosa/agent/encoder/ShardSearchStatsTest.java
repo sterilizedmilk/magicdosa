@@ -82,12 +82,15 @@ class ShardSearchStatsTest {
         Method ran = Method.newBuilder().setRan(SearchRun.newBuilder().setBudget(5).setSimulations(6).setFailed(1).setRootEstimate(0.625f)
             .setGumbelK(2).setCVisit(50).setCScale(0.1f).setQNormalize(true)
             .setCombatLeaf(magicdosa.protocol.v1.CombatLeaf.COMBAT_LEAF_FORGE_AI).setRootArms(true).setCopyKnowledge(true).setCommonDeals(true)
+            .setDealValues(magicdosa.protocol.v1.DealValues.newBuilder().setCount(5).setMean(0.6f).setVariance(0.24f)
+                .setBelowHalf(0.4f).setAboveHalf(0.6f).setExtreme(1f))
             .setNodeKey(magicdosa.protocol.v1.SearchNodeKey.SEARCH_NODE_KEY_CANONICAL).setDepthMean(2.5f).setDepthMax(4)
             .setLeafModel("m.onnx").setLeafModelSha256("0123456789abcdef")).build();
         Method stopped = Method.newBuilder().setSkipped(SearchSkipReason.SEARCH_SKIP_REASON_SHADOW_STOPPED).build();
         Path file = w.write(Hello.newBuilder().setGameId("g1").setMatchId("m1").setGameNumber(1).build(), List.of(
             new ShardWriter.Decided(request(1), answer(1, ran, List.of(CandidateStats.newBuilder().setVisits(0).build(),
-                CandidateStats.newBuilder().setVisits(5).setMeanValue(0.75f).build()))),
+                CandidateStats.newBuilder().setVisits(5).setMeanValue(0.75f).setDealValues(magicdosa.protocol.v1.DealValues
+                    .newBuilder().setCount(5).setMean(0.75f).setVariance(0.1875f)).build()))),
             new ShardWriter.Decided(request(2), withMulligan(answer(2, stopped, List.of())))),
             GameOver.newBuilder().setWinnerSeat(0).build());
         try (RootAllocator alloc = new RootAllocator();
@@ -128,6 +131,16 @@ class ShardSearchStatsTest {
             assertEquals(1, ((IntVector) root.getVector("search_copy_knowledge")).get(0));
             assertEquals(0, ((IntVector) root.getVector("search_copy_knowledge")).get(1));
             assertEquals(1, ((IntVector) root.getVector("search_common_deals")).get(0)); // shard schema 16
+            // shard schema 19 (docs/value-shape.md): the per-deal value spread, 0 / NaN without search or record
+            assertEquals(5, ((IntVector) root.getVector("search_deals_n")).get(0));
+            assertEquals(0, ((IntVector) root.getVector("search_deals_n")).get(1));
+            assertEquals(0.24f, ((Float4Vector) root.getVector("search_deals_var")).get(0), 1e-6);
+            assertEquals(1f, ((Float4Vector) root.getVector("search_deals_extreme")).get(0), 1e-6);
+            assertTrue(Float.isNaN(((Float4Vector) root.getVector("search_deals_mean")).get(1)));
+            assertEquals(List.of(0, 5), ((ListVector) root.getVector("cand_deals_n")).getObject(0));
+            List<?> dealVar = ((ListVector) root.getVector("cand_deals_var")).getObject(0);
+            assertTrue(Float.isNaN((Float) dealVar.get(0)));
+            assertEquals(0.1875f, (Float) dealVar.get(1), 1e-6);
             assertEquals(0, ((IntVector) root.getVector("search_common_deals")).get(1));
             assertEquals(magicdosa.protocol.v1.SearchNodeKey.SEARCH_NODE_KEY_CANONICAL_VALUE,
                 ((IntVector) root.getVector("search_node_key")).get(0));

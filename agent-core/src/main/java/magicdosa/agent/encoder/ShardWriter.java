@@ -57,19 +57,20 @@ public final class ShardWriter {
 
     private static final List<String> INT_COLS = List.of("game_number", "seat", "acting_seat", "decision_type", "step",
         "steps", "bundle_step", "decider", "prior", "search_skip_reason", "search_rollout", "search_horizon", "search_leaf_evaluation", "search_status", "search_tree_reuse", "kill_check", "kill_check_approximate", "search_algorithm", "search_gumbel_noise", "not_teacher_choice", "payment_format",
-        "search_gumbel_k", "search_q_normalize", "search_combat_leaf", "search_root_arms", "search_copy_knowledge", "search_node_key", "search_depth_max", "search_leaf_view", "search_carry", "search_common_deals", "search_leaf_value", "lbl_opp_next_kind", "lbl_opp_next_card", "lbl_opp_next_key", "lbl_opp_hand_valid", "row_kind", "game_turn", "chosen",
+        "search_gumbel_k", "search_q_normalize", "search_combat_leaf", "search_root_arms", "search_copy_knowledge", "search_node_key", "search_depth_max", "search_leaf_view", "search_carry", "search_common_deals", "search_leaf_value", "search_deals_n", "lbl_opp_next_kind", "lbl_opp_next_card", "lbl_opp_next_key", "lbl_opp_hand_valid", "row_kind", "game_turn", "chosen",
         "mull_hands6", "mull_hands5", "mull_hands4", "mull_cached", "mull_explored",
         "end_reason", "turns", "oov", "lbl_life_ended_1", "lbl_life_ended_2");
     private static final List<String> FLOAT_COLS = List.of("search_c_visit", "search_c_scale", "search_q_floor",
-        "search_q_floor_tree", "search_depth_mean", "search_prior_mix", "search_match_leverage", "mull_keep", "mull_v6", "mull_v5", "mull_v4",
+        "search_q_floor_tree", "search_depth_mean", "search_prior_mix", "search_match_leverage", "search_deals_mean", "search_deals_var",
+        "search_deals_below", "search_deals_above", "search_deals_extreme", "mull_keep", "mull_v6", "mull_v5", "mull_v4",
         "lbl_life_my_1", "lbl_life_opp_1", "lbl_life_my_2", "lbl_life_opp_2");
     private static final List<String> STRING_COLS = List.of("search_leaf_model", "search_leaf_model_sha256");
     private static final List<String> FLOAT_LISTS = List.of("global", "token_feat", "attr_value", "cand_feat", "deck_feat",
-        "visit_ratio", "cand_q", "cand_prior");
+        "visit_ratio", "cand_q", "cand_prior", "cand_deals_mean", "cand_deals_var");
     private static final List<String> INT_LISTS = List.of("token_kind", "token_card", "token_key", "attr_token",
         "attr_string", "rel_src", "rel_dst",
         "rel_kind", "deck_card", "deck_count", "deck_group", "cand_kind", "cand_ref0", "cand_ref1", "cand_card", "cand_key",
-        "cand_string", "priv_opp_hand", "priv_my_library", "priv_opp_library", "cand_visits", "lbl_opp_hand_hidden");
+        "cand_string", "priv_opp_hand", "priv_my_library", "priv_opp_library", "cand_visits", "lbl_opp_hand_hidden", "cand_deals_n");
 
     /**
      * Shard layout version (schema metadata {@code shard_schema_version}; Python's versions.SHARD_SCHEMA_VERSION). 2
@@ -124,7 +125,12 @@ public final class ShardWriter {
      * the end of the next game turn: {@link OppAction} kinds; passes, mana abilities and resolution choices are not
      * actions; card and key by vocabulary index, 0 where the kind has none) and lbl_opp_hand_hidden (the opponent's hand
      * cards hidden from the row seat at the decision, by vocabulary index, from the privileged block) with
-     * lbl_opp_hand_valid (1 when the row had a privileged record). Older shards: kind 0 (unknown), valid 0.
+     * lbl_opp_hand_valid (1 when the row had a privileged record). Older shards: kind 0 (unknown), valid 0. Also (protocol
+     * 50, user decision "측정에는 넣자", docs/value-shape.md, recording only) the spread of the root seat's per-deal
+     * simulation values, SearchRun.deal_values: search_deals_n, search_deals_mean, search_deals_var, search_deals_below,
+     * search_deals_above, search_deals_extreme (0 / NaN without search), and per candidate of the root step, parallel to
+     * cand_visits, CandidateStats.deal_values: cand_deals_n, cand_deals_mean, cand_deals_var (0 / NaN where not
+     * recorded). Older shards read 0 and NaN.
      */
     public static final int SHARD_SCHEMA_VERSION = 19;
 
@@ -568,6 +574,14 @@ public final class ShardWriter {
         r.put("search_common_deals", run != null && run.getCommonDeals() ? 1 : 0); // shard schema 16 (protocol 48)
         r.put("search_leaf_value", run == null ? 0 : run.getLeafValueValue()); // shard schema 18 (protocol 50)
         r.put("search_match_leverage", run == null ? 0f : run.getMatchLeverage()); // shard schema 18 (protocol 50)
+        // shard schema 19 (protocol 50, docs/value-shape.md): the per-deal value spread, recording only
+        boolean deals = run != null && run.hasDealValues() && run.getDealValues().getCount() > 0;
+        r.put("search_deals_n", deals ? run.getDealValues().getCount() : 0);
+        r.put("search_deals_mean", deals ? run.getDealValues().getMean() : Float.NaN);
+        r.put("search_deals_var", deals ? run.getDealValues().getVariance() : Float.NaN);
+        r.put("search_deals_below", deals ? run.getDealValues().getBelowHalf() : Float.NaN);
+        r.put("search_deals_above", deals ? run.getDealValues().getAboveHalf() : Float.NaN);
+        r.put("search_deals_extreme", deals ? run.getDealValues().getExtreme() : Float.NaN);
         r.put("search_depth_mean", run == null ? Float.NaN : run.getDepthMean());
         r.put("search_depth_max", run == null ? 0 : run.getDepthMax());
         r.put("search_leaf_view", run == null ? 0 : run.getLeafViewValue()); // shard schema 10 (protocol 37)
@@ -594,11 +608,21 @@ public final class ShardWriter {
         List<Integer> visits = new ArrayList<>();
         List<Float> meanQ = new ArrayList<>();
         List<Float> prior = new ArrayList<>();
+        List<Integer> dealsN = new ArrayList<>();
+        List<Float> dealsMean = new ArrayList<>();
+        List<Float> dealsVar = new ArrayList<>();
         for (magicdosa.protocol.v1.CandidateStats c : step.getCandidateStatsList()) {
             visits.add((int) Math.min(Integer.MAX_VALUE, c.getVisits()));
             meanQ.add(c.hasMeanValue() ? c.getMeanValue() : Float.NaN);
             prior.add(c.hasPrior() ? c.getPrior() : Float.NaN);
+            boolean dv = c.hasDealValues() && c.getDealValues().getCount() > 0;
+            dealsN.add(dv ? c.getDealValues().getCount() : 0);
+            dealsMean.add(dv ? c.getDealValues().getMean() : Float.NaN);
+            dealsVar.add(dv ? c.getDealValues().getVariance() : Float.NaN);
         }
+        r.put("cand_deals_n", dealsN);
+        r.put("cand_deals_mean", dealsMean);
+        r.put("cand_deals_var", dealsVar);
         r.put("cand_visits", visits);
         r.put("cand_q", meanQ);
         r.put("cand_prior", prior);

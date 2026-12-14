@@ -54,6 +54,12 @@ public final class SearchResult {
      * 1 with game value (recorded as 0, GAME).
      */
     public final double valueScale;
+    /**
+     * The root seat's per-deal simulation values over this search's backed-up simulations (docs/value-shape.md), and
+     * per root action (a member of an identical-candidate arm maps to its arm's). Recording only.
+     */
+    public final magicdosa.protocol.v1.DealValues dealValues;
+    private final Map<String, magicdosa.protocol.v1.DealValues> actionDealValues;
     /** Value of the root seat's position, the visit-weighted mean reward; NaN when nothing was backed up. */
     public final double rootValue;
     private final long[] visits;
@@ -126,6 +132,18 @@ public final class SearchResult {
         this.carried = b.carried;
         this.commonDeals = b.commonDeals;
         this.valueScale = b.valueScale;
+        this.dealValues = b.deals.proto();
+        Map<String, magicdosa.protocol.v1.DealValues> byAction = new java.util.HashMap<>();
+        for (Map.Entry<String, DealShape> e : b.armDeals.entrySet()) {
+            byAction.put(e.getKey(), e.getValue().proto());
+        }
+        for (Map.Entry<String, String> e : b.rootArms.entrySet()) {
+            DealShape arm = b.armDeals.get(e.getValue());
+            if (arm != null) {
+                byAction.put(e.getKey(), arm.proto());
+            }
+        }
+        this.actionDealValues = Collections.unmodifiableMap(byAction);
         // UCB1 reuse by its switch; Gumbel only when it carried a subtree
         this.treeReuse = b.carried || (TreeReuse.MODE == TreeReuse.Mode.ON && b.config.gumbel() == null);
         this.rootValue = rootValue;
@@ -174,6 +192,23 @@ public final class SearchResult {
             out.add(b.build());
         }
         return out;
+    }
+
+    /**
+     * {@link #candidateStats(Step)} of one of this search's steps, the decision's first (root) step with each
+     * candidate's {@link magicdosa.protocol.v1.CandidateStats#getDealValues() deal values} (docs/value-shape.md).
+     */
+    public List<magicdosa.protocol.v1.CandidateStats> stepCandidateStats(Step s) {
+        List<magicdosa.protocol.v1.CandidateStats> out = candidateStats(s);
+        if (steps.isEmpty() || s != steps.get(0)) {
+            return out;
+        }
+        List<magicdosa.protocol.v1.CandidateStats> withDeals = new ArrayList<>(out.size());
+        for (int i = 0; i < out.size(); i++) {
+            magicdosa.protocol.v1.DealValues d = actionDealValues.get(s.actions().get(i));
+            withDeals.add(d == null ? out.get(i) : out.get(i).toBuilder().setDealValues(d).build());
+        }
+        return withDeals;
     }
 
     /**
@@ -306,7 +341,8 @@ public final class SearchResult {
             .setCommonDeals(commonDeals)
             .setLeafValue(MatchValue.ON ? magicdosa.protocol.v1.LeafValue.LEAF_VALUE_MATCH
                 : magicdosa.protocol.v1.LeafValue.LEAF_VALUE_GAME)
-            .setMatchLeverage(MatchValue.ON ? (float) valueScale : 0f)).build();
+            .setMatchLeverage(MatchValue.ON ? (float) valueScale : 0f)
+            .setDealValues(dealValues)).build();
     }
 
     /**
@@ -402,6 +438,17 @@ public final class SearchResult {
 
         void valueScale(double s) {
             valueScale = s;
+        }
+
+        /** Per-deal values (docs/value-shape.md): all simulations, and by root arm (its representative action). */
+        final DealShape deals = new DealShape();
+        final Map<String, DealShape> armDeals = new java.util.HashMap<>();
+        Map<String, String> rootArms = Map.of();
+
+        /** A backed-up simulation's value {@code v} for the root seat, its root step on {@code arm}. Recording only. */
+        void deal(String arm, double v) {
+            deals.add(v);
+            armDeals.computeIfAbsent(arm, x -> new DealShape()).add(v);
         }
         long fullBudget;
         long depthSum, depthCount;
