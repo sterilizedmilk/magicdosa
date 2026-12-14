@@ -29,6 +29,7 @@ import java.util.Set;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * 12-02 (Rakdos mirror self-play on cee4ffb): a shadow identity swap ran while Nethergoyf was moving to the battlefield.
@@ -115,6 +116,89 @@ class SwapIdentityTest {
             "swapped, plotted and its turn in zone, exiledWith/by, the exiler's list, remembered, the other card in the library");
     }
 
+    /**
+     * 2026-12-14 e12 heap run (heap-2-g1 turn 17, a live shadow): an identity swap rewrote the battlefield, then the
+     * library. The battlefield's zone event was handled in between: it reported a tap change (the card now under the
+     * entity ID is untapped), the shadow reacted with another swap inside the library, rewritten from its list that
+     * still held the card just put on the battlefield; the swap's own library rewrite then left that card on the
+     * battlefield with the library as its zone, and the next observation threw (GameFacts.position). The session now
+     * handles the swap's zone events once both lists are rewritten. Here the client rewrites the library whenever the
+     * session sends something, as the shadow did.
+     */
+    @Test
+    void aSwapBetweenTwoZonesIsOneChangeForTheSession() throws Exception {
+        int[] result = new int[2];
+        List<String> wrong = new ArrayList<>();
+        onGameThread(() -> {
+            Game game = game();
+            ForgeGameSession session = session(game);
+            Player human = game.getPlayers().get(0);
+            Card tapped = null;
+            for (Card c : human.getCardsIn(ZoneType.Battlefield)) {
+                if (c.isTapped()) {
+                    tapped = c;
+                }
+            }
+            game.subscribeToEvents(session); // as after the handshake
+            session.zoneSync.snapshot(); // the stream starts, as at a turn start
+            long id = session.ids().idOf(tapped);
+            Client.onSend = () -> {
+                result[1]++;
+                Zone lib = human.getZone(ZoneType.Library);
+                List<Card> l = new ArrayList<>(lib.getCards());
+                java.util.Collections.reverse(l);
+                lib.setCards(l);
+            };
+            try {
+                result[0] = session.swapIdentity(id, session.keys().oracleIdByName("Mountain"), Set.of(), false);
+            } finally {
+                Client.onSend = null;
+            }
+            for (Player p : game.getPlayers()) {
+                for (ZoneType z : List.of(ZoneType.Library, ZoneType.Battlefield, ZoneType.Hand)) {
+                    for (Card c : p.getCardsIn(z)) {
+                        if (c.getZone() != p.getZone(z)) {
+                            wrong.add(c + " listed in " + p.getZone(z) + ", its zone " + c.getZone());
+                        }
+                    }
+                }
+            }
+            session.observation(0); // threw before: a card with the library as its zone that the library does not list
+        });
+        assertEquals(1, result[0], "the tapped Island and a library Mountain trade places");
+        assertTrue(result[1] > 0, "the session told the client something during the swap (the tap change)");
+        assertEquals(List.of(), wrong, "every card lists in the zone it says it is in");
+    }
+
+    /**
+     * 2026-12-14 heap-2-g1 turn 17: the real game surveilled a Birthing Ritual into the graveyard, and its ID was a Food
+     * token in the shadow, which was out of step. The identity swap traded the token with a library Birthing Ritual:
+     * the token went into the library. A token never was a hidden card: the swap now fails (-1, counted by the caller).
+     */
+    @Test
+    void aTokenNeverTradesIdentities() throws Exception {
+        int[] result = new int[1];
+        boolean[] stays = new boolean[1];
+        onGameThread(() -> {
+            Game game = game();
+            ForgeGameSession session = session(game);
+            Player human = game.getPlayers().get(0);
+            Card food = null;
+            for (Card c : human.getCardsIn(ZoneType.Battlefield)) {
+                if (c.isToken()) {
+                    food = c;
+                }
+            }
+            session.syncZones();
+            long id = session.ids().idOf(food);
+            result[0] = session.swapIdentity(id, session.keys().oracleIdByName("Island"), Set.of(), false);
+            stays[0] = session.cardOf(id) == food && food.isInZone(ZoneType.Battlefield)
+                && human.getCardsIn(ZoneType.Library).stream().noneMatch(Card::isToken);
+        });
+        assertEquals(-1, result[0], "a swap failure");
+        assertTrue(stays[0], "the token stays on the battlefield under its ID, no token in the library");
+    }
+
     private static Game game() throws Exception {
         Deck deck = DeckFiles.load(new File(System.getProperty("magicdosa.decks", "../../decks"), "IzzetProwess.dck"));
         List<RegisteredPlayer> ps = new ArrayList<>();
@@ -128,7 +212,7 @@ class SwapIdentityTest {
         game.setNoGUIUser();
         forge.game.GameState st = new forge.game.GameState() { };
         st.parse(Arrays.asList("turn=3", "activeplayer=ai", "activephase=MAIN1", "humanlife=20", "ailife=20",
-            "humanlibrary=Island;Mountain;Island", "ailibrary=Island;Mountain", "humanbattlefield=Mountain",
+            "humanlibrary=Island;Mountain;Island", "ailibrary=Island;Mountain", "humanbattlefield=Mountain;Island|Tapped;T:c_a_food_sac",
             "aibattlefield=Island"));
         st.applyToGame(game);
         return game;
@@ -162,6 +246,8 @@ class SwapIdentityTest {
     }
 
     private static final class Client implements DecisionClient {
+        static Runnable onSend;
+
         @Override
         public HelloReply hello(Hello hello) {
             return HelloReply.getDefaultInstance();
@@ -169,6 +255,9 @@ class SwapIdentityTest {
 
         @Override
         public void send(AdapterMessage message) {
+            if (onSend != null) {
+                onSend.run();
+            }
         }
 
         @Override

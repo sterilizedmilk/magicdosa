@@ -60,6 +60,12 @@ final class LibraryIdentity {
         if (a == null || oracle.isEmpty() || oracle.equals(session.keys.oracleId(a))) {
             return 0;
         }
+        if (a.isToken()) {
+            // a token was never a hidden card: a reveal naming another card under its ID means the shadow is out of step
+            // (2026-12-14 heap-2-g1 turn 17: the real Birthing Ritual surveilled into the graveyard had the ID of a Food
+            // token in the shadow, and the trade put the token into the library); a swap failure, counted by the caller
+            return -1;
+        }
         Player owner = a.getOwner();
         Card b = null;
         // a card of the same zone first: an effect under way holds the cards it looks at (a surveil), and a card
@@ -100,8 +106,10 @@ final class LibraryIdentity {
                     ca.set(ca.indexOf(a), c);
                     List<Card> cs = new ArrayList<>(sb.getCards());
                     cs.set(cs.indexOf(c), a);
-                    za.setCards(ca);
-                    sb.setCards(cs);
+                    session.asOneChange(() -> {
+                        za.setCards(ca);
+                        sb.setCards(cs);
+                    });
                     swapRemembered(a, c);
                     return 2;
                 }
@@ -140,8 +148,11 @@ final class LibraryIdentity {
             int ib = cb.indexOf(b);
             ca.set(ia, b);
             cb.set(ib, a);
-            za.setCards(ca);
-            zb.setCards(cb);
+            // one change: the session handles the zone events once both lists are rewritten (asOneChange)
+            session.asOneChange(() -> {
+                za.setCards(ca);
+                zb.setCards(cb);
+            });
         }
         swapRemembered(a, b);
     }
