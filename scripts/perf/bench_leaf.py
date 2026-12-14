@@ -95,8 +95,8 @@ def main(argv):
     names = {g: shards.feature_names(table, g) for g in ("global", "token", "candidate")}
     ck = widen(ck, names)
     from magicdosa.finetune import check_checkpoint
-    if ck.get("model_version") == 3 and versions.MODEL_VERSION == 4:
-        ck["model_version"] = 4  # model 4 adds only zero-output parts, filled below
+    if ck.get("model_version") == 3 and versions.MODEL_VERSION >= 4:
+        ck["model_version"] = versions.MODEL_VERSION  # model 4 adds only zero-output parts, filled below; 5 no weights
     check_checkpoint(ck, checkpoint, names)
     deck = shards.feature_names(table, "deck") if "deck_features" in shards.metadata(table) else []
     if deck:

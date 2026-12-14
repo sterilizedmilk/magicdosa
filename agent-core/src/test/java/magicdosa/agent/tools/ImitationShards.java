@@ -337,7 +337,20 @@ public final class ImitationShards {
             meta.put("boundary_rows", String.join(",", perSeat));
             meta.put("boundary_shadow_error", String.join(" | ", stopped));
         }
-        writer.write(hello, decided, boundaries, withPrivileged, meta);
+        // shard schema 19: the opponent next-action labels from each agent seat's logged event stream
+        Map<Integer, List<ShardWriter.OppAction>> oppActions = new java.util.HashMap<>();
+        for (int seat : header.getAgentSeatsList()) {
+            oppActions.put(seat, new ArrayList<>());
+        }
+        for (LogRecord r : all) {
+            if (r.hasEvent() && oppActions.containsKey(r.getEvent().getViewerSeat())) {
+                ShardWriter.OppAction a = writer.oppAction(r.getEvent());
+                if (a != null) {
+                    oppActions.get(r.getEvent().getViewerSeat()).add(a);
+                }
+            }
+        }
+        writer.write(hello, decided, boundaries, withPrivileged, meta, oppActions);
         return new long[] {decided.size(), rebuilt, skipped, boundaries.size(), errors, stamped, differ};
     }
 

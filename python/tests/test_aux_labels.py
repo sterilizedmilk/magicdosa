@@ -90,3 +90,63 @@ def test_finetune_with_aux_heads(table, config, tmp_path):
     assert ck["config"]["aux_life"] and ck["config"]["aux_match"]
     net, _ = finetune.load_net(out / "best.pt")
     assert hasattr(net, "life") and hasattr(net, "match")
+
+
+def _with_opp_labels(table):
+    """The fixture with shard-schema-19 labels: every row's opponent casts its first deck card next, rows alternate
+    with an unknown kind, and the hidden hand holds every other hand-prior card."""
+    from magicdosa import shards
+    from magicdosa.model import DECK_HAND_PRIOR
+    n = table.num_rows
+    deck_card = [table.column("deck_card")[i].as_py() for i in range(n)]
+    deck_group = [table.column("deck_group")[i].as_py() for i in range(n)]
+    kind = np.where(np.arange(n) % 2 == 0, aux_labels.OPP_CAST, 0)
+    card = np.array([dc[0] if dc else 0 for dc in deck_card])
+    hidden = [[c for j, (c, g) in enumerate(zip(dc, dg)) if g == DECK_HAND_PRIOR and j % 2 == 0]
+              for dc, dg in zip(deck_card, deck_group)]
+    for name, values in (("lbl_opp_next_kind", kind), ("lbl_opp_next_card", card), ("lbl_opp_next_key", np.zeros(n)),
+                         ("lbl_opp_hand_valid", np.ones(n))):
+        table = table.append_column(pa.field(name, pa.int32(), nullable=False), pa.array(values.astype(np.int32)))
+    return table.append_column("lbl_opp_hand_hidden", pa.array(hidden, pa.list_(pa.int32()))), shards
+
+
+def test_opponent_heads_learn_through_the_encoder(table, config):
+    torch = pytest.importorskip("torch")
+    from magicdosa.model import PlayNet, add_aux_heads
+    t, _ = _with_opp_labels(table)
+    assert (aux_labels.opp_next_targets(table)[:, 0] == 0).all()     # older shards: unknown
+    assert not aux_labels.opp_hand_valid(table).any()
+    net = PlayNet(config)
+    add_aux_heads(net, False, False, opp_next=True, opp_hand=True)
+    rows = np.arange(min(8, t.num_rows))
+    aux = {"life": np.full((t.num_rows, 4), np.nan, np.float32), "match": np.full(t.num_rows, np.nan, np.float32),
+           "opp_next": aux_labels.opp_next_targets(t)}
+    b = finetune.batch(t, rows, aux=aux)
+    out = finetune.losses(net, b)
+    assert out["n_opp_kind"] == int((aux["opp_next"][rows, 0] > 0).sum())
+    assert torch.isfinite(out["aux_opp_next"])
+    (out["aux_opp_next"] + out.get("aux_opp_hand", 0)).backward()
+    assert net.encoder.card.weight.grad is not None and net.opp_kind[0].weight.grad is not None
+    rep = finetune.opp_report(net, t, np.arange(t.num_rows))
+    assert rep["rows_opp_kind"] == int((aux["opp_next"][:, 0] > 0).sum())
+    # the sample shard predates the hand prior: make its first deck tokens prior tokens, the hidden hand their cards
+    from magicdosa.model import DECK_HAND_PRIOR
+    x = b["inputs"]
+    x["deck_group"][:, :4] = np.where(x["deck_mask"][:, :4], DECK_HAND_PRIOR, x["deck_group"][:, :4])
+    hidden = [sorted({int(c) for c in x["deck_card"][i, :4:2][x["deck_mask"][i, :4:2]]}) for i in range(len(rows))]
+    t2 = t.drop_columns(["lbl_opp_hand_hidden"]).append_column(
+        "lbl_opp_hand_hidden", pa.array(hidden + [[]] * (t.num_rows - len(rows)), pa.list_(pa.int32())))
+    y, m = aux_labels.opp_hand_labels(t2, rows, x["deck_card"], x["deck_group"], x["deck_mask"])
+    assert m.sum() == x["deck_mask"][:, :4].sum() and y[m].sum() >= x["deck_mask"][:, :4:2].sum() > 0
+    b["targets"]["aux_opp_hand"], b["targets"]["aux_opp_hand_mask"] = y, m
+    net.zero_grad()
+    out = finetune.losses(net, b)
+    assert out["n_opp_hand"] == int(m.sum()) and torch.isfinite(out["aux_opp_hand"])
+    out["aux_opp_hand"].backward()
+    assert net.opp_hand[0].weight.grad.abs().sum() > 0 and net.encoder.deck_feat.weight.grad is not None
+
+
+def test_calibration():
+    c = aux_labels.calibration(np.array([0.1, 0.1, 0.9, 0.9]), np.array([0, 0, 1, 1]))
+    assert c["n"] == 4 and abs(c["ece"] - 0.1) < 1e-9 and c["rate"] == 0.5
+    assert abs(c["log_loss"] - (-np.log(0.9))) < 1e-9

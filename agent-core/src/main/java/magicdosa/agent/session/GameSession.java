@@ -32,6 +32,8 @@ public final class GameSession {
     private boolean over;
     /** The shadow Forge AI policy's live shadow of this game, or null (agent-core without that policy). */
     private final magicdosa.agent.shadow.LiveShadow shadow;
+    /** Shard schema 19: per agent seat, the opponent actions its event stream showed (only while shards are written). */
+    private final Map<Integer, java.util.List<magicdosa.agent.encoder.ShardWriter.OppAction>> oppActions = new HashMap<>();
 
     GameSession(Agent agent, Hello hello, Policy policy) {
         this.agent = agent;
@@ -88,6 +90,14 @@ public final class GameSession {
         }
         lastSeq.put(e.getViewerSeat(), e.getSeq());
         events++;
+        if (agent.shards() != null) {
+            var a = agent.shards().oppAction(e);
+            java.util.List<magicdosa.agent.encoder.ShardWriter.OppAction> seen =
+                oppActions.computeIfAbsent(e.getViewerSeat(), s -> new java.util.ArrayList<>());
+            if (a != null) {
+                seen.add(a);
+            }
+        }
         if (shadow != null) {
             shadow.event(e);
         }
@@ -165,13 +175,14 @@ public final class GameSession {
                 agent.shards().write(hello, decided, shadow == null ? java.util.List.of() : shadow.boundaryHeaders(), g,
                     shadow == null ? java.util.Map.of()
                     : java.util.Map.of("reproducible", String.valueOf(shadow.reproducible()),
-                        "shadow_error", shadow.shadowErrorLine()));
+                        "shadow_error", shadow.shadowErrorLine()), oppActions);
                 agent.shardWritten(true);
             } catch (java.io.IOException | RuntimeException e) {
                 agent.shardWritten(false);
                 System.err.println("agent-core: shard of " + hello.getGameId() + " not written: " + e);
             }
             decided.clear();
+            oppActions.clear();
         }
         agent.finished(this, events, decisions);
     }

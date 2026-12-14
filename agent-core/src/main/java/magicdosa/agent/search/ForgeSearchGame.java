@@ -213,6 +213,10 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
      */
     public ForgeSearchGame withNetworkLeaf(magicdosa.agent.model.Evaluator network,
                                            magicdosa.agent.model.NetworkCache previousCache) {
+        if (MatchValue.ON && network != null && !network.hasMatchValue()) {
+            throw new IllegalArgumentException("-Dmagicdosa.search.leafValue=match: the leaf model has no match-result head"
+                + " (match_value output, model 5; docs/match-value.md)");
+        }
         this.leafNetwork = network;
         this.netCache = network == null ? null : new magicdosa.agent.model.NetworkCache(network,
             magicdosa.agent.model.NetworkCache.MODE, previousCache);
@@ -551,7 +555,33 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
     private double seatValue(ForgeGameSession s, Game copy, int seat, int prioritySeat, magicdosa.protocol.v1.Step step,
                              String caller) {
         DecisionRequest r = BoundaryHeader.request(s, copy, root.getGameId(), seat, prioritySeat, step);
-        return net(caller).evaluate(r, List.of(0), List.of()).value();
+        return leaf(net(caller).evaluate(r, List.of(0), List.of()));
+    }
+
+    /**
+     * A network answer as a leaf value for the answer's seat: P(win this game), or with
+     * {@code -Dmagicdosa.search.leafValue=match} the match-result head's P(win the match) (docs/match-value.md).
+     */
+    private static double leaf(magicdosa.agent.model.Evaluator.Evaluation e) {
+        return MatchValue.of(e);
+    }
+
+    /** The root seat's games won and the opponent's, before this game (match value, docs/match-value.md). */
+    private int[] rootScore() {
+        return MatchValue.score(root, rootSeat);
+    }
+
+    /**
+     * Match value: the root's leverage L (how much this game moves the match), by which the Gumbel floors are scaled so
+     * they keep their meaning in game-value units; 1 with game value.
+     */
+    @Override
+    public double valueScale() {
+        if (!MatchValue.ON) {
+            return 1;
+        }
+        int[] s = rootScore();
+        return MatchValue.leverage(s[0], s[1]);
     }
 
     /**
@@ -1080,7 +1110,7 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
         if (leafNetwork == null || playout()) {
             return Double.NaN;
         }
-        return rootEvaluation().value();
+        return leaf(rootEvaluation());
     }
 
     /** The leaf network's policy over the root's first step (the same evaluation as {@link #rootValue()}). */
@@ -1689,10 +1719,16 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
         if (copy.isGameOver()) {
             count("game over");
             GameOutcome o = copy.getOutcome();
-            if (o == null || o.isDraw() || o.getWinningLobbyPlayer() == null) {
-                return 0.5;
+            double result = o == null || o.isDraw() || o.getWinningLobbyPlayer() == null ? 0.5
+                : o.getWinningLobbyPlayer() == me.getLobbyPlayer() ? 1 : 0;
+            if (MatchValue.ON) {
+                int[] s = rootScore(); // me is the root seat
+                return MatchValue.afterGame(s[0], s[1], result);
             }
-            return o.getWinningLobbyPlayer() == me.getLobbyPlayer() ? 1 : 0;
+            return result;
+        }
+        if (MatchValue.ON) {
+            throw new IllegalStateException("leafValue=match values leaves by the network only, never Forge's score");
         }
         Player opp = me.getWeakestOpponent();
         GameStateEvaluator ev = new GameStateEvaluator();
@@ -2942,7 +2978,7 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
                     long tn = magicdosa.agent.Timing.start();
                     // the asked seat's own request only where it is the value (the root seat's, or the old view)
                     double v = r.getSeat() == rootSeat || !LEAF_ROOT_VIEW
-                        ? net("cut").evaluate(CombatFeatures.attach(r, copyGame, session), stepCandidates, List.of()).value()
+                        ? leaf(net("cut").evaluate(CombatFeatures.attach(r, copyGame, session), stepCandidates, List.of()))
                         : Double.NaN;
                     leafValue = leafFor(r, session, copyGame, v, combatPlayout ? "combat" : playout() ? "playout"
                         : turnPlayout ? "turn-playout-cut" : "horizon");
@@ -3237,7 +3273,7 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
                         if (r.getSeat() == rootSeat || !LEAF_ROOT_VIEW || (policyPrior && !lazyPublic)) {
                             magicdosa.agent.model.Evaluator.Evaluation e =
                                 net("exit").evaluate(CombatFeatures.attach(r, copyGame, session), stepCandidates, chosen);
-                            v = e.value();
+                            v = leaf(e);
                             if (policyPrior && !lazyPublic) {
                                 chooser.leafPriors(e.priors()); // the new node's prior, from this same evaluation
                             }

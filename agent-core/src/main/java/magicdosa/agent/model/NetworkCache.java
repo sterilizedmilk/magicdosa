@@ -111,6 +111,11 @@ public final class NetworkCache {
             }
 
             @Override
+            public boolean hasMatchValue() {
+                return network.hasMatchValue();
+            }
+
+            @Override
             public void close() {
                 // the search does not own the network
             }
@@ -159,7 +164,7 @@ public final class NetworkCache {
 
     /** The stored answer's own priors array: no caller can change what the cache holds. */
     private static Evaluator.Evaluation copy(Evaluator.Evaluation e) {
-        return new Evaluator.Evaluation(e.priors().clone(), e.value());
+        return new Evaluator.Evaluation(e.priors().clone(), e.value(), e.matchValue());
     }
 
     /** This search's counts, "caller type" to {calls, hits}. */

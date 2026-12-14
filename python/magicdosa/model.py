@@ -54,6 +54,9 @@ class ModelConfig:
     # training-only auxiliary heads of encoder 12 item 4 (magicdosa.aux_labels, user 12-13); never exported
     aux_life: bool = False             # life /20 of both seats at the next two game turns' starts
     aux_match: bool = False            # the row seat's Bo3 match result
+    # training-only opponent heads (user 12-14 "상대헤드는 넣고 지켜보자", shard schema 19); never exported
+    aux_opp_next: bool = False         # the opponent's next action: kind, card, ability key
+    aux_opp_hand: bool = False         # per name of the hand prior: is a copy in the opponent's hidden hand
     extra: Dict[str, int] = field(default_factory=dict)
     # Input ablations (gen0 comparison runs, 2026-12-02): the network ignores these inputs, in training and in the
     # exported ONNX alike (the masking is part of forward). Feature columns are zeroed; tokens of the dropped kinds
@@ -233,18 +236,32 @@ class PolicyHead(nn.Module):
         return self.out(torch.nn.functional.gelu(h)).squeeze(-1)          # [B, C]
 
 
-def add_aux_heads(net, life: bool, match: bool) -> None:
-    """Adds the training-only life and match heads a network does not have yet (encoder 12 item 4), and records them
-    in its config. Not called by forward(), so the ONNX export has neither."""
+OPP_KINDS = 7                # shard schema 19 lbl_opp_next_kind: 0 unknown, 1 cast, 2 activate, 3 land, 4 attack,
+                             # 5 block, 6 none
+
+
+def add_aux_heads(net, life: bool, match: bool, opp_next: bool = False, opp_hand: bool = False) -> None:
+    """Adds the training-only heads a network does not have yet (life and match: encoder 12 item 4; the opponent's next
+    action and hand: user 12-14), and records them in its config. Not called by forward(); the ONNX export carries the
+    match head as the `match_value` output (model 5, docs/match-value.md), never the others."""
     import dataclasses
     d = net.config.d_model
     # a new config object: the caller's (a checkpoint's, a test fixture's) is not changed
     net.config = dataclasses.replace(net.config, aux_life=net.config.aux_life or life,
-                                     aux_match=net.config.aux_match or match)
+                                     aux_match=net.config.aux_match or match,
+                                     aux_opp_next=net.config.aux_opp_next or opp_next,
+                                     aux_opp_hand=net.config.aux_opp_hand or opp_hand)
     if net.config.aux_life and not hasattr(net, "life"):
         net.life = nn.Sequential(nn.Linear(d, d), nn.GELU(), nn.Linear(d, 4))
     if net.config.aux_match and not hasattr(net, "match"):
         net.match = nn.Sequential(nn.Linear(d, d), nn.GELU(), nn.Linear(d, 1))
+    if net.config.aux_opp_next and not hasattr(net, "opp_kind"):
+        # card and key scored against the shared embedding tables (a query per row, dot product per vocabulary row)
+        net.opp_kind = nn.Sequential(nn.Linear(d, d), nn.GELU(), nn.Linear(d, OPP_KINDS))
+        net.opp_card = nn.Sequential(nn.Linear(d, d), nn.GELU(), nn.Linear(d, d))
+        net.opp_key = nn.Sequential(nn.Linear(d, d), nn.GELU(), nn.Linear(d, d))
+    if net.config.aux_opp_hand and not hasattr(net, "opp_hand"):
+        net.opp_hand = nn.Sequential(nn.Linear(2 * d, d), nn.GELU(), nn.Linear(d, 1))
 
 
 class PlayNet(nn.Module):
@@ -274,7 +291,7 @@ class PlayNet(nn.Module):
         if c.aux_outcome:
             from .outcome import N_CLASSES
             self.outcome = nn.Sequential(nn.Linear(d, d), nn.GELU(), nn.Linear(d, N_CLASSES))
-        add_aux_heads(self, c.aux_life, c.aux_match)
+        add_aux_heads(self, c.aux_life, c.aux_match, c.aux_opp_next, c.aux_opp_hand)
 
     def life_out(self, pooled: Tensor) -> Tensor:
         """[B, 4] life /20 (aux_labels.LIFE_COLUMNS order) of the auxiliary life head (aux_life only)."""
@@ -283,6 +300,21 @@ class PlayNet(nn.Module):
     def match_logit(self, pooled: Tensor) -> Tensor:
         """[B] logit of P(the row seat wins the match), draws as 0.5 (aux_match only)."""
         return self.match(pooled).squeeze(-1)
+
+    def opp_next_logits(self, pooled: Tensor):
+        """(kind [B, OPP_KINDS], card [B, card rows], key [B, ability rows]) logits of the opponent next-action head
+        (aux_opp_next only); the card and key scores are dot products with the shared embeddings."""
+        e = self.encoder
+        return (self.opp_kind(pooled), self.opp_card(pooled) @ e.card.weight.t(),
+                self.opp_key(pooled) @ e.key.weight.t())
+
+    def opp_hand_logits(self, x: Mapping[str, Tensor], pooled: Tensor) -> Tensor:
+        """[B, D] logit of "a copy of this deck token's card is in the opponent's hidden hand" for every deck token
+        (aux_opp_hand only; meaningful on the hand prior's tokens, deck group DECK_HAND_PRIOR)."""
+        e = self.encoder
+        tok = e.card(x["deck_card"]) + e.deck_feat(x["deck_feat"])
+        ctx = pooled.unsqueeze(1).expand(-1, tok.shape[1], -1)
+        return self.opp_hand(torch.cat([ctx, tok], dim=-1)).squeeze(-1)
 
     def outcome_logits(self, pooled: Tensor) -> Tensor:
         """[B, outcome.N_CLASSES] logits of the auxiliary outcome head (aux_outcome only)."""
@@ -347,14 +379,18 @@ class Critic(nn.Module):
 
 
 class ExportWrapper(nn.Module):
-    """Positional-argument view of PlayNet for ONNX export (input order = shards.MODEL_INPUTS)."""
+    """Positional-argument view of PlayNet for ONNX export (input order = shards.MODEL_INPUTS). With `match` (model 5,
+    docs/match-value.md) a third output: P(the deciding seat wins the match) of the match-result head."""
 
-    def __init__(self, net: PlayNet):
+    def __init__(self, net: PlayNet, match: bool = False):
         super().__init__()
         self.net = net
+        self.match = match
 
     def forward(self, *args: Tensor):
-        logits, value, _ = self.net(dict(zip(MODEL_INPUTS, args)))
+        logits, value, pooled = self.net(dict(zip(MODEL_INPUTS, args)))
+        if self.match:
+            return logits, value, torch.sigmoid(self.net.match_logit(pooled))
         return logits, value
 
 

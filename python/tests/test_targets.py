@@ -145,3 +145,19 @@ def test_completed_q_counts_an_arm_once():
     two_arms = targets.completed_q([[6, 6]], [[0.4, 0.6]], [0.5], [[True, True]])[0]
     assert np.allclose(p[0], [two_arms[0] / 2, two_arms[0] / 2, two_arms[1]], atol=1e-6)
     assert np.isclose(p.sum(), 1)
+
+
+def test_match_value_rows_scale_the_floor_by_their_leverage():
+    """Shard schema 18 (docs/match-value.md): a match-value row's Q is 0.5 L v + c; with the floor scaled by L it gives
+    the target its game-value twin gives with the plain floor (a number, or one floor per row)."""
+    n = np.array([[10, 10, 10]] * 2, np.float64)
+    q_game = np.array([[0.50, 0.51, 0.49]] * 2)
+    lev = np.array([1.0, 0.5])
+    q = 0.25 + lev[:, None] * q_game
+    mask = np.ones((2, 3), bool)
+    root = np.full(2, np.nan)
+    game = targets.completed_q(n, q_game, root, mask, q_floor=0.05)
+    match = targets.completed_q(n, q, root, mask, q_floor=0.05 * lev)
+    assert np.allclose(game, match, atol=1e-6)
+    unscaled = targets.completed_q(n, q, root, mask, q_floor=0.05)
+    assert not np.allclose(game[1], unscaled[1], atol=1e-3)

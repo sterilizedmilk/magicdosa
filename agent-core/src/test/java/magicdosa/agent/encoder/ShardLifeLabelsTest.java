@@ -70,7 +70,7 @@ class ShardLifeLabelsTest {
                 .setReason(magicdosa.protocol.v1.GameEndReason.GAME_END_REASON_LIFE).build());
         try (RootAllocator alloc = new RootAllocator();
              ArrowFileReader r = new ArrowFileReader(FileChannel.open(file), alloc, ZstdCodec.factory(3))) {
-            assertEquals("17", r.getVectorSchemaRoot().getSchema().getCustomMetadata().get("shard_schema_version"));
+            assertEquals(String.valueOf(ShardWriter.SHARD_SCHEMA_VERSION), r.getVectorSchemaRoot().getSchema().getCustomMetadata().get("shard_schema_version"));
             r.loadNextBatch();
             VectorSchemaRoot root = r.getVectorSchemaRoot();
             Float4Vector my1 = (Float4Vector) root.getVector("lbl_life_my_1");
