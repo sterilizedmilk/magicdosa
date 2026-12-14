@@ -64,9 +64,11 @@ def match_key_of(path: Path, runs: Sequence[Path | str]) -> str:
 
 
 def aux_targets(table, keys: Sequence[str]) -> Dict[str, np.ndarray]:
-    """Encoder 12 item 4 labels of every row of `table` (magicdosa.aux_labels): life [rows, 4] and match result."""
+    """Auxiliary labels of every row of `table` (magicdosa.aux_labels): life [rows, 4] and match result (encoder 12
+    item 4), the opponent's next action [rows, 3] (user 12-14; the hand labels are per batch, aux_labels.opp_hand_labels)."""
     from . import aux_labels
-    return {"life": aux_labels.life_targets(table), "match": aux_labels.match_results(table, keys)}
+    return {"life": aux_labels.life_targets(table), "match": aux_labels.match_results(table, keys),
+            "opp_next": aux_labels.opp_next_targets(table)}
 
 
 def not_training_data(parts: Sequence[str]) -> bool:
@@ -240,9 +242,13 @@ def batch(table, rows: np.ndarray, value_only: bool = False,
             prior = _list(table, "cand_prior", rows, width, np.nan, np.float64)[pm]
             root = table.column("search_root_value").to_numpy()[rows][pm].astype(np.float64)
             rep = targets.representatives(cls[pm], mask[pm])      # one candidate per root arm
+            # match value (shard schema 18, docs/match-value.md): Q in match units, the floor scaled by the root's
+            # leverage as the search scaled it, so it keeps its meaning in game-value units
+            lev = table.column("search_match_leverage").to_numpy()[rows][pm].astype(np.float64)
+            floor = target.get("q_floor", 0.0) * np.where(lev > 0, lev, 1.0)
             arm = targets.completed_q(n_all[pm], q_all[pm], root, rep, logits=prior, c_visit=target["c_visit"],
                                       c_scale=target["c_scale"], q_normalize=target.get("q_normalize", True),
-                                      q_floor=target.get("q_floor", 0.0))
+                                      q_floor=floor)
             pt[pm] = targets.split_classes(arm, cls[pm], mask[pm])
     result, vmask = y["result"], y["value_mask"]
     if vt is not None:   # (result per row, value mask per row) of the table under a value_target.Spec (training)
@@ -252,6 +258,12 @@ def batch(table, rows: np.ndarray, value_only: bool = False,
     if aux is not None:   # encoder 12 item 4 (aux_targets of the whole table)
         out["aux_life"] = aux["life"][rows]
         out["aux_match"] = aux["match"][rows]
+        if "opp_next" in aux:
+            from . import aux_labels
+            x = b["inputs"]
+            out["aux_opp_next"] = aux["opp_next"][rows]
+            out["aux_opp_hand"], out["aux_opp_hand_mask"] = aux_labels.opp_hand_labels(
+                table, rows, x["deck_card"], x["deck_group"], x["deck_mask"])
     return {"inputs": b["inputs"], "targets": out}
 
 
@@ -279,7 +291,8 @@ def losses(net, b):
     import torch
     import torch.nn.functional as F
     from .model import to_tensors
-    logits, value, pooled = net(to_tensors(b["inputs"]))
+    x = to_tensors(b["inputs"])
+    logits, value, pooled = net(x)
     y = b["targets"]
     pm = torch.from_numpy(y["policy_mask"])
     vm = torch.from_numpy(y["value_mask"])
@@ -290,11 +303,11 @@ def losses(net, b):
     value_loss = (bce * vm).sum() / vm.sum().clamp(min=1)
     out = {"policy": policy, "value": value_loss, "logits": logits, "value_out": value,
            "n_policy": int(pm.sum()), "n_value": int(vm.sum())}
-    out.update(aux_losses(net, pooled, y))
+    out.update(aux_losses(net, pooled, y, x))
     return out
 
 
-def aux_losses(net, pooled, y) -> Dict[str, object]:
+def aux_losses(net, pooled, y, x=None) -> Dict[str, object]:
     """Encoder 12 item 4 (training only): smooth L1 of the life head on life /20 (masked where NaN) and BCE of the
     match head on the match result (draws 0.5, masked where NaN), for the heads the network has and the targets the
     batch carries."""
@@ -311,7 +324,81 @@ def aux_losses(net, pooled, y) -> Dict[str, object]:
         m = ~torch.isnan(t)
         bce = F.binary_cross_entropy_with_logits(net.match_logit(pooled), torch.nan_to_num(t), reduction="none")
         out["aux_match"] = (bce * m).sum() / m.sum().clamp(min=1)
+    if getattr(net.config, "aux_opp_next", False) and "aux_opp_next" in y:
+        out.update(opp_next_losses(net, pooled, y["aux_opp_next"]))
+    if getattr(net.config, "aux_opp_hand", False) and "aux_opp_hand" in y and x is not None:
+        t = torch.from_numpy(y["aux_opp_hand"])
+        m = torch.from_numpy(y["aux_opp_hand_mask"]).float()
+        bce = F.binary_cross_entropy_with_logits(net.opp_hand_logits(x, pooled), t, reduction="none")
+        out["aux_opp_hand"] = (bce * m).sum() / m.sum().clamp(min=1)
+        out["n_opp_hand"] = int(m.sum())
     return out
+
+
+def opp_next_losses(net, pooled, lab: np.ndarray) -> Dict[str, object]:
+    """The opponent next-action head (user 12-14): cross-entropy of the kind on rows with a known kind, of the card on
+    cast and land rows, of the ability key on activate rows; `aux_opp_next` is their sum (each a masked mean)."""
+    import torch
+    import torch.nn.functional as F
+    from . import aux_labels
+    lab = torch.from_numpy(np.asarray(lab, np.int64))
+    kind, card, key = lab[:, 0], lab[:, 1], lab[:, 2]
+    k_logits, c_logits, a_logits = net.opp_next_logits(pooled)
+
+    def masked(logits, target, m):
+        ce = F.cross_entropy(logits, torch.where(m, target, torch.zeros_like(target)), reduction="none")
+        return (ce * m.float()).sum() / m.float().sum().clamp(min=1), int(m.sum())
+
+    lk, nk = masked(k_logits, kind, kind > 0)
+    lc, nc = masked(c_logits, card, ((kind == aux_labels.OPP_CAST) | (kind == aux_labels.OPP_LAND)) & (card > 0))
+    la, na = masked(a_logits, key, (kind == aux_labels.OPP_ACTIVATE) & (key > 0))
+    return {"aux_opp_next": lk + lc + la, "aux_opp_kind": lk, "aux_opp_card": lc, "aux_opp_key": la,
+            "n_opp_kind": nk, "n_opp_card": nc, "n_opp_key": na}
+
+
+def opp_report(net, table, rows: np.ndarray) -> Dict[str, object]:
+    """The opponent heads on `rows` (user 12-14, watched, not gated): each loss with its row count, and the hand head's
+    calibration (log-loss, ECE) against the uniform per-card prior's own P(at least one copy) (e12_prior_any) on the
+    same tokens. Empty for a network without the heads."""
+    import torch
+    from . import aux_labels, shards
+    from .model import to_tensors
+    if not (getattr(net.config, "aux_opp_next", False) or getattr(net.config, "aux_opp_hand", False)):
+        return {}
+    aux = {"opp_next": aux_labels.opp_next_targets(table)}
+    deck_names = shards.feature_names(table, "deck") if "deck_features" in shards.metadata(table) else []
+    j_any = deck_names.index(aux_labels.PRIOR_ANY) if aux_labels.PRIOR_ANY in deck_names else None
+    sums: Dict[str, float] = {}
+    counts: Dict[str, int] = {}
+    p_head, p_prior, y_all = [], [], []
+    net.eval()
+    with torch.no_grad():
+        for b in batches(table, rows, 512, None, shuffle=False, value_only=True,
+                         aux={"life": np.full((table.num_rows, 4), np.nan, np.float32),
+                              "match": np.full(table.num_rows, np.nan), **aux}):
+            x = to_tensors(b["inputs"])
+            _, _, pooled = net(x)
+            y = b["targets"]
+            out = aux_losses(net, pooled, y, x)
+            for name, n_key in (("aux_opp_kind", "n_opp_kind"), ("aux_opp_card", "n_opp_card"),
+                                ("aux_opp_key", "n_opp_key"), ("aux_opp_hand", "n_opp_hand")):
+                if name in out and out[n_key]:
+                    sums[name] = sums.get(name, 0.0) + float(out[name]) * out[n_key]
+                    counts[name] = counts.get(name, 0) + out[n_key]
+            if "aux_opp_hand" in out:
+                m = y["aux_opp_hand_mask"]
+                p_head.append(torch.sigmoid(net.opp_hand_logits(x, pooled)).numpy()[m])
+                y_all.append(y["aux_opp_hand"][m])
+                if j_any is not None:
+                    p_prior.append(b["inputs"]["deck_feat"][..., j_any][m])
+    rep: Dict[str, object] = {name[4:]: sums[name] / counts[name] for name in sums}
+    rep.update({"rows_" + name[4:]: counts[name] for name in counts})
+    if y_all:
+        y = np.concatenate(y_all)
+        rep["opp_hand_head"] = aux_labels.calibration(np.concatenate(p_head), y)
+        if p_prior:
+            rep["opp_hand_prior"] = aux_labels.calibration(np.concatenate(p_prior), y)
+    return rep
 
 
 def auc(score: np.ndarray, label: np.ndarray) -> float:
@@ -473,7 +560,7 @@ def check_checkpoint(ck: Dict, path, features: Dict[str, Sequence[str]] | None =
     whose widths match but whose columns mean something else would otherwise run silently misaligned (pre-gen0
     audit S4)."""
     from . import versions
-    if ck.get("model_version") != versions.MODEL_VERSION:
+    if ck.get("model_version") not in versions.SAME_WEIGHTS_MODELS:
         raise ValueError(f"{path}: model_version {ck.get('model_version')}, expected {versions.MODEL_VERSION}")
     if ck.get("encoder_version") != versions.ENCODER_VERSION:
         raise ValueError(f"{path}: encoder_version {ck.get('encoder_version')}, expected {versions.ENCODER_VERSION}")
@@ -574,6 +661,11 @@ def main(argv: Iterable[str] | None = None) -> None:
                         "after a with/without comparison (plan Q9)")
     p.add_argument("--aux-match-weight", type=float, default=0.0,
                    help="encoder 12 item 4: weight of the training-only match-result head (proposal 0.25; 0: no head)")
+    p.add_argument("--aux-opp-next-weight", type=float, default=0.1,
+                   help="user 12-14 (상대헤드는 넣고 지켜보자): weight of the training-only opponent next-action head "
+                        "(0: no head); watched, not gated")
+    p.add_argument("--aux-opp-hand-weight", type=float, default=0.1,
+                   help="user 12-14: weight of the training-only opponent hidden-hand head (0: no head)")
     p.add_argument("--seed", type=int, default=1)
     p.add_argument("--allow-no-explore-mulligan", action="store_true",
                    help="train on self-play runs that did not play the league's exploration mulligans (2026-12-13 check)")
@@ -614,7 +706,7 @@ def main(argv: Iterable[str] | None = None) -> None:
     tables = {k: load(v, a.protocols, mix, labels if k == "train" else None, game_of if k == "train" else None,
                       keys if k == "train" else None, a.runs)
               for k, v in split.items()}
-    use_aux = a.aux_life_weight > 0 or a.aux_match_weight > 0
+    use_aux = a.aux_life_weight > 0 or a.aux_match_weight > 0 or a.aux_opp_next_weight > 0 or a.aux_opp_hand_weight > 0
     aux = aux_targets(tables["train"], keys) if use_aux else None
     labels_arr = np.array(labels)
     games_arr = np.array(game_of)
@@ -663,9 +755,14 @@ def main(argv: Iterable[str] | None = None) -> None:
     net, _ = load_net(a.init, features)
     if use_aux:
         from .model import add_aux_heads
-        add_aux_heads(net, a.aux_life_weight > 0, a.aux_match_weight > 0)
+        from . import aux_labels
+        add_aux_heads(net, a.aux_life_weight > 0, a.aux_match_weight > 0, a.aux_opp_next_weight > 0,
+                      a.aux_opp_hand_weight > 0)
         write({"event": "aux", "life_rows": int((~np.isnan(aux["life"][:, 0])).sum()),
-               "match_rows": int((~np.isnan(aux["match"])).sum()), "rows": int(tables["train"].num_rows)})
+               "match_rows": int((~np.isnan(aux["match"])).sum()),
+               "opp_next_rows": int((aux["opp_next"][:, 0] > 0).sum()),
+               "opp_hand_rows": int(aux_labels.opp_hand_valid(tables["train"]).sum()),
+               "rows": int(tables["train"].num_rows)})
     if a.reset_policy_head:
         from .model import reset_policy_head
         reset_policy_head(net, a.seed)
@@ -676,7 +773,8 @@ def main(argv: Iterable[str] | None = None) -> None:
     sched = torch.optim.lr_scheduler.OneCycleLR(opt, max_lr=a.lr, total_steps=total_steps, pct_start=0.1)
 
     def save(name, epoch):
-        torch.save({"config": {**ck["config"], "aux_life": net.config.aux_life, "aux_match": net.config.aux_match},
+        torch.save({"config": {**ck["config"], "aux_life": net.config.aux_life, "aux_match": net.config.aux_match,
+                               "aux_opp_next": net.config.aux_opp_next, "aux_opp_hand": net.config.aux_opp_hand},
                     "state": net.state_dict(), "epoch": epoch, "init": a.init,
                     "model_version": versions.MODEL_VERSION, "encoder_version": versions.ENCODER_VERSION,
                     "vocab_version": versions.VOCAB_VERSION, "features": features,
@@ -716,6 +814,10 @@ def main(argv: Iterable[str] | None = None) -> None:
         if "aux_match" in terms:
             loss = loss + a.aux_match_weight * terms["aux_match"]
             sums["aux_match"] = sums.get("aux_match", 0.0) + float(terms["aux_match"].detach())
+        for t, w in (("aux_opp_next", a.aux_opp_next_weight), ("aux_opp_hand", a.aux_opp_hand_weight)):
+            if t in terms:
+                loss = loss + w * terms[t]
+                sums[t] = sums.get(t, 0.0) + float(terms[t].detach())
         if imit is not None:
             rows = np.sort(rng.choice(imit.num_rows, size=a.imitation_batch, replace=False))
             it = losses(net, batch(imit, rows, value_only=True))
@@ -748,7 +850,10 @@ def main(argv: Iterable[str] | None = None) -> None:
         curves.append(point)
         write({"event": "epoch", **point, "train_policy": point["train_running_policy"],
                "train_value": point["train_running_value"], "train_imit_value": sums["imit_value"] / k,
-               **{f"train_{t}": sums[t] / k for t in ("aux_life", "aux_match") if t in sums}})
+               **{f"train_{t}": sums[t] / k for t in ("aux_life", "aux_match", "aux_opp_next", "aux_opp_hand")
+                  if t in sums},
+               **({"val_opp": opp_report(net, tables["val"], all_rows["val"])}
+                  if a.aux_opp_next_weight > 0 or a.aux_opp_hand_weight > 0 else {})})
         sums = {"policy": 0.0, "value": 0.0, "imit_value": 0.0, "n": 0}
         if ev["value_bce"] < best:
             best, best_epoch, best_step = ev["value_bce"], epoch, step
@@ -759,7 +864,8 @@ def main(argv: Iterable[str] | None = None) -> None:
     metrics.update({"best_epoch": best_epoch, "best_step": best_step, "best_by": "validation value loss",
                     "overfit_onset_epoch": best_epoch, "capacity_check": capacity_check(curves),
                     "train_seconds": round(time.time() - t0, 1), "threads": a.threads,
-                    "best_eval": {k: evaluate(best_net, tables[k], all_rows[k], target) for k in ("val", "test")}})
+                    "best_eval": {k: evaluate(best_net, tables[k], all_rows[k], target) for k in ("val", "test")},
+                    "best_opp_heads": {k: opp_report(best_net, tables[k], all_rows[k]) for k in ("val", "test")}})
     (out / "metrics.json").write_text(json.dumps(metrics, indent=1))
     write({"event": "done", "best_epoch": best_epoch, "capacity_check": metrics["capacity_check"],
            "test": metrics["best_eval"]["test"],

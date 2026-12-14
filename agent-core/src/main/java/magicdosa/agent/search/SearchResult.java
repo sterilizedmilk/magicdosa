@@ -49,6 +49,11 @@ public final class SearchResult {
     public final boolean carried;
     /** Gumbel common deals: the arms of a halving round were compared on shared deals ({@link IsMcts#COMMON_DEALS}). */
     public final boolean commonDeals;
+    /**
+     * Match value (protocol 50, docs/match-value.md): the root's leverage L, by which the Gumbel floors were multiplied;
+     * 1 with game value (recorded as 0, GAME).
+     */
+    public final double valueScale;
     /** Value of the root seat's position, the visit-weighted mean reward; NaN when nothing was backed up. */
     public final double rootValue;
     private final long[] visits;
@@ -120,6 +125,7 @@ public final class SearchResult {
         this.gumbelK = b.gumbelK;
         this.carried = b.carried;
         this.commonDeals = b.commonDeals;
+        this.valueScale = b.valueScale;
         // UCB1 reuse by its switch; Gumbel only when it carried a subtree
         this.treeReuse = b.carried || (TreeReuse.MODE == TreeReuse.Mode.ON && b.config.gumbel() == null);
         this.rootValue = rootValue;
@@ -297,7 +303,10 @@ public final class SearchResult {
             .setFullBudgetP(randomization == null ? 0f : (float) randomization.fullP())
             .setReducedBudgetFraction(randomization == null ? 0f : (float) randomization.reducedFraction())
             .setCarry(carry).setCarryFirstMultiplier((float) carryFirstMultiplier)
-            .setCommonDeals(commonDeals)).build();
+            .setCommonDeals(commonDeals)
+            .setLeafValue(MatchValue.ON ? magicdosa.protocol.v1.LeafValue.LEAF_VALUE_MATCH
+                : magicdosa.protocol.v1.LeafValue.LEAF_VALUE_GAME)
+            .setMatchLeverage(MatchValue.ON ? (float) valueScale : 0f)).build();
     }
 
     /**
@@ -388,6 +397,12 @@ public final class SearchResult {
         long inheritedVisits, inheritedNodes;
         boolean carried;
         boolean commonDeals;
+        /** {@link SearchGame#valueScale()} of the search (match value: the root's leverage). */
+        double valueScale = 1;
+
+        void valueScale(double s) {
+            valueScale = s;
+        }
         long fullBudget;
         long depthSum, depthCount;
         int depthMax;

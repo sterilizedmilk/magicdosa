@@ -1,10 +1,14 @@
 # Match value at search leaves (design, 2026-12-14)
 
 User decision 2026-12-14 ("매치가치도 미리 넣자"): put match value into the search now, behind a switch that stays off
-until the match-result head is trained on four-deck data and calibrated. This file is the design; nothing here is
-implemented yet. It changes one line of the design doc (학습·평가 tab, "보상 분리": the in-game policy is rewarded by the
+until the match-result head is trained on four-deck data and calibrated. This file is the design; it is implemented
+behind the switch `magicdosa.search.leafValue` (default `game`). It changes one line of the design doc (학습·평가 tab, "보상 분리": the in-game policy is rewarded by the
 game result): with the switch on, the in-game search maximizes the match result instead. The value target stays the game
 result either way.
+
+User decision 2026-12-14 on that conflict ("최선의 플레이가 무승부인 경우가 있다면 알려줘야 하긴 하지 뭐..."): with the
+switch on, the search may aim at the match result, a clock draw included, when that is the best play for the match. The
+design doc's "보상 분리" line is updated in the planning conversation.
 
 ## 1. What match value adds: an affine map changes nothing
 
@@ -57,8 +61,10 @@ gen0, checks, 12-14), 9 include a `time` end reason, all in Azorius Control and 
 - `export.py` adds the ONNX output `match_value` when the checkpoint has the head. A model without the head has no such
   output.
 - An extra ONNX output changes the model interface, so `MODEL_VERSION` goes 4 → 5 (Java `AgentCore` and
-  `python/magicdosa/versions.py`). The inputs do not change: encoder 12 and shard schema 17 stay; widening is not needed
-  (a model-4 checkpoint becomes model 5 by adding a zero-initialized head, output 0.5 everywhere).
+  `python/magicdosa/versions.py`). The inputs do not change: encoder 12 stays; widening is not needed. A model-4
+  checkpoint has model 5's weights (`versions.SAME_WEIGHTS_MODELS`): it exports as model 5 as is, with `match_value`
+  only when it was trained with the head (`aux_match`; ONNX metadata `match_head` true/false). No zero head is added: a
+  head that answers 0.5 everywhere would let a match-value run start and search on nothing.
 - `OnnxEvaluator` reads `match_value` when present (single and batch); `Evaluator.Evaluation` gets `matchValue` (NaN when
   absent). `NetworkCache` stores it with the rest.
 
@@ -93,6 +99,12 @@ gen0, checks, 12-14), 9 include a `time` end reason, all in Azorius Control and 
   the affine case.
 - **No fallback:** with `match` and a model without `match_value`, agent-core refuses at startup (like a model mismatch).
   It never silently uses game value.
+- **Record (protocol 50, shard schema 18):** `SearchRun.leaf_value` (GAME / MATCH) and `match_leverage` (the root's `L`,
+  0 with GAME); shard columns `search_leaf_value`, `search_match_leverage`. The completed-Q target multiplies its floor
+  by `search_match_leverage` on match-value rows, as the search did (older rows: 0, the plain floor). `root_estimate` is
+  in the leaves' units too.
+- **Check:** `MatchValueTest` runs the Gumbel search on leaves `c + L·v` with the floors scaled by `L` and finds the same
+  visits as on `v`, with and without noise, for several `(c, L)`; Python `test_targets` checks the same for the target.
 
 ### Protocol and shards (protocol 50, shard schema 18)
 
@@ -129,5 +141,5 @@ floor (section 1).
    on only after the calibration check.
 2. **`q` per matchup:** 0.5 for now; a per-matchup, per-seat table from the league's measured game win rates is a later
    refinement (it moves only terminal leaves inside the tree, which are rare before the last turns).
-3. **Design doc update:** the "보상 분리" line in the 학습·평가 tab needs the planning conversation to record this
-   decision (the in-game search may maximize match result when the switch is on).
+3. **Design doc update:** decided 12-14 (above: the search may aim at the match result, a clock draw included, with the
+   switch on); the planning conversation updates the "보상 분리" line of the 학습·평가 tab.

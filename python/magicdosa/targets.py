@@ -72,9 +72,13 @@ def completed_q(n: np.ndarray, q: np.ndarray, root_value: np.ndarray, mask: np.n
     return (e / e.sum(-1, keepdims=True)).astype(np.float32)
 
 
-def normalized_q(q_hat: np.ndarray, mask: np.ndarray, q_floor: float = 0.0) -> np.ndarray:
-    """The min-max stretch over each row's candidates, the normalizer floored at q_floor."""
+def normalized_q(q_hat: np.ndarray, mask: np.ndarray, q_floor=0.0) -> np.ndarray:
+    """The min-max stretch over each row's candidates, the normalizer floored at q_floor (a number, or one per row:
+    match-value rows scale it by their leverage, docs/match-value.md)."""
     q_hat = np.asarray(q_hat, np.float64)
+    q_floor = np.asarray(q_floor, np.float64)
+    if q_floor.ndim == 1:
+        q_floor = q_floor[:, None]
     lo = np.where(mask, q_hat, np.inf).min(-1, keepdims=True)
     hi = np.where(mask, q_hat, -np.inf).max(-1, keepdims=True)
     return (q_hat - lo) / (np.maximum(hi - lo, q_floor) + EPSILON)

@@ -502,6 +502,20 @@ message SearchRun {
   // sequential-halving round drew the same deal (common random numbers). false: independent deals per simulation (UCB1,
   // the switch magicdosa.search.commonDeals=false, and protocol 47 and older runs).
   bool common_deals = 40;
+  // protocol 50 (2026-12-14 user decision "매치가치도 미리 넣자", docs/match-value.md): what the leaves were valued by.
+  // GAME: P(win this game), as every earlier run (UNSPECIFIED in protocol 49 and older means GAME). MATCH: the leaf
+  // model's match-result head (P(win the Bo3 match)), a game ending inside the tree by its exact match value; Q values
+  // and root_value are then in match units. match_leverage: L = M(after a win) - M(after a loss) of the root's score
+  // (future games at 0.5), by which the Gumbel floors (q_floor, q_floor_tree) were multiplied; 0 with GAME.
+  LeafValue leaf_value = 41;
+  float match_leverage = 42;
+}
+
+// protocol 50 (docs/match-value.md), switch magicdosa.search.leafValue
+enum LeafValue {
+  LEAF_VALUE_UNSPECIFIED = 0;
+  LEAF_VALUE_GAME = 1;
+  LEAF_VALUE_MATCH = 2;
 }
 
 enum CarryOutcome {

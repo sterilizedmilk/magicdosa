@@ -1,6 +1,8 @@
 """Versions checked against agent-core. Keep in step with magicdosa.protocol.Versions and AgentCore.ENCODER_VERSION."""
 
-PROTOCOL_VERSION = 50
+PROTOCOL_VERSION = 51
+# 51 (2026-12-14, user decision "매치가치도 미리 넣자", docs/match-value.md): SearchRun.leaf_value, match_leverage (shard
+# schema 18 search_leaf_value, search_match_leverage); protocol 50 and older shards are read as is (game value, leverage 0).
 # 50 (2026-12-14, Rakdos shadow mismatches): an agent seat's "payOrNot" answer (a cost of mana alone paid while
 # something resolves: Nihil Spellbomb's {B}) is a public choice in the event stream. No message or shard change.
 # 49 (2026-12-13, encoder 12, user decision "4번까지해버리자"): MatchContext.clock, GameObject.abilities_removed and
@@ -63,7 +65,7 @@ PROTOCOL_VERSION = 50
 # Older protocols whose shards have the same tensors, read without being asked for: 15 (protocol 16 only added
 # LEAF_EVALUATION_NETWORK, a new value of the search_leaf_evaluation column, 2026-11-28) and 16 (protocol 17 added the
 # per-candidate search statistics; read_shard fills their columns for older shards).
-COMPATIBLE_PROTOCOLS = (15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49)
+COMPATIBLE_PROTOCOLS = (15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50)
 # Shard layout (schema metadata shard_schema_version; agent-core ShardWriter.SHARD_SCHEMA_VERSION). A shard without it
 # is 1. 2 (protocol 17): search_status, search_root_value, cand_visits, cand_q, cand_prior, search_tree_reuse,
 # search_inherited_visits, kill_check (0 not checked, 1 none, 2 confirmed kill, 3 confirmed death), kill_check_approximate.
@@ -113,7 +115,11 @@ COMPATIBLE_PROTOCOLS = (15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 
 # 17 (encoder 12 item 4, 2026-12-13): training-only life labels lbl_life_my_1 / _opp_1 / _my_2 / _opp_2 (life /20 at
 # the next two game turns' starts, NaN unknown) and lbl_life_ended_1 / _2 (magicdosa.aux_labels). Older shards: NaN, 0.
 # Also deck_feat (encoder 12 item 3, placement B: the hand prior per deck token, metadata deck_features).
-SHARD_SCHEMA_VERSION = 17
+# 18 (protocol 50, 2026-12-14, docs/match-value.md): search_leaf_value (0 not recorded, 1 game, 2 match) and
+# search_match_leverage (the root's leverage with match value, 0 otherwise). Older shards read 0.
+# 19 (2026-12-14 user decision "상대헤드는 넣고 지켜보자"): training-only opponent-head labels lbl_opp_next_kind / _card /
+# _key, lbl_opp_hand_hidden, lbl_opp_hand_valid (magicdosa.aux_labels). Older shards: kind 0 (unknown), valid 0.
+SHARD_SCHEMA_VERSION = 19
 # Encoder 6 (2026-11-29, protocol 21): the combat summary columns at the end of 'global' (combat_known first).
 # Encoder 7 (2026-11-29, protocol 25): decision-context token (kind 5), available-mana 'global' columns, current
 # characteristics, mode multi-hot, potential casts, token fallback key, attribute lists (attr_*). docs/encoder.md.
@@ -150,4 +156,8 @@ COMPATIBLE_VOCABS = (7,)
 # 3 (2026-11-29, encoder 7): attribute inputs attr_token/attr_string/attr_value/attr_mask summed into the tokens.
 # 4 (2026-12-13, encoder 12 item 3, placement B): ONNX input deck_feat, deck group 8 (the opponent's hand prior per
 # card name), PlayEncoder.deck_feat and hand_mix.
-MODEL_VERSION = 4
+# 5 (2026-12-14, match value at search leaves, docs/match-value.md): ONNX output match_value (the match-result head)
+# when the network has the head, metadata match_head. Inputs unchanged: a model-4 checkpoint exports as model 5 as is.
+MODEL_VERSION = 5
+# checkpoint model versions whose weights a MODEL_VERSION network takes unchanged (finetune.check_checkpoint)
+SAME_WEIGHTS_MODELS = (4, 5)
