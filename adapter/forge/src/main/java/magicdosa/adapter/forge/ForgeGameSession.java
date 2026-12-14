@@ -226,6 +226,17 @@ public final class ForgeGameSession {
     /** The protocol from which a dig's other looked-at cards stay known while the seat chooses (2026-12-13). */
     public static final int DUG_CARDS_KNOWN_PROTOCOL = 47;
 
+    /**
+     * Whether an agent seat's "payOrNot" answer (a cost of mana alone asked while something resolves) is in the record
+     * (protocol 50). A record from before shows only what the payment did.
+     */
+    public boolean recordsPayOrNot() {
+        return recordProtocol == 0 || recordProtocol >= PAY_OR_NOT_PROTOCOL;
+    }
+
+    /** The protocol from which an agent seat's "payOrNot" answer is a public choice (2026-12-14). */
+    public static final int PAY_OR_NOT_PROTOCOL = 50;
+
     /** The protocol from which optional costs are asked once per cast (audit R2). */
     public static final int OPTIONAL_COSTS_ONCE_PROTOCOL = 38;
 
