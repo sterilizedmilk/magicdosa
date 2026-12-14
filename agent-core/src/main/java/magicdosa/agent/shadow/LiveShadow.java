@@ -166,7 +166,7 @@ public final class LiveShadow implements ShadowGame.Live {
         synchronized (lock) {
             at++;
             if (e.getViewerSeat() == viewer) {
-                rec.events.put(e.getSeq(), e);
+                rec.addEvent(e);
             }
         }
     }
