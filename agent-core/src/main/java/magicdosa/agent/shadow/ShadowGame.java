@@ -1125,6 +1125,13 @@ public final class ShadowGame {
                         s = s.toBuilder().setObservation(session.reask(magicdosa.protocol.v1.DecisionRequest.newBuilder()
                             .setSeat(viewer).build()).getObservation()).build();
                     }
+                } else if (shadowIdentity.libraryGroup(real.snapshot().getObservation())) {
+                    // verification ①: shown cards put into a library in a random order take their identities here too,
+                    // as at a decision; the turn start may be the first comparison after the move (Endurance on the
+                    // other seat's library in combat, no decision of ours until the next turn: final four-deck test
+                    // 12-14 c3-3-1-g3 seat 0 turn 10, L2 oracle_id at the turn start, then a rebuild)
+                    s = s.toBuilder().setObservation(session.reask(magicdosa.protocol.v1.DecisionRequest.newBuilder()
+                        .setSeat(viewer).build()).getObservation()).build();
                 }
                 int protocol = Fingerprint.recordProtocol(rec.header); // protocol 36: an older record lacks its fields
                 var a = Fingerprint.forRecord(Fingerprint.normalise(real.snapshot()), protocol);

@@ -657,6 +657,33 @@ class ShadowScenarioTest {
     }
 
     /**
+     * Final four-deck test 12-14 (c3-3-1-g3 seat 0, turn 10: "rebuilt turn start differs", objects#.attacked_this_turn):
+     * the turn start is taken at the end of the turn before, whose attackers Forge still counts as having attacked this
+     * turn; a rebuilt turn start had none. The builder gives them an attack this turn (no combat under way); the others
+     * have none.
+     */
+    @Test
+    void rebuildKeepsTheAttackersOfTheTurnBefore() throws Exception {
+        Scenario s = new Scenario("attacked-rebuild", 5, 1);
+        s.seat(0).deck("Mountain", 52).deck("Monastery Swiftspear", 8).library("Mountain", "Mountain").hand("Mountain")
+            .battlefield("Monastery Swiftspear", "Mountain").attacked("Monastery Swiftspear");
+        s.seat(1).deck("Mountain", 56).deck("Monastery Swiftspear", 4).library("Mountain", "Mountain")
+            .battlefield("Monastery Swiftspear", "Mountain");
+        SnapshotBuilder.Result built = s.build();
+        assertEquals(List.of(), built.gaps());
+        List<String> attacks = new java.util.ArrayList<>();
+        for (forge.game.card.Card c : built.game().getCardsIn(forge.game.zone.ZoneType.Battlefield)) {
+            if (c.isCreature()) {
+                attacks.add(built.game().getPlayers().indexOf(c.getController()) + ":" + c.isTapped() + ":"
+                    + c.getDamageHistory().getCreatureAttacksThisTurn() + ":" + c.getDamageHistory().getCreatureAttackedThisCombat());
+            }
+        }
+        java.util.Collections.sort(attacks);
+        // seat 0: the untapped Swiftspear did not attack, the tapped one did; seat 1's did not; no combat under way
+        assertEquals(List.of("0:false:0:0", "0:true:1:0", "1:false:0:0"), attacks);
+    }
+
+    /**
      * 2026-12-14 (cover2 ShadowCheck, cov2-0-g2 seat 1, turns 19-20: "rebuilt turn start differs", objects#.zone): with
      * Containment Priest on the battlefield ("if a nontoken creature would enter the battlefield and it wasn't cast,
      * exile it instead"), a rebuild put the other creatures it placed after the Priest into exile (Samwise Gamgee,

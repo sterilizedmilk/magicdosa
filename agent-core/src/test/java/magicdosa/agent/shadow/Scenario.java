@@ -65,6 +65,7 @@ final class Scenario {
         final List<String> hand = new ArrayList<>();
         final List<String> battlefield = new ArrayList<>();
         final List<String> tapped = new ArrayList<>();
+        final List<String> attacked = new ArrayList<>();
         final List<String> graveyard = new ArrayList<>();
         /** Counters on battlefield cards: card name -> (counter kind -> count), for every copy of that name. */
         final Map<String, Map<String, Integer>> counters = new LinkedHashMap<>();
@@ -127,6 +128,12 @@ final class Scenario {
         /** On the battlefield, tapped. */
         Seat tapped(String... names) {
             tapped.addAll(List.of(names));
+            return this;
+        }
+
+        /** On the battlefield, tapped, having attacked in the turn this snapshot ends (attacked_this_turn). */
+        Seat attacked(String... names) {
+            attacked.addAll(List.of(names));
             return this;
         }
 
@@ -207,7 +214,8 @@ final class Scenario {
             Map<String, Integer> rest = new LinkedHashMap<>(seat.deck);
             List<String> exiled = new ArrayList<>();
             seat.exiledUntil.forEach(x -> exiled.add(x[0]));
-            for (List<String> zone : List.of(seat.library, seat.hand, seat.battlefield, seat.tapped, seat.graveyard, exiled)) {
+            for (List<String> zone : List.of(seat.library, seat.hand, seat.battlefield, seat.tapped, seat.attacked, seat.graveyard,
+                    exiled)) {
                 for (String c : zone) {
                     if (rest.merge(c, -1, Integer::sum) < 0) {
                         throw new IllegalArgumentException("seat " + s + ": more " + c + " than its deck has");
@@ -256,6 +264,10 @@ final class Scenario {
             }
             for (String c : seat.tapped) {
                 o.addObjects(object(nextId++, Zone.ZONE_BATTLEFIELD, s).setOracleId(oracle(k, c)).setFace(1).setTapped(true));
+            }
+            for (String c : seat.attacked) {
+                o.addObjects(object(nextId++, Zone.ZONE_BATTLEFIELD, s).setOracleId(oracle(k, c)).setFace(1).setTapped(true)
+                    .setAttackedThisTurn(true));
             }
             for (String c : seat.graveyard) {
                 o.addObjects(object(nextId++, Zone.ZONE_GRAVEYARD, s).setOracleId(oracle(k, c)).setFace(1));

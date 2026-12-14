@@ -247,6 +247,15 @@ public final class SnapshotBuilder {
                 Card now = game.getCardState(c);
                 now.setTapped(g.getTapped());
                 now.setSickness(g.getSummoningSick());
+                if (g.getAttackedThisTurn() && now.getDamageHistory().getCreatureAttacksThisTurn() == 0) {
+                    // the turn start is taken at the end of the turn before, whose attackers Forge still counts until
+                    // the new turn begins (final four-deck test 12-14, c3-3-1-g3 turn 10: a rebuilt turn start had none,
+                    // L2 attacked_this_turn). The snapshot does not say what it attacked: the controller's opponent
+                    // stands in. -1 other attackers: no combat under way, as Forge leaves it after combat
+                    Player defender = now.getController().getOpponents().isEmpty() ? null
+                        : now.getController().getOpponents().get(0);
+                    now.getDamageHistory().setCreatureAttackedThisCombat(defender, -1);
+                }
             }
         }
         restoreZoneOrder(game, o, hidden, ids);
