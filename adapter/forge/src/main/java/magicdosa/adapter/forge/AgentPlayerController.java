@@ -616,7 +616,7 @@ public class AgentPlayerController extends ObservedAiController {
     protected Map<Card, forge.card.mana.ManaCostShard> answerChooseCardsForConvokeOrImprovise(SpellAbility sa, ManaCost manaCost,
             CardCollectionView untappedCards, boolean artifacts, boolean creatures, Integer maxReduction, boolean real) {
         if (!real) {
-            return convoke.largest(manaCost, untappedCards, artifacts, creatures, maxReduction);
+            return convoke.largest(sa, manaCost, untappedCards, artifacts, creatures, maxReduction);
         }
         java.util.function.Supplier<Map<Card, forge.card.mana.ManaCostShard>> forgeAiAnswer = () -> forgeAi(
             () -> super.answerChooseCardsForConvokeOrImprovise(sa, manaCost, untappedCards, artifacts, creatures, maxReduction, true));
