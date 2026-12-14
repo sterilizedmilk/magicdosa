@@ -92,4 +92,9 @@ public interface ReplaySource {
     default void cannotApply(int seat, String what) {
         mismatch(seat, what);
     }
+
+    /** The entity ID the object the record later names {@code id} had before the zone move that gave it that ID; 0 if none. */
+    default long recordedPrevId(long id) {
+        return 0;
+    }
 }
