@@ -158,6 +158,8 @@ public final class ShadowGame {
         public boolean sameEnd, reproduced;
         /** Verification ②: belief samples drawn, samples that found no fitting 60, identity swaps and their failures. */
         public int samples2, sampleFailures, identitySwaps, identitySwapFailures, sixtyChanges;
+        /** Verification ②: library cards that traded places with their IDs to be where the real game looked next. */
+        public int libraryReorders;
         /** Recoveries: ① memento and the turn again, ② rebuild from the turn-start snapshot, ③ search skip. */
         public int recoveries1, recoveries2, recoveries3;
         public int mementos, libraryCorrections, hostRepairs;
@@ -240,6 +242,7 @@ public final class ShadowGame {
             r.identitySwaps = identitySwaps;
             r.identitySwapFailures = identitySwapFailures;
             r.sixtyChanges = sixtyChanges;
+            r.libraryReorders = libraryReorders;
             r.libraryCorrections = libraryCorrections;
             r.gaps.addAll(new ArrayList<>(gaps));
             r.replayMismatches.addAll(new ArrayList<>(replayMismatches));

@@ -501,8 +501,13 @@ final class ShadowIdentity {
         if (!shadowGame.rec.events.isEmpty()) {
             revealedThrough = Math.max(revealedThrough, Math.min(to, shadowGame.rec.events.lastKey()));
         }
+        Set<Long> looked = new java.util.HashSet<>();
         for (Event r : shadowGame.rec.events.subMap(fromSeq, false, to, true).values()) {
             if (r.getBodyCase() == Event.BodyCase.CARD_REVEALED) {
+                if (r.getCardRevealed().getZone() == magicdosa.protocol.v1.Zone.ZONE_LIBRARY
+                        && r.getCardRevealed().getReason() == magicdosa.protocol.v1.RevealReason.REVEAL_REASON_LOOKED_AT) {
+                    looked.add(r.getCardRevealed().getId());
+                }
                 pendingReveals.add(r.getCardRevealed());
             } else if (r.getBodyCase() == Event.BodyCase.ZONE_MOVE && !r.getZoneMove().getOracleId().isEmpty()
                     && (r.getZoneMove().getFrom() == magicdosa.protocol.v1.Zone.ZONE_LIBRARY
@@ -512,6 +517,12 @@ final class ShadowIdentity {
                 pendingReveals.add(magicdosa.protocol.v1.CardRevealed.newBuilder().setId(r.getZoneMove().getPrevId())
                     .setOracleId(r.getZoneMove().getOracleId()).build());
             }
+        }
+        if (shadowGame.beliefSamples && !shadowGame.game.getStack().isResolving()) {
+            // the library cards the real game looks at next (a dig's top cards), before the effect here takes its
+            // own: where the sampled order put another card of the same unknown order there, the two trade places
+            // with their IDs (ForgeGameSession#lookedAtFirst)
+            shadowGame.result.libraryReorders += shadowGame.session.lookedAtFirst(looked);
         }
         applyPendingReveals(true);
     }

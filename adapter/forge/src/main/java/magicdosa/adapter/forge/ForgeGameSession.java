@@ -598,6 +598,11 @@ public final class ForgeGameSession {
         return libraryIdentity.swapIdentity(id, oracle, locked, sync, fromSideboard, sameZoneOnly);
     }
 
+    /** {@link LibraryIdentity#lookedAtFirst}. */
+    public int lookedAtFirst(Set<Long> looked) {
+        return libraryIdentity.lookedAtFirst(looked);
+    }
+
     /** The seat's observation now; library moves collected so far are taken in first. */
     Observation observation(int seat) {
         zoneSync.movedWithinLibraries();

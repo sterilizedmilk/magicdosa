@@ -123,6 +123,69 @@ final class LibraryIdentity {
     }
 
     /**
+     * Shadow games with sampled hidden cards (verification 2): the real game is about to look at {@code looked} (IDs of
+     * library cards, its reveals of an effect not yet resolved here: a dig's top cards). Where the shadow holds such a
+     * card below one it was not shown, among places no seat can tell apart ({@link GameFacts#placeKey}: a bottom group
+     * put there in an order no seat saw), the two trade places, each with its entity ID and
+     * identity: one change of the sampled order, which the effect then finds as the real game did (final four-deck test
+     * 12-14 cover3 c3-9-1-g1 seat 1 turn 45: a dig of five reached a bottom group of three in a random order; the real
+     * fifth card was 1295, the shadow's 1277, and the groups the dig made then held the other IDs). Returns the number
+     * of cards that moved.
+     */
+    public int lookedAtFirst(Set<Long> looked) {
+        if (looked.isEmpty()) {
+            return 0;
+        }
+        session.syncZones();
+        Set<Card> cards = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
+        for (long id : looked) {
+            Card c = session.ids.cardOf(id);
+            if (c != null && c.isInZone(ZoneType.Library)) {
+                cards.add(c);
+            }
+        }
+        int moved = 0;
+        for (Player p : session.game.getRegisteredPlayers()) {
+            forge.game.zone.Zone lib = p.getZone(ZoneType.Library);
+            List<Card> order = new ArrayList<>(lib.getCards()); // top first
+            if (order.stream().noneMatch(cards::contains)) {
+                continue;
+            }
+            // the places of each class, top first, and the class's cards in looked-at-first order
+            Map<Object, List<Integer>> places = new java.util.LinkedHashMap<>();
+            for (int i = 0; i < order.size(); i++) {
+                Object key = session.facts.placeKey(order.get(i));
+                // only a bottom group's random order is the shadow's own sample: a card of unknown place has the real
+                // game's ID there already (the record names the IDs a shuffle gives and the cards a draw takes)
+                if (key != null && !((Map<?, ?>) key).isEmpty()) {
+                    places.computeIfAbsent(key, k -> new ArrayList<>()).add(i);
+                }
+            }
+            List<Card> next = new ArrayList<>(order);
+            for (List<Integer> at : places.values()) {
+                List<Card> members = new ArrayList<>();
+                at.forEach(i -> members.add(order.get(i)));
+                List<Card> firstLooked = new ArrayList<>(members.stream().filter(cards::contains).toList());
+                if (firstLooked.isEmpty() || firstLooked.size() == members.size()) {
+                    continue;
+                }
+                members.stream().filter(c -> !cards.contains(c)).forEach(firstLooked::add);
+                for (int j = 0; j < at.size(); j++) {
+                    if (next.get(at.get(j)) != firstLooked.get(j)) {
+                        moved++;
+                    }
+                    next.set(at.get(j), firstLooked.get(j));
+                }
+            }
+            if (!next.equals(order)) {
+                // the cards keep their IDs and what the seats knew of them: only the sampled order changes
+                session.asOneChange(() -> lib.setCards(next));
+            }
+        }
+        return moved;
+    }
+
+    /**
      * {@code a} and {@code b} (hand or library cards, each listed in its zone) trade places and entity IDs: each place keeps
      * its ID and what each seat knew of it, so the session sees no move. Used by {@link #swapIdentity} and by search copies
      * re-deciding an undetermined hand ({@link ForgeGameSession#swapHiddenCards}).

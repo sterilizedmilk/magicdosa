@@ -460,6 +460,31 @@ final class GameFacts {
         return out;
     }
 
+    /**
+     * Shadow game (verification 2): what the seats know of where library card {@code c} is, as a key. Cards of one
+     * library with equal keys are places no seat can tell apart: each seat knows neither, or both only as members of
+     * one bottom group put there in an order it did not see. Null when a seat knows an exact place or chose the order.
+     */
+    Object placeKey(Card c) {
+        for (Set<Card> s : orderedBySeat.values()) {
+            if (s.contains(c)) {
+                return null;
+            }
+        }
+        Map<Integer, Integer> key = new java.util.TreeMap<>();
+        for (Map.Entry<Integer, Map<Card, Known>> e : library.entrySet()) {
+            Known k = e.getValue().get(c);
+            if (k == null) {
+                continue;
+            }
+            if (k.anchor() != Anchor.GROUP) {
+                return null;
+            }
+            key.put(e.getKey(), k.group());
+        }
+        return key;
+    }
+
     /** Where {@code seat} knows {@code c} is in its library, or null. */
     LibraryPosition position(int seat, Card c) {
         Known k = library.getOrDefault(seat, Map.of()).get(c);
