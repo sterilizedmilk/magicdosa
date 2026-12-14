@@ -62,6 +62,10 @@ Same tensors as encoder 12; two inputs mean more (user 12-14 "그렇게해", aft
   other such static. Timing is still left out. Before, a known Supreme Verdict under Teeg read castable
   (`OpponentCastableScenarioTest.gaddockTeegMakesAKnownSupremeVerdictUncastable`). The engine's own candidates were
   already right (`SideboardLockScenarioTest`).
+  Statics that only limit timing are not locks (user 12-14, option 가): Teferi, Time Raveler's "only any time they
+  could cast a sorcery" (`OnlySorcerySpeed`) is skipped for spells, so an opponent's instant under Teferi stays
+  castable in the other player's turn, as castable ignores timing. The first encoder 13 build used Forge's check as
+  is and read it uncastable there; no encoder 13 model had trained, so the version stays 13 (`CastLocksTest`).
 - **Protection from what**: Forge writes printed colour protection without a colon ("Protection from black"), so its
   key lost the colour (`k:protection:`). `CardKeys.keywordKey` keeps it (`k:protection:black`, `k:protection:red`;
   "from everything" and "from each color" the same way), and the encoder adds the attribute
