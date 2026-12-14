@@ -72,6 +72,66 @@ final class ShadowLibrary {
     }
 
     /**
+     * Verification 1, when the other seat takes its next recorded action: the cards the real stream takes from each
+     * library from that action until the next hidden-state record go on top. The libraries take the recorded order at
+     * the viewer's decisions, and the record holds the hidden state only there; an effect that puts cards back in a
+     * library in a random order with no choice recorded (Monumental Henge's rest, Endurance) can be followed by a draw
+     * the other seat's action brings before the viewer's next decision, and the shadow drew from its own random order
+     * (final four-deck test 12-14, cover4 c4-6-1-g1 seat 1 turn 51: Henge, then the other seat's Geier Reach Sanitarium;
+     * seat 1 drew Sink into Stupor where the real game drew March of Otherworldly Light: L2 critical, search skipped).
+     * The draw names the object it takes (prev_id), so the shadow takes that one.
+     */
+    void departuresUntilNextRecord(long fromSeq) {
+        PrivilegedRecord p = shadowGame.rec.privilegedAfter(fromSeq);
+        long until = p == null ? Long.MAX_VALUE : p.getSeq();
+        for (int seat = 0; seat < shadowGame.game.getRegisteredPlayers().size(); seat++) {
+            List<Long> drawn = drawsAhead(seat, fromSeq, until);
+            if (!drawn.isEmpty()) {
+                placeOnTop(seat, drawn);
+            }
+        }
+    }
+
+    /**
+     * The cards the record draws from the seat's library after {@code fromSeq} up to {@code untilSeq}, in order, while
+     * the departures are plain draws (library to hand, no shuffle of that library right after: that is a search); the
+     * first other departure, look, reveal or shuffle ends the run (the next hidden-state record sets the order then).
+     */
+    List<Long> drawsAhead(int seat, long fromSeq, long untilSeq) {
+        List<Long> out = new ArrayList<>();
+        List<Event> after = new ArrayList<>(shadowGame.rec.events.subMap(fromSeq, false, untilSeq, true).values());
+        for (int i = 0; i < after.size(); i++) {
+            Event e = after.get(i);
+            if (e.getBodyCase() == Event.BodyCase.LIBRARY_SHUFFLED && e.getLibraryShuffled().getSeat() == seat) {
+                break;
+            }
+            if (e.getBodyCase() == Event.BodyCase.CARD_REVEALED && inLibraryOf(seat, e.getCardRevealed().getId())) {
+                break;
+            }
+            if (e.getBodyCase() != Event.BodyCase.ZONE_MOVE || e.getZoneMove().getFrom() != magicdosa.protocol.v1.Zone.ZONE_LIBRARY
+                    || e.getZoneMove().getOwnerSeat() != seat) {
+                continue;
+            }
+            if (e.getZoneMove().getTo() != magicdosa.protocol.v1.Zone.ZONE_HAND) {
+                break;
+            }
+            boolean search = false;
+            for (int k = i + 1; k < after.size() && k <= i + 10; k++) {
+                Event f = after.get(k);
+                if (f.getBodyCase() == Event.BodyCase.LIBRARY_SHUFFLED && f.getLibraryShuffled().getSeat() == seat) {
+                    search = true;
+                    break;
+                }
+            }
+            if (search) {
+                break;
+            }
+            out.add(e.getZoneMove().getPrevId());
+        }
+        return out;
+    }
+
+    /**
      * Verification ②: the cards just put on top that the real stream names to the viewer further on (its own look at
      * them: a surveil, a dig) take those identities now, before the shadow's own look takes the top cards. Protocol 26:
      * a shuffle gives a library's cards new IDs, so the shadow no longer knows from before the shuffle which of them is
