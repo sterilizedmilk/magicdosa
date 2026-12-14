@@ -461,7 +461,9 @@ class Loop:
         metrics/search-copy-perf-1201.md)."""
         if self.cfg["parallel"]["mode"] != "threads":
             return "-XX:ParallelGCThreads=2 -XX:ConcGCThreads=1"
-        young = heap_mb(self.cfg["agent_xmx"]) * 5 // 8
+        # agent_young caps it where the live set needs the old generation (Yawgmoth searches: metrics/e12-heap-1214)
+        young = (heap_mb(self.cfg["agent_young"]) if self.cfg.get("agent_young")
+                 else heap_mb(self.cfg["agent_xmx"]) * 5 // 8)
         return f"-XX:+UseParallelGC -XX:ParallelGCThreads=4 -Xmn{young}m"
 
     def unit_job(self, name: str, first: int, matches: int, plan: Dict) -> Dict:

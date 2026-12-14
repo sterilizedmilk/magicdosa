@@ -399,6 +399,8 @@ def test_agent_gc_args_by_parallel_mode():
     run = loop.Loop.__new__(loop.Loop)
     run.cfg = {"parallel": {"mode": "threads"}, "agent_xmx": "4g"}
     assert run.agent_gc_args() == "-XX:+UseParallelGC -XX:ParallelGCThreads=4 -Xmn2560m"
+    run.cfg["agent_young"] = "1g"
+    assert run.agent_gc_args() == "-XX:+UseParallelGC -XX:ParallelGCThreads=4 -Xmn1024m"
     run.cfg = {"parallel": {"mode": "processes"}, "agent_xmx": "2g"}
     assert run.agent_gc_args() == "-XX:ParallelGCThreads=2 -XX:ConcGCThreads=1"
 
