@@ -718,6 +718,15 @@ public class ObservedAiController extends PlayerControllerAi {
             List.of(ChoiceValue.newBuilder().setFlag(value).build()));
     }
 
+    /**
+     * A yes/no public choice an agent seat makes outside the answer methods (protocol 50: "payOrNot", whether a cost of
+     * mana alone is paid while something resolves). Not reported while weighing or inside another answer: an unless
+     * cost's outer answer ("payCostToPreventEffect") already tells it.
+     */
+    protected final void reportFlag(String method, boolean value) {
+        flag(method, value);
+    }
+
     private void number(String method, Integer value) {
         if (weighing || answering > 0) {
             return;

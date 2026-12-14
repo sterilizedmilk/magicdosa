@@ -1807,4 +1807,439 @@ class ShadowScenarioTest {
         }
         assertTrue(swaps > 0, "no identity swap: the scenario did not test the class");
     }
+
+    /** A seat 1 response choosing candidate {@code pick}, or null (Forge AI decides: an intended delegation). */
+    private static magicdosa.protocol.v1.DecisionResponse pick(magicdosa.protocol.v1.DecisionRequest r, int pick) {
+        return pick < 0 ? null : magicdosa.protocol.v1.DecisionResponse.newBuilder().setGameId(r.getGameId())
+            .setDecisionId(r.getDecisionId()).addChosen(pick).build();
+    }
+
+    /**
+     * Random-sideboard coverage 12-14 (Rakdos, 29 decisions without search): Nihil Spellbomb's "you may pay {B}. If you
+     * do, draw a card" is the trigger's own cost, asked "payOrNot" while it resolves. The other seat declined; nothing in
+     * the record said so, and the shadow's Forge AI paid and drew (hand and library one card off, a land tapped). The
+     * answer is now a public choice (protocol 50) the replay follows. Seat 1 exiles seat 0's graveyard with the
+     * Spellbomb and declines, then pays, the {B}.
+     */
+    @Test
+    void theOtherSeatsDeclinedSpellbombDrawIsNotDrawn() throws Exception {
+        String spellbomb = Scenario.keys().oracleIdByName("Nihil Spellbomb");
+        for (boolean pays : new boolean[] {false, true}) {
+            Scenario s = new Scenario("spellbomb-" + pays, 5, 1);
+            s.seat(0).deck("Mountain", 56).deck("Lightning Bolt", 4)
+                .library("Mountain", "Mountain", "Mountain").hand("Mountain")
+                .battlefield("Mountain", "Mountain")
+                .graveyard("Lightning Bolt", "Mountain");
+            s.seat(1).deck("Swamp", 56).deck("Nihil Spellbomb", 4)
+                .library("Swamp", "Swamp", "Swamp", "Swamp").hand("Swamp")
+                .battlefield("Swamp", "Swamp", "Nihil Spellbomb");
+            boolean[] activated = {false};
+            int[] asked = {0};
+            s.seat1Script = r -> {
+                int pick = -1;
+                if (r.getType() == magicdosa.protocol.v1.DecisionType.DECISION_TYPE_PRIORITY && !activated[0]
+                        && r.getObservation().getGame().getStep() == magicdosa.protocol.v1.Step.STEP_MAIN1) {
+                    for (int i = 0; i < r.getCandidatesCount() && pick < 0; i++) {
+                        var c = r.getCandidates(i);
+                        if (c.hasActivateAbility() && c.getActivateAbility().getAbility().getPrinted().getOracleId().equals(spellbomb)
+                                && c.getActivateAbility().getAbility().getPrinted().getIndex() == 1) {
+                            pick = i;
+                            activated[0] = true;
+                        }
+                    }
+                } else if (r.getType() == magicdosa.protocol.v1.DecisionType.DECISION_TYPE_TARGET) {
+                    for (int i = 0; i < r.getCandidatesCount() && pick < 0; i++) {
+                        if (r.getCandidates(i).getTarget().hasPlayerSeat() && r.getCandidates(i).getTarget().getPlayerSeat() == 0) {
+                            pick = i;
+                        }
+                    }
+                } else if (r.getType() == magicdosa.protocol.v1.DecisionType.DECISION_TYPE_CHOOSE_OPTION
+                        && !r.getContext().getManaCost().isEmpty()) {
+                    asked[0]++;
+                    for (int i = 0; i < r.getCandidatesCount() && pick < 0; i++) {
+                        if (r.getCandidates(i).getOption().getIndex() == (pays ? 1 : 0)) {
+                            pick = i;
+                        }
+                    }
+                }
+                return pick(r, pick);
+            };
+            ShadowGame.Result r = s.play(2);
+            assertTrue(activated[0], s.name + ": seat 1 did not activate Nihil Spellbomb");
+            assertEquals(1, asked[0], s.name + ": pay {B} asked");
+            assertTrue(s.events.stream().anyMatch(e -> e.hasResolutionChoice() && e.getResolutionChoice().getSeat() == 1
+                && e.getResolutionChoice().getEnginePrompt().equals("payOrNot")
+                && e.getResolutionChoice().getValues(0).getFlag() == pays), s.name + ": the answer is not public");
+            clean(r);
+        }
+    }
+
+    /**
+     * Random-sideboard coverage 12-14 (Azorius against Rakdos, 17 decisions without search and the other seat's land
+     * play not found): an evoked Solitude with no creature in play. Its "exile up to one other target creature" was
+     * stacked by the agent seat with no target; the shadow's Forge AI dropped it (it finds no target it wants), the
+     * record's passes for it went to later priorities, and the next land play fell into combat. The replay now stacks
+     * such a trigger with no target when the record shows it stacked.
+     */
+    @Test
+    void theOtherSeatsSolitudeTriggerWithNoTargetIsStacked() throws Exception {
+        String solitude = Scenario.keys().oracleIdByName("Solitude");
+        for (String name : new String[] {"solitude-0", "solitude-1"}) { // names seed the games
+            Scenario s = new Scenario(name, 5, 1);
+            s.seat(0).deck("Mountain", 56).deck("Lightning Bolt", 4)
+                .library("Mountain", "Mountain", "Mountain").hand("Lightning Bolt")
+                .battlefield("Mountain", "Mountain");
+            s.seat(1).deck("Plains", 48).deck("Solitude", 4).deck("Prismatic Ending", 8)
+                .library("Plains", "Plains", "Plains", "Plains").hand("Solitude", "Prismatic Ending", "Plains")
+                .battlefield("Plains");
+            boolean[] cast = {false};
+            s.seat1Script = r -> {
+                int pick = -1;
+                if (r.getType() == magicdosa.protocol.v1.DecisionType.DECISION_TYPE_PRIORITY && !cast[0]
+                        && r.getObservation().getGame().getStep() == magicdosa.protocol.v1.Step.STEP_MAIN1) {
+                    for (int i = 0; i < r.getCandidatesCount() && pick < 0; i++) {
+                        var c = r.getCandidates(i);
+                        if (c.hasCastSpell() && c.getCastSpell().getSpell().getCard().getOracleId().equals(solitude)
+                                && c.getCastSpell().getSpell().getCastMethod().getKeyword().getName().equals("evoke")) {
+                            pick = i;
+                            cast[0] = true;
+                        }
+                    }
+                }
+                return pick(r, pick);
+            };
+            ShadowGame.Result r = s.play(2);
+            assertTrue(cast[0], name + ": seat 1 did not evoke Solitude");
+            assertTrue(s.events.stream().anyMatch(e -> e.hasTriggerStacked() && e.getTriggerStacked().getSeat() == 1
+                && e.getTriggerStacked().getTargetsCount() == 0), name + ": no trigger stacked without a target");
+            clean(r);
+        }
+    }
+
+    /**
+     * Random-sideboard coverage 12-14 (Rakdos, 13 decisions without search): Nethergoyf's escape exiles "other cards
+     * from your graveyard with four or more card types among them" (Card.Other+withTypesGE4). The replay took the
+     * recorded cost cards only where each card itself matched that type, which none did, and Forge AI found none
+     * either: the recorded escape was not played, its mana stayed floating. The condition on the whole set is no longer
+     * read per card.
+     */
+    @Test
+    void theOtherSeatsNethergoyfEscapesWithTheRecordedCards() throws Exception {
+        String goyf = Scenario.keys().oracleIdByName("Nethergoyf");
+        for (String name : new String[] {"goyf-0", "goyf-1"}) { // names seed the games
+            Scenario s = new Scenario(name, 5, 1);
+            s.seat(0).deck("Mountain", 56).deck("Lightning Bolt", 4)
+                .library("Mountain", "Mountain", "Mountain").hand("Mountain")
+                .battlefield("Mountain", "Mountain");
+            s.seat(1).deck("Swamp", 40).deck("Nethergoyf", 4).deck("Thoughtseize", 4).deck("Mishra's Bauble", 4)
+                .deck("Bloodstained Mire", 4).deck("Street Wraith", 4)
+                .library("Swamp", "Swamp", "Swamp", "Swamp").hand("Swamp")
+                .battlefield("Swamp", "Swamp", "Swamp")
+                .graveyard("Nethergoyf", "Thoughtseize", "Mishra's Bauble", "Bloodstained Mire", "Street Wraith");
+            boolean[] cast = {false};
+            s.seat1Script = r -> {
+                int pick = -1;
+                if (r.getType() == magicdosa.protocol.v1.DecisionType.DECISION_TYPE_PRIORITY && !cast[0]
+                        && r.getObservation().getGame().getStep() == magicdosa.protocol.v1.Step.STEP_MAIN1) {
+                    for (int i = 0; i < r.getCandidatesCount() && pick < 0; i++) {
+                        var c = r.getCandidates(i);
+                        if (c.hasCastSpell() && c.getCastSpell().getSpell().getCard().getOracleId().equals(goyf)
+                                && c.getCastSpell().getSpell().getCastMethod().getKeyword().getName().equalsIgnoreCase("escape")) {
+                            pick = i;
+                            cast[0] = true;
+                        }
+                    }
+                }
+                return pick(r, pick);
+            };
+            ShadowGame.Result r = s.play(2);
+            assertTrue(cast[0], name + ": seat 1 did not cast Nethergoyf by escape");
+            assertTrue(s.events.stream().anyMatch(e -> e.hasCastSpell() && e.getCastSpell().getSeat() == 1
+                && e.getCastSpell().getSpell().getCard().getOracleId().equals(goyf) && e.getCastSpell().getCostIdsCount() >= 4),
+                name + ": Nethergoyf not escaped with four cards");
+            clean(r);
+        }
+    }
+
+    /**
+     * Random-sideboard coverage 12-14 (Azorius, 10 decisions without search): Orim's Chant cast kicked on the other
+     * seat's draw step in response to its own Silence, on itself, paid with Mystic Gate's {W}{W}. The shadow cast it
+     * without its kicker, one {W} stayed floating.
+     */
+    @Test
+    void theOtherSeatsKickedOrimsChantIsKicked() throws Exception {
+        String chant = Scenario.keys().oracleIdByName("Orim's Chant");
+        for (String name : new String[] {"chant-0", "chant-1"}) { // names seed the games
+            Scenario s = new Scenario(name, 5, 1);
+            s.seat(0).deck("Mountain", 56).deck("Lightning Bolt", 4)
+                .library("Mountain", "Mountain", "Mountain").hand("Lightning Bolt") // seat 0 is asked, its request shows the stack
+                .battlefield("Mountain", "Mountain");
+            s.seat(1).deck("Plains", 44).deck("Island", 4).deck("Orim's Chant", 4).deck("Mystic Gate", 4).deck("Silence", 4)
+                .library("Plains", "Plains", "Plains", "Plains").hand("Orim's Chant", "Silence")
+                .battlefield("Mystic Gate", "Island", "Plains");
+            String silenceId = Scenario.keys().oracleIdByName("Silence");
+            boolean[] silence = {false};
+            boolean[] cast = {false};
+            int[] kicked = {0};
+            s.seat1Script = r -> {
+                int pick = -1;
+                if (r.getType() == magicdosa.protocol.v1.DecisionType.DECISION_TYPE_PRIORITY && !cast[0]
+                        && r.getObservation().getGame().getStep() == magicdosa.protocol.v1.Step.STEP_DRAW) {
+                    // in a draw step, where Forge AI casts neither: both are replayed the human way
+                    for (int i = 0; i < r.getCandidatesCount() && pick < 0; i++) {
+                        var c = r.getCandidates(i);
+                        if (!silence[0] && c.hasCastSpell() && c.getCastSpell().getSpell().getCard().getOracleId().equals(silenceId)) {
+                            pick = i; // then Orim's Chant in response, on itself (the coverage game)
+                            silence[0] = true;
+                        } else if (silence[0] && c.hasCastSpell() && c.getCastSpell().getSpell().getCard().getOracleId().equals(chant)) {
+                            pick = i;
+                            cast[0] = true;
+                        }
+                    }
+                } else if (r.getType() == magicdosa.protocol.v1.DecisionType.DECISION_TYPE_CHOOSE_OPTION) {
+                    for (int i = 0; i < r.getCandidatesCount() && pick < 0; i++) {
+                        if (r.getCandidates(i).getOption().getOptionalCostsList().contains("kicker")) {
+                            pick = i;
+                            kicked[0]++;
+                        }
+                    }
+                } else if (r.getType() == magicdosa.protocol.v1.DecisionType.DECISION_TYPE_TARGET) {
+                    for (int i = 0; i < r.getCandidatesCount() && pick < 0; i++) {
+                        if (r.getCandidates(i).getTarget().hasPlayerSeat() && r.getCandidates(i).getTarget().getPlayerSeat() == 1) {
+                            pick = i;
+                        }
+                    }
+                }
+                return pick(r, pick);
+            };
+            ShadowGame.Result r = s.play(2);
+            assertTrue(cast[0], name + ": seat 1 did not cast Orim's Chant");
+            assertEquals(1, kicked[0], name + ": kicker chosen");
+            clean(r);
+        }
+    }
+
+    /**
+     * Random-sideboard coverage 12-14 (Azorius, 3 decisions without search): High Noon paid with Mystic Gate's {U}{U},
+     * the Gate's own {W/U} paid with an Island, then a Plains for the {W}. The record's payment names the Gate and the
+     * Plains, not the Island (its mana goes to the Gate): the replay's Forge AI paid the Gate's cost with the Plains and
+     * the {W} with another, leaving the Island untapped.
+     */
+    @Test
+    void theOtherSeatsFilterCostIsPaidByTheRecordedSource() throws Exception {
+        String noon = Scenario.keys().oracleIdByName("High Noon");
+        for (String name : new String[] {"gate-0", "gate-1"}) { // names seed the games
+            Scenario s = new Scenario(name, 5, 1);
+            s.seat(0).deck("Mountain", 56).deck("Lightning Bolt", 4)
+                .library("Mountain", "Mountain", "Mountain").hand("Lightning Bolt")
+                .battlefield("Mountain", "Mountain");
+            s.seat(1).deck("Plains", 48).deck("Island", 4).deck("High Noon", 4).deck("Mystic Gate", 4)
+                .library("Plains", "Plains", "Plains", "Plains").hand("High Noon")
+                .battlefield("Mystic Gate", "Island", "Plains", "Plains");
+            boolean[] cast = {false};
+            s.seat1Script = r -> {
+                int pick = -1;
+                if (r.getType() == magicdosa.protocol.v1.DecisionType.DECISION_TYPE_PRIORITY && !cast[0]
+                        && r.getObservation().getGame().getStep() == magicdosa.protocol.v1.Step.STEP_MAIN1) {
+                    for (int i = 0; i < r.getCandidatesCount() && pick < 0; i++) {
+                        var c = r.getCandidates(i);
+                        if (c.hasCastSpell() && c.getCastSpell().getSpell().getCard().getOracleId().equals(noon)) {
+                            pick = i;
+                            cast[0] = true;
+                        }
+                    }
+                } else if (r.getType() == magicdosa.protocol.v1.DecisionType.DECISION_TYPE_MANA_PAYMENT) {
+                    // the Gate for {U}{U} first, its {W/U} with the Island, then a Plains
+                    String want = r.getContext().getManaCost().contains("W/U") ? "U" : "UU";
+                    for (String w : new String[] {want, "W"}) {
+                        for (int i = 0; i < r.getCandidatesCount() && pick < 0; i++) {
+                            var c = r.getCandidates(i);
+                            if (!c.hasManaSource()) {
+                                continue;
+                            }
+                            StringBuilder made = new StringBuilder();
+                            for (var u : c.getManaSource().getProducedList()) {
+                                made.append(u.getColor().repeat(Math.max(1, u.getAmount())));
+                            }
+                            if (made.toString().equals(w)) {
+                                pick = i;
+                            }
+                        }
+                    }
+                }
+                return pick(r, pick);
+            };
+            ShadowGame.Result r = s.play(2);
+            assertTrue(cast[0], name + ": seat 1 did not cast High Noon");
+            assertTrue(s.events.stream().anyMatch(e -> e.hasManaAdded() && e.getManaAdded().getSeat() == 1
+                && e.getManaAdded().getManaCount() == 2), name + ": Mystic Gate did not make two");
+            clean(r);
+        }
+    }
+
+    /** Seat 1's priority candidate activating the printed ability {@code index} of {@code oracle}, or -1. */
+    private static int activation(magicdosa.protocol.v1.DecisionRequest r, String oracle, int index) {
+        for (int i = 0; i < r.getCandidatesCount(); i++) {
+            var c = r.getCandidates(i);
+            if (c.hasActivateAbility() && c.getActivateAbility().getAbility().getPrinted().getOracleId().equals(oracle)
+                    && c.getActivateAbility().getAbility().getPrinted().getIndex() == index) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    /** Seat 1's priority candidate casting {@code oracle}, or -1. */
+    private static int cast(magicdosa.protocol.v1.DecisionRequest r, String oracle) {
+        for (int i = 0; i < r.getCandidatesCount(); i++) {
+            var c = r.getCandidates(i);
+            if (c.hasCastSpell() && c.getCastSpell().getSpell().getCard().getOracleId().equals(oracle)) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    /** The candidate naming the object named {@code name} {@code nth} in ID order (a card or a target), or -1. */
+    private static int object(magicdosa.protocol.v1.DecisionRequest r, String name, int nth) {
+        List<long[]> found = new java.util.ArrayList<>();
+        for (int i = 0; i < r.getCandidatesCount(); i++) {
+            var c = r.getCandidates(i);
+            long id = c.hasTarget() ? c.getTarget().getEntityId() : c.getCardId();
+            if (id != 0 && r.getObservation().getObjectsList().stream().anyMatch(g -> g.getId() == id
+                    && g.getCharacteristics().getName().equals(name))) {
+                found.add(new long[] {id, i});
+            }
+        }
+        found.sort(java.util.Comparator.comparingLong(a -> a[0]));
+        return found.size() > nth ? (int) found.get(nth)[1] : -1;
+    }
+
+    /**
+     * Random-sideboard cover2 12-14 (Yawgmoth, 4 streams): Gilded Goose's "{T}, Sacrifice a Food: Add one mana", played
+     * at priority or for a payment. The record names the ability, not the Food the seat sacrificed, and the replay's
+     * Forge AI sacrificed another one. Seat 1 makes two Foods (two more Geese) and taps the first Goose for mana,
+     * sacrificing the older Food, then the newer one.
+     */
+    @Test
+    void theOtherSeatsGooseSacrificesTheRecordedFood() throws Exception {
+        String goose = Scenario.keys().oracleIdByName("Gilded Goose");
+        for (int which = 0; which < 2; which++) {
+            final int nth = which;
+            Scenario s = new Scenario("goose-food-" + which, 5, 1);
+            s.seat(0).deck("Island", 56).deck("Spell Pierce", 4) // an instant that cannot kill the Goose
+                .library("Island", "Island", "Island").hand("Spell Pierce")
+                .battlefield("Island", "Island");
+            s.seat(1).deck("Forest", 52).deck("Gilded Goose", 8)
+                .library("Forest", "Forest", "Forest", "Forest").hand("Gilded Goose", "Gilded Goose")
+                .battlefield("Gilded Goose", "Forest", "Forest", "Forest", "Forest");
+            int[] step = {0};
+            s.seat1Script = r -> {
+                int pick = -1;
+                if (r.getType() == magicdosa.protocol.v1.DecisionType.DECISION_TYPE_PRIORITY
+                        && r.getObservation().getGame().getStep() == magicdosa.protocol.v1.Step.STEP_MAIN1
+                        && r.getObservation().getStackCount() == 0) {
+                    if (step[0] < 2) {
+                        pick = cast(r, goose);
+                        step[0] += pick >= 0 ? 1 : 0;
+                    } else if (step[0] == 2) {
+                        pick = activation(r, goose, 3);
+                        step[0] += pick >= 0 ? 1 : 0;
+                    }
+                } else if (r.getType() == magicdosa.protocol.v1.DecisionType.DECISION_TYPE_CHOOSE_CARDS && step[0] == 3) {
+                    pick = object(r, "Food Token", nth);
+                }
+                return pick(r, pick);
+            };
+            ShadowGame.Result r = s.play(2);
+            assertEquals(3, step[0], s.name + ": seat 1 did not tap the Goose for mana");
+            long sacrificed = s.events.stream().filter(e -> e.hasZoneMove() && e.getZoneMove().getTo() == magicdosa.protocol.v1.Zone.ZONE_NONE)
+                .mapToLong(e -> e.getZoneMove().getPrevId()).findFirst().orElse(0);
+            long[] foods = s.events.stream().filter(e -> e.hasObjectCreated()).mapToLong(e -> e.getObjectCreated().getId()).toArray();
+            assertEquals(foods[nth], sacrificed, s.name + ": the chosen Food");
+            assertEquals(2, s.events.stream().filter(e -> e.hasObjectCreated()).count(), s.name + ": two Foods");
+            clean(r);
+        }
+    }
+
+    /**
+     * Random-sideboard cover2 12-14 (Yawgmoth, 2 streams): Carrion Feeder's "Sacrifice a creature" with Carrion Feeder
+     * itself chosen. The replay left a cost on the action's own source to Forge AI (a fetch land's), which sacrificed
+     * Cauldron Familiar instead.
+     */
+    @Test
+    void theOtherSeatsSourceSacrificedForItsOwnCostIsTheRecordedOne() throws Exception {
+        String feeder = Scenario.keys().oracleIdByName("Carrion Feeder");
+        for (String name : new String[] {"feeder-0", "feeder-1"}) { // names seed the games
+            Scenario s = new Scenario(name, 5, 1);
+            s.seat(0).deck("Mountain", 56).deck("Lightning Bolt", 4)
+                .library("Mountain", "Mountain", "Mountain").hand("Lightning Bolt")
+                .battlefield("Mountain", "Mountain");
+            s.seat(1).deck("Swamp", 52).deck("Carrion Feeder", 4).deck("Cauldron Familiar", 4)
+                .library("Swamp", "Swamp", "Swamp", "Swamp").hand("Swamp")
+                .battlefield("Carrion Feeder", "Cauldron Familiar", "Swamp", "Swamp", "Swamp");
+            boolean[] done = {false};
+            s.seat1Script = r -> {
+                int pick = -1;
+                if (r.getType() == magicdosa.protocol.v1.DecisionType.DECISION_TYPE_PRIORITY && !done[0]
+                        && r.getObservation().getGame().getStep() == magicdosa.protocol.v1.Step.STEP_MAIN1) {
+                    for (int index = 1; index <= 3 && pick < 0; index++) {
+                        int a = activation(r, feeder, index);
+                        if (a >= 0 && r.getCandidates(a).getActivateAbility().getAbility().getPrinted().getIndex() > 0) {
+                            pick = a;
+                        }
+                    }
+                    done[0] = pick >= 0;
+                } else if (r.getType() == magicdosa.protocol.v1.DecisionType.DECISION_TYPE_CHOOSE_CARDS && done[0]) {
+                    pick = object(r, "Carrion Feeder", 0);
+                }
+                return pick(r, pick);
+            };
+            ShadowGame.Result r = s.play(2);
+            assertTrue(done[0], name + ": seat 1 did not activate Carrion Feeder");
+            assertTrue(s.events.stream().anyMatch(e -> e.hasActivateAbility() && e.getActivateAbility().getSeat() == 1
+                && e.getActivateAbility().getCostIdsList().contains(e.getActivateAbility().getSourceId())),
+                name + ": Carrion Feeder not sacrificed for its own cost");
+            clean(r);
+        }
+    }
+
+    /**
+     * Random-sideboard cover2 12-14 (Yawgmoth, 4 streams): Goblin Bombardment targeting the creature it sacrifices
+     * (and Yawgmoth's ability the same way). The record names the target by its ID after the cost was paid, its
+     * graveyard ID, unknown in the shadow before the cost: the activation was not played, or played with no target
+     * (Yawgmoth's then drew a card the real game did not draw).
+     */
+    @Test
+    void theOtherSeatsTargetSacrificedForTheCostIsTheRecordedOne() throws Exception {
+        String bombardment = Scenario.keys().oracleIdByName("Goblin Bombardment");
+        for (String name : new String[] {"bombard-0", "bombard-1"}) { // names seed the games
+            Scenario s = new Scenario(name, 5, 1);
+            s.seat(0).deck("Mountain", 56).deck("Lightning Bolt", 4)
+                .library("Mountain", "Mountain", "Mountain").hand("Lightning Bolt")
+                .battlefield("Mountain", "Mountain");
+            s.seat(1).deck("Mountain", 52).deck("Goblin Bombardment", 4).deck("Young Wolf", 4)
+                .library("Mountain", "Mountain", "Mountain", "Mountain").hand("Mountain")
+                .battlefield("Goblin Bombardment", "Young Wolf", "Young Wolf", "Mountain");
+            int[] step = {0};
+            s.seat1Script = r -> {
+                int pick = -1;
+                if (r.getType() == magicdosa.protocol.v1.DecisionType.DECISION_TYPE_PRIORITY && step[0] == 0
+                        && r.getObservation().getGame().getStep() == magicdosa.protocol.v1.Step.STEP_MAIN1) {
+                    pick = activation(r, bombardment, 1);
+                    step[0] = pick >= 0 ? 1 : 0;
+                } else if (r.getType() == magicdosa.protocol.v1.DecisionType.DECISION_TYPE_TARGET && step[0] == 1) {
+                    pick = object(r, "Young Wolf", 1); // the newer Young Wolf
+                    step[0] = 2;
+                } else if (r.getType() == magicdosa.protocol.v1.DecisionType.DECISION_TYPE_CHOOSE_CARDS && step[0] == 2) {
+                    pick = object(r, "Young Wolf", 1); // the same one
+                    step[0] = 3;
+                }
+                return pick(r, pick);
+            };
+            ShadowGame.Result r = s.play(2);
+            assertEquals(3, step[0], name + ": seat 1 did not sacrifice its target");
+            clean(r);
+        }
+    }
 }

@@ -1616,6 +1616,64 @@ public final class ShadowGame {
         }
 
         @Override
+        public Boolean spendsManaAhead(int seat) {
+            long[] w = window(seat);
+            if (w == null) {
+                return null;
+            }
+            for (Event e : rec.events.subMap(w[0], false, w[1], false).values()) {
+                if (e.getBodyCase() == Event.BodyCase.MANA_SPENT && e.getManaSpent().getSeat() == seat) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        @Override
+        public long movedFrom(long id) {
+            for (Event e : rec.events.values()) {
+                if (e.getBodyCase() == Event.BodyCase.ZONE_MOVE && e.getZoneMove().getId() == id) {
+                    return e.getZoneMove().getPrevId();
+                }
+            }
+            return 0;
+        }
+
+        @Override
+        public List<magicdosa.protocol.v1.PoolMana> manaAddedAhead(int seat) {
+            long[] w = window(seat);
+            List<magicdosa.protocol.v1.PoolMana> out = new ArrayList<>();
+            if (w != null) {
+                for (Event e : rec.events.subMap(w[0], false, w[1], false).values()) {
+                    if (e.getBodyCase() == Event.BodyCase.MANA_ADDED && e.getManaAdded().getSeat() == seat) {
+                        out.addAll(e.getManaAdded().getManaList());
+                    }
+                }
+            }
+            return out;
+        }
+
+        /** {@link #movesAhead}'s record window: after the seat's last entry taken, before its next action; null if none. */
+        private long[] window(int seat) {
+            peek(seat);
+            long after = -1;
+            for (int i = 0; i < opponentRecord.size(); i++) {
+                if (i < opponentIdx || opponentUsed.contains(i)) {
+                    after = Math.max(after, opponentRecord.get(i).getSeq());
+                }
+            }
+            long until = Long.MAX_VALUE;
+            for (int i = opponentIdx; i < opponentRecord.size(); i++) {
+                Event e = opponentRecord.get(i);
+                if (!opponentUsed.contains(i) && e.getBodyCase() != Event.BodyCase.RESOLUTION_CHOICE) {
+                    until = e.getSeq();
+                    break;
+                }
+            }
+            return after < 0 ? null : new long[] {after, until};
+        }
+
+        @Override
         public List<Long> movesAhead(int seat, magicdosa.protocol.v1.Zone from) {
             peek(seat);
             // from the last of the seat's record entries taken (its action or a choice already used) to its next action

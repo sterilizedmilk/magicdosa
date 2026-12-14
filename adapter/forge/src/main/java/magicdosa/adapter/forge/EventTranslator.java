@@ -114,6 +114,12 @@ final class EventTranslator {
         recordedTriggerTargets = source;
     }
 
+    /** Shadow games: whether the real game's stream shows a replayed seat's triggered ability as put on the stack. */
+    boolean stackedInRecord(int seat, SpellAbility trigger) {
+        long id = session.ids.triggerId(trigger);
+        return recordedTriggerTargets != null && id != 0 && recordedTriggerTargets.apply(seat, id) != null;
+    }
+
     /** A replayed seat's trigger just put on the stack takes the recorded targets (before becomes-target triggers run). */
     private void recordedTriggerTargets(SpellAbility sa, int seat) {
         long trigger = session.ids.triggerId(sa);

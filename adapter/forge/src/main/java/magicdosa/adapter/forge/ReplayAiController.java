@@ -104,6 +104,10 @@ public class ReplayAiController extends ObservedAiController {
 
     @Override
     public List<SpellAbility> chooseSpellAbilityToPlay() {
+        // the optional costs taken for the last recorded cast belong to that cast only: one never asked for them (no
+        // optional cost offered: Kaheera's companion action) left them set, and a later kicked Orim's Chant took that
+        // empty choice and was cast without its kicker (random-sideboard coverage 12-14, Azorius)
+        recordedOptionalCosts = null;
         while (true) {
             Event e = source.peek(seat);
             if (e == null) {
@@ -139,7 +143,8 @@ public class ReplayAiController extends ObservedAiController {
                         // Forge AI first: in the same state it chooses the same action, prepared its own way (costs it
                         // chose while weighing it); otherwise the recorded action is set up here
                         List<SpellAbility> own = forgeAiAction();
-                        if (own != null && own.size() == 1 && sameAction(own.get(0), e)) {
+                        if (own != null && own.size() == 1 && sameAction(own.get(0), e)
+                                && !(costIds.contains(sourceId) && choosesCards(own.get(0).getPayCosts()))) {
                             source.consume(seat);
                             // the modes Forge AI chose while weighing are the recorded ones (sameAction): their
                             // recorded choice belongs to this cast
@@ -363,16 +368,26 @@ public class ReplayAiController extends ObservedAiController {
             }
             return played;
         }
-        if (sa.isLandAbility() || sa.isManaAbility()) {
+        if (sa.isLandAbility() || sa.isManaAbility() && (sa.getPayCosts() == null || !usesCards(sa.getPayCosts()))) {
             return super.playChosenSpellAbility(sa);
         }
+        // a mana ability whose cost uses cards (Gilded Goose's Food) goes the human way: its cost cards are the ones
+        // the record moves next (getCostDecisionMaker)
         List<ObjectRef> targets = pendingCast != null ? pendingCast.getTargetsList()
             : pendingActivation != null ? pendingActivation.getTargetsList() : List.of();
         List<magicdosa.protocol.v1.ManaPayment> payment = pendingCast != null ? pendingCast.getPaymentList()
             : pendingActivation != null ? pendingActivation.getPaymentList() : List.of();
-        recordedTargets = new ArrayList<>(targets);
         recordedCosts = new ArrayList<>(pendingCast != null ? pendingCast.getCostIdsList()
             : pendingActivation != null ? pendingActivation.getCostIdsList() : List.of());
+        recordedTargets = new ArrayList<>();
+        for (ObjectRef t : targets) {
+            // the record names a target by its ID after the costs were paid: a target sacrificed for the cost (Goblin
+            // Bombardment sacrificing the Dryad Arbor it targets) has its graveyard ID there, unknown before the cost
+            // is paid (random-sideboard cover2 12-14, Yawgmoth): the cost card it was is the target
+            long before = t.hasPlayerSeat() || recordedCosts.isEmpty() ? 0 : source.movedFrom(t.getEntityId());
+            recordedTargets.add(before != 0 && recordedCosts.contains(before)
+                ? t.toBuilder().setEntityId(before).build() : t);
+        }
         recordedModes = pendingCast != null ? pendingCast.getModesList()
             : pendingActivation != null ? pendingActivation.getModesList() : List.of();
         pendingX = pendingCast != null && pendingCast.hasX() ? Long.valueOf(pendingCast.getX())
@@ -466,6 +481,75 @@ public class ReplayAiController extends ObservedAiController {
         return out;
     }
 
+    /**
+     * The mana that paid the filters' own costs in this payment, in record order: the record names a filter (Mystic
+     * Gate's {W/U}, {T}: Add two) among the payment's sources, not the source that paid its cost, which shows only as
+     * mana the seat added. Forge AI chose another source for it (a Plains for the {W/U} the real game paid with
+     * Theorist's Sanctum's {U}; random-sideboard coverage 12-14, Azorius).
+     */
+    private java.util.ArrayDeque<magicdosa.protocol.v1.PoolMana> filterMana = new java.util.ArrayDeque<>();
+
+    private void filterMana(List<magicdosa.protocol.v1.ManaPayment> payment) {
+        java.util.Set<Long> named = new java.util.HashSet<>();
+        for (magicdosa.protocol.v1.ManaPayment piece : payment) {
+            if (piece.hasAbility()) {
+                named.add(piece.getAbility().getSourceId());
+            } else if (piece.hasPool()) {
+                named.add(piece.getPool().getSourceId());
+            }
+        }
+        filterMana = new java.util.ArrayDeque<>();
+        for (magicdosa.protocol.v1.PoolMana m : source.manaAddedAhead(seat)) {
+            if (!named.contains(m.getSourceId())) {
+                filterMana.add(m);
+            }
+        }
+    }
+
+    /** Makes the recorded mana that paid a filter's own cost ({@link #filterMana}), as many units as the cost has. */
+    private void makeFilterCostMana(SpellAbility filter) {
+        int units = filter.getPayCosts().getTotalMana().getCMC();
+        for (int i = 0; i < units && !filterMana.isEmpty(); i++) {
+            magicdosa.protocol.v1.PoolMana m = filterMana.poll();
+            Card c = card(m.getSourceId());
+            if (c == null || c.isTapped()) {
+                continue;
+            }
+            List<magicdosa.protocol.v1.ManaUnit> unit = List.of(magicdosa.protocol.v1.ManaUnit.newBuilder()
+                .setColor(m.getColor()).setAmount(1).build());
+            for (SpellAbility a : c.getManaAbilities()) {
+                a.setActivatingPlayer(player);
+                if (a.canPlay() && (a.getPayCosts() == null || !a.getPayCosts().hasManaCost()) && makes(a, List.of(m.getColor()))) {
+                    expressChoice(a, unit);
+                    if (forge.ai.ComputerUtil.playNoStack(player, a, player.getGame(), false)) {
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    /**
+     * Plays a mana ability as Forge AI does (ComputerUtil.playNoStack), its cost cards (Gilded Goose's Food) taken from
+     * the record's next moves: the record names the ability, not the Food it sacrificed, and Forge AI sacrificed another
+     * one (random-sideboard cover2 12-14, Yawgmoth: the newer Food gone instead of the older).
+     */
+    private boolean playMana(SpellAbility m) {
+        forge.game.cost.Cost cost = m.getPayCosts();
+        if (cost == null || !usesCards(cost)) {
+            return forge.ai.ComputerUtil.playNoStack(player, m, player.getGame(), false);
+        }
+        if (!forge.ai.ComputerUtilCost.canPayCost(m, player, false)) {
+            return false;
+        }
+        forge.game.cost.CostPayment pay = new forge.game.cost.CostPayment(cost, m);
+        if (pay.payComputerCosts(new RecordedCost(player, m, false, true))) {
+            forge.game.ability.AbilityUtils.resolve(m);
+            return true;
+        }
+        return false;
+    }
+
     /** Activates the recorded mana ability of a source for the recorded mana (it goes to the pool). */
     private void makeMana(magicdosa.protocol.v1.ManaAbilityUse use) {
         Card c = card(use.getSourceId());
@@ -499,11 +583,12 @@ public class ReplayAiController extends ObservedAiController {
                     aside.add(it.next());
                     it.remove();
                 }
+                makeFilterCostMana(m); // the recorded source pays the filter's cost from the pool
             }
             boolean made;
             makingColors = new java.util.ArrayDeque<>(units);
             try {
-                made = forge.ai.ComputerUtil.playNoStack(player, m, player.getGame(), false);
+                made = playMana(m);
             } finally {
                 makingColors = null;
                 aside.forEach(player.getManaPool()::addManaNoEvent);
@@ -557,10 +642,19 @@ public class ReplayAiController extends ObservedAiController {
     @Override
     public boolean payManaCost(forge.card.mana.ManaCost toPay, forge.game.cost.CostPartMana costPartMana, SpellAbility sa,
                                String prompt, forge.game.mana.ManaConversionMatrix matrix, boolean effect) {
+        if (effect && !scripted && answering == 0 && costsMana(toPay)) {
+            // a cost of mana alone paid while something resolves, outside an unless cost's answer: an agent seat's
+            // "payOrNot" (protocol 50), declined: not paid
+            Event e = source.takeChoice(seat, "payOrNot");
+            if (e != null && !flag(e.getResolutionChoice(), true)) {
+                return false;
+            }
+        }
         List<magicdosa.protocol.v1.ManaPayment> payment = null;
         if (scripted && recordedPayment != null) {
             payment = recordedPayment;
             recordedPayment = null; // taken first: making the mana pays the mana abilities' own costs here too
+            filterMana(payment);
             mergedUses(payment).forEach(this::makeMana);
             // also with no recorded mana: a cost paid with life alone (Mutagenic Growth's {G/P} at 2 life, where Forge
             // AI gives up on it; 2026-12-03 audit G5) is paid with life as recorded
@@ -572,6 +666,7 @@ public class ReplayAiController extends ObservedAiController {
             // abilities' own costs through here too (a second pass would sacrifice an Eldrazi Spawn already gone)
             List<magicdosa.protocol.v1.ManaPayment> prepared = preparedPaying;
             preparedPaying = null;
+            filterMana(prepared);
             mergedUses(prepared).forEach(this::makeMana);
             // the same phyrexian shards are paid with life first (Forge AI would give up on them, the pool's mana being
             // made already: Dismember paid {B}, {G}, 2 life)
@@ -775,6 +870,12 @@ public class ReplayAiController extends ObservedAiController {
 
     @Override
     public forge.game.cost.CostDecisionMakerBase getCostDecisionMaker(Player p, SpellAbility ability, boolean effect, String prompt) {
+        if (recordedCosts.isEmpty() && ability != null && ability.isManaAbility() && ability.getPayCosts() != null
+                && usesCards(ability.getPayCosts())) {
+            // a mana ability played as a recorded action or within a payment (Gilded Goose): its cost cards (the Food)
+            // are the ones the record moves next, not Forge AI's pick (random-sideboard cover2 12-14, Yawgmoth)
+            return new RecordedCost(p, ability, effect, true);
+        }
         if (!scripted || recordedCosts.isEmpty()) {
             return super.getCostDecisionMaker(p, ability, effect, prompt);
         }
@@ -790,6 +891,10 @@ public class ReplayAiController extends ObservedAiController {
     @Override
     public void playSpellAbilityNoStack(SpellAbility effectSA, boolean canSetupTargets) {
         forge.game.cost.Cost cost = effectSA.getPayCosts();
+        if (!canSetupTargets && !scripted && cost != null && cost.hasManaCost() && costsMana(cost.getTotalMana())
+                && Boolean.FALSE.equals(recordedPayOrNot())) {
+            return; // the seat declined to pay (Nihil Spellbomb's {B}): nothing is paid, the ability does nothing
+        }
         if (canSetupTargets || cost == null || !usesCards(cost)) {
             super.playSpellAbilityNoStack(effectSA, canSetupTargets);
             return;
@@ -802,6 +907,54 @@ public class ReplayAiController extends ObservedAiController {
         if (pay.payComputerCosts(new RecordedCost(player, effectSA, true, true))) {
             forge.game.ability.AbilityUtils.resolve(effectSA);
         }
+    }
+
+    /**
+     * Whether the seat paid a cost of mana alone asked while something resolves ("payOrNot", protocol 50), or null when
+     * the record does not say: nothing was asked (the seat could not pay), or a Forge AI seat paid it its own way. A
+     * record from before protocol 50 does not hold the answer: the seat paid when the record spends its mana before the
+     * seat's next action (random-sideboard coverage 12-14: Nihil Spellbomb's {B} declined, the replay's Forge AI paid it
+     * and drew).
+     */
+    private Boolean recordedPayOrNot() {
+        Event e = source.takeChoice(seat, "payOrNot");
+        if (e != null) {
+            return flag(e.getResolutionChoice(), true);
+        }
+        return session.recordsPayOrNot() ? null : source.spendsManaAhead(seat);
+    }
+
+    /**
+     * A cost's card type without the conditions on the whole set of cards (CostExile.canPay strips them the same way):
+     * Nethergoyf's escape exiles "Card.Other+withTypesGE4", other cards with four or more card types among them. As a
+     * per-card property no card matched, so the recorded cards were not taken and Forge AI found none either: the
+     * recorded escape cast was not played (random-sideboard coverage 12-14, Rakdos).
+     */
+    static String perCard(String type) {
+        return type.replaceAll("\\+with(TypesGE|TotalCMCEQ|TotalCMCGE)[^;+]*", "").replace("+withSharedCardType", "");
+    }
+
+    /** Whether a mana cost asks for any mana: not {0} (a delayed trigger's free draw, Mishra's Bauble) or no cost. */
+    private static boolean costsMana(forge.card.mana.ManaCost m) {
+        return m != null && !m.isNoCost() && !m.isZero();
+    }
+
+    /**
+     * Whether a cost chooses its cards (a sacrifice, exile or discard that is not of the source itself): its own source
+     * chosen for "sacrifice a creature" (Carrion Feeder sacrificing itself) is the seat's choice, where Forge AI picked
+     * another creature (Cauldron Familiar; random-sideboard cover2 12-14, Yawgmoth).
+     */
+    private static boolean choosesCards(forge.game.cost.Cost cost) {
+        if (cost == null) {
+            return false;
+        }
+        for (forge.game.cost.CostPart part : cost.getCostParts()) {
+            if ((part instanceof forge.game.cost.CostDiscard || part instanceof forge.game.cost.CostExile
+                    || part instanceof forge.game.cost.CostSacrifice) && !part.payCostFromSource()) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static boolean usesCards(forge.game.cost.Cost cost) {
@@ -863,7 +1016,7 @@ public class ReplayAiController extends ObservedAiController {
             for (ZoneType z : zones) {
                 all.addAll(player.getCardsIn(z));
             }
-            return forge.game.card.CardLists.getValidCards(all, cost.getType().split(";"), player, ability.getHostCard(), ability);
+            return forge.game.card.CardLists.getValidCards(all, perCard(cost.getType()).split(";"), player, ability.getHostCard(), ability);
         }
 
         @Override
@@ -1705,7 +1858,72 @@ public class ReplayAiController extends ObservedAiController {
             }
             return;
         }
+        if (keepsRecordedTriggers(activePlayerSAs)) {
+            return;
+        }
         super.orderAndPlaySimultaneousSa(activePlayerSAs);
+    }
+
+    /**
+     * Random-sideboard coverage 12-14 (Azorius' evoked Solitude on turn 1, no creature in play): a triggered ability that
+     * may have no target ("exile up to one other target creature") is dropped by Forge AI when it finds no target it
+     * wants, mandatory or not (AiController.doTrigger false, so PlayerControllerAi.orderAndPlaySimultaneousSa never
+     * stacks it), where the agent seat stacked it with no target. The shadow lost a stack item, the record's passes for
+     * it were taken for later priorities, and the other seat's next land play fell into combat. Such a trigger the record
+     * shows stacked is stacked here with no target when Forge AI declines it (the recorded targets, if any, are then
+     * taken as for every replayed trigger), the rest as Forge AI does, in the recorded order. Lists with copies, modes,
+     * another targeting player or Valakut keep Forge AI's own handling. Returns whether the entries were stacked here.
+     */
+    private boolean keepsRecordedTriggers(List<SpellAbility> entries) {
+        List<SpellAbility> keep = new ArrayList<>();
+        for (SpellAbility sa : entries) {
+            if (sa.isCopied() || !sa.isTrigger() || sa.getApi() == forge.game.ability.ApiType.Charm
+                    || sa.hasParam("TargetingPlayer") || "Valakut, the Molten Pinnacle".equals(sa.getHostCard().getName())) {
+                return false;
+            }
+            if (mayHaveNoTarget(sa) && session.stackedInRecord(seat, sa)) {
+                keep.add(sa);
+            }
+        }
+        if (keep.isEmpty()) {
+            return false;
+        }
+        List<SpellAbility> stacking = List.copyOf(entries);
+        session.beginStacking(stacking);
+        try {
+            for (SpellAbility sa : orderSimultaneousSa(new ArrayList<>(entries))) {
+                boolean play = getAi().doTrigger(sa, true);
+                if (!play && keep.contains(sa)) {
+                    for (SpellAbility s = sa; s != null; s = s.getSubAbility()) {
+                        if (s.usesTargeting()) {
+                            s.resetTargets();
+                        }
+                    }
+                    play = true;
+                    session.stats().note("replayed seat's trigger: stacked with no target, as recorded");
+                }
+                if (play) {
+                    forge.ai.ComputerUtil.playStack(sa, player, player.getGame());
+                }
+            }
+        } finally {
+            session.endStacking(stacking);
+        }
+        return true;
+    }
+
+    /** A triggered ability with a target whose every targeting part allows none ("up to one"). */
+    private static boolean mayHaveNoTarget(SpellAbility sa) {
+        boolean targeting = false;
+        for (SpellAbility s = sa; s != null; s = s.getSubAbility()) {
+            if (s.usesTargeting()) {
+                targeting = true;
+                if (s.getMinTargets() > 0) {
+                    return false;
+                }
+            }
+        }
+        return targeting;
     }
 
     /**
