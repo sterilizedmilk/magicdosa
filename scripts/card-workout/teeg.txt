@@ -1,0 +1,6 @@
+# deck0 Yawgmoth vs deck1 AzoriousControl: noncreature spells of mana value 4+ or with {X} can't be cast
+card Gaddock Teeg
+0 hand Gaddock Teeg; Young Wolf
+0 battlefield Temple Garden; Godless Shrine; Overgrown Tomb
+1 hand Wrath of the Skies; Supreme Verdict
+1 battlefield Hallowed Fountain; Island; Plains; Plains

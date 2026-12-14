@@ -1,0 +1,7 @@
+# deck0 Yawgmoth vs deck1 RakdosMidrange: enters-trigger exiles black and red graveyard cards; black or red cards go to exile instead
+card Sanctifier en-Vec
+0 hand Sanctifier en-Vec; Gilded Goose
+0 battlefield Godless Shrine; Temple Garden; Overgrown Tomb
+1 hand Lightning Bolt; Fatal Push
+1 battlefield Blood Crypt; Blood Crypt; Swamp
+1 graveyard Street Wraith; Nethergoyf; Detective's Phoenix; Thoughtseize

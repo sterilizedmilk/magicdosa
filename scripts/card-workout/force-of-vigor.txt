@@ -1,0 +1,5 @@
+# deck0 Yawgmoth vs deck1 IzzetProwess: pitch cost (exile a green card, not on your turn), destroy up to two artifacts
+card Force of Vigor
+0 hand Force of Vigor; Gilded Goose; Young Wolf
+0 battlefield Overgrown Tomb; Temple Garden
+1 battlefield Steam Vents; Mountain; Cori-Steel Cutter; Mishra's Bauble

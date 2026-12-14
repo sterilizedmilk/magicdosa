@@ -1,0 +1,5 @@
+# deck0 IzzetProwess vs deck1 Yawgmoth: Petty Theft (adventure) on a creature, then Brazen Borrower cast from exile
+card Brazen Borrower
+0 hand Brazen Borrower; Lightning Bolt
+0 battlefield Steam Vents; Steam Vents; Mountain
+1 battlefield Overgrown Tomb; Temple Garden; Godless Shrine; Young Wolf; Delighted Halfling

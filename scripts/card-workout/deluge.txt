@@ -1,0 +1,5 @@
+# deck0 RakdosMidrange vs deck1 Yawgmoth: all creatures -1/-1, green and/or white ones -3/-3 in all
+card Glistening Deluge
+0 hand Glistening Deluge; Lightning Bolt
+0 battlefield Blood Crypt; Swamp; Swamp
+1 battlefield Overgrown Tomb; Temple Garden; Young Wolf; Delighted Halfling; Gilded Goose; Ajani, Nacatl Pariah

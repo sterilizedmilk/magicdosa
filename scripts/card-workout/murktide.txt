@@ -1,0 +1,6 @@
+# deck0 IzzetProwess vs deck1 RakdosMidrange: delve, +1/+1 counters per instant or sorcery exiled with it
+card Murktide Regent
+0 hand Murktide Regent; Lightning Bolt
+0 battlefield Steam Vents; Steam Vents; Mountain
+0 graveyard Preordain; Preordain; Expressive Iteration; Lava Dart; Mishra's Bauble; Mishra's Bauble
+1 battlefield Blood Crypt; Swamp; Mountain

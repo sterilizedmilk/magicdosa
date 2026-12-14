@@ -1,0 +1,6 @@
+# deck0 Yawgmoth vs deck1 AzoriousControl: mobilize 2 on attack (tokens sacrificed at end step), opponents can't cast spells in your turn
+card Voice of Victory
+0 hand Voice of Victory; Young Wolf
+0 battlefield Godless Shrine; Temple Garden; Overgrown Tomb
+1 hand Orim's Chant; Solitude
+1 battlefield Hallowed Fountain; Island; Plains

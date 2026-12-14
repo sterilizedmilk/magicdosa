@@ -1,0 +1,6 @@
+# deck0 AzoriousControl vs deck1 Yawgmoth: target a graveyard card, exile every card of that name from graveyard, hand and library
+card Surgical Extraction
+0 hand Surgical Extraction; Orim's Chant
+0 battlefield Hallowed Fountain; Island
+1 battlefield Overgrown Tomb; Godless Shrine
+1 graveyard Cauldron Familiar; Chord of Calling

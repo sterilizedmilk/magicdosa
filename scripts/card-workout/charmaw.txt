@@ -1,0 +1,5 @@
+# deck0 RakdosMidrange vs deck1 AzoriousControl: cost reduction by the opponent's {C} lands, enters-trigger destroys a nonbasic
+card Obsidian Charmaw
+0 hand Obsidian Charmaw; Lightning Bolt
+0 battlefield Blood Crypt; Blood Crypt; Mountain
+1 battlefield Mystic Gate; Geier Reach Sanitarium; Hallowed Fountain; Island

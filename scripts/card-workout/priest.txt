@@ -1,0 +1,6 @@
+# deck0 Yawgmoth vs deck1 Yawgmoth: a creature put onto the battlefield without being cast (Chord of Calling, Birthing Ritual) is exiled
+card Containment Priest
+0 hand Containment Priest; Gilded Goose
+0 battlefield Godless Shrine; Temple Garden
+1 hand Chord of Calling; Birthing Ritual
+1 battlefield Overgrown Tomb; Temple Garden; Stomping Ground; Young Wolf; Delighted Halfling
