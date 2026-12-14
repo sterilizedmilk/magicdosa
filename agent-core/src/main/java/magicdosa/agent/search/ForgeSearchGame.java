@@ -182,11 +182,19 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
      * The other seat's public choices since the anchor, as the root seat's stream shows them. {@code choices}: its
      * {@code ResolutionChoice}, {@code TriggerOrderChoice} and {@code TriggeredAbilityStacked} events in order;
      * {@code triggered}: the {@code AbilityTriggered} event of each ability those name (its source and key);
-     * {@code fromHand}: its cards whose first move since the anchor was out of its hand (their IDs before the move).
+     * {@code fromHand}: its cards whose first move since the anchor was out of its hand (their IDs before the move);
+     * {@code fromLibrary}: its cards whose first move since the anchor was out of its library into a zone the root seat
+     * sees (a fetched land, a milled or exiled card; their IDs before the move).
      */
     public record OtherRecord(List<magicdosa.protocol.v1.Event> choices,
-                              Map<Long, magicdosa.protocol.v1.AbilityTriggered> triggered, List<Long> fromHand) {
-        public static final OtherRecord NONE = new OtherRecord(List.of(), Map.of(), List.of());
+                              Map<Long, magicdosa.protocol.v1.AbilityTriggered> triggered, List<Long> fromHand,
+                              List<Long> fromLibrary) {
+        public static final OtherRecord NONE = new OtherRecord(List.of(), Map.of(), List.of(), List.of());
+
+        public OtherRecord(List<magicdosa.protocol.v1.Event> choices,
+                           Map<Long, magicdosa.protocol.v1.AbilityTriggered> triggered, List<Long> fromHand) {
+            this(choices, triggered, fromHand, List.of());
+        }
     }
 
     private final Anchor anchor;
@@ -408,6 +416,13 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
     private final Map<Integer, Set<Integer>> seenInHandNow = new HashMap<>();
     /** Forge card numbers of the cards the other seat cast or played from its hand since the anchor. */
     private final Set<Integer> playedSinceAnchor = new java.util.HashSet<>();
+    /**
+     * Forge card numbers of the cards the other seat took out of its library since the anchor into a zone the root seat
+     * sees (a fetched land): in its library at the anchor, so the copy's replayed search finds them (cover3 c3-7-2-g2
+     * decision 255: Verdant Catacombs fetched a Forest that the deal had put in the hand, the copy's fetch took another
+     * land, the recorded Erode was never cast and its controller's "Search your library?", the root, never asked).
+     */
+    private final Set<Integer> fetchedSinceAnchor = new java.util.HashSet<>();
     /** Per seat, the library positions of the shadow's cards at the root (Forge card number -> index from the top). */
     private final Map<Integer, Map<Integer, Integer>> libraryPositionsNow = new HashMap<>();
     /** Per seat, the positions of the library cards the root seat sees at the root. */
@@ -948,6 +963,12 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
                             count("deal: a card that left the other seat's hand since the anchor kept in its hand");
                         }
                     }
+                    for (long id : this.anchor.record().fromLibrary()) {
+                        Card c = shadowSession.cardOfFormer(id);
+                        if (c != null && c.getOwner() == p && !playedSinceAnchor.contains(c.getId())) {
+                            fetchedSinceAnchor.add(c.getId());
+                        }
+                    }
                 }
             }
         }
@@ -1271,7 +1292,8 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
                 for (int i = 0; i < side.size(); i++) {
                     Card in = side.get(i);
                     Card inNow = shadow.findById(in.getId());
-                    boolean wanted = libraryAt.containsKey(in.getId()) || playedSinceAnchor.contains(in.getId());
+                    boolean wanted = libraryAt.containsKey(in.getId()) || playedSinceAnchor.contains(in.getId())
+                        || fetchedSinceAnchor.contains(in.getId());
                     if (!wanted || inNow == null || inNow.isInZone(ZoneType.Sideboard)) {
                         continue;
                     }
@@ -1332,6 +1354,31 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
                     pool.remove(y);
                     slotZone.remove(k);
                     slotIndex.remove(k);
+                }
+            }
+            // a card the other seat took out of its library since the anchor (seen now): into a dealt library slot at
+            // random, away from the places of the cards the root seat sees in that library
+            if (lists.containsKey(ZoneType.Hand)) {
+                for (Card y : new ArrayList<>(pool)) {
+                    if (!fetchedSinceAnchor.contains(y.getId())) {
+                        continue;
+                    }
+                    List<Integer> free = new ArrayList<>();
+                    for (int k = 0; k < slotZone.size(); k++) {
+                        if (slotZone.get(k) == ZoneType.Library && !libraryAt.containsValue(slotIndex.get(k))) {
+                            free.add(k);
+                        }
+                    }
+                    if (free.isEmpty()) {
+                        count("problem: a card taken from a library since the anchor has no library slot to go to");
+                        break;
+                    }
+                    int k = free.get(rng.nextInt(free.size()));
+                    lists.get(ZoneType.Library).set(slotIndex.get(k), y);
+                    pool.remove(y);
+                    slotZone.remove(k);
+                    slotIndex.remove(k);
+                    count("deal: a card taken from the other seat's library since the anchor kept in its library");
                 }
             }
             // cards seen in a library now go where the shadow has them now (an anchor is older: the shadow put the cards a

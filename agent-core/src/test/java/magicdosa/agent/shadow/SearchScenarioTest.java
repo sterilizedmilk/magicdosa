@@ -414,6 +414,104 @@ class SearchScenarioTest {
         }
     }
 
+    /**
+     * Cover3 12-14 (c3-7-2-g2 decision 255): after the root seat's anchor the other seat fetched a Forest from its hidden
+     * library, then cast Erode on the root seat's permanent; the root is its controller's "Search your library?". The deal
+     * put the fetched Forest anywhere among the other seat's hidden cards (often its hand), so the copy's replayed fetch
+     * did not find the recorded card and the walk went another way. Seat 1 casts Mishra's Bauble, seat 0 answers with Lightning
+     * Bolt (the anchor), seat 1 cracks Verdant Catacombs for its only Forest and Erodes seat 0's Monastery Swiftspear.
+     */
+    @Test
+    void aCardTheOtherSeatFetchedSinceTheAnchorIsInItsLibraryInEveryCopy() throws Exception {
+        Scenario s = new Scenario("search-fetched-since-anchor", 6, 1);
+        s.seat(0).deck("Mountain", 30).deck("Lightning Bolt", 15).deck("Monastery Swiftspear", 15)
+            .library("Mountain", "Mountain", "Mountain", "Mountain")
+            .hand("Lightning Bolt")
+            .battlefield("Mountain", "Monastery Swiftspear");
+        s.seat(1).deck("Plains", 47).deck("Forest", 1).deck("Verdant Catacombs", 4).deck("Erode", 4).deck("Mishra's Bauble", 4)
+            .library("Plains", "Forest", "Plains", "Plains", "Plains")
+            .hand("Mishra's Bauble", "Erode", "Plains", "Plains", "Plains", "Plains")
+            .battlefield("Plains", "Verdant Catacombs");
+        s.search = SearchConfig.of(4);
+        boolean[] bolted = {false};
+        s.script = q -> {
+            var type = q.getType();
+            int pick = -1;
+            if (type == magicdosa.protocol.v1.DecisionType.DECISION_TYPE_PRIORITY) {
+                for (int i = 0; i < q.getCandidatesCount() && pick < 0; i++) {
+                    if (!bolted[0] && q.getObservation().getStackCount() > 0 && q.getCandidates(i).hasCastSpell()) {
+                        bolted[0] = true;
+                        pick = i; // Lightning Bolt in response to the Bauble: the anchor
+                    }
+                }
+                for (int i = 0; i < q.getCandidatesCount() && pick < 0; i++) {
+                    if (q.getCandidates(i).hasPass()) {
+                        pick = i;
+                    }
+                }
+            } else if (type == magicdosa.protocol.v1.DecisionType.DECISION_TYPE_TARGET) {
+                for (int i = 0; i < q.getCandidatesCount() && pick < 0; i++) {
+                    var t = q.getCandidates(i).getTarget();
+                    if (t.hasPlayerSeat() && t.getPlayerSeat() == 1) {
+                        pick = i;
+                    }
+                }
+            }
+            return pick < 0 ? null : pick(q, pick);
+        };
+        int[] step = {0}; // 0 Bauble, 1 fetch, 2 Erode, 3 done
+        s.seat1Script = q -> {
+            var type = q.getType();
+            int pick = -1;
+            if (type == magicdosa.protocol.v1.DecisionType.DECISION_TYPE_PRIORITY) {
+                boolean empty = q.getObservation().getStackCount() == 0;
+                for (int i = 0; i < q.getCandidatesCount() && pick < 0 && empty; i++) {
+                    var c = q.getCandidates(i);
+                    if (step[0] == 0 && c.hasCastSpell() && cardName(q, c.getCastSpell().getCardId()).equals("Mishra's Bauble")
+                            || step[0] == 1 && c.hasActivateAbility() && !c.getActivateAbility().getManaAbility()
+                            || step[0] == 2 && c.hasCastSpell() && cardName(q, c.getCastSpell().getCardId()).equals("Erode")) {
+                        step[0]++;
+                        pick = i;
+                    }
+                }
+                for (int i = 0; i < q.getCandidatesCount() && pick < 0; i++) {
+                    if (q.getCandidates(i).hasPass()) {
+                        pick = i;
+                    }
+                }
+            } else if (type == magicdosa.protocol.v1.DecisionType.DECISION_TYPE_CHOOSE_CARDS) {
+                for (int i = 0; i < q.getCandidatesCount() && pick < 0; i++) {
+                    if (cardName(q, q.getCandidates(i).getCardId()).equals("Forest")) {
+                        pick = i; // the fetch
+                    }
+                }
+            } else if (type == magicdosa.protocol.v1.DecisionType.DECISION_TYPE_TARGET) {
+                for (int i = 0; i < q.getCandidatesCount() && pick < 0; i++) {
+                    var t = q.getCandidates(i).getTarget();
+                    if (t.hasEntityId() && cardName(q, t.getEntityId()).equals("Monastery Swiftspear")) {
+                        pick = i;
+                    }
+                }
+            }
+            return pick < 0 ? null : pick(q, pick);
+        };
+        magicdosa.agent.model.LeafNetwork.use(new FlatNetwork(), "flat");
+        try {
+            ShadowGame.Result r = s.play(1);
+            LiveShadow.Stats st = s.stats;
+            String why = "step " + step[0] + " " + st.line() + " counts " + new java.util.TreeMap<>(st.search) + " samples: " + r.samples;
+            System.out.println("fetched since the anchor scenario: " + why);
+            assertTrue(bolted[0] && step[0] == 3, "the scenario did not play out: " + why);
+            assertTrue(st.search.getOrDefault("root CHOOSE_OPTION", 0) > 0, why);
+            assertTrue(st.search.getOrDefault("deal: a card taken from the other seat's library since the anchor kept in its library", 0) > 0, why);
+            assertTrue(st.search.keySet().stream().noneMatch(k -> k.startsWith("before the root, not answered from the record")), why);
+            assertTrue(st.withoutShadow.keySet().stream().noneMatch(k -> k.contains("search failed")), why);
+            assertEquals(r.decisions, r.decisionsMatched, why);
+        } finally {
+            magicdosa.agent.model.LeafNetwork.use(null, "");
+        }
+    }
+
     private static magicdosa.protocol.v1.DecisionResponse pick(magicdosa.protocol.v1.DecisionRequest q, int i) {
         return magicdosa.protocol.v1.DecisionResponse.newBuilder().setGameId(q.getGameId()).setDecisionId(q.getDecisionId())
             .addChosen(i).build();
