@@ -1597,6 +1597,14 @@ public final class ShadowGame {
                 // verification 2: the same, where the draws only pick among a random-order group's members
                 result.libraryReorders += shadowLibrary.beliefDeparturesUntilNextRecord(next.getSeq() - 1);
             }
+            if (beliefSamples && !shadowIdentity.pendingReveals.isEmpty()) {
+                // reveals taken ahead whose card the shadow made since (a library shuffled inside a fetch's resolution
+                // gives the cards new IDs): before the effect the other seat's action lets resolve looks at them
+                // (holdout gen1 round 1 hme12-gen0-89-g1 seat 0 turn 6: the fetched land's surveil put the shadow's
+                // sampled top card into the graveyard, a permanent card that set off Moonshadow, and the recorded
+                // sorcery could not be cast with that trigger on the stack: four turns without search)
+                shadowIdentity.applyPendingReveals(false);
+            }
             opponentIdx++;
         }
 
