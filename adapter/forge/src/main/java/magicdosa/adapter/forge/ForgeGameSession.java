@@ -1103,6 +1103,11 @@ public final class ForgeGameSession {
         translator.recordedTriggerTargets(source);
     }
 
+    /** {@link EventTranslator#stackedInRecord}. */
+    boolean stackedInRecord(int seat, SpellAbility trigger) {
+        return translator.stackedInRecord(seat, trigger);
+    }
+
     /** {@link EventTranslator#targets}. */
     List<ObjectRef> targets(SpellAbility sa) {
         return translator.targets(sa);

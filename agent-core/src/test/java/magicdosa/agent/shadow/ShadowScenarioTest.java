@@ -1875,6 +1875,48 @@ class ShadowScenarioTest {
     }
 
     /**
+     * Random-sideboard coverage 12-14 (Azorius against Rakdos, 17 decisions without search and the other seat's land
+     * play not found): an evoked Solitude with no creature in play. Its "exile up to one other target creature" was
+     * stacked by the agent seat with no target; the shadow's Forge AI dropped it (it finds no target it wants), the
+     * record's passes for it went to later priorities, and the next land play fell into combat. The replay now stacks
+     * such a trigger with no target when the record shows it stacked.
+     */
+    @Test
+    void theOtherSeatsSolitudeTriggerWithNoTargetIsStacked() throws Exception {
+        String solitude = Scenario.keys().oracleIdByName("Solitude");
+        for (String name : new String[] {"solitude-0", "solitude-1"}) { // names seed the games
+            Scenario s = new Scenario(name, 5, 1);
+            s.seat(0).deck("Mountain", 56).deck("Lightning Bolt", 4)
+                .library("Mountain", "Mountain", "Mountain").hand("Lightning Bolt")
+                .battlefield("Mountain", "Mountain");
+            s.seat(1).deck("Plains", 48).deck("Solitude", 4).deck("Prismatic Ending", 8)
+                .library("Plains", "Plains", "Plains", "Plains").hand("Solitude", "Prismatic Ending", "Plains")
+                .battlefield("Plains");
+            boolean[] cast = {false};
+            s.seat1Script = r -> {
+                int pick = -1;
+                if (r.getType() == magicdosa.protocol.v1.DecisionType.DECISION_TYPE_PRIORITY && !cast[0]
+                        && r.getObservation().getGame().getStep() == magicdosa.protocol.v1.Step.STEP_MAIN1) {
+                    for (int i = 0; i < r.getCandidatesCount() && pick < 0; i++) {
+                        var c = r.getCandidates(i);
+                        if (c.hasCastSpell() && c.getCastSpell().getSpell().getCard().getOracleId().equals(solitude)
+                                && c.getCastSpell().getSpell().getCastMethod().getKeyword().getName().equals("evoke")) {
+                            pick = i;
+                            cast[0] = true;
+                        }
+                    }
+                }
+                return pick(r, pick);
+            };
+            ShadowGame.Result r = s.play(2);
+            assertTrue(cast[0], name + ": seat 1 did not evoke Solitude");
+            assertTrue(s.events.stream().anyMatch(e -> e.hasTriggerStacked() && e.getTriggerStacked().getSeat() == 1
+                && e.getTriggerStacked().getTargetsCount() == 0), name + ": no trigger stacked without a target");
+            clean(r);
+        }
+    }
+
+    /**
      * Random-sideboard coverage 12-14 (Rakdos, 13 decisions without search): Nethergoyf's escape exiles "other cards
      * from your graveyard with four or more card types among them" (Card.Other+withTypesGE4). The replay took the
      * recorded cost cards only where each card itself matched that type, which none did, and Forge AI found none
