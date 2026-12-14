@@ -571,6 +571,10 @@ Root-cause analysis of every entry (Forge file:line, minimal repro, scope, fix o
   - The delegated exile choice (`AgentCostDecision`, still recorded as `cost:CostExile(...)`) takes the cards in Forge
     AI's order of preference and keeps those that leave N types reachable.
   - Test: `FourDeckCastTest.nethergoyfEscapeOffersOnlyXThatReachFourTypesAndIsCast`.
+  - The shadow's replay of the other seat's escape (`ReplayAiController.RecordedCost`) read the type the same way,
+    took none of the recorded cards and fell back on Forge AI, so the recorded cast was not played (random-sideboard
+    coverage, 2026-12-14). It strips the set conditions too (`ReplayAiController.perCard`). Test:
+    `ShadowScenarioTest.theOtherSeatsNethergoyfEscapesWithTheRecordedCards`.
   - Moving the choice itself to agent-core is audit-adapter D2.
 - **Fix upstream:** in `ComputerUtil.chooseExileFrom`, strip `+withTypesGE` as `CostExile.canPay` does, and choose a
   set that reaches the types. In `canPay`, or at payment, check the types over the cards actually chosen (X of them).

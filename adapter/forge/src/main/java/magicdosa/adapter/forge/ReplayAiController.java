@@ -804,6 +804,16 @@ public class ReplayAiController extends ObservedAiController {
         }
     }
 
+    /**
+     * A cost's card type without the conditions on the whole set of cards (CostExile.canPay strips them the same way):
+     * Nethergoyf's escape exiles "Card.Other+withTypesGE4", other cards with four or more card types among them. As a
+     * per-card property no card matched, so the recorded cards were not taken and Forge AI found none either: the
+     * recorded escape cast was not played (random-sideboard coverage 12-14, Rakdos).
+     */
+    static String perCard(String type) {
+        return type.replaceAll("\\+with(TypesGE|TotalCMCEQ|TotalCMCGE)[^;+]*", "").replace("+withSharedCardType", "");
+    }
+
     private static boolean usesCards(forge.game.cost.Cost cost) {
         for (forge.game.cost.CostPart part : cost.getCostParts()) {
             if (part instanceof forge.game.cost.CostDiscard || part instanceof forge.game.cost.CostExile
@@ -863,7 +873,7 @@ public class ReplayAiController extends ObservedAiController {
             for (ZoneType z : zones) {
                 all.addAll(player.getCardsIn(z));
             }
-            return forge.game.card.CardLists.getValidCards(all, cost.getType().split(";"), player, ability.getHostCard(), ability);
+            return forge.game.card.CardLists.getValidCards(all, perCard(cost.getType()).split(";"), player, ability.getHostCard(), ability);
         }
 
         @Override

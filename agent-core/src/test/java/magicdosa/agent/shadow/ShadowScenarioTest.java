@@ -1807,4 +1807,55 @@ class ShadowScenarioTest {
         }
         assertTrue(swaps > 0, "no identity swap: the scenario did not test the class");
     }
+
+    /** A seat 1 response choosing candidate {@code pick}, or null (Forge AI decides: an intended delegation). */
+    private static magicdosa.protocol.v1.DecisionResponse pick(magicdosa.protocol.v1.DecisionRequest r, int pick) {
+        return pick < 0 ? null : magicdosa.protocol.v1.DecisionResponse.newBuilder().setGameId(r.getGameId())
+            .setDecisionId(r.getDecisionId()).addChosen(pick).build();
+    }
+
+    /**
+     * Random-sideboard coverage 12-14 (Rakdos, 13 decisions without search): Nethergoyf's escape exiles "other cards
+     * from your graveyard with four or more card types among them" (Card.Other+withTypesGE4). The replay took the
+     * recorded cost cards only where each card itself matched that type, which none did, and Forge AI found none
+     * either: the recorded escape was not played, its mana stayed floating. The condition on the whole set is no longer
+     * read per card.
+     */
+    @Test
+    void theOtherSeatsNethergoyfEscapesWithTheRecordedCards() throws Exception {
+        String goyf = Scenario.keys().oracleIdByName("Nethergoyf");
+        for (String name : new String[] {"goyf-0", "goyf-1"}) { // names seed the games
+            Scenario s = new Scenario(name, 5, 1);
+            s.seat(0).deck("Mountain", 56).deck("Lightning Bolt", 4)
+                .library("Mountain", "Mountain", "Mountain").hand("Mountain")
+                .battlefield("Mountain", "Mountain");
+            s.seat(1).deck("Swamp", 40).deck("Nethergoyf", 4).deck("Thoughtseize", 4).deck("Mishra's Bauble", 4)
+                .deck("Bloodstained Mire", 4).deck("Street Wraith", 4)
+                .library("Swamp", "Swamp", "Swamp", "Swamp").hand("Swamp")
+                .battlefield("Swamp", "Swamp", "Swamp")
+                .graveyard("Nethergoyf", "Thoughtseize", "Mishra's Bauble", "Bloodstained Mire", "Street Wraith");
+            boolean[] cast = {false};
+            s.seat1Script = r -> {
+                int pick = -1;
+                if (r.getType() == magicdosa.protocol.v1.DecisionType.DECISION_TYPE_PRIORITY && !cast[0]
+                        && r.getObservation().getGame().getStep() == magicdosa.protocol.v1.Step.STEP_MAIN1) {
+                    for (int i = 0; i < r.getCandidatesCount() && pick < 0; i++) {
+                        var c = r.getCandidates(i);
+                        if (c.hasCastSpell() && c.getCastSpell().getSpell().getCard().getOracleId().equals(goyf)
+                                && c.getCastSpell().getSpell().getCastMethod().getKeyword().getName().equalsIgnoreCase("escape")) {
+                            pick = i;
+                            cast[0] = true;
+                        }
+                    }
+                }
+                return pick(r, pick);
+            };
+            ShadowGame.Result r = s.play(2);
+            assertTrue(cast[0], name + ": seat 1 did not cast Nethergoyf by escape");
+            assertTrue(s.events.stream().anyMatch(e -> e.hasCastSpell() && e.getCastSpell().getSeat() == 1
+                && e.getCastSpell().getSpell().getCard().getOracleId().equals(goyf) && e.getCastSpell().getCostIdsCount() >= 4),
+                name + ": Nethergoyf not escaped with four cards");
+            clean(r);
+        }
+    }
 }
