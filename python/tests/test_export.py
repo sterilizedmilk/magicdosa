@@ -110,10 +110,11 @@ def test_ablated_net_exports_its_masking(table, config, tmp_path):
 # Re-anchored for the encoder-12 sample shard (2026-12-13, 14 global, 2 token and 6 candidate columns more, zero);
 # encoder 11 gave 4e74d5ca.../f9bd788d...; model 4 (placement B: deck_feat, hand_mix) re-anchored with the deck_feat column.
 # Vocabulary 8 (2026-12-14, 10 ability entries more: larger key table, so a different init): vocabulary 7 gave
-# db912f63.../edad99f0... with this code.
+# db912f63.../edad99f0... with this code. Vocabulary 8 final (protection keys with what they are from, and the
+# keyword:protection:<from> strings: 1 ability and 3 strings more): the first vocabulary 8 gave bbbaa082.../469f7bd6....
 GOLDEN_TORCH = "2.15.0+cpu"
-GOLDEN_STATE = "bbbaa082ca7e3d0b356cea69e787a49fbd2b0cc9efaa582038234f32f09eb312"
-GOLDEN_GRAPH = "469f7bd6d7d14c39c360d1ffa0eb4feaa14c6f3a5620c4f3979455a361c66a27"
+GOLDEN_STATE = "83128483c7b61946726a1fa5e84d6e16cd40f2743b1d32a83af0564c9ff57cb6"
+GOLDEN_GRAPH = "b9516fcd40e744c0e7dac62baf3c92394141c12fbbd937ed408a36000528d695"
 
 
 @pytest.mark.skipif(torch.__version__ != GOLDEN_TORCH, reason=f"golden values made with torch {GOLDEN_TORCH}")

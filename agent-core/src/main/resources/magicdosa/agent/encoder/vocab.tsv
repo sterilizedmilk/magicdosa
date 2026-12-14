@@ -1574,7 +1574,8 @@ ability	k:etbcounter:{0}|{X}|no Condition|CARDNAME enters with a +1/+1 counter o
 ability	k:flying:
 ability	k:landwalk:Swamp
 ability	k:mobilize:{2}
-ability	k:protection:
+ability	k:protection:black
+ability	k:protection:red
 ability	k:protection:Human
 ability	k:vigilance:
 keyword	etbcounter
@@ -1583,3 +1584,6 @@ keyword	landwalk
 keyword	mobilize
 keyword	protection
 keyword	vigilance
+string	keyword:protection:black
+string	keyword:protection:red
+string	keyword:protection:Human

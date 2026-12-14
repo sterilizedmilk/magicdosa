@@ -403,10 +403,19 @@ public final class CardKeys {
     }
 
     /** Keyword key: lower-case name and printed parameters ({@code Flashback:R} -> flashback ["{R}"]). */
+    private static final java.util.regex.Pattern PROTECTION_FROM = java.util.regex.Pattern.compile("Protection from ([^:]+)");
+
     public static AbilityKey keywordKey(KeywordInterface kw) {
         String original = kw.getOriginal();
-        String[] parts = original.split(":");
         KeywordAbility.Builder b = KeywordAbility.newBuilder().setName(KeywordNames.name(kw)); // vocabulary: KeywordNames.all
+        java.util.regex.Matcher from = PROTECTION_FROM.matcher(original);
+        if (from.matches()) {
+            // Forge writes printed colour protection as "Protection from black" (no colon): keep what it protects from
+            // ("black", "everything", "each color"), as "Protection:Human" keeps "Human" (key k:protection:black)
+            b.addParams(from.group(1).trim().toLowerCase(java.util.Locale.ROOT));
+            return AbilityKey.newBuilder().setKeyword(b).build();
+        }
+        String[] parts = original.split(":");
         for (int i = 1; i < parts.length; i++) {
             b.addParams(printedCost(parts[i]));
         }

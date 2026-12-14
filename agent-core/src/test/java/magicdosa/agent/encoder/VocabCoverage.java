@@ -82,6 +82,13 @@ public final class VocabCoverage {
                             if (v.of(Vocab.Kind.STRING, "keyword:" + k.getKeyword().getName()) == Vocab.OOV) {
                                 missing.computeIfAbsent("string keyword:" + k.getKeyword().getName(), x -> new TreeSet<>()).add(where);
                             }
+                            if (k.getKeyword().getName().equals("protection") && k.getKeyword().getParamsCount() > 0) {
+                                // encoder 13: what it is protected from is an attribute of its own
+                                String from = "keyword:protection:" + String.join(":", k.getKeyword().getParamsList());
+                                if (v.of(Vocab.Kind.STRING, from) == Vocab.OOV) {
+                                    missing.computeIfAbsent("string " + from, x -> new TreeSet<>()).add(where);
+                                }
+                            }
                         }
                         List<forge.game.CardTraitBase> traits = new ArrayList<>();
                         st.getSpellAbilities().forEach(traits::add);

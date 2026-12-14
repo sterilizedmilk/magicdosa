@@ -102,6 +102,34 @@ class KeywordVocabTest {
         assertEquals(Set.of(), missing(v, names), "the decks' keyword names not in the vocabulary");
     }
 
+    /**
+     * Forge writes colour protection without a colon ("Protection from black"): the key keeps what it is from, as it
+     * does for "Protection:Human" (12-14: Sanctifier en-Vec was {@code k:protection:} with no parameter), and the
+     * encoder's attribute string for it is in the vocabulary.
+     */
+    @Test
+    void protectionKeysCarryWhatTheyAreFrom() throws Exception {
+        ForgeTestSetup.keys();
+        Vocab v = Vocab.load();
+        Path decks = Path.of(System.getProperty("magicdosa.decks", "../../decks"));
+        Deck yawgmoth = DeckFiles.load(decks.resolve("Yawgmoth.dck").toFile());
+        Player owner = game(yawgmoth).getRegisteredPlayers().get(0);
+        Set<String> keys = new TreeSet<>();
+        for (String name : List.of("Sanctifier en-Vec", "Yawgmoth, Thran Physician")) {
+            Card c = Card.fromPaperCard(forge.model.FModel.getMagicDb().getCommonCards().getCard(name), owner);
+            for (KeywordInterface kw : c.getKeywords()) {
+                var k = CardKeys.keywordKey(kw).getKeyword();
+                if (k.getName().equals("protection")) {
+                    String key = "k:protection:" + String.join("|", k.getParamsList());
+                    keys.add(key);
+                    String attr = "keyword:protection:" + String.join(":", k.getParamsList());
+                    assertTrue(v.of(Vocab.Kind.STRING, attr) != Vocab.OOV, attr + " not in the vocabulary");
+                }
+            }
+        }
+        assertEquals(Set.of("k:protection:black", "k:protection:red", "k:protection:Human"), keys);
+    }
+
     private static Set<String> missing(Vocab v, Set<String> names) {
         Set<String> out = new TreeSet<>();
         for (String n : names) {

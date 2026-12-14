@@ -125,7 +125,9 @@ SHARD_SCHEMA_VERSION = 17
 # Encoder 12 (2026-12-13, protocol 49): match clock and score globals (e12_clock_*, e12_time_draw_value,
 # e12_match_point_*, e12_last_game), abilities removed / granted-by tokens, choice-bound candidate columns, the
 # opponent hand prior's globals (e12_hand_*; docs/encoder.md "Encoder 12").
-ENCODER_VERSION = 12
+# Encoder 13 (2026-12-14, user "그렇게해"): same layout; castable inputs (e10_castable, potential casts) respect static
+# cast locks through Forge's own CantBeCast check, and protection adds the attribute keyword:protection:<from>.
+ENCODER_VERSION = 13
 # 4 (2026-11-29): keyword:, counter: and type: strings for every Forge keyword, counter kind and type word.
 # 5 (2026-11-30): keyword: strings for Forge's internal keywords too (Chapter, etbCounter, ETBReplacement,
 # MayEffectFromOpeningHand, rule sentences): every name the card scripts can give (adapter KeywordNames).
@@ -133,7 +135,8 @@ ENCODER_VERSION = 12
 # 7 (2026-12-01): the four-deck lineup (Yawgmoth, Rakdos Midrange): their cards, ability keys, tokens and strings.
 # 8 (2026-12-14, user "사이드 능력키 다 넣어"): the four 75s' sideboard keys found missing by random sideboarding
 # (Ob Nixilis's casualty, the Devil token's ability, Voice of Victory's mobilize, keyword statics of deck cards;
-# agent-core VocabCoverage and the coverage run's logs). Models widen with `magicdosa.widen --vocab`.
+# agent-core VocabCoverage and the coverage run's logs; protection keys with what they are from and the
+# keyword:protection:<from> strings, encoder 13). Models widen with `magicdosa.widen --vocab`.
 VOCAB_VERSION = 8
 # Older vocabularies whose shards read as is: the vocabulary is append-only, so their indices mean the same entries
 # (a key a shard of vocabulary 7 recorded as "not in the vocabulary" stays 2, whose row is where vocab 8's new rows
