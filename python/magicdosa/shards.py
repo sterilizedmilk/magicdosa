@@ -109,6 +109,15 @@ def with_schema2_columns(table: pa.Table) -> pa.Table:
             # the writer's types (ShardWriter: nothing nullable): a buffer of old and new shards is concatenated
             item = pa.list_(pa.field("item", kind, nullable=False))
             table = table.append_column(pa.field(name, item, nullable=False), pa.array([[] for _ in range(n)], type=item))
+    # shard schema 19: opponent-head labels read as unknown (kind 0, valid 0). finetune keeps only the columns every
+    # shard of a buffer has, so without this one older shard would silently drop the labels of all the newer ones
+    for name in ("lbl_opp_next_kind", "lbl_opp_next_card", "lbl_opp_next_key", "lbl_opp_hand_valid"):
+        if name not in table.column_names:
+            table = table.append_column(pa.field(name, pa.int32(), nullable=False), pa.array(np.zeros(n, dtype=np.int32)))
+    if "lbl_opp_hand_hidden" not in table.column_names:
+        item = pa.list_(pa.field("item", pa.int32(), nullable=False))
+        table = table.append_column(pa.field("lbl_opp_hand_hidden", item, nullable=False),
+                                    pa.array([[] for _ in range(n)], type=item))
     # shard schema 5 (protocol 27): settings not recorded before read as unknown (0, NaN, empty)
     for name in SCHEMA5_INT:
         if name not in table.column_names:

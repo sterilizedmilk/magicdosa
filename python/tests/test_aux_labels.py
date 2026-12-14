@@ -83,13 +83,20 @@ def test_finetune_with_aux_heads(table, config, tmp_path):
     out = tmp_path / "out"
     finetune.main(["--runs", str(d), "--init", str(init), "--out", str(out), "--val", "0.25", "--test", "0.25",
                    "--batch", "16", "--threads", "1", "--epochs", "0.5", "--value-target", "mc",
-                   "--aux-life-weight", "0.1", "--aux-match-weight", "0.25"])
+                   "--aux-life-weight", "0.1", "--aux-match-weight", "0.25",
+                   "--allow-empty-heads"])   # the fixture predates the opponent labels and has no policy row
     events = [json.loads(x) for x in (out / "log.jsonl").read_text().splitlines()]
     assert any(e["event"] == "aux" for e in events)
     ck = torch.load(str(out / "best.pt"), map_location="cpu")
     assert ck["config"]["aux_life"] and ck["config"]["aux_match"]
     net, _ = finetune.load_net(out / "best.pt")
     assert hasattr(net, "life") and hasattr(net, "match")
+
+
+def test_a_weighted_head_without_labelled_rows_is_refused():
+    finetune.check_head_rows({"policy": (1.0, 5), "aux_life": (0.0, 0)})
+    with pytest.raises(SystemExit, match="aux_opp_next"):
+        finetune.check_head_rows({"policy": (1.0, 5), "aux_opp_next": (0.1, 0)})
 
 
 def _with_opp_labels(table):
@@ -104,6 +111,7 @@ def _with_opp_labels(table):
     card = np.array([dc[0] if dc else 0 for dc in deck_card])
     hidden = [[c for j, (c, g) in enumerate(zip(dc, dg)) if g == DECK_HAND_PRIOR and j % 2 == 0]
               for dc, dg in zip(deck_card, deck_group)]
+    table = table.drop_columns([c for c in table.column_names if c.startswith("lbl_opp_")])   # read as unknown
     for name, values in (("lbl_opp_next_kind", kind), ("lbl_opp_next_card", card), ("lbl_opp_next_key", np.zeros(n)),
                          ("lbl_opp_hand_valid", np.ones(n))):
         table = table.append_column(pa.field(name, pa.int32(), nullable=False), pa.array(values.astype(np.int32)))

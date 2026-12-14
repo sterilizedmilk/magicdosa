@@ -137,6 +137,16 @@ def test_filled_list_columns_have_the_writers_types():
         assert not field.nullable and not field.type.value_field.nullable
 
 
+def test_older_shards_read_unknown_opponent_labels():
+    """Filled, not absent: finetune keeps only the columns all shards of a buffer share (schema 19 labels)."""
+    table = shards.read_shard(SAMPLE)
+    for name in ("lbl_opp_next_kind", "lbl_opp_next_card", "lbl_opp_next_key", "lbl_opp_hand_valid"):
+        assert (table.column(name).to_numpy() == 0).all()
+        assert not table.schema.field(name).nullable
+    hidden = table.schema.field("lbl_opp_hand_hidden")
+    assert not hidden.nullable and not hidden.type.value_field.nullable
+
+
 def test_older_shards_read_no_node_key():
     """Shard schema 9 (protocol 35): search_node_key; an older shard did not record it and reads 0 everywhere."""
     table = shards.read_shard(SAMPLE)
