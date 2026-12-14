@@ -2695,7 +2695,28 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
             // is still in the copy
             int was = shadowSession.cardNumberOfFormer(shadowId);
             Card mine = session.cardOf(copyId);
-            return was >= 0 && mine != null && was == mine.getId();
+            if (was >= 0 && mine != null && was == mine.getId()) {
+                return true;
+            }
+            // a token made since the anchor: the copy numbers the tokens it makes itself (cover3 c3-7-2-g2 decision 255:
+            // Gilded Goose's Food was 160 in the shadow and 159 in the copy, so the recorded Food activation, then the
+            // rest of the turn up to the root, was not replayed). The copy's token made since the anchor with the same
+            // name and controller is it.
+            if (was < 0 || mine == null || !mine.isToken() || anchor.game().findById(was) != null
+                    || anchor.game().findById(mine.getId()) != null) {
+                return false;
+            }
+            Card theirs = shadowSession.cardOfFormer(shadowId);
+            if (theirs == null) {
+                theirs = shadow.findById(was);
+            }
+            if (theirs == null) {
+                return true; // it ceased to exist since (a sacrificed Food): a recorded action's ability key still names its kind
+            }
+            return theirs.isToken() && theirs.getName().equals(mine.getName())
+                && theirs.getController() != null && mine.getController() != null
+                && shadow.getRegisteredPlayers().indexOf(theirs.getController())
+                    == mine.getGame().getRegisteredPlayers().indexOf(mine.getController());
         }
 
         private boolean sameRef(magicdosa.protocol.v1.ObjectRef recorded, magicdosa.protocol.v1.ObjectRef asked) {
