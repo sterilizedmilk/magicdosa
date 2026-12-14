@@ -657,6 +657,32 @@ class ShadowScenarioTest {
     }
 
     /**
+     * 2026-12-14 (cover2 ShadowCheck, cov2-0-g2 seat 1, turns 19-20: "rebuilt turn start differs", objects#.zone): with
+     * Containment Priest on the battlefield ("if a nontoken creature would enter the battlefield and it wasn't cast,
+     * exile it instead"), a rebuild put the other creatures it placed after the Priest into exile (Samwise Gamgee,
+     * Ajani, Nacatl Avenger). The builder places permanents with the replacement effects of those already there off.
+     */
+    @Test
+    void rebuildPlacesCreaturesUnderContainmentPriest() throws Exception {
+        Scenario s = new Scenario("containment-priest-rebuild", 5, 0);
+        s.seat(0).deck("Forest", 52).deck("Containment Priest", 4).deck("Monastery Swiftspear", 4)
+            .library("Forest", "Forest").hand("Forest")
+            .battlefield("Containment Priest", "Monastery Swiftspear", "Forest");
+        s.seat(1).deck("Mountain", 56).deck("Monastery Swiftspear", 4).library("Mountain", "Mountain")
+            .battlefield("Monastery Swiftspear", "Mountain");
+        SnapshotBuilder.Result built = s.build();
+        forge.game.Game game = built.game();
+        List<String> field = game.getCardsIn(forge.game.zone.ZoneType.Battlefield).stream().map(forge.game.card.Card::getName)
+            .sorted().toList();
+        assertEquals(List.of("Containment Priest", "Forest", "Monastery Swiftspear", "Monastery Swiftspear", "Mountain"), field);
+        assertEquals(List.of(), game.getCardsIn(forge.game.zone.ZoneType.Exile).stream().map(forge.game.card.Card::getName).toList());
+        // the Priest's replacement works again once the state is built
+        assertTrue(game.getCardsIn(forge.game.zone.ZoneType.Battlefield).stream()
+            .filter(c -> c.getName().equals("Containment Priest"))
+            .allMatch(c -> c.getReplacementEffects().stream().noneMatch(forge.game.CardTraitBase::isSuppressed)));
+    }
+
+    /**
      * 2026-12-14 (random sideboarding coverage run, cov8-3-g2 D74-D82): Ob Nixilis, the Adversary (casualty X) with no
      * creature to sacrifice. Paying casualty was offered; paid, the sacrifice could not be made, the cast was undone, and
      * the third time the action was refused as illegal (an unintended fallback). Casualty is offered only when a

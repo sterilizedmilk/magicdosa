@@ -275,13 +275,16 @@ public final class SnapshotBuilder {
     /**
      * Moves the cards created in the libraries to their zones, as GameState itself puts permanents onto the
      * battlefield (from hand, with triggers suppressed; tapped, sickness and counters kept across the move), then
-     * attaches and marks damage. Replacement effects of entering the battlefield still run (a land that asks for life):
-     * life is set again from the snapshot afterwards.
+     * attaches and marks damage. The entering card's own replacement effects of entering the battlefield still run (a
+     * land that asks for life): life is set again from the snapshot afterwards. Those of the permanents already placed
+     * are off while placing (they are already there: Containment Priest exiled the creatures placed after it, cover2
+     * 12-14) and back on after.
      */
     private static void place(Game game, Observation o, Map<Card, Long> ids, List<String> gaps) {
         Map<Long, Card> byId = new HashMap<>();
         ids.forEach((c, id) -> byId.put(id, c));
         game.getTriggerHandler().setSuppressAllTriggers(true);
+        List<forge.game.replacement.ReplacementEffect> suppressed = new ArrayList<>();
         try {
             for (GameObject g : o.getObjectsList()) {
                 Card c = byId.get(g.getId());
@@ -307,6 +310,14 @@ public final class SnapshotBuilder {
                         var counters = c.getCounters();
                         c.setCounters(com.google.common.collect.HashMultiset.create());
                         owner.getZone(ZoneType.Hand).add(c);
+                        for (Card there : game.getCardsIn(ZoneType.Battlefield)) {
+                            for (forge.game.replacement.ReplacementEffect re : there.getReplacementEffects()) {
+                                if (re.getMode() == forge.game.replacement.ReplacementType.Moved && !re.isSuppressed()) {
+                                    re.setSuppressed(true);
+                                    suppressed.add(re);
+                                }
+                            }
+                        }
                         game.getAction().moveToPlay(c, null, null);
                         Card now = game.getCardState(c);
                         now.setTapped(tapped);
@@ -336,6 +347,7 @@ public final class SnapshotBuilder {
                 }
             }
         } finally {
+            suppressed.forEach(re -> re.setSuppressed(false));
             game.getTriggerHandler().setSuppressAllTriggers(false);
             game.getStack().unfreezeStack();
         }

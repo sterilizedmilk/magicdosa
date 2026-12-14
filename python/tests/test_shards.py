@@ -36,6 +36,26 @@ def test_refuses_other_versions(tmp_path):
         shards.read_shard(other)
 
 
+def test_reads_compatible_encoder_shards(tmp_path):
+    """Encoder 12 shards read under encoder 13 (same tensors, user 12-14); an older encoder is still refused."""
+    assert versions.COMPATIBLE_ENCODERS == (12,)
+    table = shards.read_shard(SAMPLE)
+    for encoder, ok in (("12", True), ("11", False)):
+        meta = dict(table.schema.metadata)
+        meta[b"encoder_version"] = encoder.encode()
+        path = tmp_path / f"e{encoder}.arrow"
+        with pa.OSFile(str(path), "wb") as sink:
+            with ipc.new_file(sink, table.schema.with_metadata(meta)) as writer:
+                writer.write_table(table)
+        if ok:
+            old = shards.read_shard(path)
+            assert shards.metadata(old)["encoder_version"] == "12"
+            assert old.num_rows == table.num_rows
+        else:
+            with pytest.raises(shards.VersionMismatch):
+                shards.read_shard(path)
+
+
 def test_batch_shapes_and_masks():
     table = shards.read_shard(SAMPLE)
     batch = shards.make_batch(table)
