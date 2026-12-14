@@ -319,7 +319,7 @@ class SearchScenarioTest {
                 }
             }
             if (type == magicdosa.protocol.v1.DecisionType.DECISION_TYPE_CHOOSE_OPTION
-                    && q.getContext().getEnginePrompt().equals("chooseNumberForKeywordCost")) {
+                    && q.getContext().getEnginePrompt().contains("Replicate")) {
                 for (int i = 0; i < q.getCandidatesCount(); i++) {
                     if (q.getCandidates(i).getOption().getX() == 1) {
                         return pick(q, i); // replicate once
