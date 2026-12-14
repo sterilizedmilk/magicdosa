@@ -1360,8 +1360,8 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
             // random, away from the places of the cards the root seat sees in that library
             if (lists.containsKey(ZoneType.Hand)) {
                 for (Card y : new ArrayList<>(pool)) {
-                    if (!fetchedSinceAnchor.contains(y.getId())) {
-                        continue;
+                    if (!fetchedSinceAnchor.contains(y.getId()) || libraryAt.containsKey(y.getId())) {
+                        continue; // a card with a known place (one milled from the top) goes there below
                     }
                     List<Integer> free = new ArrayList<>();
                     for (int k = 0; k < slotZone.size(); k++) {
