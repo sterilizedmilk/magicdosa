@@ -1630,6 +1630,16 @@ public final class ShadowGame {
         }
 
         @Override
+        public long movedFrom(long id) {
+            for (Event e : rec.events.values()) {
+                if (e.getBodyCase() == Event.BodyCase.ZONE_MOVE && e.getZoneMove().getId() == id) {
+                    return e.getZoneMove().getPrevId();
+                }
+            }
+            return 0;
+        }
+
+        @Override
         public List<magicdosa.protocol.v1.PoolMana> manaAddedAhead(int seat) {
             long[] w = window(seat);
             List<magicdosa.protocol.v1.PoolMana> out = new ArrayList<>();

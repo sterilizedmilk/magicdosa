@@ -2203,4 +2203,43 @@ class ShadowScenarioTest {
             clean(r);
         }
     }
+
+    /**
+     * Random-sideboard cover2 12-14 (Yawgmoth, 4 streams): Goblin Bombardment targeting the creature it sacrifices
+     * (and Yawgmoth's ability the same way). The record names the target by its ID after the cost was paid, its
+     * graveyard ID, unknown in the shadow before the cost: the activation was not played, or played with no target
+     * (Yawgmoth's then drew a card the real game did not draw).
+     */
+    @Test
+    void theOtherSeatsTargetSacrificedForTheCostIsTheRecordedOne() throws Exception {
+        String bombardment = Scenario.keys().oracleIdByName("Goblin Bombardment");
+        for (String name : new String[] {"bombard-0", "bombard-1"}) { // names seed the games
+            Scenario s = new Scenario(name, 5, 1);
+            s.seat(0).deck("Mountain", 56).deck("Lightning Bolt", 4)
+                .library("Mountain", "Mountain", "Mountain").hand("Lightning Bolt")
+                .battlefield("Mountain", "Mountain");
+            s.seat(1).deck("Mountain", 52).deck("Goblin Bombardment", 4).deck("Young Wolf", 4)
+                .library("Mountain", "Mountain", "Mountain", "Mountain").hand("Mountain")
+                .battlefield("Goblin Bombardment", "Young Wolf", "Young Wolf", "Mountain");
+            int[] step = {0};
+            s.seat1Script = r -> {
+                int pick = -1;
+                if (r.getType() == magicdosa.protocol.v1.DecisionType.DECISION_TYPE_PRIORITY && step[0] == 0
+                        && r.getObservation().getGame().getStep() == magicdosa.protocol.v1.Step.STEP_MAIN1) {
+                    pick = activation(r, bombardment, 1);
+                    step[0] = pick >= 0 ? 1 : 0;
+                } else if (r.getType() == magicdosa.protocol.v1.DecisionType.DECISION_TYPE_TARGET && step[0] == 1) {
+                    pick = object(r, "Young Wolf", 1); // the newer Young Wolf
+                    step[0] = 2;
+                } else if (r.getType() == magicdosa.protocol.v1.DecisionType.DECISION_TYPE_CHOOSE_CARDS && step[0] == 2) {
+                    pick = object(r, "Young Wolf", 1); // the same one
+                    step[0] = 3;
+                }
+                return pick(r, pick);
+            };
+            ShadowGame.Result r = s.play(2);
+            assertEquals(3, step[0], name + ": seat 1 did not sacrifice its target");
+            clean(r);
+        }
+    }
 }

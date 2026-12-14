@@ -62,6 +62,11 @@ public interface ReplaySource {
         return null;
     }
 
+    /** The ID the object of {@code id} had before the zone move that gave it {@code id} in the record; 0 if none. */
+    default long movedFrom(long id) {
+        return 0;
+    }
+
     /**
      * The mana the record has {@code seat} add to its pool before its next action, after the last of its record entries
      * taken, in record order: with an action just taken, the mana its payment made (a filter's own cost paid by a source

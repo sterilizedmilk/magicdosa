@@ -377,9 +377,17 @@ public class ReplayAiController extends ObservedAiController {
             : pendingActivation != null ? pendingActivation.getTargetsList() : List.of();
         List<magicdosa.protocol.v1.ManaPayment> payment = pendingCast != null ? pendingCast.getPaymentList()
             : pendingActivation != null ? pendingActivation.getPaymentList() : List.of();
-        recordedTargets = new ArrayList<>(targets);
         recordedCosts = new ArrayList<>(pendingCast != null ? pendingCast.getCostIdsList()
             : pendingActivation != null ? pendingActivation.getCostIdsList() : List.of());
+        recordedTargets = new ArrayList<>();
+        for (ObjectRef t : targets) {
+            // the record names a target by its ID after the costs were paid: a target sacrificed for the cost (Goblin
+            // Bombardment sacrificing the Dryad Arbor it targets) has its graveyard ID there, unknown before the cost
+            // is paid (random-sideboard cover2 12-14, Yawgmoth): the cost card it was is the target
+            long before = t.hasPlayerSeat() || recordedCosts.isEmpty() ? 0 : source.movedFrom(t.getEntityId());
+            recordedTargets.add(before != 0 && recordedCosts.contains(before)
+                ? t.toBuilder().setEntityId(before).build() : t);
+        }
         recordedModes = pendingCast != null ? pendingCast.getModesList()
             : pendingActivation != null ? pendingActivation.getModesList() : List.of();
         pendingX = pendingCast != null && pendingCast.hasX() ? Long.valueOf(pendingCast.getX())
