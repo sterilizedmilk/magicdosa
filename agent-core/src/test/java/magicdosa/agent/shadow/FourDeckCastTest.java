@@ -156,4 +156,47 @@ class FourDeckCastTest {
             && e.getZoneMove().getTo() == magicdosa.protocol.v1.Zone.ZONE_EXILE).count();
         assertEquals(3, exiled, "cards exiled for the escape");
     }
+
+    /**
+     * Random-sideboard coverage 12-14 (cov8-3-g2, Rakdos): Ob Nixilis, the Adversary cast with no creature in play was
+     * offered "pay casualty" (sacrifice a creature), the engine refused the cast three times and the next request fell
+     * back on Forge AI. Casualty is offered only when it can be paid; without a creature Ob Nixilis is cast without it.
+     */
+    @Test
+    void obNixilisCasualtyIsNotOfferedWithoutACreature() throws Exception {
+        Scenario s = new Scenario("fourdeck-obnixilis-0", 5, 0);
+        s.seat(0).deck("Mountain", 28).deck("Swamp", 28).deck("Ob Nixilis, the Adversary", 4)
+            .library("Swamp", "Swamp", "Swamp")
+            .hand("Ob Nixilis, the Adversary")
+            .battlefield("Swamp", "Swamp", "Mountain");
+        s.seat(1).deck("Swamp", 60).library("Swamp", "Swamp", "Swamp").hand("Swamp");
+        boolean[] offered = {false};
+        java.util.List<Integer> casualty = new java.util.ArrayList<>();
+        s.search = magicdosa.agent.search.SearchConfig.of(2); // the scripted answers are played (Scenario.script)
+        s.script = r -> {
+            if (r.getType() == DecisionType.DECISION_TYPE_PRIORITY && !offered[0]
+                && r.getObservation().getGame().getActiveSeat() == 0
+                && r.getObservation().getGame().getStep() == Step.STEP_MAIN1) {
+                int c = find(r, x -> x.hasCastSpell() && isCard(r, x.getCastSpell().getCardId(), "Ob Nixilis, the Adversary"));
+                if (c >= 0) {
+                    offered[0] = true;
+                    return pick(r, c);
+                }
+            }
+            if (r.getType() == DecisionType.DECISION_TYPE_CHOOSE_OPTION && r.getContext().getEnginePrompt().contains("Casualty")) {
+                casualty.add(r.getCandidatesCount());
+                return pick(r, r.getCandidatesCount() - 1); // the most casualty offered
+            }
+            return null;
+        };
+        s.play(1);
+        assertTrue(offered[0], "Ob Nixilis not offered");
+        assertEquals(java.util.List.of(), casualty, "casualty asked with no creature to sacrifice");
+        assertEquals(0, s.sessionStats.rejected().size(), "refusals: " + s.sessionStats.rejected() + " notes: " + s.sessionStats.notes());
+        assertEquals(0, s.sessionStats.fallbacks().size(), "fallbacks: " + s.sessionStats.fallbacks());
+        assertTrue(s.events.stream().anyMatch(e -> e.hasZoneMove() && e.getViewerSeat() == 0
+            && e.getZoneMove().getTo() == magicdosa.protocol.v1.Zone.ZONE_BATTLEFIELD
+            && e.getZoneMove().getOracleId().equals(Scenario.keys().oracleIdByName("Ob Nixilis, the Adversary"))),
+            "Ob Nixilis did not enter");
+    }
 }

@@ -1407,6 +1407,14 @@ public class AgentPlayerController extends ObservedAiController {
             }
         }
         int hi = cost == null || cost.getTotalMana() == null || cost.getTotalMana().isNoCost() ? max : payable;
+        if (hi > 0 && cost != null && !cost.hasManaCost()) {
+            // a cost without mana (casualty's sacrifice): offered only when it can be paid. Ob Nixilis, the Adversary with
+            // no creature in play was cast "paying" casualty, the engine refused the cast three times and the fourth
+            // request fell back on Forge AI (random-sideboard coverage 12-14, Rakdos)
+            if (!checkingCosts(() -> cost.canPay(sa, player, false))) {
+                hi = 0;
+            }
+        }
         final int offeredMax = Math.min(hi, 30);
         return cardChoices.numberFrom("chooseNumberForKeywordCost", 0, hi, sa, prompt, () -> {
             int v = forgeAiNumberForKeywordCost(sa, cost, keyword, prompt, max);
