@@ -106,7 +106,9 @@ def with_schema2_columns(table: pa.Table) -> pa.Table:
     for name, kind in (("cand_visits", pa.int32()), ("cand_q", pa.float32()), ("cand_prior", pa.float32()),
                        ("cand_deals_n", pa.int32()), ("cand_deals_mean", pa.float32()), ("cand_deals_var", pa.float32())):
         if name not in table.column_names:
-            table = table.append_column(name, pa.array([[] for _ in range(n)], type=pa.list_(kind)))
+            # the writer's types (ShardWriter: nothing nullable): a buffer of old and new shards is concatenated
+            item = pa.list_(pa.field("item", kind, nullable=False))
+            table = table.append_column(pa.field(name, item, nullable=False), pa.array([[] for _ in range(n)], type=item))
     # shard schema 5 (protocol 27): settings not recorded before read as unknown (0, NaN, empty)
     for name in SCHEMA5_INT:
         if name not in table.column_names:
