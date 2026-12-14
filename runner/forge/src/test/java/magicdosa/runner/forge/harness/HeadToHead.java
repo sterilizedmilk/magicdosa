@@ -41,6 +41,9 @@ import java.util.Set;
  * self-play matchups in one JVM). Every match the run plays must have a line; the deck arguments are then unused.
  * Decks still belong to seats, so side A plays deck0 when it sits in seat 0.
  *
+ * {@code -Dmagicdosa.workout=<scenario file>} (sideboard card workout, 2026-12-14): every game starts from the
+ * scenario's arranged state ({@link CardWorkout}).
+ *
  * {@code -Dmagicdosa.h2hThreads=N} plays N blocks of matches on threads of this JVM at once, against the same two
  * agent-cores (needs a Forge with per-game ability IDs, forge-patches/; one JVM per game stays the default).
  *
@@ -173,6 +176,8 @@ public final class HeadToHead {
         boolean flatB = plainB && Boolean.getBoolean("magicdosa.flatMonteCarloB");
         RandomGames.initForge();
         CardKeys keys = CardKeys.load();
+        String workoutFile = System.getProperty("magicdosa.workout");
+        CardWorkout workout = workoutFile == null || workoutFile.isBlank() ? null : CardWorkout.read(Path.of(workoutFile));
         AgentConnection a = plainA ? null : AgentConnection.spawn(settings(logDir, "A", labelA));
         AgentConnection b = plainB ? null : AgentConnection.spawn(settings(logDir, "B", labelB));
         AgentConnection any = a != null ? a : b;
@@ -256,6 +261,13 @@ public final class HeadToHead {
                         router.assign(ca, cb);
                     } else {
                         router.assign(cb, ca);
+                    }
+                }
+
+                @Override
+                public void onGame(int match, forge.game.Game game, magicdosa.adapter.forge.ForgeGameSession session) {
+                    if (workout != null) {
+                        workout.attach(game, session, prefix + match);
                     }
                 }
 

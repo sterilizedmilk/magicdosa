@@ -29,6 +29,8 @@ import java.util.stream.Stream;
  *     "-Dexec.args=&lt;abs decks dir&gt; IzzetProwess.dck retired/EsperBlink.dck 10 &lt;abs empty log dir&gt; [spawn|local|host:port]"</pre>
  *
  * The original matches go to agent-core (by default a separate JVM); the replays need only the logs.
+ * {@code -Dmagicdosa.workout=<scenario file>}: original and replay games start from the scenario's arranged state
+ * ({@link CardWorkout}, the card workout's replay check).
  */
 public final class LogReplay {
     private LogReplay() {}
@@ -45,6 +47,8 @@ public final class LogReplay {
         Deck deck0 = DeckFiles.load(new File(deckDir, args[1]));
         Deck deck1 = DeckFiles.load(new File(deckDir, args[2]));
         CardKeys keys = CardKeys.load();
+        String workoutFile = System.getProperty("magicdosa.workout");
+        CardWorkout workout = workoutFile == null || workoutFile.isBlank() ? null : CardWorkout.read(Path.of(workoutFile));
 
         AgentConnection agent = AgentConnection.open(agentSpec);
         int identical = 0;
@@ -57,6 +61,9 @@ public final class LogReplay {
             long seed = 9000 + m;
             ForgeMatchRunner original = new ForgeMatchRunner(agent.client(), keys, Mode.MODE_TRAINING,
                 ForgeMatchRunner.ENGINE, true);
+            if (workout != null) {
+                original.onGame((g, s) -> workout.attach(g, s, id));
+            }
             List<String> before = original.playMatch(id, deck0, deck1, Set.of(0), seed, logDir).logDigests();
 
             List<Path> logs;
@@ -65,6 +72,9 @@ public final class LogReplay {
             }
             ReplayDecisionClient replay = new ReplayDecisionClient(logs);
             ForgeMatchRunner again = new ForgeMatchRunner(replay, keys, Mode.MODE_TRAINING, ForgeMatchRunner.ENGINE, true);
+            if (workout != null) {
+                again.onGame((g, s) -> workout.attach(g, s, id));
+            }
             List<String> after = again.playMatch(id, deck0, deck1, Set.of(0), seed, replayDir).logDigests();
             decisions += replay.replayed();
             boolean same = before.equals(after) && replay.mismatches().isEmpty() && replay.replayed() == replay.recorded();

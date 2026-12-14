@@ -180,6 +180,10 @@ public final class RandomGames {
         default String[] decks(int match) {
             return null;
         }
+
+        /** Called with each game of a match before it starts (CardWorkout arranges its start). */
+        default void onGame(int match, forge.game.Game game, magicdosa.adapter.forge.ForgeGameSession session) {
+        }
     }
 
     static Summary run(String deckDir, String deck0Name, String deck1Name, int matches, Path logDir, Agents agent,
@@ -230,6 +234,8 @@ public final class RandomGames {
                 Deck deck1 = deck(loaded, deckDir, names[1]);
                 seating.beforeMatch(m);
                 runner.flatMonteCarloSeats(seating.flatMonteCarloSeats(m));
+                int match = m;
+                runner.onGame((g, s) -> seating.onGame(match, g, s));
                 ForgeMatchRunner.Result r = runner.playMatch(matchPrefix + m, deck0, deck1, seating.seats(m),
                     seedOf(seedBase, m, PAIRED_SEEDS), Seeds.sessionKey(seedBase, m), logDir);
                 seating.afterMatch(m, r);
