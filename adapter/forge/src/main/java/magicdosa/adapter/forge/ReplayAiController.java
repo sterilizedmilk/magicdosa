@@ -104,6 +104,10 @@ public class ReplayAiController extends ObservedAiController {
 
     @Override
     public List<SpellAbility> chooseSpellAbilityToPlay() {
+        // the optional costs taken for the last recorded cast belong to that cast only: one never asked for them (no
+        // optional cost offered: Kaheera's companion action) left them set, and a later kicked Orim's Chant took that
+        // empty choice and was cast without its kicker (random-sideboard coverage 12-14, Azorius)
+        recordedOptionalCosts = null;
         while (true) {
             Event e = source.peek(seat);
             if (e == null) {
