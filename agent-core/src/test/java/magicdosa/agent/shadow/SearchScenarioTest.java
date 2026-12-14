@@ -283,6 +283,81 @@ class SearchScenarioTest {
     }
 
     /**
+     * e12 dry run 12-14 (v8dry-game1-0-g3 decision 111): a replicated Consign to Memory's copy chooses new targets among
+     * the triggered abilities on the stack. Every copy named them by its own entity IDs (e121.. against the real e498..),
+     * so the root never matched and the decision went to the network alone. Seat 0 bolts with Monastery Swiftspear out,
+     * then counters the prowess trigger with Consign to Memory replicated once; the copy's new targets are searched.
+     */
+    @Test
+    void newTargetsAmongAbilitiesOnTheStackAreSearched() throws Exception {
+        Scenario s = new Scenario("search-stack-ability-targets", 5, 0);
+        s.seat(0).deck("Island", 15).deck("Mountain", 15).deck("Lightning Bolt", 26).deck("Monastery Swiftspear", 2)
+            .deck("Consign to Memory", 2)
+            .library("Island", "Mountain", "Island", "Mountain")
+            .hand("Lightning Bolt", "Consign to Memory")
+            .battlefield("Island", "Island", "Mountain", "Mountain", "Monastery Swiftspear");
+        s.seat(1).deck("Forest", 60)
+            .library("Forest", "Forest", "Forest", "Forest")
+            .hand("Forest")
+            .battlefield("Forest", "Forest");
+        s.search = SearchConfig.of(6);
+        boolean[] bolted = {false};
+        boolean[] consigned = {false};
+        s.script = q -> {
+            var type = q.getType();
+            if (type == magicdosa.protocol.v1.DecisionType.DECISION_TYPE_PRIORITY && !consigned[0]) {
+                String want = bolted[0] ? "Consign to Memory" : "Lightning Bolt";
+                for (int i = 0; i < q.getCandidatesCount(); i++) {
+                    var c = q.getCandidates(i);
+                    if (c.hasCastSpell() && cardName(q, c.getCastSpell().getCardId()).equals(want)) {
+                        if (bolted[0]) {
+                            consigned[0] = true;
+                        }
+                        bolted[0] = true;
+                        return pick(q, i);
+                    }
+                }
+            }
+            if (type == magicdosa.protocol.v1.DecisionType.DECISION_TYPE_CHOOSE_OPTION
+                    && q.getContext().getEnginePrompt().equals("chooseNumberForKeywordCost")) {
+                for (int i = 0; i < q.getCandidatesCount(); i++) {
+                    if (q.getCandidates(i).getOption().getX() == 1) {
+                        return pick(q, i); // replicate once
+                    }
+                }
+            }
+            return null;
+        };
+        magicdosa.agent.model.LeafNetwork.use(new FlatNetwork(), "flat");
+        try {
+            ShadowGame.Result r = s.play(1);
+            LiveShadow.Stats st = s.stats;
+            String why = st.line() + " counts " + new java.util.TreeMap<>(st.search) + " samples: " + r.samples;
+            System.out.println("stack ability targets scenario: " + why);
+            assertTrue(consigned[0], "Consign to Memory was not cast: " + why);
+            assertTrue(st.search.getOrDefault("root TARGET", 0) > 0, why);
+            assertTrue(st.withoutShadow.keySet().stream().noneMatch(k -> k.contains("root mismatch")), why);
+            assertEquals(r.decisions, r.decisionsMatched, why);
+        } finally {
+            magicdosa.agent.model.LeafNetwork.use(null, "");
+        }
+    }
+
+    private static magicdosa.protocol.v1.DecisionResponse pick(magicdosa.protocol.v1.DecisionRequest q, int i) {
+        return magicdosa.protocol.v1.DecisionResponse.newBuilder().setGameId(q.getGameId()).setDecisionId(q.getDecisionId())
+            .addChosen(i).build();
+    }
+
+    private static String cardName(magicdosa.protocol.v1.DecisionRequest q, long id) {
+        for (var g : q.getObservation().getObjectsList()) {
+            if (g.getId() == id) {
+                return g.getOracleId().isEmpty() ? "?" : Scenario.keys().forgeName(g.getOracleId());
+            }
+        }
+        return "?";
+    }
+
+    /**
      * 2026-11-29 audit B1: a search copy observes what the real game does at the root. Both seats took mulligans and
      * seat 0 has seen one card in the other seat's hand; without the shadow session's knowledge a copy showed no
      * mulligans and that card hidden.

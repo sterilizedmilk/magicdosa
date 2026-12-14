@@ -1055,7 +1055,7 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
         this.gameNumber = gameNumber;
         List<String> a = new ArrayList<>();
         for (Candidate c : root.getCandidatesList()) {
-            a.add(rootKey(c, id -> forgeIdOf(shadowSession.cardOf(id), id)));
+            a.add(rootKey(c, id -> rootName(shadowSession, id)));
         }
         this.rootNames = List.copyOf(a);
 
@@ -1139,8 +1139,19 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
         return IdNames.text(c, name);
     }
 
-    private static String forgeIdOf(Card c, long entityId) {
-        return c == null ? "e" + entityId : "c" + c.getId();
+    /**
+     * A root object's name: a card by its Forge card number, an ability on the stack by its place there (a copy's
+     * abilities have their own IDs and Forge numbers: e12 dry run 12-14, v8dry-game1-0-g3 decision 111, a replicated
+     * Consign to Memory's new targets, prowess triggers, were e498.. in the real game and e121.. in every copy), else by
+     * the entity ID.
+     */
+    private static String rootName(magicdosa.adapter.forge.ForgeGameSession s, long id) {
+        Card c = s.cardOf(id);
+        if (c != null) {
+            return "c" + c.getId();
+        }
+        int place = s.stackPlaceOf(id);
+        return place >= 0 ? "s" + place : "e" + id;
     }
 
     private void count(String what) {
@@ -3077,7 +3088,7 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
             // elsewhere by the copy's own entity IDs
             List<String> names = new ArrayList<>();
             for (Candidate k : r.getCandidatesList()) {
-                names.add(isRoot ? rootKey(k, id -> forgeIdOf(session.cardOf(id), id))
+                names.add(isRoot ? rootKey(k, id -> rootName(session, id))
                     : com.google.protobuf.TextFormat.shortDebugString(k));
             }
             // with reuse on the canonical key below replaces the information key
