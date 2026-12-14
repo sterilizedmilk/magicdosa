@@ -650,6 +650,7 @@ final class ShadowSearchBridge {
             java.util.Set<Long> triggerIds = new java.util.HashSet<>();
             java.util.Set<Long> moved = new java.util.HashSet<>();
             List<Long> fromHand = new ArrayList<>();
+            List<Long> fromLibrary = new ArrayList<>();
             for (Event e : shadowGame.rec.events.subMap(anchorSeq, false, real.getAppliedSeq(), true).values()) {
                 int seat = switch (e.getBodyCase()) {
                     // every priority it had, also those it was not asked at (nothing to do): the copy's hand is
@@ -657,6 +658,8 @@ final class ShadowSearchBridge {
                     case PASS_PRIORITY -> (int) e.getPassPriority().getSeat();
                     case CAST_SPELL -> (int) e.getCastSpell().getSeat();
                     case ACTIVATE_ABILITY -> (int) e.getActivateAbility().getSeat();
+                    // a mana ability outside a payment (mana floated in advance, City of Brass then its damage trigger)
+                    case ACTIVATE_MANA_ABILITY -> (int) e.getActivateManaAbility().getSeat();
                     case PLAY_LAND -> (int) e.getPlayLand().getSeat();
                     default -> -1;
                 };
@@ -684,6 +687,11 @@ final class ShadowSearchBridge {
                     moved.add(e.getZoneMove().getId()); // its later moves are not its first
                     if (e.getZoneMove().getFrom() == magicdosa.protocol.v1.Zone.ZONE_HAND) {
                         fromHand.add(e.getZoneMove().getPrevId());
+                    } else if (e.getZoneMove().getFrom() == magicdosa.protocol.v1.Zone.ZONE_LIBRARY
+                            && e.getZoneMove().getTo() != magicdosa.protocol.v1.Zone.ZONE_HAND
+                            && e.getZoneMove().getTo() != magicdosa.protocol.v1.Zone.ZONE_LIBRARY
+                            && !e.getZoneMove().getOracleId().isEmpty()) {
+                        fromLibrary.add(e.getZoneMove().getPrevId()); // fetched, milled or exiled: seen now
                     }
                 }
             }
@@ -697,7 +705,7 @@ final class ShadowSearchBridge {
                 }
             }
             anchor = new magicdosa.agent.search.ForgeSearchGame.Anchor(anchorGame, replay, anchorTops(), others, own,
-                new magicdosa.agent.search.ForgeSearchGame.OtherRecord(choices, triggered, fromHand), anchorAfterShuffles(),
+                new magicdosa.agent.search.ForgeSearchGame.OtherRecord(choices, triggered, fromHand, fromLibrary), anchorAfterShuffles(),
                 anchorOwnSeen());
         }
         magicdosa.agent.search.ForgeSearchGame g = new magicdosa.agent.search.ForgeSearchGame(shadowGame.game, shadowGame.session, real, shadowGame.keys,

@@ -408,6 +408,348 @@ class SearchScenarioTest {
         }
     }
 
+    /**
+     * Cover3 12-14 (c3-5-2-g2 decisions 175-176): Consign to Memory replicated twice was on the stack at the anchor (the
+     * root seat's priority after the cast), so the copy rebuilt it there, without the times its replicate cost was paid:
+     * the replicate trigger made no copies and the copies' new targets, the root, were never asked. Seat 0 holds a second
+     * Lightning Bolt so that it is asked (and passes) with Consign on the stack.
+     */
+    @Test
+    void newTargetsOfAReplicatedSpellOnTheStackAtTheAnchorAreSearched() throws Exception {
+        Scenario s = new Scenario("search-replicate-on-stack", 5, 0);
+        s.seat(0).deck("Island", 15).deck("Mountain", 15).deck("Lightning Bolt", 26).deck("Monastery Swiftspear", 2)
+            .deck("Consign to Memory", 2)
+            .library("Island", "Mountain", "Island", "Mountain")
+            .hand("Lightning Bolt", "Lightning Bolt", "Consign to Memory")
+            .battlefield("Island", "Island", "Island", "Mountain", "Mountain", "Mountain", "Mountain", "Monastery Swiftspear");
+        s.seat(1).deck("Forest", 60)
+            .library("Forest", "Forest", "Forest", "Forest")
+            .hand("Forest")
+            .battlefield("Forest", "Forest");
+        s.search = SearchConfig.of(6);
+        boolean[] bolted = {false};
+        boolean[] consigned = {false};
+        boolean[] passedOverConsign = {false};
+        s.script = q -> {
+            var type = q.getType();
+            if (type == magicdosa.protocol.v1.DecisionType.DECISION_TYPE_PRIORITY && consigned[0]) {
+                for (int i = 0; i < q.getCandidatesCount(); i++) {
+                    if (q.getCandidates(i).hasPass()) {
+                        passedOverConsign[0] |= q.getObservation().getStackCount() > 0;
+                        return pick(q, i);
+                    }
+                }
+            }
+            if (type == magicdosa.protocol.v1.DecisionType.DECISION_TYPE_PRIORITY) {
+                String want = bolted[0] ? "Consign to Memory" : "Lightning Bolt";
+                for (int i = 0; i < q.getCandidatesCount(); i++) {
+                    var c = q.getCandidates(i);
+                    if (c.hasCastSpell() && cardName(q, c.getCastSpell().getCardId()).equals(want)) {
+                        if (bolted[0]) {
+                            consigned[0] = true;
+                        }
+                        bolted[0] = true;
+                        return pick(q, i);
+                    }
+                }
+            }
+            if (type == magicdosa.protocol.v1.DecisionType.DECISION_TYPE_CHOOSE_OPTION
+                    && q.getContext().getEnginePrompt().equals("chooseNumberForKeywordCost")) {
+                for (int i = 0; i < q.getCandidatesCount(); i++) {
+                    if (q.getCandidates(i).getOption().getX() == 2) {
+                        return pick(q, i); // replicate twice
+                    }
+                }
+            }
+            return null;
+        };
+        magicdosa.agent.model.LeafNetwork.use(new FlatNetwork(), "flat");
+        try {
+            ShadowGame.Result r = s.play(1);
+            LiveShadow.Stats st = s.stats;
+            String why = st.line() + " counts " + new java.util.TreeMap<>(st.search) + " samples: " + r.samples;
+            System.out.println("replicate on the stack scenario: " + why);
+            assertTrue(consigned[0], "Consign to Memory was not cast: " + why);
+            assertTrue(passedOverConsign[0], "seat 0 was not asked with Consign on the stack: " + why);
+            assertTrue(st.search.getOrDefault("root TARGET", 0) > 0, why);
+            assertTrue(st.withoutShadow.keySet().stream().noneMatch(k -> k.contains("search failed")), why);
+            assertEquals(r.decisions, r.decisionsMatched, why);
+        } finally {
+            magicdosa.agent.model.LeafNetwork.use(null, "");
+        }
+    }
+
+    /**
+     * Cover3 12-14 (c3-7-2-g2 decision 255): after the root seat's anchor the other seat fetched a Forest from its hidden
+     * library, then cast Erode on the root seat's permanent; the root is its controller's "Search your library?". The deal
+     * put the fetched Forest anywhere among the other seat's hidden cards (often its hand), so the copy's replayed fetch
+     * did not find the recorded card and the walk went another way. Seat 1 casts Mishra's Bauble, seat 0 answers with Lightning
+     * Bolt (the anchor), seat 1 cracks Verdant Catacombs for its only Forest and Erodes seat 0's Monastery Swiftspear.
+     */
+    @Test
+    void aCardTheOtherSeatFetchedSinceTheAnchorIsInItsLibraryInEveryCopy() throws Exception {
+        Scenario s = new Scenario("search-fetched-since-anchor", 6, 1);
+        s.seat(0).deck("Mountain", 30).deck("Lightning Bolt", 15).deck("Monastery Swiftspear", 15)
+            .library("Mountain", "Mountain", "Mountain", "Mountain")
+            .hand("Lightning Bolt")
+            .battlefield("Mountain", "Monastery Swiftspear");
+        s.seat(1).deck("Plains", 47).deck("Forest", 1).deck("Verdant Catacombs", 4).deck("Erode", 4).deck("Mishra's Bauble", 4)
+            .library("Plains", "Forest", "Plains", "Plains", "Plains")
+            .hand("Mishra's Bauble", "Erode", "Plains", "Plains", "Plains", "Plains")
+            .battlefield("Plains", "Verdant Catacombs");
+        s.search = SearchConfig.of(4);
+        boolean[] bolted = {false};
+        s.script = q -> {
+            var type = q.getType();
+            int pick = -1;
+            if (type == magicdosa.protocol.v1.DecisionType.DECISION_TYPE_PRIORITY) {
+                for (int i = 0; i < q.getCandidatesCount() && pick < 0; i++) {
+                    if (!bolted[0] && q.getObservation().getStackCount() > 0 && q.getCandidates(i).hasCastSpell()) {
+                        bolted[0] = true;
+                        pick = i; // Lightning Bolt in response to the Bauble: the anchor
+                    }
+                }
+                for (int i = 0; i < q.getCandidatesCount() && pick < 0; i++) {
+                    if (q.getCandidates(i).hasPass()) {
+                        pick = i;
+                    }
+                }
+            } else if (type == magicdosa.protocol.v1.DecisionType.DECISION_TYPE_TARGET) {
+                for (int i = 0; i < q.getCandidatesCount() && pick < 0; i++) {
+                    var t = q.getCandidates(i).getTarget();
+                    if (t.hasPlayerSeat() && t.getPlayerSeat() == 1) {
+                        pick = i;
+                    }
+                }
+            }
+            return pick < 0 ? null : pick(q, pick);
+        };
+        int[] step = {0}; // 0 Bauble, 1 fetch, 2 Erode, 3 done
+        s.seat1Script = q -> {
+            var type = q.getType();
+            int pick = -1;
+            if (type == magicdosa.protocol.v1.DecisionType.DECISION_TYPE_PRIORITY) {
+                boolean empty = q.getObservation().getStackCount() == 0;
+                for (int i = 0; i < q.getCandidatesCount() && pick < 0 && empty; i++) {
+                    var c = q.getCandidates(i);
+                    if (step[0] == 0 && c.hasCastSpell() && cardName(q, c.getCastSpell().getCardId()).equals("Mishra's Bauble")
+                            || step[0] == 1 && c.hasActivateAbility() && !c.getActivateAbility().getManaAbility()
+                            || step[0] == 2 && c.hasCastSpell() && cardName(q, c.getCastSpell().getCardId()).equals("Erode")) {
+                        step[0]++;
+                        pick = i;
+                    }
+                }
+                for (int i = 0; i < q.getCandidatesCount() && pick < 0; i++) {
+                    if (q.getCandidates(i).hasPass()) {
+                        pick = i;
+                    }
+                }
+            } else if (type == magicdosa.protocol.v1.DecisionType.DECISION_TYPE_CHOOSE_CARDS) {
+                for (int i = 0; i < q.getCandidatesCount() && pick < 0; i++) {
+                    if (cardName(q, q.getCandidates(i).getCardId()).equals("Forest")) {
+                        pick = i; // the fetch
+                    }
+                }
+            } else if (type == magicdosa.protocol.v1.DecisionType.DECISION_TYPE_TARGET) {
+                for (int i = 0; i < q.getCandidatesCount() && pick < 0; i++) {
+                    var t = q.getCandidates(i).getTarget();
+                    if (t.hasEntityId() && cardName(q, t.getEntityId()).equals("Monastery Swiftspear")) {
+                        pick = i;
+                    }
+                }
+            }
+            return pick < 0 ? null : pick(q, pick);
+        };
+        magicdosa.agent.model.LeafNetwork.use(new FlatNetwork(), "flat");
+        try {
+            ShadowGame.Result r = s.play(1);
+            LiveShadow.Stats st = s.stats;
+            String why = "step " + step[0] + " " + st.line() + " counts " + new java.util.TreeMap<>(st.search) + " samples: " + r.samples;
+            System.out.println("fetched since the anchor scenario: " + why);
+            assertTrue(bolted[0] && step[0] == 3, "the scenario did not play out: " + why);
+            assertTrue(st.search.getOrDefault("root CHOOSE_OPTION", 0) > 0, why);
+            assertTrue(st.search.getOrDefault("deal: a card taken from the other seat's library since the anchor kept in its library", 0) > 0, why);
+            assertTrue(st.search.keySet().stream().noneMatch(k -> k.startsWith("before the root, not answered from the record")), why);
+            assertTrue(st.withoutShadow.keySet().stream().noneMatch(k -> k.contains("search failed")), why);
+            assertEquals(r.decisions, r.decisionsMatched, why);
+        } finally {
+            magicdosa.agent.model.LeafNetwork.use(null, "");
+        }
+    }
+
+    /**
+     * Cover3 12-14 (c3-7-2-g2 decision 255), the rest of that turn: after the anchor the other seat activated a Food
+     * that Gilded Goose made after it (the copy numbers its own tokens: 159 against the shadow's 160), floated W with City
+     * of Brass at a priority (a mana ability outside a payment, which the anchor's actions left out) and paid Erode with
+     * it. Each unreplayed step put the copy's passes out of step, main 1 ended before the recorded Erode, and the root,
+     * Erode's "Search your library?", was never asked. Seat 1 casts Gilded Goose, seat 0 answers with Lightning Bolt
+     * (the anchor), seat 1 eats the Food, floats W and Erodes seat 0's Monastery Swiftspear.
+     */
+    @Test
+    void theOtherSeatsNewTokenAndFloatedManaAreReplayedBeforeTheRoot() throws Exception {
+        Scenario s = new Scenario("search-token-floated-mana", 6, 1);
+        s.seat(0).deck("Mountain", 30).deck("Lightning Bolt", 15).deck("Monastery Swiftspear", 15)
+            .library("Mountain", "Mountain", "Mountain", "Mountain")
+            .hand("Lightning Bolt")
+            .battlefield("Mountain", "Monastery Swiftspear");
+        s.seat(1).deck("Plains", 40).deck("Forest", 8).deck("City of Brass", 4).deck("Gilded Goose", 4).deck("Erode", 4)
+            .library("Plains", "Plains", "Plains", "Plains")
+            .hand("Gilded Goose", "Erode")
+            .battlefield("Forest", "Plains", "Plains", "City of Brass");
+        s.search = SearchConfig.of(4);
+        boolean[] bolted = {false};
+        s.script = q -> {
+            int pick = -1;
+            if (q.getType() == magicdosa.protocol.v1.DecisionType.DECISION_TYPE_PRIORITY) {
+                for (int i = 0; i < q.getCandidatesCount() && pick < 0; i++) {
+                    if (!bolted[0] && q.getObservation().getStackCount() > 0 && q.getCandidates(i).hasCastSpell()) {
+                        bolted[0] = true;
+                        pick = i; // Lightning Bolt in response to Gilded Goose: the anchor
+                    }
+                }
+                for (int i = 0; i < q.getCandidatesCount() && pick < 0; i++) {
+                    if (q.getCandidates(i).hasPass()) {
+                        pick = i;
+                    }
+                }
+            } else if (q.getType() == magicdosa.protocol.v1.DecisionType.DECISION_TYPE_TARGET) {
+                for (int i = 0; i < q.getCandidatesCount() && pick < 0; i++) {
+                    var t = q.getCandidates(i).getTarget();
+                    if (t.hasPlayerSeat() && t.getPlayerSeat() == 1) {
+                        pick = i;
+                    }
+                }
+            }
+            return pick < 0 ? null : pick(q, pick);
+        };
+        int[] step = {0}; // 0 Goose, 1 Food, 2 City of Brass for W, 3 Erode, 4 done
+        s.seat1Script = q -> {
+            var type = q.getType();
+            int pick = -1;
+            if (type == magicdosa.protocol.v1.DecisionType.DECISION_TYPE_PRIORITY) {
+                boolean empty = q.getObservation().getStackCount() == 0;
+                for (int i = 0; i < q.getCandidatesCount() && pick < 0 && empty; i++) {
+                    var c = q.getCandidates(i);
+                    boolean mana = c.hasActivateAbility() && c.getActivateAbility().getManaAbility();
+                    if (step[0] == 0 && c.hasCastSpell() && cardName(q, c.getCastSpell().getCardId()).equals("Gilded Goose")
+                            || step[0] == 1 && c.hasActivateAbility() && !mana
+                            || step[0] == 2 && mana && cardName(q, c.getActivateAbility().getSourceId()).equals("City of Brass")
+                            || step[0] == 3 && c.hasCastSpell() && cardName(q, c.getCastSpell().getCardId()).equals("Erode")) {
+                        step[0]++;
+                        pick = i;
+                    }
+                }
+                for (int i = 0; i < q.getCandidatesCount() && pick < 0; i++) {
+                    if (q.getCandidates(i).hasPass()) {
+                        pick = i;
+                    }
+                }
+            } else if (type == magicdosa.protocol.v1.DecisionType.DECISION_TYPE_CHOOSE_OPTION && step[0] == 3) {
+                for (int i = 0; i < q.getCandidatesCount() && pick < 0; i++) {
+                    var o = q.getCandidates(i).getOption();
+                    if (o.getManaCount() > 0 ? o.getMana(0).getColor().equals("W") : o.getLabel().equals("W")) {
+                        pick = i; // City of Brass makes W
+                    }
+                }
+            } else if (type == magicdosa.protocol.v1.DecisionType.DECISION_TYPE_TARGET) {
+                for (int i = 0; i < q.getCandidatesCount() && pick < 0; i++) {
+                    var t = q.getCandidates(i).getTarget();
+                    if (t.hasEntityId() && cardName(q, t.getEntityId()).equals("Monastery Swiftspear")) {
+                        pick = i;
+                    }
+                }
+            }
+            return pick < 0 ? null : pick(q, pick);
+        };
+        magicdosa.agent.model.LeafNetwork.use(new FlatNetwork(), "flat");
+        try {
+            ShadowGame.Result r = s.play(1);
+            LiveShadow.Stats st = s.stats;
+            String why = "step " + step[0] + " " + st.line() + " counts " + new java.util.TreeMap<>(st.search) + " samples: " + r.samples;
+            System.out.println("token and floated mana scenario: " + why);
+            assertTrue(bolted[0] && step[0] == 4, "the scenario did not play out: " + why);
+            assertTrue(st.search.getOrDefault("root CHOOSE_OPTION", 0) > 0, why);
+            assertTrue(st.search.getOrDefault("replay: the other seat's recorded mana colour", 0) > 0, why);
+            assertTrue(st.search.keySet().stream().noneMatch(k -> k.startsWith("replay: the other seat had no action")
+                || k.startsWith("replay: the other seat's recorded action is not among") || k.startsWith("before the root, answered")
+                || k.startsWith("problem:")), why);
+            assertTrue(st.withoutShadow.keySet().stream().noneMatch(k -> k.contains("search failed")), why);
+            assertEquals(r.decisions, r.decisionsMatched, why);
+        } finally {
+            magicdosa.agent.model.LeafNetwork.use(null, "");
+        }
+    }
+
+    /**
+     * Cover3 12-14 (c3-7-1-g2 decision 233): the other seat's Wrath of the Skies paid 1 energy, then seat 0 ordered its
+     * dying creatures into the graveyard. Before the root, a copy did not take the recorded number ("a choice of
+     * values"): the policy head chose another amount, nothing died, and the copy asked seat 0's priority instead of the
+     * order, so the root never matched. Seat 1 casts Wrath X=1 and pays 1; seat 0's graveyard order is searched.
+     */
+    @Test
+    void theOtherSeatsRecordedNumberIsReplayedBeforeTheRoot() throws Exception {
+        Scenario s = new Scenario("search-recorded-number", 6, 1);
+        s.seat(0).deck("Mountain", 20).deck("Lightning Bolt", 10).deck("Monastery Swiftspear", 15).deck("Dragon's Rage Channeler", 15)
+            .library("Mountain", "Mountain", "Mountain", "Mountain")
+            .hand("Lightning Bolt") // so that seat 0 is asked (and passes) with Wrath on the stack: the anchor
+            .battlefield("Mountain", "Monastery Swiftspear", "Dragon's Rage Channeler");
+        s.seat(1).deck("Plains", 40).deck("Wrath of the Skies", 20)
+            .library("Plains", "Plains", "Plains", "Plains")
+            .hand("Wrath of the Skies")
+            .battlefield("Plains", "Plains", "Plains");
+        s.search = SearchConfig.of(4);
+        s.script = q -> {
+            if (q.getType() == magicdosa.protocol.v1.DecisionType.DECISION_TYPE_PRIORITY) {
+                for (int i = 0; i < q.getCandidatesCount(); i++) {
+                    if (q.getCandidates(i).hasPass()) {
+                        return pick(q, i);
+                    }
+                }
+            }
+            return null;
+        };
+        boolean[] cast = {false};
+        s.seat1Script = q -> {
+            var type = q.getType();
+            int pick = -1;
+            if (type == magicdosa.protocol.v1.DecisionType.DECISION_TYPE_PRIORITY) {
+                for (int i = 0; i < q.getCandidatesCount() && pick < 0; i++) {
+                    if (!cast[0] && q.getCandidates(i).hasCastSpell()) {
+                        cast[0] = true;
+                        pick = i; // Wrath of the Skies
+                    }
+                }
+                for (int i = 0; i < q.getCandidatesCount() && pick < 0; i++) {
+                    if (q.getCandidates(i).hasPass()) {
+                        pick = i;
+                    }
+                }
+            } else if (type == magicdosa.protocol.v1.DecisionType.DECISION_TYPE_CHOOSE_OPTION) {
+                for (int i = 0; i < q.getCandidatesCount() && pick < 0; i++) {
+                    var o = q.getCandidates(i).getOption();
+                    if (o.hasX() ? o.getX() == 1 : o.getIndex() == 1) {
+                        pick = i; // X=1, then 1 energy paid ("pay" is option 1)
+                    }
+                }
+            }
+            return pick < 0 ? null : pick(q, pick);
+        };
+        magicdosa.agent.model.LeafNetwork.use(new FlatNetwork(), "flat");
+        try {
+            ShadowGame.Result r = s.play(1);
+            LiveShadow.Stats st = s.stats;
+            String why = st.line() + " counts " + new java.util.TreeMap<>(st.search) + " samples: " + r.samples;
+            System.out.println("recorded number scenario: " + why);
+            assertTrue(cast[0], "Wrath of the Skies was not cast: " + why);
+            assertTrue(st.search.getOrDefault("root CHOOSE_CARDS", 0) > 0, why);
+            assertTrue(st.search.getOrDefault("replay: the other seat's recorded number (chooseNumber)", 0) > 0, why);
+            assertTrue(st.withoutShadow.keySet().stream().noneMatch(k -> k.contains("search failed")), why);
+            assertEquals(r.decisions, r.decisionsMatched, why);
+        } finally {
+            magicdosa.agent.model.LeafNetwork.use(null, "");
+        }
+    }
+
     private static magicdosa.protocol.v1.DecisionResponse pick(magicdosa.protocol.v1.DecisionRequest q, int i) {
         return magicdosa.protocol.v1.DecisionResponse.newBuilder().setGameId(q.getGameId()).setDecisionId(q.getDecisionId())
             .addChosen(i).build();
