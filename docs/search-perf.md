@@ -323,3 +323,23 @@ In all, `legalActions` is 31% of simulation time (coordinator's estimate: 26%). 
   candidate (`ComputerUtilAbility.getAllPossibleAbilities`: `removeIf` and `getAlternativeCosts`).
 - Boundary requests are not where candidates cost. The boundary value (2.7%) is built by `BoundaryHeader` without a
   priority request; the legalActions "after the last request" (3.5%) are the autopass stops on the way to the boundary.
+
+## Mana sources read once per legal-action enumeration (2026-12-15)
+
+A Yawgmoth late-game search (hang-y16, fqyawgmoth-16-g2 D305, about 70 priority decisions per playout from activation
+loops) spent 24 of 64 stack samples listing legal actions, 18 of them in `ManaPayments.payableNow`: for every considered
+action, `ManaSources.uses` re-read every battlefield mana ability (`canPlay`, conditions, colours), and `lifeBudget`
+asked `canPayLife` up to 40 times. Within one `PriorityWindow.playable` loop the state does not change, so
+`ManaSources.scope` reads the abilities once; what depends on the paid-for action (its own source, mana restrictions,
+shard limits, shared sacrifices) is still computed per action. `lifeBudget` uses its closed form (Forge's `canPayLife`
+is `life >= n` plus a check independent of n). Switches `magicdosa.mana.cacheUses` and `magicdosa.mana.fastLifeBudget`
+(default on); `-Dmagicdosa.check.manaUsesCache=true` computes both and counts differences.
+
+Identity: the check mode on the hang-y16 replay (131,065 cached lookups, 161,228 life budgets: 0 different); adapter
+determinism with the check on Yawgmoth–Rakdos, Izzet–Azorius and the Yawgmoth mirror (10/10 each), Izzet–Esper 20/20;
+LogReplay Izzet–Esper and Yawgmoth–Rakdos (10/10 each); the determinism harness 40/40; the timed replays' searches
+identical to the base build's (visits, Q, value, depth histogram).
+
+Timed, perf/lock, quiet machine, base 4793feeb vs the change alternating twice, SearchReplay of hang-y16 seat 1 with
+start-noaux-e13-v8-m5 (thread CPU per search, s): D302 (144 sims) 62.6 / 57.8 → 52.4 / 50.1 (−15%), D305 (132 sims)
+44.7 / 43.2 → 37.8 / 38.2 (−14%).
