@@ -104,6 +104,7 @@ def _with_opp_labels(table):
     card = np.array([dc[0] if dc else 0 for dc in deck_card])
     hidden = [[c for j, (c, g) in enumerate(zip(dc, dg)) if g == DECK_HAND_PRIOR and j % 2 == 0]
               for dc, dg in zip(deck_card, deck_group)]
+    table = table.drop_columns([c for c in table.column_names if c.startswith("lbl_opp_")])   # read as unknown
     for name, values in (("lbl_opp_next_kind", kind), ("lbl_opp_next_card", card), ("lbl_opp_next_key", np.zeros(n)),
                          ("lbl_opp_hand_valid", np.ones(n))):
         table = table.append_column(pa.field(name, pa.int32(), nullable=False), pa.array(values.astype(np.int32)))
