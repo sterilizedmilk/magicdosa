@@ -1185,6 +1185,9 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
      */
     public static volatile boolean IGNORE_OTHER_CHOICES;
 
+    /** Diagnosis only ({@code magicdosa.search.replayTrace}): the other seat's replayed priorities before the root. */
+    static final boolean REPLAY_TRACE = Boolean.getBoolean("magicdosa.search.replayTrace");
+
     private Boolean fromSideboard;
 
     /** Whether the anchor holds a card in a sideboard that the copy must deal (shown by the record since; see deal). */
@@ -2244,8 +2247,23 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
                 magicdosa.protocol.v1.Event e = message.getEvent();
                 if (e.hasPassPriority() && e.getEngineHandled() && e.getViewerSeat() == rootSeat
                         && e.getPassPriority().getSeat() != rootSeat && otherNext < anchor.others().size()) {
-                    if (!anchor.others().get(otherNext++).hasPassPriority()) {
+                    if (REPLAY_TRACE && replayTracePrinted++ < 40) { // diagnosis only
+                        System.out.println("replay trace: other engine pass " + otherNext + "/" + anchor.others().size() + " next "
+                            + anchor.others().get(otherNext).getBodyCase() + " seq " + anchor.others().get(otherNext).getSeq()
+                            + " at " + copyGame.getPhaseHandler().getPhase() + " stack " + copyGame.getStack().size());
+                    }
+                    magicdosa.protocol.v1.Event missed = anchor.others().get(otherNext++);
+                    if (!missed.hasPassPriority()) {
                         count("replay: the other seat had no action where the record has one");
+                        if (Boolean.getBoolean("magicdosa.search.debug") && notRecordedPrinted++ < 12) { // diagnosis only
+                            Player o = copyGame.getRegisteredPlayers().get((int) e.getPassPriority().getSeat());
+                            System.out.println("search debug: the other seat had no action where the record has one: "
+                                + com.google.protobuf.TextFormat.shortDebugString(missed) + " | at " + copyGame.getPhaseHandler().getPhase()
+                                + " stack " + copyGame.getStack().size() + " pool " + o.getManaPool().totalMana()
+                                + " | hand " + o.getCardsIn(ZoneType.Hand).stream().map(c -> c.getName() + "/" + c.getId()).toList()
+                                + " | untapped " + o.getCardsIn(ZoneType.Battlefield).stream().filter(c -> !c.isTapped())
+                                    .map(c -> c.getName() + "/" + c.getId()).toList());
+                        }
                     }
                 }
             }
@@ -2302,6 +2320,8 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
             return out.addAllChosen(chosen).build();
         }
 
+        private int replayTracePrinted;
+
         /** Before the root: the next of the other seat's recorded actions ({@link Anchor#others}). */
         private int otherNext;
         /** The other seat's recorded cast or activation under way (its targets and payment answer its next requests). */
@@ -2320,6 +2340,12 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
                 case DECISION_TYPE_PRIORITY -> {
                     otherAction = null;
                     magicdosa.protocol.v1.Event next = otherNext < others.size() ? others.get(otherNext) : null;
+                    if (REPLAY_TRACE && replayTracePrinted++ < 40) { // diagnosis only
+                        System.out.println("replay trace: other priority " + otherNext + "/" + others.size() + " next "
+                            + (next == null ? "none" : next.getBodyCase() + " seq " + next.getSeq()) + " at "
+                            + copyGame.getPhaseHandler().getPhase() + " stack " + copyGame.getStack().size() + " | "
+                            + r.getCandidatesList().stream().map(c -> c.getActionCase().name()).toList());
+                    }
                     if (next != null && !next.hasPassPriority()) {
                         int j = sameAction(next, r);
                         if (j >= 0) {
@@ -2329,6 +2355,21 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
                             return out.addChosen(j).build();
                         }
                         count("replay: the other seat's recorded action is not among its candidates");
+                        if (Boolean.getBoolean("magicdosa.search.debug") && notRecordedPrinted++ < 12) { // diagnosis only
+                            System.out.println("search debug: the other seat's recorded action is not among its candidates: "
+                                + com.google.protobuf.TextFormat.shortDebugString(next) + " | candidates "
+                                + r.getCandidatesList().stream().map(c -> {
+                                    long id = c.hasCastSpell() ? c.getCastSpell().getCardId()
+                                        : c.hasActivateAbility() ? c.getActivateAbility().getSourceId()
+                                        : c.hasPlayLand() ? c.getPlayLand().getCardId() : 0;
+                                    Card k = id == 0 ? null : session.cardOf(id);
+                                    return c.getActionCase() + (k == null ? "" : ":" + k.getName() + "/" + k.getId());
+                                }).toList()
+                                + " | recorded card " + shadowSession.cardNumberOfFormer(next.hasCastSpell() ? next.getCastSpell().getCardId()
+                                    : next.hasActivateAbility() ? next.getActivateAbility().getSourceId() : next.getPlayLand().getCardId())
+                                + " | hand " + copyGame.getRegisteredPlayers().get((int) r.getSeat()).getCardsIn(ZoneType.Hand).stream()
+                                    .map(c -> c.getName() + "/" + c.getId()).toList());
+                        }
                     }
                     if (next != null) {
                         otherNext++;
@@ -2407,6 +2448,21 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
                     }
                     count("replay: the other seat's recorded cost cards");
                     return out.addAllChosen(chosen).build();
+                }
+                case DECISION_TYPE_CHOOSE_OPTION -> {
+                    if (otherAction != null && otherAction.hasActivateManaAbility()
+                            && otherAction.getActivateManaAbility().getProducedCount() > 0) {
+                        // the colour of a mana ability floated outside a payment (City of Brass): what it made
+                        String color = otherAction.getActivateManaAbility().getProduced(0).getColor();
+                        for (int i = 0; i < r.getCandidatesCount(); i++) {
+                            var o = r.getCandidates(i).getOption();
+                            if (o.getManaCount() > 0 ? o.getMana(0).getColor().equals(color) : o.getLabel().equals(color)) {
+                                count("replay: the other seat's recorded mana colour");
+                                return out.addChosen(i).build();
+                            }
+                        }
+                    }
+                    return recordedChoice(r, out);
                 }
                 default -> {
                     return recordedChoice(r, out);
@@ -2673,6 +2729,11 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
         private int sameAction(magicdosa.protocol.v1.Event e, DecisionRequest r) {
             for (int i = 0; i < r.getCandidatesCount(); i++) {
                 Candidate c = r.getCandidates(i);
+                if (e.hasActivateManaAbility() && c.hasActivateAbility() && c.getActivateAbility().getManaAbility()
+                        && c.getActivateAbility().getAbility().equals(e.getActivateManaAbility().getAbility())
+                        && sameCard(e.getActivateManaAbility().getSourceId(), c.getActivateAbility().getSourceId())) {
+                    return i;
+                }
                 if (e.hasCastSpell() && c.hasCastSpell() && c.getCastSpell().getSpell().equals(e.getCastSpell().getSpell())
                         && sameCard(e.getCastSpell().getCardId(), c.getCastSpell().getCardId())) {
                     return i;
@@ -2742,6 +2803,18 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
                 }
                 if (piece.hasPool() && c.hasPoolMana() && c.getPoolMana().getColor().equals(piece.getPool().getColor())) {
                     return i;
+                }
+            }
+            // a piece naming the source of mana floated before the cast (cover3 c3-7-2-g2 decision 253: Erode paid with
+            // City of Brass's W, made at an earlier priority): the copy's request offers that mana in the pool
+            if (piece.hasAbility() && piece.getAbility().getProducedCount() > 0) {
+                String color = piece.getAbility().getProduced(0).getColor();
+                for (int i = 0; i < r.getCandidatesCount(); i++) {
+                    Candidate c = r.getCandidates(i);
+                    if (c.hasPoolMana() && c.getPoolMana().getColor().equals(color)) {
+                        count("replay: the other seat's recorded source paid from its floated mana");
+                        return i;
+                    }
                 }
             }
             return -1;

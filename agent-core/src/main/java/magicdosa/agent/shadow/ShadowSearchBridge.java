@@ -658,6 +658,8 @@ final class ShadowSearchBridge {
                     case PASS_PRIORITY -> (int) e.getPassPriority().getSeat();
                     case CAST_SPELL -> (int) e.getCastSpell().getSeat();
                     case ACTIVATE_ABILITY -> (int) e.getActivateAbility().getSeat();
+                    // a mana ability outside a payment (mana floated in advance, City of Brass then its damage trigger)
+                    case ACTIVATE_MANA_ABILITY -> (int) e.getActivateManaAbility().getSeat();
                     case PLAY_LAND -> (int) e.getPlayLand().getSeat();
                     default -> -1;
                 };

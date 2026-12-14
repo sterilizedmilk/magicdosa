@@ -513,6 +513,109 @@ class SearchScenarioTest {
     }
 
     /**
+     * Cover3 12-14 (c3-7-2-g2 decision 255), the rest of that turn: after the anchor the other seat activated a Food
+     * that Gilded Goose made after it (the copy numbers its own tokens: 159 against the shadow's 160), floated W with City
+     * of Brass at a priority (a mana ability outside a payment, which the anchor's actions left out) and paid Erode with
+     * it. Each unreplayed step put the copy's passes out of step, main 1 ended before the recorded Erode, and the root,
+     * Erode's "Search your library?", was never asked. Seat 1 casts Gilded Goose, seat 0 answers with Lightning Bolt
+     * (the anchor), seat 1 eats the Food, floats W and Erodes seat 0's Monastery Swiftspear.
+     */
+    @Test
+    void theOtherSeatsNewTokenAndFloatedManaAreReplayedBeforeTheRoot() throws Exception {
+        Scenario s = new Scenario("search-token-floated-mana", 6, 1);
+        s.seat(0).deck("Mountain", 30).deck("Lightning Bolt", 15).deck("Monastery Swiftspear", 15)
+            .library("Mountain", "Mountain", "Mountain", "Mountain")
+            .hand("Lightning Bolt")
+            .battlefield("Mountain", "Monastery Swiftspear");
+        s.seat(1).deck("Plains", 40).deck("Forest", 8).deck("City of Brass", 4).deck("Gilded Goose", 4).deck("Erode", 4)
+            .library("Plains", "Plains", "Plains", "Plains")
+            .hand("Gilded Goose", "Erode")
+            .battlefield("Forest", "Plains", "Plains", "City of Brass");
+        s.search = SearchConfig.of(4);
+        boolean[] bolted = {false};
+        s.script = q -> {
+            int pick = -1;
+            if (q.getType() == magicdosa.protocol.v1.DecisionType.DECISION_TYPE_PRIORITY) {
+                for (int i = 0; i < q.getCandidatesCount() && pick < 0; i++) {
+                    if (!bolted[0] && q.getObservation().getStackCount() > 0 && q.getCandidates(i).hasCastSpell()) {
+                        bolted[0] = true;
+                        pick = i; // Lightning Bolt in response to Gilded Goose: the anchor
+                    }
+                }
+                for (int i = 0; i < q.getCandidatesCount() && pick < 0; i++) {
+                    if (q.getCandidates(i).hasPass()) {
+                        pick = i;
+                    }
+                }
+            } else if (q.getType() == magicdosa.protocol.v1.DecisionType.DECISION_TYPE_TARGET) {
+                for (int i = 0; i < q.getCandidatesCount() && pick < 0; i++) {
+                    var t = q.getCandidates(i).getTarget();
+                    if (t.hasPlayerSeat() && t.getPlayerSeat() == 1) {
+                        pick = i;
+                    }
+                }
+            }
+            return pick < 0 ? null : pick(q, pick);
+        };
+        int[] step = {0}; // 0 Goose, 1 Food, 2 City of Brass for W, 3 Erode, 4 done
+        s.seat1Script = q -> {
+            var type = q.getType();
+            int pick = -1;
+            if (type == magicdosa.protocol.v1.DecisionType.DECISION_TYPE_PRIORITY) {
+                boolean empty = q.getObservation().getStackCount() == 0;
+                for (int i = 0; i < q.getCandidatesCount() && pick < 0 && empty; i++) {
+                    var c = q.getCandidates(i);
+                    boolean mana = c.hasActivateAbility() && c.getActivateAbility().getManaAbility();
+                    if (step[0] == 0 && c.hasCastSpell() && cardName(q, c.getCastSpell().getCardId()).equals("Gilded Goose")
+                            || step[0] == 1 && c.hasActivateAbility() && !mana
+                            || step[0] == 2 && mana && cardName(q, c.getActivateAbility().getSourceId()).equals("City of Brass")
+                            || step[0] == 3 && c.hasCastSpell() && cardName(q, c.getCastSpell().getCardId()).equals("Erode")) {
+                        step[0]++;
+                        pick = i;
+                    }
+                }
+                for (int i = 0; i < q.getCandidatesCount() && pick < 0; i++) {
+                    if (q.getCandidates(i).hasPass()) {
+                        pick = i;
+                    }
+                }
+            } else if (type == magicdosa.protocol.v1.DecisionType.DECISION_TYPE_CHOOSE_OPTION && step[0] == 3) {
+                for (int i = 0; i < q.getCandidatesCount() && pick < 0; i++) {
+                    var o = q.getCandidates(i).getOption();
+                    if (o.getManaCount() > 0 ? o.getMana(0).getColor().equals("W") : o.getLabel().equals("W")) {
+                        pick = i; // City of Brass makes W
+                    }
+                }
+            } else if (type == magicdosa.protocol.v1.DecisionType.DECISION_TYPE_TARGET) {
+                for (int i = 0; i < q.getCandidatesCount() && pick < 0; i++) {
+                    var t = q.getCandidates(i).getTarget();
+                    if (t.hasEntityId() && cardName(q, t.getEntityId()).equals("Monastery Swiftspear")) {
+                        pick = i;
+                    }
+                }
+            }
+            return pick < 0 ? null : pick(q, pick);
+        };
+        magicdosa.agent.model.LeafNetwork.use(new FlatNetwork(), "flat");
+        try {
+            ShadowGame.Result r = s.play(1);
+            LiveShadow.Stats st = s.stats;
+            String why = "step " + step[0] + " " + st.line() + " counts " + new java.util.TreeMap<>(st.search) + " samples: " + r.samples;
+            System.out.println("token and floated mana scenario: " + why);
+            assertTrue(bolted[0] && step[0] == 4, "the scenario did not play out: " + why);
+            assertTrue(st.search.getOrDefault("root CHOOSE_OPTION", 0) > 0, why);
+            assertTrue(st.search.getOrDefault("replay: the other seat's recorded mana colour", 0) > 0, why);
+            assertTrue(st.search.keySet().stream().noneMatch(k -> k.startsWith("replay: the other seat had no action")
+                || k.startsWith("replay: the other seat's recorded action is not among") || k.startsWith("before the root, answered")
+                || k.startsWith("problem:")), why);
+            assertTrue(st.withoutShadow.keySet().stream().noneMatch(k -> k.contains("search failed")), why);
+            assertEquals(r.decisions, r.decisionsMatched, why);
+        } finally {
+            magicdosa.agent.model.LeafNetwork.use(null, "");
+        }
+    }
+
+    /**
      * Cover3 12-14 (c3-7-1-g2 decision 233): the other seat's Wrath of the Skies paid 1 energy, then seat 0 ordered its
      * dying creatures into the graveyard. Before the root, a copy did not take the recorded number ("a choice of
      * values"): the policy head chose another amount, nothing died, and the copy asked seat 0's priority instead of the
