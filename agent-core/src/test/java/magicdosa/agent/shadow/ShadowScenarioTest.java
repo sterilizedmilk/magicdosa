@@ -657,6 +657,67 @@ class ShadowScenarioTest {
     }
 
     /**
+     * 2026-12-14 (random sideboarding coverage run, cov8-3-g2 D74-D82): Ob Nixilis, the Adversary (casualty X) with no
+     * creature to sacrifice. Paying casualty was offered; paid, the sacrifice could not be made, the cast was undone, and
+     * the third time the action was refused as illegal (an unintended fallback). Casualty is offered only when a
+     * creature can be sacrificed for it; with one, paying it sacrifices the creature and copies Ob Nixilis.
+     */
+    @Test
+    void casualtyIsOfferedOnlyWithACreatureToSacrifice() throws Exception {
+        for (boolean creature : new boolean[] {false, true}) {
+            Scenario s = new Scenario("casualty-" + creature, 5, 0);
+            s.seat(0).deck("Swamp", 20).deck("Mountain", 20).deck("Ob Nixilis, the Adversary", 4).deck("Monastery Swiftspear", 4)
+                .deck("Lightning Bolt", 12)
+                .library("Swamp", "Mountain", "Swamp", "Mountain")
+                .hand("Ob Nixilis, the Adversary")
+                .battlefield("Swamp", "Mountain", "Swamp");
+            if (creature) {
+                s.seat(0).battlefield("Monastery Swiftspear");
+            }
+            s.seat(1).deck("Forest", 60).library("Forest", "Forest", "Forest").hand("Forest");
+            String obn = Scenario.keys().oracleIdByName("Ob Nixilis, the Adversary");
+            boolean[] cast = {false};
+            List<Integer> casualty = new java.util.ArrayList<>();
+            s.script = r -> {
+                magicdosa.protocol.v1.DecisionResponse.Builder out = magicdosa.protocol.v1.DecisionResponse.newBuilder()
+                    .setGameId(r.getGameId()).setDecisionId(r.getDecisionId());
+                if (r.getType() == magicdosa.protocol.v1.DecisionType.DECISION_TYPE_PRIORITY && !cast[0]
+                        && r.getObservation().getGame().getStep() == magicdosa.protocol.v1.Step.STEP_MAIN1) {
+                    for (int i = 0; i < r.getCandidatesCount(); i++) {
+                        if (r.getCandidates(i).hasCastSpell()) {
+                            long id = r.getCandidates(i).getCastSpell().getCardId();
+                            if (r.getObservation().getObjectsList().stream()
+                                    .anyMatch(o -> o.getId() == id && o.getOracleId().equals(obn))) {
+                                cast[0] = true;
+                                return out.addChosen(i).build();
+                            }
+                        }
+                    }
+                }
+                if (r.getContext().getEnginePrompt().startsWith("Pay for Casualty")) {
+                    casualty.add(r.getCandidatesCount());
+                    return out.addChosen(r.getCandidatesCount() - 1).build(); // pay it when offered
+                }
+                return null;
+            };
+            ShadowGame.Result r = s.play(2);
+            assertTrue(cast[0], creature + ": Ob Nixilis was not cast");
+            assertEquals(creature ? List.of(2) : List.of(), casualty, creature + ": casualty asked (0 or 1) only with a creature");
+            long onBattlefield = s.events.stream().filter(e -> e.getViewerSeat() == 0 && e.hasZoneMove()
+                && e.getZoneMove().getOracleId().equals(obn)
+                && e.getZoneMove().getTo() == magicdosa.protocol.v1.Zone.ZONE_BATTLEFIELD).count();
+            assertTrue(onBattlefield >= 1, creature + ": Ob Nixilis did not resolve");
+            String swiftspear = Scenario.keys().oracleIdByName("Monastery Swiftspear");
+            assertEquals(creature, s.events.stream().anyMatch(e -> e.getViewerSeat() == 0 && e.hasZoneMove()
+                && e.getZoneMove().getOracleId().equals(swiftspear)
+                && e.getZoneMove().getTo() == magicdosa.protocol.v1.Zone.ZONE_GRAVEYARD), creature + ": casualty's sacrifice");
+            assertEquals(1, s.events.stream().filter(e -> e.getViewerSeat() == 0 && e.hasCastSpell()
+                && e.getCastSpell().getSpell().getCard().getOracleId().equals(obn)).count(), creature + ": cast once");
+            clean(r);
+        }
+    }
+
+    /**
      * 2026-12-14 (random sideboarding smoke, rsbI-0-g3 and rsbI-2-g2, recovery 2 failed): the other seat is an agent and
      * casts Murktide Regent (delve). The adapter's castability checks answer delve with the first graveyard cards and
      * recorded that answer as a chooseCardsToDelve choice too, one of them between the cast and the real choice; the

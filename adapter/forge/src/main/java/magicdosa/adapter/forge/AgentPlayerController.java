@@ -1412,6 +1412,7 @@ public class AgentPlayerController extends ObservedAiController {
             }
         }
         int hi = cost == null || cost.getTotalMana() == null || cost.getTotalMana().isNoCost() ? max : payable;
+        hi = Math.min(hi, otherPartsPayable(sa, cost, Math.min(hi, 30)));
         final int offeredMax = Math.min(hi, 30);
         return cardChoices.numberFrom("chooseNumberForKeywordCost", 0, hi, sa, prompt, () -> {
             int v = forgeAiNumberForKeywordCost(sa, cost, keyword, prompt, max);
@@ -1422,6 +1423,31 @@ public class AgentPlayerController extends ObservedAiController {
             }
             return v;
         });
+    }
+
+    /**
+     * How many times (up to {@code max}) the keyword cost's other parts (a sacrifice, a tap) can be paid on top of the
+     * spell's own: casualty with no creature to sacrifice is 0 (random sideboarding 12-14, Ob Nixilis, the Adversary:
+     * paying casualty with no creature undid the cast three times, then the action was refused as illegal).
+     */
+    private int otherPartsPayable(SpellAbility sa, Cost cost, int max) {
+        if (cost == null || max <= 0) {
+            return max;
+        }
+        boolean was = checkingCosts;
+        checkingCosts = true;
+        try {
+            Cost total = sa.getPayCosts() == null ? new Cost("", sa.isAbility()) : sa.getPayCosts().copy();
+            for (int n = 1; n <= max; n++) {
+                total.add(cost);
+                if (!forge.game.cost.CostPayment.canPayAdditionalCosts(total, sa, false, player)) {
+                    return n - 1;
+                }
+            }
+            return max;
+        } finally {
+            checkingCosts = was;
+        }
     }
 
     @Override
