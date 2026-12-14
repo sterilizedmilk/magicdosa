@@ -4,6 +4,14 @@ The order we follow when new cards enter the pool (a new deck, new sideboard car
 tool and what passes. A step that fails goes back to the earlier step that owns the fix. The user set this as the
 standard sequence on 2026-12-14 ("그래 만약 카드풀 추가될때의 시퀀스로").
 
+Two rules from the 12-14 review:
+- **Finish steps 1–4 before step 5.** The coverage run is the expensive one. Run before the cheaper checks, it surfaces
+  many defects at once and has to be repeated after the fixes.
+- **Run steps 4 and 5 when commit memory is free,** not alongside other heavy runs (gates, cover runs, SPRTs). Follow
+  `perf/LOCK-RULES.md`, and gate each JVM start on free commit. On 12-14 the workout ran beside the coverage-era runs
+  and the gen1 cover3 run. One workout agent-core died at the commit limit ("insufficient memory for the Java Runtime
+  Environment") and its matches were lost, and the workout and cover3 had to queue behind each other.
+
 | # | Step | Tool | Pass |
 | --- | --- | --- | --- |
 | 1 | Vocabulary | `agent-core` `encoder.VocabCoverage <decks>` over every new 75 (main and sideboard); then `runner/forge` `tools.VocabBuilder` over the step-5 smoke logs | no miss in VocabCoverage; VocabBuilder adds the keys made only in play (copies, tokens, granted abilities). Keyword parameters stay in the key (`k:protection:<colour>`, not one `k:protection`) |
@@ -60,3 +68,5 @@ The random-sideboarding run (four decks, 75-card sideboards) went through the st
 - **Step 3.** `SideboardLockScenarioTest`.
 - **Step 5.** The coverage run: 157 games in `metrics/random-sideboard-1214` under the runs root, with a coverage table. Ten cards were cast only 1 to 4 times.
 - **Step 4.** Those ten cards went to the card workout: `scripts/card-workout/*.txt`, games in `metrics/card-workout-1214`.
+  This order (5 before 4) is what the rules above now forbid. The first coverage run found the defects of steps 1–2
+  all at once, and the workout then competed with other runs for memory.
