@@ -39,7 +39,9 @@ card Murktide Regent
 Every named card is one of the seat's dealt cards. A sideboard card is swapped in for a library card no line names,
 so the seat keeps its 75 and plays a sideboarded 60. The arrangement happens at `GameEventGameStarted`, before the
 adapter's game-start snapshot, so the log's first snapshot, the privileged records and the shadow all start from it.
-Hand cards go on top of the library and the opening seven draws them. A mulligan shuffles them away, as in any game.
+Hand cards go on top of the library and the opening seven draws them. After a mulligan's shuffle they are on top again
+(the adapter records that order as the shuffle's result), so every new seven has them; what a London mulligan puts back
+stays the seat's choice. In the first 12-14 run, without this, the agent mulliganed the card away in most games.
 Each arranged game prints a `WORKOUT` line.
 
 Run one scenario with agent-core search in seat 0 against Forge AI (add the search settings of the run you check):
