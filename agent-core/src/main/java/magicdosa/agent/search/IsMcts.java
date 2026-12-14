@@ -190,6 +190,8 @@ public final class IsMcts {
             out.inheritedNodes = inherited.nodes();
             simulations = Math.max(budget - root.visits, n);
         }
+        // measurement only: -Dmagicdosa.search.armTrace prints each root arm's simulation values after the search
+        java.util.Map<String, double[]> armTrace = ARM_TRACE ? new java.util.LinkedHashMap<>() : null;
         Map<String, Double> rootLogits = gumbel != null && gumbel.policyPrior()
             ? rootLogits(game, rootActions, arms, gumbel.priorMix()) : null;
         root.logits = rootLogits;
@@ -261,8 +263,23 @@ public final class IsMcts {
             }
             out.determinizations++;
             out.depth(walk.path.size());
+            if (armTrace != null) {
+                armTrace.computeIfAbsent(walk.path.get(0).action, a -> new double[3]);
+                double[] st = armTrace.get(walk.path.get(0).action);
+                st[0]++;
+                st[1] += v;
+                st[2] += v * v;
+            }
             if (walk.created != null && game.leafIsNetwork()) {
                 walk.created.netValue = walk.created.seat == root.seat ? v : 1 - v; // the network's value of that node
+            }
+            java.util.function.Consumer<SimTrace> simTrace = SIM_TRACE;
+            if (simTrace != null) {
+                List<String> acts = new ArrayList<>();
+                for (Edge e : walk.path) {
+                    acts.add(e.action);
+                }
+                simTrace.accept(new SimTrace(root, List.copyOf(walk.traceKeys), acts, List.copyOf(walk.traceOffered), v, walk.added));
             }
             for (int i = 0; i < walk.path.size(); i++) {
                 Node at = walk.pathNodes.get(i);
@@ -271,6 +288,13 @@ public final class IsMcts {
                 e.visits++;
                 e.reward += at.seat == root.seat ? v : 1 - v;
             }
+        }
+        if (armTrace != null) {
+            // measurement only (docs/search-lazy-hand.md): per root arm, the simulations, mean and SD of their values
+            StringBuilder b = new StringBuilder("arm trace:");
+            armTrace.forEach((a, st) -> b.append(String.format(" | %s n=%d mean=%.4f sd=%.4f", abbreviate(a).replace('|', '/'), (long) st[0],
+                st[1] / st[0], Math.sqrt(Math.max(0, st[2] / st[0] - (st[1] / st[0]) * (st[1] / st[0]))))));
+            System.out.println(b);
         }
         long[] visits = new long[n];
         double reward = 0;
@@ -830,6 +854,19 @@ public final class IsMcts {
         return fallback;
     }
 
+    static final boolean ARM_TRACE = Boolean.getBoolean("magicdosa.search.armTrace");
+
+    /**
+     * Tests only (lazy hand checks, 12-13): every backed-up simulation of every search, with the node keys and actions
+     * its value went to and how many actions each node offered in that simulation. Null in production.
+     */
+    public static volatile java.util.function.Consumer<SimTrace> SIM_TRACE;
+
+    /** One simulation for {@link #SIM_TRACE}: {@code search} identifies the search (its root node). */
+    public record SimTrace(Object search, List<String> nodeKeys, List<String> actions, List<Integer> offered, double value,
+            int nodesAdded) {
+    }
+
     private static String abbreviate(String s) {
         return s.length() > 160 ? s.substring(0, 160) + "..." : s;
     }
@@ -842,12 +879,17 @@ public final class IsMcts {
         private final long[] nodes;
         final List<Edge> path = new ArrayList<>();
         final List<Node> pathNodes = new ArrayList<>();
+        /** {@link #SIM_TRACE} only: each path step's node key and the number of actions offered there. */
+        final List<String> traceKeys = new ArrayList<>();
+        final List<Integer> traceOffered = new ArrayList<>();
         private boolean started;
         private boolean outOfTree;
         /** Gumbel: the root action sequential halving gave this simulation. */
         private final String forcedRoot;
         /** The node this walk added (at most one), for its network value. */
         Node created;
+        /** Nodes this walk added: at most one, a pass-only node of the other seat included (review 12-13, finding 7). */
+        int added;
         /** The actions of the decision where {@link #created} was added, until the leaf priors fill its logits. */
         private List<String> createdActions;
         /** Root members of an arm -> its representative: never selected at the root. */
@@ -909,12 +951,25 @@ public final class IsMcts {
                 Edge last = path.get(path.size() - 1);
                 String key = d.seat() + "|" + d.infoKey();
                 node = last.next.get(key);
-                if (node == null) {
+                if (node == null && added > 0) {
+                    // a walk adds one node: after a new pass-only node the next missing node ends the walk unexpanded
+                    outOfTree = true;
+                    return ROLLOUT;
+                }
+                if (node == null && LazyHand.ON && d.seat() != root.seat && d.actions().size() == 1) {
+                    // lazy hand: the other seat's pass-only priority is a node (so "holds no answer" and "holds one but
+                    // passes" are one information set), but not a choice: the walk goes on through it, no expansion
+                    node = new Node(d.seat(), d.continuation());
+                    last.next.put(key, node);
+                    nodes[0]++;
+                    added++;
+                } else if (node == null) {
                     // expansion: one new node per simulation, then the rollout policy plays on
                     created = new Node(d.seat(), d.continuation());
                     createdActions = d.actions();
                     last.next.put(key, created);
                     nodes[0]++;
+                    added++;
                     outOfTree = true;
                     return ROLLOUT;
                 }
@@ -923,6 +978,10 @@ public final class IsMcts {
                 : config.gumbel() != null ? gumbelSelect(node, d) : select(node, d.actions());
             path.add(node.edges.get(d.actions().get(pick)));
             pathNodes.add(node);
+            if (SIM_TRACE != null) {
+                traceKeys.add(node == root ? "root" : d.seat() + "|" + d.infoKey());
+                traceOffered.add(new java.util.HashSet<>(d.actions()).size());
+            }
             return pick;
         }
 

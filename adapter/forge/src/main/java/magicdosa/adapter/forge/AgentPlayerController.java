@@ -120,6 +120,20 @@ public class AgentPlayerController extends ObservedAiController {
     protected List<Object> checkpointParts() {
         return List.of(castPlan, paymentSteps, costOrder, convoke, priorityWindow, castChoices, cardChoices, targetRequests, triggerOrder, combatDeclarations, asking);
     }
+    /**
+     * Search copies (lazy hand, agent-core {@code LazyHand}): the actions of {@code cards} that a priority request now would
+     * offer, by the priority window's own check (restrictions, timing, targets, costs payable now), with cost callbacks
+     * answered without asking and nothing reported. Changes nothing in the game.
+     */
+    public List<SpellAbility> playableNow(forge.game.card.CardCollection cards) {
+        // the ID counters kept (review 12-13, finding 5): alternative-cost copies would advance the copy's counters
+        return checkingCosts(() -> IdCounters.keeping(getGame(), () -> {
+            List<SpellAbility> out = new ArrayList<>();
+            priorityWindow.playable(cards, out, new ArrayList<>());
+            return out;
+        }));
+    }
+
     /** Engine refusals of one decision before it counts as an unintended fallback (Q15). */
     static final int MAX_REJECTIONS = 3;
 
@@ -281,6 +295,15 @@ public class AgentPlayerController extends ObservedAiController {
     }
 
 
+    /**
+     * Whether a priority with nothing but passing is still asked (default false: passed without a request, Q14). Search
+     * copies (lazy hand, agent-core) ask the other seat's in-tree priorities anyway, so "holds no answer" and "holds one
+     * but passes" reach the same tree node.
+     */
+    protected boolean askWhenOnlyPass() {
+        return false;
+    }
+
     @Override
     public List<SpellAbility> chooseSpellAbilityToPlay() {
         session.syncZones();
@@ -290,7 +313,7 @@ public class AgentPlayerController extends ObservedAiController {
             session.action(player, false, b -> b.setPassPriority(PassPriority.newBuilder().setSeat(session.seat(player))));
             return null;
         }
-        if (actions.isEmpty()) {
+        if (actions.isEmpty() && !askWhenOnlyPass()) {
             priorityWindow.clearPriorityRefusals();
             session.stats().autoPass();
             session.action(player, true, b -> b.setPassPriority(PassPriority.newBuilder().setSeat(session.seat(player))));

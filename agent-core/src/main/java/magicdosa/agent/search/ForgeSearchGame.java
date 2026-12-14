@@ -593,6 +593,90 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
      * The copies know what the shadow session knows (2026-11-29 audit B1, default); {@code
      * -Dmagicdosa.search.inheritKnowledge=false} gives the earlier copies that start knowing nothing (to compare).
      */
+    /** {@link LazyHand}: collapses done and the sum of their P(no usable card held) (measurement). */
+    public static final java.util.concurrent.atomic.LongAdder LAZY_COLLAPSES = new java.util.concurrent.atomic.LongAdder();
+    public static final java.util.concurrent.atomic.DoubleAdder LAZY_P_NONE = new java.util.concurrent.atomic.DoubleAdder();
+    /** Diagnosis: print every collapse. */
+    static final boolean LAZY_TRACE = Boolean.getBoolean("magicdosa.search.lazyHand.trace");
+    /**
+     * Measurement only (lazy hand distribution check, 12-13): {@code -Dmagicdosa.search.lazyHand.handLog=<file>} appends
+     * one TSV line per collapse (pool, exclusions, the filler hand before, the hand after, S, k) and one per tree exit
+     * (the other seat's hidden hand and pool there). Null when unset: nothing is computed.
+     */
+    static final java.io.PrintWriter HAND_LOG = handLog(System.getProperty("magicdosa.search.lazyHand.handLog"));
+    private static final java.util.concurrent.atomic.AtomicLong HAND_LOG_SIMS = new java.util.concurrent.atomic.AtomicLong();
+
+    private static java.io.PrintWriter handLog(String file) {
+        if (file == null || file.isEmpty()) {
+            return null;
+        }
+        try {
+            return new java.io.PrintWriter(new java.io.OutputStreamWriter(
+                new java.io.FileOutputStream(file, true), java.nio.charset.StandardCharsets.UTF_8), true);
+        } catch (java.io.IOException e) {
+            throw new java.io.UncheckedIOException(e);
+        }
+    }
+
+    private static String names(java.util.Collection<Card> cards) {
+        List<String> n = new ArrayList<>();
+        for (Card c : cards) {
+            n.add(c.getName());
+        }
+        java.util.Collections.sort(n);
+        return String.join("|", n);
+    }
+    /** {@link LazyHand}: visits of each collapse point (the walk's path and the collapse count) in this search. */
+    private final Map<String, long[]> collapseVisits = new java.util.concurrent.ConcurrentHashMap<>();
+    /** {@link LazyHand}: this search's salt for the collapse strata (the root request's seed: random per decision). */
+    private final long lazySalt;
+    /**
+     * {@link LazyHand}: the usable-now names S per collapse point, computed once per search (the castable-now query costs
+     * milliseconds; search-efficiency-1212 measured 2.3-31 ms over the whole unseen pool). Any S that does not depend on
+     * the hidden hand keeps the collapse exact, so reusing one simulation's S at the same point in another is exact too;
+     * S only decides how well the strata split. Kept per name: the pool at one point can differ between simulations (a
+     * card drawn in the tree is decided and leaves it), so a name the point has not been asked about yet is asked then
+     * (12-13: Endurance, drawn in the first simulation at a point, was missing from the point's S in later ones).
+     */
+    private final Map<String, Map<String, Boolean>> collapseUsable = new java.util.concurrent.ConcurrentHashMap<>();
+    /** {@link #LAZY_TRACE} diagnosis only: the first public key and message of the other seat at each tree path. */
+    private final Map<String, String[]> publicKeysByPath = new java.util.concurrent.ConcurrentHashMap<>();
+    private final Map<String, DecisionRequest> publicMessagesByPath = new java.util.concurrent.ConcurrentHashMap<>();
+    private final java.util.concurrent.atomic.AtomicInteger publicDiffsPrinted = new java.util.concurrent.atomic.AtomicInteger();
+
+    /** What {@link CanonicalKey#publicNode} keys, before renumbering (diagnosis). */
+    static DecisionRequest publicMessage(DecisionRequest r, Set<Long> hidden) {
+        magicdosa.protocol.v1.Observation.Builder o = r.getObservation().toBuilder().clearObjects()
+            .clearPotentialCasts().clearAvailableMana().clearOpponentAvailableMana().clearCombatSummary()
+            .clearDerivedInputs();
+        for (magicdosa.protocol.v1.GameObject g : r.getObservation().getObjectsList()) {
+            if (!hidden.contains(g.getId())) {
+                o.addObjects(g);
+            }
+        }
+        return infoMessage(r.toBuilder().setObservation(o).build());
+    }
+
+    private static final Field ZONE_CARDS;
+
+    static {
+        try {
+            ZONE_CARDS = forge.game.zone.Zone.class.getDeclaredField("cardList");
+            ZONE_CARDS.setAccessible(true);
+        } catch (NoSuchFieldException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    /** A zone's own card list (lazy hand's query moves cards for a moment without events: Zone.setCards fires one). */
+    static forge.game.card.CardCollection zoneList(forge.game.zone.Zone z) {
+        try {
+            return (forge.game.card.CardCollection) ZONE_CARDS.get(z);
+        } catch (IllegalAccessException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
     public static volatile boolean INHERIT_KNOWLEDGE = Boolean.parseBoolean(System.getProperty("magicdosa.search.inheritKnowledge", "true"));
 
     /** Safeguard against a copy that never reaches the horizon (loop steps, never time). */
@@ -789,6 +873,7 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
             throw new IllegalArgumentException("not a search root: " + root.getType() + (anchor == null ? " (no anchor)" : ""));
         }
         this.anchor = rootWithoutAnchor(root) ? null : anchor;
+        this.lazySalt = root.getSeed();
         Player viewerNow = shadow.getRegisteredPlayers().get(root.getSeat());
         for (Player p : shadow.getRegisteredPlayers()) {
             for (ZoneType z : List.of(ZoneType.Hand, ZoneType.Library)) {
@@ -1361,7 +1446,7 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
 
     /** The copy's decision layer; before the root of an anchored search, its library shuffles keep what the root sees. */
     private AgentPlayerController controller(Game copy, Player p, ForgeGameSession s, Client client) {
-        if (anchor == null) {
+        if (anchor == null && !LazyHand.ON) {
             return new AgentPlayerController(copy, p, p.getLobbyPlayer(), s);
         }
         int seat = copy.getRegisteredPlayers().indexOf(p);
@@ -1370,7 +1455,24 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
             private int shuffles;
 
             @Override
+            public List<forge.game.spellability.SpellAbility> chooseSpellAbilityToPlay() {
+                if (LazyHand.ON && seat != rootSeat) {
+                    client.collapseHand(this, p); // lazy hand: decide what the other seat could use now (prototype)
+                }
+                return super.chooseSpellAbilityToPlay();
+            }
+
+            @Override
+            protected boolean askWhenOnlyPass() {
+                // lazy hand: "holds no answer" and "holds one but passes" are one node of the other seat
+                return LazyHand.ON && seat != rootSeat && client.lazyInTree();
+            }
+
+            @Override
             protected Card sourceInKind(List<Card> kind) {
+                if (anchor == null) {
+                    return super.sourceInKind(kind);
+                }
                 int want = client.tappedAsRecorded;
                 client.tappedAsRecorded = -1;
                 if (client.askedRoot) {
@@ -1406,7 +1508,7 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
             @Override
             public forge.game.card.CardCollectionView cheatShuffle(forge.game.card.CardCollectionView list) {
                 forge.game.card.CardCollectionView shuffled = super.cheatShuffle(list);
-                if (client.askedRoot) {
+                if (anchor == null || client.askedRoot) {
                     return shuffled;
                 }
                 count("replay: library shuffled before the root");
@@ -1623,6 +1725,8 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
         Double leafValue;
         /** Diagnosis: the tree actions this simulation took. */
         final List<String> path = new ArrayList<>();
+        /** {@link LazyHand}: how many leading entries of {@link #path} are the root decision's own steps (the arm). */
+        int rootPathSteps;
         /** {@link #LEAF_PLAYOUT}: the boundary is passed, the network values the next request with candidates. */
         boolean valueNext;
         /** {@link #BOUNDARY} measure: the boundary value of this simulation's horizon, for the root seat. */
@@ -1641,10 +1745,393 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
         int rootTurnAt;
         int rootPhaseAt;
         Game copyGame;
+        /** {@link LazyHand}: the other seat's hand ledger of this simulation. */
+        final LazyHand.Ledger ledger = new LazyHand.Ledger();
+        /** Measurement only ({@link #HAND_LOG}): this simulation's id in the log, and whether its tree exit was logged. */
+        final long handLogSim = HAND_LOG == null ? 0 : HAND_LOG_SIMS.incrementAndGet();
+        boolean handLogExit;
 
         Client(Chooser chooser, SplittableRandom rng) {
             this.chooser = chooser;
             this.rng = rng;
+        }
+
+        /** {@link LazyHand}: the walk is inside the tree after the root (where the other seat's hand stays lazy). */
+        boolean lazyInTree() {
+            // only with the canonical node keys and tree reuse off: the other modes key the other seat's node by its own
+            // request and never check what a request reads (review 12-13, finding 6)
+            return askedRoot && !chooser.outOfTree() && !turnPlayout && !combatPlayout && leafValue == null
+                && !playout() && reuse == TreeReuse.Mode.OFF && NODE_KEY_CANONICAL;
+        }
+
+        /** Whether the root seat cannot see {@code c} (in this copy, or at the root). */
+        boolean hiddenFromRoot(Card c) {
+            return !seenNow.contains(c.getId()) && !session.knowsNow(rootSeat, c);
+        }
+
+        /** The other seat's hand and library objects of {@code r} the root seat does not know (lazy hand's public key). */
+        Set<Long> hiddenObjects(DecisionRequest r) {
+            Set<Long> out = new java.util.HashSet<>();
+            for (magicdosa.protocol.v1.GameObject g : r.getObservation().getObjectsList()) {
+                if (g.getZone() == magicdosa.protocol.v1.Zone.ZONE_HAND || g.getZone() == magicdosa.protocol.v1.Zone.ZONE_LIBRARY) {
+                    Card c = session.cardOf(g.getId());
+                    if (c != null && c.getOwner() != copyGame.getRegisteredPlayers().get(rootSeat) && hiddenFromRoot(c)) {
+                        out.add(g.getId());
+                    }
+                }
+            }
+            return out;
+        }
+
+        /**
+         * {@link LazyHand}: a request of the other seat inside the tree whose candidates name one of its hidden hand cards
+         * read the hand (a discard, a pitch, or a card the collapse did not decide): the whole hand is fixed.
+         */
+        private void fixIfRead(DecisionRequest r, Set<Long> hidden) {
+            if (!LazyHand.COLLAPSE || ledger.fixed || hidden.isEmpty()) {
+                return;
+            }
+            Set<Long> inHand = new java.util.HashSet<>();
+            for (magicdosa.protocol.v1.GameObject g : r.getObservation().getObjectsList()) {
+                if (g.getZone() == magicdosa.protocol.v1.Zone.ZONE_HAND && hidden.contains(g.getId())) {
+                    Card c = session.cardOf(g.getId());
+                    if (c == null || !ledger.decided.contains(c.getId())) {
+                        inHand.add(g.getId()); // an undetermined slot: naming it reads it
+                    }
+                }
+            }
+            for (Candidate k : r.getCandidatesList()) {
+                List<Long> ids = new ArrayList<>();
+                CanonicalKey.ids(k, ids);
+                for (long id : ids) {
+                    if (inHand.contains(id)) {
+                        if (LAZY_TRACE && r.getType() == DecisionType.DECISION_TYPE_PRIORITY) {
+                            Card c = session.cardOf(id);
+                            System.out.printf("lazy hand: undecided card offered: %s, candidate %s, phase %s, stack %d, excluded %s, collapses %d, fixed %b%n",
+                                c == null ? "?" : c.getName(), com.google.protobuf.TextFormat.shortDebugString(k).replaceAll("\\s+", " ").substring(0, Math.min(160, k.toString().length())),
+                                copyGame.getPhaseHandler().getPhase(), copyGame.getStack().size(), ledger.excluded, ledger.collapses, ledger.fixed);
+                        }
+                        ledger.fix();
+                        count(r.getType() == DecisionType.DECISION_TYPE_PRIORITY
+                            ? "problem: lazy hand: a priority candidate names a hand card the collapse did not decide"
+                            : "lazy hand: fixed, a request names a hidden hand card " + r.getType().name().replace("DECISION_TYPE_", ""));
+                        return;
+                    }
+                }
+            }
+        }
+
+        /**
+         * {@link LazyHand}: at a priority of the other seat inside the tree, the cards it could use now are decided with
+         * exact probability, the rest of its hand stays undetermined (docs/search-lazy-hand.md, "The collapse").
+         */
+        void collapseHand(AgentPlayerController controller, Player p) {
+            if (!LazyHand.COLLAPSE || ledger.fixed || !lazyInTree()) {
+                return;
+            }
+            long t0 = magicdosa.agent.Timing.start();
+            try {
+                collapseHandNow(controller, p);
+            } finally {
+                magicdosa.agent.Timing.add("search.lazyHand", t0);
+            }
+        }
+
+        private void collapseHandNow(AgentPlayerController controller, Player p) {
+            int seat = copyGame.getRegisteredPlayers().indexOf(p);
+            List<Card> hand = new ArrayList<>(p.getCardsIn(ZoneType.Hand));
+            Set<Integer> handIds = new java.util.HashSet<>();
+            for (Card c : hand) {
+                handIds.add(c.getId());
+            }
+            if (ledger.handAtLastCollapse != null && !ledger.handAtLastCollapse.containsAll(handIds)) {
+                // a card the hand gained since the last collapse (a draw) is uniform from the library as dealt, not
+                // conditioned on the exclusions: it is decided as it is, the other slots stay undetermined
+                for (Card c : hand) {
+                    if (!ledger.handAtLastCollapse.contains(c.getId()) && ledger.decided.add(c.getId())) {
+                        count("lazy hand: a card the hand gained is decided as dealt");
+                    }
+                }
+            }
+            List<Card> undetermined = new ArrayList<>();
+            for (Card c : hand) {
+                if (ledger.decided.contains(c.getId())) {
+                    continue;
+                }
+                if (hiddenFromRoot(c)) {
+                    undetermined.add(c);
+                } else if (!seenNow.contains(c.getId())) {
+                    ledger.fix(); // shown to the root seat since the root: something read the hand
+                    count("lazy hand: fixed, a hand card shown to the root seat");
+                    return;
+                }
+            }
+            ledger.handAtLastCollapse = handIds;
+            if (undetermined.isEmpty()) {
+                count("lazy hand: nothing undetermined");
+                return;
+            }
+            Map<Integer, Integer> placed = seenLibraryPositions.getOrDefault(seat, Map.of());
+            List<Card> library = new ArrayList<>();
+            for (Card c : p.getCardsIn(ZoneType.Library)) {
+                if (hiddenFromRoot(c) && !session.knowsNow(seat, c) && !placed.containsKey(c.getId())
+                        && !ledger.excluded.contains(c.getName())) {
+                    library.add(c);
+                }
+            }
+            // the names the seat could use now with some hand: one card of each name in hand for the query
+            // up to two cards of each pool name for the query (undetermined slots first, then the library)
+            Map<String, List<Card>> reps = new java.util.LinkedHashMap<>();
+            for (Card c : undetermined) {
+                List<Card> l = reps.computeIfAbsent(c.getName(), k -> new ArrayList<>());
+                if (l.size() < 2) {
+                    l.add(c);
+                }
+            }
+            for (Card c : library) {
+                List<Card> l = reps.computeIfAbsent(c.getName(), k -> new ArrayList<>());
+                if (l.size() < 2) {
+                    l.add(c);
+                }
+            }
+            // the collapse point without the root arm: with common deals the arms' i-th simulations share the deal, and
+            // the j-th visit of every arm to the corresponding point shares the stratum (common random numbers); S is
+            // cached by the full path (its public state may differ between arms)
+            String below = String.join("/", path.subList(rootPathSteps, path.size())) + "#" + ledger.collapses;
+            String arm = String.join("/", path.subList(0, rootPathSteps));
+            String point = arm + "/" + below;
+            Map<String, Boolean> cached = collapseUsable.computeIfAbsent(point, k -> new java.util.concurrent.ConcurrentHashMap<>());
+            if (!cached.keySet().containsAll(reps.keySet())) {
+                List<Card> query = new ArrayList<>();
+                reps.values().forEach(query::addAll);
+                Set<String> found = usableNames(controller, p, query, undetermined);
+                for (String n : reps.keySet()) {
+                    cached.putIfAbsent(n, found.contains(n)); // the first answer per name stays: S is one set per point
+                }
+                count("lazy hand: usable-now query");
+            }
+            Set<String> usable = new java.util.HashSet<>();
+            for (String n : reps.keySet()) {
+                if (Boolean.TRUE.equals(cached.get(n))) {
+                    usable.add(n);
+                }
+            }
+            if (usable.isEmpty()) {
+                count(ledger.excluded.isEmpty() ? "lazy hand: no usable card in the pool" : "lazy hand: nothing new to decide");
+                if (LAZY_TRACE) {
+                    System.out.printf("lazy hand: none usable at %s, stack %d, untapped lands %d, pool names %s%n",
+                        copyGame.getPhaseHandler().getPhase(), copyGame.getStack().size(),
+                        p.getCardsIn(ZoneType.Battlefield).stream().filter(c -> c.isLand() && !c.isTapped()).count(),
+                        reps.keySet());
+                }
+                return;
+            }
+            long j = collapseVisits.computeIfAbsent(point, k -> new long[1])[0]++;
+            double u = LazyHand.STRATIFY ? LazyHand.stratified(lazySalt, below, j) : rng.nextDouble();
+            SplittableRandom pick = new SplittableRandom(LazyHand.ForgeSearchGameKeys.mix(lazySalt ^ (below.hashCode() * 31L + j)));
+            LazyHand.Decision<Card> d = LazyHand.collapse(undetermined, library, c -> usable.contains(c.getName()), u, pick);
+            if (HAND_LOG != null) {
+                List<Card> pool = new ArrayList<>(undetermined);
+                pool.addAll(library);
+                synchronized (HAND_LOG) {
+                    HAND_LOG.println(String.join("\t", "C", Integer.toHexString(System.identityHashCode(ForgeSearchGame.this)),
+                        Long.toString(handLogSim), arm, below, Integer.toString(ledger.collapses), "",
+                        Integer.toString(undetermined.size()), String.join("|", new java.util.TreeSet<>(ledger.excluded)),
+                        names(pool), names(undetermined), names(d.hand()), String.join("|", new java.util.TreeSet<>(usable)),
+                        Integer.toString(d.k()), Long.toString(j)));
+                }
+            }
+            List<Card> leaving = new ArrayList<>(undetermined);
+            leaving.removeAll(d.hand());
+            List<Card> coming = new ArrayList<>(d.hand());
+            coming.removeAll(undetermined);
+            for (int i = 0; i < leaving.size(); i++) {
+                if (!session.swapHiddenCards(leaving.get(i), coming.get(i))) {
+                    count("problem: lazy hand swap refused");
+                    ledger.fix();
+                    return;
+                }
+            }
+            Set<Integer> after = new java.util.HashSet<>();
+            for (Card c : p.getCardsIn(ZoneType.Hand)) {
+                after.add(c.getId());
+            }
+            ledger.handAtLastCollapse = after; // the cards the swaps put there
+            ledger.collapses++;
+            LAZY_COLLAPSES.increment();
+            LAZY_P_NONE.add(d.pNone());
+            count("lazy hand: collapse, usable cards held " + Math.min(d.k(), 3) + (d.k() >= 3 ? "+" : ""));
+            if (!ledger.decided.isEmpty()) {
+                count("lazy hand: collapse beside decided cards"); // the hand was partly decided before: still lazy
+            }
+            // what the priority's actions need is decided (12-13, the user's "fix only what the action needs"): the usable
+            // cards held, so the counts of the usable names are known; the other slots stay undetermined, drawn from the
+            // pool without those names (their exact conditional law). A held card whose use reads other hand cards (a
+            // pitch, a discard or reveal cost) would read the undetermined slots: then the whole hand is decided.
+            ledger.excluded.addAll(usable);
+            boolean readsHand = false;
+            for (Card c : d.hand()) {
+                if (usable.contains(c.getName())) {
+                    ledger.decided.add(c.getId());
+                    readsHand |= costReadsHand(c);
+                }
+            }
+            if (readsHand) {
+                ledger.fix();
+                count("lazy hand: fixed, a held usable card's cost reads the hand");
+            }
+            if (LAZY_TRACE) {
+                System.out.printf("lazy hand: point %s j %d u %.3f pool %d special %d h %d k %d pNone %.3f usable %s%n",
+                    point, j, u, undetermined.size() + library.size(), d.special(), undetermined.size(), d.k(), d.pNone(),
+                    new java.util.TreeSet<>(usable));
+            }
+        }
+
+        /** Measurement only ({@link #HAND_LOG}): the other seat's hidden hand and its pool at the tree exit. */
+        private void logHandAtExit() {
+            int seat = 1 - rootSeat;
+            Player p = copyGame.getRegisteredPlayers().get(seat);
+            List<Card> hidden = new ArrayList<>();
+            for (Card c : p.getCardsIn(ZoneType.Hand)) {
+                if (hiddenFromRoot(c)) {
+                    hidden.add(c);
+                }
+            }
+            Map<Integer, Integer> placed = seenLibraryPositions.getOrDefault(seat, Map.of());
+            List<Card> pool = new ArrayList<>(hidden);
+            for (Card c : p.getCardsIn(ZoneType.Library)) {
+                if (hiddenFromRoot(c) && !session.knowsNow(seat, c) && !placed.containsKey(c.getId())) {
+                    pool.add(c);
+                }
+            }
+            synchronized (HAND_LOG) {
+                HAND_LOG.println(String.join("\t", "X", Integer.toHexString(System.identityHashCode(ForgeSearchGame.this)),
+                    Long.toString(handLogSim), String.join("/", path.subList(0, Math.min(rootPathSteps, path.size()))),
+                    String.join("/", path.subList(Math.min(rootPathSteps, path.size()), path.size())),
+                    Integer.toString(ledger.collapses), Boolean.toString(ledger.fixed), Integer.toString(hidden.size()),
+                    String.join("|", new java.util.TreeSet<>(ledger.excluded)), names(pool), names(hidden),
+                    names(hidden.stream().filter(c -> ledger.decided.contains(c.getId())).toList()), "", "", "",
+                    Integer.toString(p.getCardsIn(ZoneType.Hand).size())));
+            }
+        }
+
+        /**
+         * Whether a way to use {@code c} reads other hand cards: a cost that discards, reveals or exiles cards from the hand
+         * other than {@code c} itself (Force of Negation, Solitude's evoke, a discard as an additional cost), or puts hand
+         * cards on the library. Conservative: an unknown cost part counts as reading.
+         */
+        private static boolean costReadsHand(Card c) {
+            for (forge.game.spellability.SpellAbility sa : c.getAllSpellAbilities()) {
+                if (costReadsHand(sa.getPayCosts(), c)) {
+                    return true;
+                }
+            }
+            for (forge.game.spellability.SpellAbility sa : c.getSpells()) {
+                for (forge.game.spellability.SpellAbility alt : forge.game.GameActionUtil.getAlternativeCosts(sa, c.getController(), false)) {
+                    if (costReadsHand(alt.getPayCosts(), c)) {
+                        return true;
+                    }
+                }
+            }
+            return false;
+        }
+
+        private static boolean costReadsHand(forge.game.cost.Cost cost, Card self) {
+            if (cost == null) {
+                return false;
+            }
+            for (forge.game.cost.CostPart part : cost.getCostParts()) {
+                if (part instanceof forge.game.cost.CostDiscard || part instanceof forge.game.cost.CostReveal
+                        || part instanceof forge.game.cost.CostPutCardToLib) {
+                    if (!selfOnly(part)) {
+                        return true;
+                    }
+                } else if (part instanceof forge.game.cost.CostExile ex && ex.getFrom().contains(ZoneType.Hand) && !selfOnly(part)) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        private static boolean selfOnly(forge.game.cost.CostPart part) {
+            return part.payCostFromSource();
+        }
+
+        /** A spell the seat may cast at instant speed, or an ability activated from the hand (cycling, channel, ninjutsu). */
+        private static boolean instantSpeed(Card c, Player p) {
+            for (forge.game.spellability.SpellAbility sa : c.getAllSpellAbilities()) {
+                if (sa.isSpell() ? sa.withFlash(c, p)
+                        : sa.getRestrictions() != null && sa.getRestrictions().getZone() == ZoneType.Hand) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        /**
+         * The names of the pool the seat could use at this priority with some hand ("덱 전체를 든 것으로 보고"). For the
+         * query the hand list is, without events or ID changes, the hand's known and decided cards plus up to two cards
+         * of each pool name ({@code reps}), whatever the undetermined slots hold now: the result depends on the pool's
+         * names, not on this deal (review 12-13, finding 4; two copies so a card that pitches its own name is judged).
+         * Everything is put back exactly.
+         */
+        private Set<String> usableNames(AgentPlayerController controller, Player p, List<Card> reps, List<Card> undetermined) {
+            List<Card> checked = reps;
+            if (!p.canCastSorcery()) {
+                // outside the seat's own sorcery windows only cards with a way to be used at instant speed can be
+                // usable: skip the query for the rest (a miss only weakens the strata, never the exactness)
+                checked = new ArrayList<>();
+                for (Card c : reps) {
+                    if (instantSpeed(c, p)) {
+                        checked.add(c);
+                    }
+                }
+                if (checked.isEmpty()) {
+                    return Set.of();
+                }
+            }
+            forge.game.zone.Zone hz = p.getZone(ZoneType.Hand);
+            Map<forge.game.zone.Zone, List<Card>> saved = new HashMap<>();
+            Map<Card, forge.game.zone.Zone> from = new HashMap<>();
+            saved.put(hz, new ArrayList<>(hz.getCards()));
+            for (Card c : reps) {
+                if (c.getZone() != hz) {
+                    from.put(c, c.getZone());
+                    saved.computeIfAbsent(c.getZone(), z -> new ArrayList<>(z.getCards()));
+                }
+            }
+            Set<String> out = new java.util.HashSet<>();
+            try {
+                Set<Card> leaveOut = new java.util.HashSet<>(undetermined);
+                reps.forEach(leaveOut::remove);
+                forge.game.card.CardCollection handList = zoneList(hz);
+                handList.removeAll(leaveOut);
+                for (Map.Entry<Card, forge.game.zone.Zone> e : from.entrySet()) {
+                    zoneList(e.getValue()).remove(e.getKey());
+                    handList.add(e.getKey());
+                    e.getKey().setZone(hz);
+                }
+                forge.game.card.CardCollection cards = new forge.game.card.CardCollection(checked);
+                for (forge.game.spellability.SpellAbility sa : controller.playableNow(cards)) {
+                    Card host = sa.getHostCard();
+                    if (host != null && checked.contains(host)) {
+                        out.add(host.getName());
+                    }
+                }
+            } finally {
+                for (Map.Entry<forge.game.zone.Zone, List<Card>> e : saved.entrySet()) {
+                    forge.game.card.CardCollection list = zoneList(e.getKey());
+                    list.clear();
+                    list.addAll(e.getValue());
+                }
+                from.forEach(Card::setZone);
+            }
+            if (LAZY_TRACE) {
+                System.out.printf("lazy hand: query at %s stack %d sorcery %b: checked %s -> usable %s; query hand %d%n",
+                    copyGame.getPhaseHandler().getPhase(), copyGame.getStack().size(), p.canCastSorcery(),
+                    checked.stream().map(Card::getName).sorted().toList(), out, reps.size());
+            }
+            return out;
         }
 
         @Override
@@ -2567,7 +3054,26 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
             } else if (reuse == TreeReuse.Mode.ON) {
                 info = null;
             } else if (canonicalNode) {
-                CanonicalKey.Canon canon = CanonicalKey.node(r);
+                CanonicalKey.Canon canon;
+                if (LazyHand.ON && r.getSeat() != rootSeat) {
+                    // lazy hand: the other seat's node is the root seat's information set (its hidden cards left out)
+                    Set<Long> hidden = hiddenObjects(r);
+                    fixIfRead(r, hidden);
+                    canon = CanonicalKey.publicNode(r, hidden);
+                    if (LAZY_TRACE) {
+                        // diagnosis: the same tree path giving another public key, and what differs
+                        DecisionRequest pub = publicMessage(r, hidden);
+                        String at = String.join("/", path);
+                        String[] seen = publicKeysByPath.putIfAbsent(at, new String[] {canon.key()});
+                        DecisionRequest first = publicMessagesByPath.putIfAbsent(at, pub);
+                        if (seen != null && !seen[0].equals(canon.key()) && first != null && publicDiffsPrinted.getAndIncrement() < 8) {
+                            System.out.println("lazy hand: public key differs at " + at + ": "
+                                + magicdosa.agent.shadow.Fingerprint.diff(first, pub).stream().limit(8).toList());
+                        }
+                    }
+                } else {
+                    canon = CanonicalKey.node(r);
+                }
                 info = canon.key();
                 names.clear();
                 names.addAll(canon.candidates());
@@ -2662,7 +3168,8 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
                         chosenKey = chosenNames.toString();
                     }
                     java.util.function.Supplier<float[]> priors = null;
-                    if (policyPrior && leafNetwork != null) {
+                    if (policyPrior && leafNetwork != null && !(LazyHand.ON && r.getSeat() != rootSeat)) {
+                        // (lazy hand: the other seat's public nodes keep the uniform prior, one deal's hand may not set it)
                         // the policy prior of a tree node (the root's later steps too; the root itself uses rootPriors), evaluated
                         // only when the search asks (a node without one yet)
                         List<Integer> stepCandidates = new ArrayList<>(fit);
@@ -2692,8 +3199,15 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
                     }
                     if (pick >= 0 && pick < actions.size()) {
                         path.add(actions.get(pick));
+                        if (isRoot) {
+                            rootPathSteps = path.size(); // LazyHand: the root arm's part of the path
+                        }
                     }
                     rootChosen |= isRoot;
+                    if (HAND_LOG != null && !handLogExit && chooser.outOfTree()) {
+                        handLogExit = true;
+                        logHandAtExit();
+                    }
                     if (turnPlayoutOn() && chooser.outOfTree() && copyGame.getPhaseHandler().getTurn() == rootTurnAt) {
                         // the walk left the tree inside the root seat's turn: the policy head plays on to the turn
                         // boundary, valued there as the horizon is (TURN_PLAYOUT)
@@ -2719,11 +3233,12 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
                         }
                         long tn = magicdosa.agent.Timing.start();
                         double v = Double.NaN;
-                        if (r.getSeat() == rootSeat || !LEAF_ROOT_VIEW || policyPrior) {
+                        boolean lazyPublic = LazyHand.ON && r.getSeat() != rootSeat;
+                        if (r.getSeat() == rootSeat || !LEAF_ROOT_VIEW || (policyPrior && !lazyPublic)) {
                             magicdosa.agent.model.Evaluator.Evaluation e =
                                 net("exit").evaluate(CombatFeatures.attach(r, copyGame, session), stepCandidates, chosen);
                             v = e.value();
-                            if (policyPrior) {
+                            if (policyPrior && !lazyPublic) {
                                 chooser.leafPriors(e.priors()); // the new node's prior, from this same evaluation
                             }
                         }

@@ -552,6 +552,21 @@ public final class ForgeGameSession {
         return true;
     }
 
+    /**
+     * Search copies (lazy hand): hidden cards {@code a} and {@code b} (in a hand or a library, each listed in its zone)
+     * trade places with no move the session reports: each place keeps its entity ID and what each seat knew of it
+     * ({@link LibraryIdentity#swapCards}). False when either is not listed in its zone (nothing changes).
+     */
+    public boolean swapHiddenCards(forge.game.card.Card a, forge.game.card.Card b) {
+        syncZones(); // IDs as the game stands now
+        if (a == b || a.getZone() == null || b.getZone() == null || !a.getZone().getCards().contains(a)
+                || !b.getZone().getCards().contains(b)) {
+            return false;
+        }
+        libraryIdentity.swapCards(a, b);
+        return true;
+    }
+
     /** {@link LibraryIdentity#swapIdentity}. */
     public int swapIdentity(long id, String oracle, Set<Long> locked) {
         return libraryIdentity.swapIdentity(id, oracle, locked);

@@ -56,6 +56,37 @@ public final class CanonicalKey {
         return canon(ForgeSearchGame.infoMessage(r), r, null);
     }
 
+    /**
+     * Lazy hand (docs/search-lazy-hand.md): a node of the other seat keyed by what the root seat can see, the request's
+     * information key without the objects {@code hidden} (that seat's hand and library cards the root seat does not know).
+     * Candidates naming a hidden card are named by its content ({@link #canon}), the same in every deal.
+     */
+    public static Canon publicNode(DecisionRequest r, java.util.Set<Long> hidden) {
+        // the deciding seat's derived values read its hidden hand (potential_casts: its castable hand cards;
+        // derived_inputs.my_library: its deck minus its hand; available mana and reach may count hand cards): the
+        // root seat's information set has none of them. Each is a function of the board (kept, as objects) and the
+        // hidden cards, so leaving them out merges no two public states (12-13 check: the toy's "holds Spell Pierce"
+        // and "holds none" were two nodes).
+        magicdosa.protocol.v1.Observation.Builder o = r.getObservation().toBuilder().clearObjects()
+            .clearPotentialCasts().clearAvailableMana().clearOpponentAvailableMana().clearCombatSummary()
+            .clearDerivedInputs();
+        for (GameObject g : r.getObservation().getObjectsList()) {
+            if (!hidden.contains(g.getId())) {
+                o.addObjects(g);
+            }
+        }
+        // a candidate naming a hidden card is named by what the root seat could know of it: its card, not its hand
+        // position or when it entered the hand (two identical copies are one action; 12-13: two Spell Pierce, two edges)
+        magicdosa.protocol.v1.Observation.Builder named = r.getObservation().toBuilder();
+        for (int i = 0; i < named.getObjectsCount(); i++) {
+            if (hidden.contains(named.getObjects(i).getId())) {
+                named.setObjects(i, named.getObjects(i).toBuilder().clearPosition().clearEnteredTurn().clearEnteredStep()
+                    .clearControlledSinceTurn().clearLibraryPosition());
+            }
+        }
+        return canon(ForgeSearchGame.infoMessage(r.toBuilder().setObservation(o).build()), r.toBuilder().setObservation(named).build(), null);
+    }
+
     /** Diagnosis: the renumbered message {@link #node} hashes. */
     public static Message nodeMessage(DecisionRequest r) {
         Message[] out = new Message[1];
@@ -355,7 +386,7 @@ public final class CanonicalKey {
     }
 
     /** The entity IDs a message refers to, in field order. */
-    private static void ids(Message m, List<Long> out) {
+    static void ids(Message m, List<Long> out) {
         for (Map.Entry<FieldDescriptor, Object> e : new TreeMap<>(m.getAllFields()).entrySet()) {
             FieldDescriptor f = e.getKey();
             if (isId(f)) {
