@@ -1747,7 +1747,72 @@ public class ReplayAiController extends ObservedAiController {
             }
             return;
         }
+        if (keepsRecordedTriggers(activePlayerSAs)) {
+            return;
+        }
         super.orderAndPlaySimultaneousSa(activePlayerSAs);
+    }
+
+    /**
+     * Random-sideboard coverage 12-14 (Azorius' evoked Solitude on turn 1, no creature in play): a triggered ability that
+     * may have no target ("exile up to one other target creature") is dropped by Forge AI when it finds no target it
+     * wants, mandatory or not (AiController.doTrigger false, so PlayerControllerAi.orderAndPlaySimultaneousSa never
+     * stacks it), where the agent seat stacked it with no target. The shadow lost a stack item, the record's passes for
+     * it were taken for later priorities, and the other seat's next land play fell into combat. Such a trigger the record
+     * shows stacked is stacked here with no target when Forge AI declines it (the recorded targets, if any, are then
+     * taken as for every replayed trigger), the rest as Forge AI does, in the recorded order. Lists with copies, modes,
+     * another targeting player or Valakut keep Forge AI's own handling. Returns whether the entries were stacked here.
+     */
+    private boolean keepsRecordedTriggers(List<SpellAbility> entries) {
+        List<SpellAbility> keep = new ArrayList<>();
+        for (SpellAbility sa : entries) {
+            if (sa.isCopied() || !sa.isTrigger() || sa.getApi() == forge.game.ability.ApiType.Charm
+                    || sa.hasParam("TargetingPlayer") || "Valakut, the Molten Pinnacle".equals(sa.getHostCard().getName())) {
+                return false;
+            }
+            if (mayHaveNoTarget(sa) && session.stackedInRecord(seat, sa)) {
+                keep.add(sa);
+            }
+        }
+        if (keep.isEmpty()) {
+            return false;
+        }
+        List<SpellAbility> stacking = List.copyOf(entries);
+        session.beginStacking(stacking);
+        try {
+            for (SpellAbility sa : orderSimultaneousSa(new ArrayList<>(entries))) {
+                boolean play = getAi().doTrigger(sa, true);
+                if (!play && keep.contains(sa)) {
+                    for (SpellAbility s = sa; s != null; s = s.getSubAbility()) {
+                        if (s.usesTargeting()) {
+                            s.resetTargets();
+                        }
+                    }
+                    play = true;
+                    session.stats().note("replayed seat's trigger: stacked with no target, as recorded");
+                }
+                if (play) {
+                    forge.ai.ComputerUtil.playStack(sa, player, player.getGame());
+                }
+            }
+        } finally {
+            session.endStacking(stacking);
+        }
+        return true;
+    }
+
+    /** A triggered ability with a target whose every targeting part allows none ("up to one"). */
+    private static boolean mayHaveNoTarget(SpellAbility sa) {
+        boolean targeting = false;
+        for (SpellAbility s = sa; s != null; s = s.getSubAbility()) {
+            if (s.usesTargeting()) {
+                targeting = true;
+                if (s.getMinTargets() > 0) {
+                    return false;
+                }
+            }
+        }
+        return targeting;
     }
 
     /**

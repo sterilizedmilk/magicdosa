@@ -620,3 +620,18 @@ Root-cause analysis of every entry (Forge file:line, minimal repro, scope, fix o
   `GameCopierAlikeTest`.
 - **Fix upstream:** a copy for another game should map card states through the target game's cards (as
   `IEntityMap` does for entities), and `resetOriginalHost` should cover keyword traits.
+
+## 33. Forge AI drops a mandatory "up to one target" trigger when it wants no target (2026-12-14)
+
+- **What:** Solitude's "When Solitude enters, exile up to one other target creature" (`TargetMin$ 0`). With no
+  creature it wants to exile, `ChangeZoneAi.doTrigger(mandatory = true)` returns false, and
+  `PlayerControllerAi.orderAndPlaySimultaneousSa` stacks only what `prepareSingleSa` accepts: the trigger disappears
+  instead of going on the stack with no target (rule 603.3d: a trigger with no legal targets is removed only when it
+  needs one).
+- **Effect here:** none in Forge AI's own play (the trigger would do nothing). An agent seat stacks it with no target,
+  and the shadow's replay of that seat (Forge AI) dropped it: one stack item and its passes fewer, so the other
+  seat's next land play fell into combat (random-sideboard coverage, evoked Solitude on turn 1, 2026-12-14).
+- **Our side:** `ReplayAiController.keepsRecordedTriggers` stacks such a trigger with no target when the record shows
+  it stacked. Test: `ShadowScenarioTest.theOtherSeatsSolitudeTriggerWithNoTargetIsStacked`.
+- **Fix upstream:** `prepareSingleSa` (or `doTrigger` for a mandatory trigger) should accept zero targets when every
+  targeting part allows it.
