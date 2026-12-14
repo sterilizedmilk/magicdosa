@@ -118,7 +118,7 @@ public final class ShardWriter {
      * began, the life values are the last observed, a player who lost on life at 0). Older shards read NaN and 0; also
      * (encoder 12 item 3, placement B) deck_feat (Encoder.DECK per deck token, metadata deck_features) and metadata
      * hand_pool_rule.
-     * 18 (protocol 50, 2026-12-14, docs/match-value.md): search_leaf_value (SearchRun.leaf_value: 0 not recorded, 1 game,
+     * 18 (protocol 51, 2026-12-14, docs/match-value.md): search_leaf_value (SearchRun.leaf_value: 0 not recorded, 1 game,
      * 2 match) and search_match_leverage (the root's leverage L with match value, 0 otherwise). Older shards read 0.
      * 19 (2026-12-14 user decision "상대헤드는 넣고 지켜보자", training-only labels of the opponent heads): lbl_opp_next_kind /
      * _card / _key (the opponent's first action after the row's applied_seq in the row seat's own event stream, up to
@@ -572,9 +572,9 @@ public final class ShardWriter {
         r.put("search_node_key", run == null ? 0 : run.getNodeKeyValue()); // shard schema 9 (protocol 35)
         r.put("search_carry", run == null ? 0 : run.getCarryValue()); // shard schema 13 (protocol 41)
         r.put("search_common_deals", run != null && run.getCommonDeals() ? 1 : 0); // shard schema 16 (protocol 48)
-        r.put("search_leaf_value", run == null ? 0 : run.getLeafValueValue()); // shard schema 18 (protocol 50)
-        r.put("search_match_leverage", run == null ? 0f : run.getMatchLeverage()); // shard schema 18 (protocol 50)
-        // shard schema 19 (protocol 50, docs/value-shape.md): the per-deal value spread, recording only
+        r.put("search_leaf_value", run == null ? 0 : run.getLeafValueValue()); // shard schema 18 (protocol 51)
+        r.put("search_match_leverage", run == null ? 0f : run.getMatchLeverage()); // shard schema 18 (protocol 51)
+        // shard schema 19 (protocol 51, docs/value-shape.md): the per-deal value spread, recording only
         boolean deals = run != null && run.hasDealValues() && run.getDealValues().getCount() > 0;
         r.put("search_deals_n", deals ? run.getDealValues().getCount() : 0);
         r.put("search_deals_mean", deals ? run.getDealValues().getMean() : Float.NaN);

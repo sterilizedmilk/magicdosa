@@ -115,11 +115,11 @@ COMPATIBLE_PROTOCOLS = (15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 
 # 17 (encoder 12 item 4, 2026-12-13): training-only life labels lbl_life_my_1 / _opp_1 / _my_2 / _opp_2 (life /20 at
 # the next two game turns' starts, NaN unknown) and lbl_life_ended_1 / _2 (magicdosa.aux_labels). Older shards: NaN, 0.
 # Also deck_feat (encoder 12 item 3, placement B: the hand prior per deck token, metadata deck_features).
-# 18 (protocol 50, 2026-12-14, docs/match-value.md): search_leaf_value (0 not recorded, 1 game, 2 match) and
+# 18 (protocol 51, 2026-12-14, docs/match-value.md): search_leaf_value (0 not recorded, 1 game, 2 match) and
 # search_match_leverage (the root's leverage with match value, 0 otherwise). Older shards read 0.
 # 19 (2026-12-14 user decision "상대헤드는 넣고 지켜보자"): training-only opponent-head labels lbl_opp_next_kind / _card /
 # _key, lbl_opp_hand_hidden, lbl_opp_hand_valid (magicdosa.aux_labels). Older shards: kind 0 (unknown), valid 0.
-# Also (protocol 50, "측정에는 넣자", docs/value-shape.md, recording only): search_deals_n / _mean / _var / _below /
+# Also (protocol 51, "측정에는 넣자", docs/value-shape.md, recording only): search_deals_n / _mean / _var / _below /
 # _above / _extreme and cand_deals_n / _mean / _var, the spread of the root seat's per-deal simulation values (0 / NaN before).
 SHARD_SCHEMA_VERSION = 19
 # Encoder 6 (2026-11-29, protocol 21): the combat summary columns at the end of 'global' (combat_known first).

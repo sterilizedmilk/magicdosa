@@ -99,14 +99,14 @@ gen0, checks, 12-14), 9 include a `time` end reason, all in Azorius Control and 
   the affine case.
 - **No fallback:** with `match` and a model without `match_value`, agent-core refuses at startup (like a model mismatch).
   It never silently uses game value.
-- **Record (protocol 50, shard schema 18):** `SearchRun.leaf_value` (GAME / MATCH) and `match_leverage` (the root's `L`,
+- **Record (protocol 51, shard schema 18):** `SearchRun.leaf_value` (GAME / MATCH) and `match_leverage` (the root's `L`,
   0 with GAME); shard columns `search_leaf_value`, `search_match_leverage`. The completed-Q target multiplies its floor
   by `search_match_leverage` on match-value rows, as the search did (older rows: 0, the plain floor). `root_estimate` is
   in the leaves' units too.
 - **Check:** `MatchValueTest` runs the Gumbel search on leaves `c + L·v` with the floors scaled by `L` and finds the same
   visits as on `v`, with and without noise, for several `(c, L)`; Python `test_targets` checks the same for the target.
 
-### Protocol and shards (protocol 50, shard schema 18)
+### Protocol and shards (protocol 51, shard schema 18)
 
 - `SearchRun.leaf_value` (enum `LEAF_VALUE_GAME` / `LEAF_VALUE_MATCH`) and `SearchRun.match_leverage` (L, 0 when game).
 - Shard columns `search_leaf_value`, `search_match_leverage`. The training code does not use them; they record which

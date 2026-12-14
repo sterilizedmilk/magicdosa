@@ -4,7 +4,7 @@
 values of the root seat are spread, so a decisive position ("if this resolves I win, if it is stopped I lose") can be
 told apart from an even grind with the same mean, and hidden-information uncertainty can later be separated from model
 uncertainty. **No search decision reads it**: it is collected after each simulation's backup, draws no random numbers,
-and only goes to the log and the shards. Same protocol bump as match value (protocol 50), same shard bump as the
+and only goes to the log and the shards. Same protocol bump as match value (protocol 51), same shard bump as the
 opponent heads (shard schema 19).
 
 ## What is counted
@@ -38,8 +38,8 @@ variance is the spread over deals *and* continuations, as the search saw it.
 
 ## Where it is recorded
 
-- `SearchRun.deal_values` (protocol 50): the root's statistics over all counted simulations.
-- `CandidateStats.deal_values` (protocol 50): per candidate of the decision's first (root) step; unset on later steps of
+- `SearchRun.deal_values` (protocol 51): the root's statistics over all counted simulations.
+- `CandidateStats.deal_values` (protocol 51): per candidate of the decision's first (root) step; unset on later steps of
   a multi-select and where the arm counted nothing.
 - Shards (schema 19): `search_deals_n` (int), `search_deals_mean`, `search_deals_var`, `search_deals_below`,
   `search_deals_above`, `search_deals_extreme` (float; 0 / NaN without search), and per candidate, parallel to
