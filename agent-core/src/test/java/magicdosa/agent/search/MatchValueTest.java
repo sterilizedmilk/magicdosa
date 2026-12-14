@@ -90,7 +90,7 @@ class MatchValueTest {
         }
     }
 
-    /** Without the switch every run records game value and no leverage (protocol 50). */
+    /** Without the switch every run records game value and no leverage (protocol 51). */
     @Test
     void theDefaultIsGameValue() {
         assertFalse(MatchValue.ON);

@@ -50,7 +50,7 @@ public final class SearchResult {
     /** Gumbel common deals: the arms of a halving round were compared on shared deals ({@link IsMcts#COMMON_DEALS}). */
     public final boolean commonDeals;
     /**
-     * Match value (protocol 50, docs/match-value.md): the root's leverage L, by which the Gumbel floors were multiplied;
+     * Match value (protocol 51, docs/match-value.md): the root's leverage L, by which the Gumbel floors were multiplied;
      * 1 with game value (recorded as 0, GAME).
      */
     public final double valueScale;
