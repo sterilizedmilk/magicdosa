@@ -69,11 +69,28 @@ public final class ManaSources {
      * by one of them). {@code paidFor} null: for no particular payment (restrictions not applied).
      */
     public static List<Use> uses(Player p, SpellAbility paidFor) {
+        Snapshot snap = SNAPSHOT.get();
+        if (snap != null && snap.player == p) {
+            List<Use> cached = snap.uses(paidFor);
+            if (CHECK_CACHE) {
+                List<Use> full = usesUncached(p, paidFor);
+                CACHE_CHECKS.increment();
+                if (!useKeys(full).equals(useKeys(cached))) {
+                    CACHE_MISMATCHES.increment();
+                    System.out.println("mana uses cache check: different for " + paidFor + ": full " + useKeys(full)
+                        + " / cached " + useKeys(cached));
+                }
+                return full;
+            }
+            return cached;
+        }
+        return usesUncached(p, paidFor);
+    }
+
+    private static List<Use> usesUncached(Player p, SpellAbility paidFor) {
         List<Use> out = new ArrayList<>();
         Card own = paidFor == null ? null : paidFor.getHostCard();
-        boolean ownUsed = paidFor != null && paidFor.getPayCosts() != null && (paidFor.getPayCosts().hasTapCost()
-            || paidFor.getPayCosts().getCostParts().stream().anyMatch(c -> c instanceof forge.game.cost.CostSacrifice s
-                && s.payCostFromSource()));
+        boolean ownUsed = ownUsed(paidFor);
         for (Card c : p.getCardsIn(ZoneType.Battlefield)) {
             if (ownUsed && own != null && c.getId() == own.getId()) {
                 continue;
@@ -190,6 +207,11 @@ public final class ManaSources {
         if (colors == 0) {
             return null;
         }
+        return finish(p, c, ma, colors);
+    }
+
+    /** A usable mana ability's {@link Use} once its colours are known: amount, life, own mana cost, exception. */
+    private static Use finish(Player p, Card c, SpellAbility ma, int colors) {
         int amount = Math.max(1, ma.amountOfManaGenerated(true));
         int life = 0;
         if (ma.getPayCosts() != null) {
@@ -333,11 +355,157 @@ public final class ManaSources {
 
     /** The life {@code p} may still pay for {@code sa} (Phyrexian symbols, a source's life cost), at most 40. */
     public static int lifeBudget(Player p, SpellAbility sa, boolean effect) {
-        int budget = 0;
-        while (budget < 40 && p.canPayLife(budget + 1, effect, sa)) {
-            budget++;
+        if (!FAST_LIFE_BUDGET || CHECK_CACHE) {
+            int budget = 0;
+            while (budget < 40 && p.canPayLife(budget + 1, effect, sa)) {
+                budget++;
+            }
+            if (CHECK_CACHE) {
+                int fast = lifeBudgetFast(p, sa, effect);
+                LIFE_CHECKS.increment();
+                if (fast != budget) {
+                    LIFE_MISMATCHES.increment();
+                    System.out.println("life budget check: different for " + sa + ": loop " + budget + " / fast " + fast);
+                }
+            }
+            return budget;
         }
-        return budget;
+        return lifeBudgetFast(p, sa, effect);
+    }
+
+    /**
+     * {@link #lifeBudget} in one call (12-15 perf): Forge's {@code Player.canPayLife(n, effect, cause)} (final) is, for
+     * n > 0, {@code life >= n} and a check that does not depend on n, so the loop's answer is 0 when paying 1 is refused
+     * and otherwise min(40, life).
+     */
+    private static int lifeBudgetFast(Player p, SpellAbility sa, boolean effect) {
+        if (p.getLife() < 1 || !p.canPayLife(1, effect, sa)) {
+            return 0;
+        }
+        return Math.min(40, p.getLife());
+    }
+
+    static final boolean FAST_LIFE_BUDGET = Boolean.parseBoolean(System.getProperty("magicdosa.mana.fastLifeBudget", "true"));
+    /** Payability cache (12-15 perf): one battlefield scan per legal-action enumeration ({@link #scope}). */
+    static final boolean CACHE_USES = Boolean.parseBoolean(System.getProperty("magicdosa.mana.cacheUses", "true"));
+    /** Computes both the cached and the full answers and counts differences ({@link #cacheCheckLine}); the full one is used. */
+    static final boolean CHECK_CACHE = Boolean.getBoolean("magicdosa.check.manaUsesCache");
+    private static final java.util.concurrent.atomic.LongAdder CACHE_CHECKS = new java.util.concurrent.atomic.LongAdder();
+    private static final java.util.concurrent.atomic.LongAdder CACHE_MISMATCHES = new java.util.concurrent.atomic.LongAdder();
+    private static final java.util.concurrent.atomic.LongAdder LIFE_CHECKS = new java.util.concurrent.atomic.LongAdder();
+    private static final java.util.concurrent.atomic.LongAdder LIFE_MISMATCHES = new java.util.concurrent.atomic.LongAdder();
+    private static final ThreadLocal<Snapshot> SNAPSHOT = new ThreadLocal<>();
+
+    /** "mana uses cache check: ..." (empty unless the check is on). */
+    public static String cacheCheckLine() {
+        return !CHECK_CACHE ? "" : "mana uses cache check: " + CACHE_CHECKS.sum() + " requests, " + CACHE_MISMATCHES.sum()
+            + " different; life budget check: " + LIFE_CHECKS.sum() + " requests, " + LIFE_MISMATCHES.sum() + " different";
+    }
+
+    /**
+     * Opens a cache scope for {@code p}'s payability checks on one unchanged game state (a legal-action enumeration):
+     * the battlefield's mana abilities, whether each can be activated and what each may make are read once; what depends
+     * on the paid-for action (its own source, mana restrictions, shard limits, shared sacrifices) is still computed per
+     * action. Closing ends it; scopes do not nest (an inner one is a no-op).
+     */
+    public interface Scope extends AutoCloseable {
+        @Override
+        void close();
+    }
+
+    public static Scope scope(Player p) {
+        if (!CACHE_USES || SNAPSHOT.get() != null) {
+            return () -> {};
+        }
+        SNAPSHOT.set(new Snapshot(p));
+        return SNAPSHOT::remove;
+    }
+
+    private static boolean ownUsed(SpellAbility paidFor) {
+        return paidFor != null && paidFor.getPayCosts() != null && (paidFor.getPayCosts().hasTapCost()
+            || paidFor.getPayCosts().getCostParts().stream().anyMatch(c -> c instanceof forge.game.cost.CostSacrifice s
+                && s.payCostFromSource()));
+    }
+
+    private static List<String> useKeys(List<Use> uses) {
+        List<String> out = new ArrayList<>();
+        for (Use u : uses) {
+            out.add(u.card.getId() + ":" + System.identityHashCode(u.ability) + ":" + u.colors + ":" + u.amount + ":" + u.life
+                + ":" + u.exception + ":" + u.input);
+        }
+        return out;
+    }
+
+    /** One mana ability that can be activated now, with what does not depend on the paid-for action. */
+    private record Entry(Card card, SpellAbility ability, List<List<SpellAbility>> parts, int amount, int life,
+                         boolean exception, List<ManaSolver.Need> input) {}
+
+    private static final class Snapshot {
+        final Player player;
+        List<Entry> entries;
+
+        Snapshot(Player player) {
+            this.player = player;
+        }
+
+        List<Use> uses(SpellAbility paidFor) {
+            if (entries == null) {
+                entries = build(player);
+            }
+            Card own = paidFor == null ? null : paidFor.getHostCard();
+            boolean ownUsed = ownUsed(paidFor);
+            List<Use> out = new ArrayList<>();
+            for (Entry e : entries) {
+                if (ownUsed && own != null && e.card.getId() == own.getId()) {
+                    continue;
+                }
+                int colors = 0;
+                for (int i = 0; i < TYPES.length; i++) {
+                    for (SpellAbility part : e.parts.get(i)) {
+                        if (paidFor == null || (part.getManaPart().meetsManaRestrictions(paidFor)
+                                && paidFor.allowsPayingWithShard(e.card, TYPES[i]))) {
+                            colors |= TYPES[i];
+                            break;
+                        }
+                    }
+                }
+                if (colors != 0) {
+                    out.add(new Use(e.card, e.ability, colors, e.amount, e.life, e.exception, e.input));
+                }
+            }
+            return sharedSacrifices(player, paidFor, ownUsed ? own : null, out);
+        }
+
+        private static List<Entry> build(Player p) {
+            List<Entry> out = new ArrayList<>();
+            for (Card c : p.getCardsIn(ZoneType.Battlefield)) {
+                for (SpellAbility ma : c.getManaAbilities()) {
+                    ma.setActivatingPlayer(p);
+                    if (filter(ma) && !filterOnly(ma) || !ma.canPlay()) {
+                        continue;
+                    }
+                    List<List<SpellAbility>> parts = new ArrayList<>();
+                    boolean any = false;
+                    for (int i = 0; i < TYPES.length; i++) {
+                        List<SpellAbility> makers = new ArrayList<>();
+                        String letter = String.valueOf(LETTERS.charAt(i));
+                        for (SpellAbility part = ma; part != null; part = part.getSubAbility()) {
+                            if (part.getManaPart() != null && part.metConditions() && part.getManaPart().canProduce(letter, part)) {
+                                makers.add(part);
+                            }
+                        }
+                        any |= !makers.isEmpty();
+                        parts.add(makers);
+                    }
+                    if (!any) {
+                        continue;
+                    }
+                    Use u = finish(p, c, ma, 1);
+                    out.add(new Entry(c, ma, parts, u.amount, u.life, u.exception, u.input));
+                }
+            }
+            return out;
+        }
     }
 
     /**
