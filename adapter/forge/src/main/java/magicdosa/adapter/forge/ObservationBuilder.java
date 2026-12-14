@@ -562,8 +562,10 @@ final class ObservationBuilder {
                 b.setPower(c.getNetPower()).setToughness(c.getNetToughness());
                 // protocol 25 (audit logs 3): whether it could attack its controller's opponent now (sickness, tapped,
                 // "can't attack" effects), Forge's own legality
+                // No phase yet (game-start snapshot with a creature already on the battlefield, e.g. a card-workout
+                // start): Forge's check needs a phase, and nothing can attack before turn 1.
                 Player opp = c.getController() == null ? null : c.getController().getWeakestOpponent();
-                if (opp != null) {
+                if (opp != null && c.getGame().getPhaseHandler().getPhase() != null) {
                     b.setCanAttack(forge.game.combat.CombatUtil.canAttack(c, opp));
                 }
             }
