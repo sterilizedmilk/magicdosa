@@ -343,6 +343,109 @@ class SearchScenarioTest {
         }
     }
 
+    /**
+     * cover3 #6 (c3-7-1-g2 decision 471, 2026-12-14): Consign to Memory's replicate copy counters the very trigger the
+     * original targets, so the original stays on the stack with a target that has left it. The copy of that stack lost
+     * the original ("determinize: stack not copied: 0 of 1") and the search failed; now the target is an illegal one in
+     * the copy too and the original fizzles there as in the real game.
+     */
+    @Test
+    void aSpellWhoseAbilityTargetLeftTheStackIsSearched() throws Exception {
+        Scenario s = new Scenario("search-gone-ability-target", 5, 0);
+        s.seat(0).deck("Forest", 30).deck("Gilded Goose", 29).deck("Mishra's Bauble", 1)
+            .library("Forest", "Forest", "Forest", "Forest")
+            .hand("Gilded Goose")
+            .battlefield("Forest", "Forest", "Mishra's Bauble"); // the Bauble: seat 0 is asked with Consign on the stack
+        s.seat(1).deck("Island", 30).deck("Consign to Memory", 30)
+            .library("Island", "Island", "Island", "Island")
+            .hand("Consign to Memory")
+            .battlefield("Island", "Island", "Island");
+        s.search = SearchConfig.of(6);
+        boolean[] goose = {false};
+        boolean[] consigned = {false};
+        boolean[] sameTarget = {false};
+        boolean[] asked = {false};
+        s.script = q -> {
+            if (q.getType() != magicdosa.protocol.v1.DecisionType.DECISION_TYPE_PRIORITY) {
+                return null;
+            }
+            if (sameTarget[0] && q.getObservation().getStackCount() == 1) {
+                asked[0] = true; // the original Consign alone, its target countered by its copy (decision 471's root)
+            }
+            for (int i = 0; i < q.getCandidatesCount(); i++) {
+                var c = q.getCandidates(i);
+                if (!goose[0] && c.hasCastSpell() && cardName(q, c.getCastSpell().getCardId()).equals("Gilded Goose")) {
+                    goose[0] = true;
+                    return pick(q, i);
+                }
+            }
+            for (int i = 0; i < q.getCandidatesCount(); i++) {
+                if (q.getCandidates(i).hasPass()) {
+                    return pick(q, i);
+                }
+            }
+            return null;
+        };
+        s.seat1Script = q -> {
+            var type = q.getType();
+            if (type == magicdosa.protocol.v1.DecisionType.DECISION_TYPE_PRIORITY && !consigned[0]
+                    && q.getObservation().getStackCount() > 0) {
+                for (int i = 0; i < q.getCandidatesCount(); i++) {
+                    var c = q.getCandidates(i);
+                    if (c.hasCastSpell() && cardName(q, c.getCastSpell().getCardId()).equals("Consign to Memory")) {
+                        consigned[0] = true;
+                        return pick(q, i); // at Gilded Goose's Food trigger
+                    }
+                }
+            }
+            if (type == magicdosa.protocol.v1.DecisionType.DECISION_TYPE_CHOOSE_OPTION
+                    && q.getContext().getEnginePrompt().contains("Replicate")) {
+                for (int i = 0; i < q.getCandidatesCount(); i++) {
+                    if (q.getCandidates(i).getOption().getX() == 1) {
+                        return pick(q, i); // replicate once
+                    }
+                }
+            }
+            if (type == magicdosa.protocol.v1.DecisionType.DECISION_TYPE_TARGET && q.getContext().getNewTargets()) {
+                // the replicate copy's new target: the one it has, the trigger the original Consign targets
+                java.util.Set<Long> targeted = new java.util.HashSet<>();
+                q.getContext().getTargetsList().forEach(t -> targeted.add(t.getEntityId()));
+                for (int i = 0; i < q.getCandidatesCount(); i++) {
+                    var c = q.getCandidates(i);
+                    if (c.hasTarget() && targeted.contains(c.getTarget().getEntityId())) {
+                        sameTarget[0] = true;
+                        return pick(q, i);
+                    }
+                }
+            }
+            if (type == magicdosa.protocol.v1.DecisionType.DECISION_TYPE_TARGET && q.getCandidatesCount() > 0) {
+                return pick(q, 0); // Consign's own target: the trigger
+            }
+            if (type == magicdosa.protocol.v1.DecisionType.DECISION_TYPE_PRIORITY) {
+                for (int i = 0; i < q.getCandidatesCount(); i++) {
+                    if (q.getCandidates(i).hasPass()) {
+                        return pick(q, i);
+                    }
+                }
+            }
+            return null;
+        };
+        magicdosa.agent.model.LeafNetwork.use(new FlatNetwork(), "flat");
+        try {
+            ShadowGame.Result r = s.play(1);
+            LiveShadow.Stats st = s.stats;
+            String why = st.line() + " counts " + new java.util.TreeMap<>(st.search) + " samples: " + r.samples;
+            System.out.println("gone ability target scenario: " + why);
+            assertTrue(sameTarget[0], "the replicate copy did not target the original's trigger: " + why);
+            assertTrue(asked[0], "seat 0 was not asked with the original Consign alone on the stack: " + why);
+            assertTrue(st.withoutShadow.keySet().stream().noneMatch(k -> k.contains("search failed")), why);
+            assertTrue(st.search.keySet().stream().noneMatch(k -> k.contains("stack not copied")), why);
+            assertEquals(r.decisions, r.decisionsMatched, why);
+        } finally {
+            magicdosa.agent.model.LeafNetwork.use(null, "");
+        }
+    }
+
     private static magicdosa.protocol.v1.DecisionResponse pick(magicdosa.protocol.v1.DecisionRequest q, int i) {
         return magicdosa.protocol.v1.DecisionResponse.newBuilder().setGameId(q.getGameId()).setDecisionId(q.getDecisionId())
             .addChosen(i).build();

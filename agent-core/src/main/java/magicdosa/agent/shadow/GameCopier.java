@@ -479,7 +479,31 @@ public class GameCopier {
             }
             return standIn(c, newGame);
         }
+        if (o instanceof SpellAbility sa && !stackMap.containsKey(sa)
+                && origGame.getStack().getInstanceMatchingSpellAbilityID(sa) == null) {
+            return goneAbility(sa);
+        }
         return map.map(o);
+    }
+
+    /**
+     * A spell's target that was a spell or ability on the stack and has left it (a triggered ability already countered:
+     * Consign to Memory whose replicate copy countered the trigger it also targets, cover3 c3-7-1-g2 decision 471,
+     * 2026-12-14). It becomes a last-known-information copy of that ability, which keeps its id (no id counter moves)
+     * and is on no stack: an illegal target in the copy as in the original, so the spell fizzles on resolution. Its
+     * source is the source's copy (the copy's session names the target by it, as the original's does), else a stand-in.
+     * Before, the entry was left out and the copy failed ("stack not copied: 0 of 1").
+     */
+    private SpellAbility goneAbility(SpellAbility sa) {
+        SpellAbility inner = sa instanceof forge.game.trigger.WrappedAbility w ? w.getWrappedAbility() : sa;
+        Card host = sa.getHostCard();
+        Card current = host == null ? null : origGame.getCardState(host, null);
+        Card newHost = current == null ? null : cardMap.get(current);
+        if (newHost == null && host != null) {
+            newHost = standIn(host, stackGame);
+        }
+        Player activator = sa.getActivatingPlayer() == null ? null : playerMap.get(sa.getActivatingPlayer());
+        return inner.copy(newHost, activator, true);
     }
 
     private final Map<Card, Card> standIns = new java.util.IdentityHashMap<>();
