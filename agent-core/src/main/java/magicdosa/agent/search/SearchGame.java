@@ -46,6 +46,14 @@ public interface SearchGame {
         return java.util.Map.of();
     }
 
+    /**
+     * The scale of this game's values against P(win this game): the Gumbel floors (qFloor, qFloorTree) are multiplied by
+     * it. 1 by default; with match value at the leaves the root's leverage (docs/match-value.md).
+     */
+    default double valueScale() {
+        return 1;
+    }
+
     /** Whether a simulation's value is the network's value of the node its walk expanded (a network leaf). */
     default boolean leafIsNetwork() {
         return false;

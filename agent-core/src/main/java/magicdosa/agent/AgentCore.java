@@ -22,7 +22,7 @@ public final class AgentCore {
      * Structure of the play network agent-core can run (inputs, heads, outputs: the ONNX contract of
      * docs/python-training.md); Python's {@code versions.MODEL_VERSION}. A model of another structure is refused.
      */
-    public static final int MODEL_VERSION = 4; // 4 (2026-12-13): encoder 12 placement B, ONNX input deck_feat, deck group 8; 2 (2026-11-29): one shared policy head; 3 (2026-11-29): attribute inputs (attr_*)
+    public static final int MODEL_VERSION = 5; // 5 (2026-12-14): ONNX output match_value when the network has the match-result head (docs/match-value.md); 4 (2026-12-13): encoder 12 placement B, ONNX input deck_feat, deck group 8; 2 (2026-11-29): one shared policy head; 3 (2026-11-29): attribute inputs (attr_*)
 
     public static final int DEFAULT_PORT = 50051;
 
@@ -123,6 +123,16 @@ public final class AgentCore {
             // self-play only (audit 1214 D1); the league loop refuses it on gates, promotion and benchmarks
             System.out.println("agent-core: random sideboarding (up to " + magicdosa.agent.policy.RandomSideboard.MAX_SWAPS
                 + " swaps per game from the 75)");
+        }
+        if (magicdosa.agent.search.MatchValue.ON) {
+            // docs/match-value.md: match value at the leaves needs a leaf model with the match-result head; never a
+            // silent fall back to game value
+            magicdosa.agent.model.Evaluator net = magicdosa.agent.model.LeafNetwork.get();
+            if (search == null || net == null || !net.hasMatchValue()) {
+                throw new IllegalArgumentException("-Dmagicdosa.search.leafValue=match needs --policy search and a leaf model"
+                    + " with the match-result head (-Dmagicdosa.search.leafModel=<model.onnx> exporting match_value)");
+            }
+            System.out.println("agent-core: search leaves valued by match value (docs/match-value.md)");
         }
         if (magicdosa.agent.search.BudgetRandomization.SETTING != null) {
             // self-play only (2026-11-30 directive item 3); the league loop refuses it on gates and benchmarks

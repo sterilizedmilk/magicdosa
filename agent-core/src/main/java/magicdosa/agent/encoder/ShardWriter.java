@@ -57,19 +57,20 @@ public final class ShardWriter {
 
     private static final List<String> INT_COLS = List.of("game_number", "seat", "acting_seat", "decision_type", "step",
         "steps", "bundle_step", "decider", "prior", "search_skip_reason", "search_rollout", "search_horizon", "search_leaf_evaluation", "search_status", "search_tree_reuse", "kill_check", "kill_check_approximate", "search_algorithm", "search_gumbel_noise", "not_teacher_choice", "payment_format",
-        "search_gumbel_k", "search_q_normalize", "search_combat_leaf", "search_root_arms", "search_copy_knowledge", "search_node_key", "search_depth_max", "search_leaf_view", "search_carry", "search_common_deals", "row_kind", "game_turn", "chosen",
+        "search_gumbel_k", "search_q_normalize", "search_combat_leaf", "search_root_arms", "search_copy_knowledge", "search_node_key", "search_depth_max", "search_leaf_view", "search_carry", "search_common_deals", "search_leaf_value", "search_deals_n", "lbl_opp_next_kind", "lbl_opp_next_card", "lbl_opp_next_key", "lbl_opp_hand_valid", "row_kind", "game_turn", "chosen",
         "mull_hands6", "mull_hands5", "mull_hands4", "mull_cached", "mull_explored",
         "end_reason", "turns", "oov", "lbl_life_ended_1", "lbl_life_ended_2");
     private static final List<String> FLOAT_COLS = List.of("search_c_visit", "search_c_scale", "search_q_floor",
-        "search_q_floor_tree", "search_depth_mean", "search_prior_mix", "mull_keep", "mull_v6", "mull_v5", "mull_v4",
+        "search_q_floor_tree", "search_depth_mean", "search_prior_mix", "search_match_leverage", "search_deals_mean", "search_deals_var",
+        "search_deals_below", "search_deals_above", "search_deals_extreme", "mull_keep", "mull_v6", "mull_v5", "mull_v4",
         "lbl_life_my_1", "lbl_life_opp_1", "lbl_life_my_2", "lbl_life_opp_2");
     private static final List<String> STRING_COLS = List.of("search_leaf_model", "search_leaf_model_sha256");
     private static final List<String> FLOAT_LISTS = List.of("global", "token_feat", "attr_value", "cand_feat", "deck_feat",
-        "visit_ratio", "cand_q", "cand_prior");
+        "visit_ratio", "cand_q", "cand_prior", "cand_deals_mean", "cand_deals_var");
     private static final List<String> INT_LISTS = List.of("token_kind", "token_card", "token_key", "attr_token",
         "attr_string", "rel_src", "rel_dst",
         "rel_kind", "deck_card", "deck_count", "deck_group", "cand_kind", "cand_ref0", "cand_ref1", "cand_card", "cand_key",
-        "cand_string", "priv_opp_hand", "priv_my_library", "priv_opp_library", "cand_visits");
+        "cand_string", "priv_opp_hand", "priv_my_library", "priv_opp_library", "cand_visits", "lbl_opp_hand_hidden", "cand_deals_n");
 
     /**
      * Shard layout version (schema metadata {@code shard_schema_version}; Python's versions.SHARD_SCHEMA_VERSION). 2
@@ -117,8 +118,21 @@ public final class ShardWriter {
      * began, the life values are the last observed, a player who lost on life at 0). Older shards read NaN and 0; also
      * (encoder 12 item 3, placement B) deck_feat (Encoder.DECK per deck token, metadata deck_features) and metadata
      * hand_pool_rule.
+     * 18 (protocol 51, 2026-12-14, docs/match-value.md): search_leaf_value (SearchRun.leaf_value: 0 not recorded, 1 game,
+     * 2 match) and search_match_leverage (the root's leverage L with match value, 0 otherwise). Older shards read 0.
+     * 19 (2026-12-14 user decision "상대헤드는 넣고 지켜보자", training-only labels of the opponent heads): lbl_opp_next_kind /
+     * _card / _key (the opponent's first action after the row's applied_seq in the row seat's own event stream, up to
+     * the end of the next game turn: {@link OppAction} kinds; passes, mana abilities and resolution choices are not
+     * actions; card and key by vocabulary index, 0 where the kind has none) and lbl_opp_hand_hidden (the opponent's hand
+     * cards hidden from the row seat at the decision, by vocabulary index, from the privileged block) with
+     * lbl_opp_hand_valid (1 when the row had a privileged record). Older shards: kind 0 (unknown), valid 0. Also (protocol
+     * 50, user decision "측정에는 넣자", docs/value-shape.md, recording only) the spread of the root seat's per-deal
+     * simulation values, SearchRun.deal_values: search_deals_n, search_deals_mean, search_deals_var, search_deals_below,
+     * search_deals_above, search_deals_extreme (0 / NaN without search), and per candidate of the root step, parallel to
+     * cand_visits, CandidateStats.deal_values: cand_deals_n, cand_deals_mean, cand_deals_var (0 / NaN where not
+     * recorded). Older shards read 0 and NaN.
      */
-    public static final int SHARD_SCHEMA_VERSION = 17;
+    public static final int SHARD_SCHEMA_VERSION = 19;
 
     /** {@code row_kind}: a decision step. */
     public static final int ROW_DECISION = 0;
@@ -268,6 +282,68 @@ public final class ShardWriter {
     /** A decision as agent-core answered it. */
     public record Decided(DecisionRequest request, DecisionResponse response) {}
 
+    /**
+     * Shard schema 19: an opponent action in a seat's event stream (the label of the opponent next-action head). Kinds:
+     * 0 unknown (no stream), 1 cast, 2 activate (not a mana ability), 3 land, 4 attack (at least one attacker), 5 block
+     * (at least one blocker), 6 none (no action up to the end of the next game turn).
+     */
+    public record OppAction(long seq, int turn, int kind, int card, int key) {}
+
+    public static final int OPP_UNKNOWN = 0, OPP_CAST = 1, OPP_ACTIVATE = 2, OPP_LAND = 3, OPP_ATTACK = 4, OPP_BLOCK = 5,
+        OPP_NONE = 6;
+
+    /**
+     * The opponent action {@code e} shows its viewer, or null (the viewer's own action, a pass, a mana ability, a
+     * resolution choice, an empty attack or block, a state change).
+     */
+    public OppAction oppAction(magicdosa.protocol.v1.Event e) {
+        int viewer = e.getViewerSeat();
+        Vocab v = encoder.vocab();
+        switch (e.getBodyCase()) {
+            case CAST_SPELL:
+                return e.getCastSpell().getSeat() == viewer ? null : new OppAction(e.getSeq(), e.getTurn(), OPP_CAST,
+                    v.card(e.getCastSpell().getSpell().getCard().getOracleId()), 0);
+            case ACTIVATE_ABILITY: {
+                var a = e.getActivateAbility();
+                String oracle = a.getAbility().hasPrinted() ? a.getAbility().getPrinted().getOracleId() : "";
+                return a.getSeat() == viewer ? null : new OppAction(e.getSeq(), e.getTurn(), OPP_ACTIVATE,
+                    oracle.isEmpty() ? 0 : v.card(oracle), v.ability(a.getAbility()));
+            }
+            case PLAY_LAND:
+                return e.getPlayLand().getSeat() == viewer ? null : new OppAction(e.getSeq(), e.getTurn(), OPP_LAND,
+                    v.card(e.getPlayLand().getLand().getOracleId()), 0);
+            case DECLARE_ATTACKERS:
+                return e.getDeclareAttackers().getSeat() == viewer || e.getDeclareAttackers().getAttacksCount() == 0 ? null
+                    : new OppAction(e.getSeq(), e.getTurn(), OPP_ATTACK, 0, 0);
+            case DECLARE_BLOCKERS:
+                return e.getDeclareBlockers().getSeat() == viewer || e.getDeclareBlockers().getBlocksCount() == 0 ? null
+                    : new OppAction(e.getSeq(), e.getTurn(), OPP_BLOCK, 0, 0);
+            default:
+                return null;
+        }
+    }
+
+    /**
+     * Shard schema 19: the next-action label of a row of a seat whose request applied events up to {@code appliedSeq}
+     * at game turn {@code turn}: the first opponent action after it up to the end of turn + 1, else none; unknown
+     * without that seat's stream ({@code actions} null).
+     */
+    static void oppNextLabels(Map<String, Object> r, List<OppAction> actions, long appliedSeq, int turn) {
+        OppAction next = null;
+        if (actions != null) {
+            for (OppAction a : actions) {
+                if (a.seq() > appliedSeq) {
+                    next = a.turn() <= turn + 1 ? a : null;
+                    break;
+                }
+            }
+        }
+        int kind = actions == null ? OPP_UNKNOWN : next == null ? OPP_NONE : next.kind();
+        r.put("lbl_opp_next_kind", kind);
+        r.put("lbl_opp_next_card", next == null ? 0 : next.card());
+        r.put("lbl_opp_next_key", next == null ? 0 : next.key());
+    }
+
     /** Writes the game's shard; returns its path. */
     public Path write(Hello hello, List<Decided> decided, GameOver over) throws IOException {
         return write(hello, decided, over, Map.of());
@@ -284,6 +360,15 @@ public final class ShardWriter {
      */
     public Path write(Hello hello, List<Decided> decided, List<DecisionRequest> boundaries, GameOver over,
                       Map<String, String> extra) throws IOException {
+        return write(hello, decided, boundaries, over, extra, null);
+    }
+
+    /**
+     * {@code oppActions}: per agent seat, the opponent actions of its event stream in order ({@link #oppAction}), or
+     * null where the streams were not kept (labels unknown).
+     */
+    public Path write(Hello hello, List<Decided> decided, List<DecisionRequest> boundaries, GameOver over,
+                      Map<String, String> extra, Map<Integer, List<OppAction>> oppActions) throws IOException {
         Map<String, PrivilegedRecord> privileged = new HashMap<>();
         for (PrivilegedRecord p : over.getPrivilegedList()) {
             privileged.put(p.getDecisionId() + "/" + p.getSeat(), p);
@@ -305,7 +390,10 @@ public final class ShardWriter {
             List<Integer> chosen = new ArrayList<>(); // the request's candidates earlier steps chose (Encoder.step)
             List<DecisionStep> steps = d.response().getStepsList();
             for (int s = 0; s < steps.size(); s++) {
-                rows.add(row(hello, d, e, steps.get(s), s, steps.size(), chosen, priv, over, oov, life));
+                Map<String, Object> r = row(hello, d, e, steps.get(s), s, steps.size(), chosen, priv, over, oov, life);
+                oppNextLabels(r, oppActions == null ? null : oppActions.get(d.request().getSeat()),
+                    d.request().getAppliedSeq(), d.request().getObservation().getGame().getTurn()); // shard schema 19
+                rows.add(r);
                 StepCandidate picked = steps.get(s).getCandidates(steps.get(s).getChosen());
                 if (picked.hasIndex()) {
                     chosen.add(picked.getIndex());
@@ -313,7 +401,9 @@ public final class ShardWriter {
             }
         }
         for (DecisionRequest b : boundaries) {
-            rows.add(boundaryRow(hello, b, over, life));
+            Map<String, Object> r = boundaryRow(hello, b, over, life);
+            oppNextLabels(r, null, 0, 0); // value-only rows: unknown
+            rows.add(r);
         }
         Files.createDirectories(dir);
         Path file = dir.resolve(hello.getGameId() + ".arrow");
@@ -482,6 +572,16 @@ public final class ShardWriter {
         r.put("search_node_key", run == null ? 0 : run.getNodeKeyValue()); // shard schema 9 (protocol 35)
         r.put("search_carry", run == null ? 0 : run.getCarryValue()); // shard schema 13 (protocol 41)
         r.put("search_common_deals", run != null && run.getCommonDeals() ? 1 : 0); // shard schema 16 (protocol 48)
+        r.put("search_leaf_value", run == null ? 0 : run.getLeafValueValue()); // shard schema 18 (protocol 51)
+        r.put("search_match_leverage", run == null ? 0f : run.getMatchLeverage()); // shard schema 18 (protocol 51)
+        // shard schema 19 (protocol 51, docs/value-shape.md): the per-deal value spread, recording only
+        boolean deals = run != null && run.hasDealValues() && run.getDealValues().getCount() > 0;
+        r.put("search_deals_n", deals ? run.getDealValues().getCount() : 0);
+        r.put("search_deals_mean", deals ? run.getDealValues().getMean() : Float.NaN);
+        r.put("search_deals_var", deals ? run.getDealValues().getVariance() : Float.NaN);
+        r.put("search_deals_below", deals ? run.getDealValues().getBelowHalf() : Float.NaN);
+        r.put("search_deals_above", deals ? run.getDealValues().getAboveHalf() : Float.NaN);
+        r.put("search_deals_extreme", deals ? run.getDealValues().getExtreme() : Float.NaN);
         r.put("search_depth_mean", run == null ? Float.NaN : run.getDepthMean());
         r.put("search_depth_max", run == null ? 0 : run.getDepthMax());
         r.put("search_leaf_view", run == null ? 0 : run.getLeafViewValue()); // shard schema 10 (protocol 37)
@@ -508,11 +608,21 @@ public final class ShardWriter {
         List<Integer> visits = new ArrayList<>();
         List<Float> meanQ = new ArrayList<>();
         List<Float> prior = new ArrayList<>();
+        List<Integer> dealsN = new ArrayList<>();
+        List<Float> dealsMean = new ArrayList<>();
+        List<Float> dealsVar = new ArrayList<>();
         for (magicdosa.protocol.v1.CandidateStats c : step.getCandidateStatsList()) {
             visits.add((int) Math.min(Integer.MAX_VALUE, c.getVisits()));
             meanQ.add(c.hasMeanValue() ? c.getMeanValue() : Float.NaN);
             prior.add(c.hasPrior() ? c.getPrior() : Float.NaN);
+            boolean dv = c.hasDealValues() && c.getDealValues().getCount() > 0;
+            dealsN.add(dv ? c.getDealValues().getCount() : 0);
+            dealsMean.add(dv ? c.getDealValues().getMean() : Float.NaN);
+            dealsVar.add(dv ? c.getDealValues().getVariance() : Float.NaN);
         }
+        r.put("cand_deals_n", dealsN);
+        r.put("cand_deals_mean", dealsMean);
+        r.put("cand_deals_var", dealsVar);
         r.put("cand_visits", visits);
         r.put("cand_q", meanQ);
         r.put("cand_prior", prior);
@@ -552,6 +662,7 @@ public final class ShardWriter {
         r.put("cand_feat", toList(st.candFeat()));
         // critic and belief labels (Q11): hidden cards of this decision's moment, by vocabulary index
         List<Integer> oppHand = new ArrayList<>(), myLib = new ArrayList<>(), oppLib = new ArrayList<>();
+        List<Integer> oppHidden = new ArrayList<>(); // shard schema 19: the hand cards this seat cannot name
         if (priv != null) {
             Privileged p = priv.getPrivileged();
             Map<Long, String> identity = new HashMap<>();
@@ -568,6 +679,9 @@ public final class ShardWriter {
             for (GameObject g : q.getObservation().getObjectsList()) {
                 if (g.getZone() == Zone.ZONE_HAND && g.getOwnerSeat() != q.getSeat()) {
                     oppHand.add(encoder.vocab().card(identity.getOrDefault(g.getId(), g.getOracleId())));
+                    if (g.getOracleId().isEmpty()) {
+                        oppHidden.add(encoder.vocab().card(identity.getOrDefault(g.getId(), "")));
+                    }
                 }
             }
             for (var lib : p.getLibrariesList()) {
@@ -578,6 +692,8 @@ public final class ShardWriter {
             }
         }
         r.put("priv_opp_hand", oppHand);
+        r.put("lbl_opp_hand_hidden", oppHidden);
+        r.put("lbl_opp_hand_valid", priv == null ? 0 : 1);
         r.put("priv_my_library", myLib);
         r.put("priv_opp_library", oppLib);
         return r;

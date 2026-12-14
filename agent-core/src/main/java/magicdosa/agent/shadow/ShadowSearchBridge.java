@@ -395,7 +395,8 @@ final class ShadowSearchBridge {
             candidates.add(g.rootCandidate(a));
         }
         long t = magicdosa.agent.Timing.start(); // measurement only
-        r.withRootEstimate(net.evaluate(real, candidates, List.of()).value());
+        // in the leaves' units (match value: the match-result head, docs/match-value.md)
+        r.withRootEstimate(magicdosa.agent.search.MatchValue.of(net.evaluate(real, candidates, List.of())));
         magicdosa.agent.Timing.addHistogram("search.rootEstimate", t);
     }
 
@@ -796,7 +797,7 @@ final class ShadowSearchBridge {
                 b.setChosen(0).setMethod(SINGLE_CANDIDATE);
             } else {
                 b.setChosen(s.chosen()).addAllVisitRatio(s.visitRatios())
-                    .addAllCandidateStats(magicdosa.agent.search.SearchResult.candidateStats(s));
+                    .addAllCandidateStats(r.stepCandidateStats(s));
             }
             out.addSteps(b);
             int idx = g.rootCandidate(s.actions().get(s.chosen()));

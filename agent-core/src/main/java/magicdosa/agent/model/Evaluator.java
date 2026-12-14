@@ -12,10 +12,20 @@ import java.util.List;
 public interface Evaluator extends AutoCloseable {
 
     /**
-     * @param priors softmax of the policy logits, parallel to {@code candidates}
-     * @param value  P(win) of the request's deciding seat, in [0, 1]
+     * @param priors     softmax of the policy logits, parallel to {@code candidates}
+     * @param value      P(win) of the request's deciding seat, in [0, 1]
+     * @param matchValue P(the deciding seat wins the Bo3 match) of the match-result head (model 5,
+     *                   docs/match-value.md), in [0, 1]; NaN when the model has no such head
      */
-    record Evaluation(float[] priors, double value) {
+    record Evaluation(float[] priors, double value, double matchValue) {
+        public Evaluation(float[] priors, double value) {
+            this(priors, value, Double.NaN);
+        }
+    }
+
+    /** Whether the answers carry {@link Evaluation#matchValue()} (the model exports {@code match_value}). */
+    default boolean hasMatchValue() {
+        return false;
     }
 
     /**

@@ -38,10 +38,15 @@ VOCAB=$(grep -m1 '^#version' "$B/agent-core/target/classes/magicdosa/agent/encod
 ENCODER=$(/e/jdk/jdk17/bin/javap -constants -cp "$B/agent-core/target/classes" magicdosa.agent.AgentCore 2>/dev/null | grep -o 'ENCODER_VERSION = [0-9]*' | grep -o '[0-9]*$')
 [ -n "$ENCODER" ] || { echo "no ENCODER_VERSION in $B/agent-core/target/classes"; exit 2; }
 # the bench leaf per encoder and vocabulary version (docs/speed-regress.md), all the same weights
-MODEL=$P/leaf/g1k-off-e$ENCODER-v$VOCAB.onnx
+# the build's model version (AgentCore.MODEL_VERSION; builds before it read 4): model 5 and later refuse older files, so
+# their leaf is the same weights re-exported with a -m<model> suffix (bit-identical outputs, docs/speed-regress.md)
+MODELV=$(/e/jdk/jdk17/bin/javap -constants -cp "$B/agent-core/target/classes" magicdosa.agent.AgentCore 2>/dev/null | grep -o 'MODEL_VERSION = [0-9]*' | grep -o '[0-9]*$')
+MODELV=${MODELV:-4}
+MODEL=$P/leaf/g1k-off-e$ENCODER-v$VOCAB$([ "$MODELV" -ge 5 ] && echo "-m$MODELV").onnx
 if [ ! -f "$MODEL" ]; then
   echo "no bench leaf for encoder $ENCODER, vocab $VOCAB: make it with (python/ as the working directory, training venv)"
   echo "  python ../scripts/perf/bench_leaf.py $P/leaf/g1k-off-best.pt <any encoder-same shard> $MODEL g1k-off-bench-e$ENCODER-v$VOCAB"
+  echo "  (model $MODELV: the python versions.py must be at model $MODELV; or re-export the model-4 file's metadata, same graph)"
   exit 2
 fi
 (cd "$ROOTS" && sha256sum -c --quiet SHA256SUMS) || { echo "root set $ROOTS changed (SHA256SUMS)"; exit 2; }

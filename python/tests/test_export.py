@@ -35,6 +35,7 @@ def test_contract(exported):
     assert meta["vocab_version"] == str(versions.VOCAB_VERSION)
     assert meta["model_version"] == str(versions.MODEL_VERSION)
     assert meta["model_name"] == "test-0"
+    assert meta["match_head"] == "false"
     dims = {i.name: [d.dim_param or d.dim_value for d in i.type.tensor_type.shape.dim] for i in model.graph.input}
     assert dims["token_feat"][:2] == ["batch", "tokens"]
     assert dims["cand_mask"] == ["batch", "candidates"]
@@ -61,6 +62,31 @@ def test_round_trip_matches_pytorch(exported, table):
     np.testing.assert_allclose(logits[mask], tl.numpy()[mask], rtol=1e-4, atol=1e-4)
     np.testing.assert_allclose(value, tv.numpy(), rtol=1e-4, atol=1e-5)
     assert logits.dtype == np.float32 and value.dtype == np.float32
+
+
+def test_match_head_exports_match_value(table, config, tmp_path):
+    """Model 5 (docs/match-value.md): a network with the match-result head exports `match_value` = sigmoid of the head,
+    equal to PyTorch; the other outputs are as without the head."""
+    from magicdosa.model import add_aux_heads
+    torch.manual_seed(3)
+    net = PlayNet(config)
+    add_aux_heads(net, life=True, match=True)
+    net.eval()
+    example = shards.training_batch(table, [0, 1])["inputs"]
+    names = {g: shards.feature_names(table, g) for g in ("global", "token", "candidate")}
+    path = export_onnx(net, example, tmp_path / "m.onnx", "test-m", names)
+    model = onnx.load(str(path))
+    assert [o.name for o in model.graph.output] == list(OUTPUTS) + ["match_value"]
+    assert {p.key: p.value for p in model.metadata_props}["match_head"] == "true"
+    sess = ort.InferenceSession(str(path), providers=["CPUExecutionProvider"])
+    x = shards.training_batch(table)["inputs"]
+    logits, value, match = sess.run(None, {k: x[k] for k in shards.MODEL_INPUTS})
+    with torch.no_grad():
+        tl, tv, pooled = net(to_tensors(x))
+        tm = torch.sigmoid(net.match_logit(pooled))
+    np.testing.assert_allclose(value, tv.numpy(), rtol=1e-4, atol=1e-5)
+    np.testing.assert_allclose(match, tm.numpy(), rtol=1e-4, atol=1e-5)
+    assert match.shape == value.shape and match.dtype == np.float32
 
 
 def test_single_row(exported, table):

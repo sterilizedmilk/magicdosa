@@ -41,6 +41,8 @@ public final class OnnxEvaluator implements Evaluator {
     private final OrtSession session;
     private final Encoder encoder;
     private final Map<String, String> metadata;
+    /** Whether the model exports {@code match_value} (model 5, a network trained with the match-result head). */
+    private final boolean matchOutput;
 
     public OnnxEvaluator(Path model, Encoder encoder) {
         this.encoder = encoder;
@@ -63,6 +65,7 @@ public final class OnnxEvaluator implements Evaluator {
             if (!session.getOutputNames().containsAll(List.of("policy_logits", "value"))) {
                 throw new ModelMismatch("model outputs " + session.getOutputNames() + ", expected policy_logits, value");
             }
+            matchOutput = session.getOutputNames().contains(MATCH_OUTPUT);
         } catch (RuntimeException e) {
             close();
             throw e;
@@ -136,6 +139,7 @@ public final class OnnxEvaluator implements Evaluator {
     public Evaluation evaluate(NetworkInput x) {
         float[] logits;
         float value;
+        double match = Double.NaN;
         Map<String, OnnxTensor> in = new HashMap<>();
         try {
             int tw = Encoder.TOKEN.size(), cw = Encoder.CANDIDATE.size();
@@ -172,6 +176,9 @@ public final class OnnxEvaluator implements Evaluator {
             try (OrtSession.Result r = session.run(in)) {
                 logits = ((float[][]) value(r, "policy_logits"))[0];
                 value = ((float[]) value(r, "value"))[0];
+                if (matchOutput) {
+                    match = ((float[]) value(r, MATCH_OUTPUT))[0];
+                }
             }
         } catch (OrtException ex) {
             throw new IllegalStateException("inference failed: " + ex.getMessage(), ex);
@@ -181,7 +188,19 @@ public final class OnnxEvaluator implements Evaluator {
         if (logits.length != x.candidates) {
             throw new IllegalStateException("policy over " + logits.length + " candidates, the step has " + x.candidates);
         }
-        return new Evaluation(softmax(logits), Math.min(1, Math.max(0, value)));
+        return new Evaluation(softmax(logits), Math.min(1, Math.max(0, value)), clamp(match));
+    }
+
+    /** The {@code match_value} output's name (model 5, docs/match-value.md). */
+    public static final String MATCH_OUTPUT = "match_value";
+
+    @Override
+    public boolean hasMatchValue() {
+        return matchOutput;
+    }
+
+    private static double clamp(double v) {
+        return Double.isNaN(v) ? v : Math.min(1, Math.max(0, v));
     }
 
     /**
@@ -219,6 +238,7 @@ public final class OnnxEvaluator implements Evaluator {
         Map<String, OnnxTensor> in = new HashMap<>();
         float[][] logits;
         float[] value;
+        float[] match = null;
         try {
             in.put("global", OnnxTensor.createTensor(env, global));
             in.put("token_kind", longs(xs, x -> x.tokenKind, tokens, 0));
@@ -255,6 +275,9 @@ public final class OnnxEvaluator implements Evaluator {
             try (OrtSession.Result r = session.run(in)) {
                 logits = (float[][]) value(r, "policy_logits");
                 value = (float[]) value(r, "value");
+                if (matchOutput) {
+                    match = (float[]) value(r, MATCH_OUTPUT);
+                }
             }
         } catch (OrtException ex) {
             throw new IllegalStateException("inference failed: " + ex.getMessage(), ex);
@@ -264,7 +287,7 @@ public final class OnnxEvaluator implements Evaluator {
         List<Evaluation> out = new ArrayList<>(b);
         for (int i = 0; i < b; i++) {
             float[] l = java.util.Arrays.copyOf(logits[i], xs.get(i).candidates);
-            out.add(new Evaluation(softmax(l), Math.min(1, Math.max(0, value[i]))));
+            out.add(new Evaluation(softmax(l), Math.min(1, Math.max(0, value[i])), match == null ? Double.NaN : clamp(match[i])));
         }
         return out;
     }

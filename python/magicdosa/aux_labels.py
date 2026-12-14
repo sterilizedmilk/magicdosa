@@ -60,3 +60,68 @@ def match_results(table, keys: Sequence[str]) -> np.ndarray:
         for s in (0, 1):
             value[(k, s)] = 1.0 if wins[s] > wins[1 - s] else 0.5 if wins[s] == wins[1 - s] else 0.0
     return np.array([value.get((str(k), int(s)), np.nan) for k, s in zip(keys, seat)], np.float32)
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Opponent heads (user 12-14 "상대헤드는 넣고 지켜보자", shard schema 19): watched, never gated.
+# - Next action: lbl_opp_next_kind (0 unknown, 1 cast, 2 activate, 3 land, 4 attack, 5 block, 6 none up to the end of
+#   the next game turn), lbl_opp_next_card (cast and land: the card's vocabulary index), lbl_opp_next_key (activate:
+#   the ability key's index). From the row seat's own event stream; passes, mana abilities and resolution choices are
+#   not actions.
+# - Hand: per name of the hand prior (deck group model.DECK_HAND_PRIOR), whether a copy is among the opponent's hand
+#   cards hidden from the row seat (lbl_opp_hand_hidden, from the privileged block; lbl_opp_hand_valid 1 when the row
+#   had one). Compared with the prior's own P(at least one copy), deck feature e12_prior_any.
+# ---------------------------------------------------------------------------------------------------------------------
+
+OPP_NEXT_COLUMNS = ("lbl_opp_next_kind", "lbl_opp_next_card", "lbl_opp_next_key")
+OPP_CAST, OPP_ACTIVATE, OPP_LAND = 1, 2, 3
+PRIOR_ANY = "e12_prior_any"
+
+
+def opp_next_targets(table) -> np.ndarray:
+    """[rows, 3] int64 (kind, card, key); kind 0 (unknown) where the shard predates schema 19."""
+    out = np.zeros((table.num_rows, 3), np.int64)
+    for j, c in enumerate(OPP_NEXT_COLUMNS):
+        if c in table.column_names:
+            out[:, j] = _col(table, c).astype(np.int64)
+    return out
+
+
+def opp_hand_valid(table) -> np.ndarray:
+    """[rows] bool: the row has the hidden-hand label (schema 19 and a privileged record)."""
+    if "lbl_opp_hand_valid" not in table.column_names:
+        return np.zeros(table.num_rows, bool)
+    return _col(table, "lbl_opp_hand_valid").astype(bool)
+
+
+def opp_hand_labels(table, rows: np.ndarray, deck_card: np.ndarray, deck_group: np.ndarray,
+                    deck_mask: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
+    """(labels [B, D] float32, mask [B, D] bool) per deck token of `rows`: 1 when a hidden copy of the token's card is in
+    the opponent's hand; masked to the hand prior's tokens of rows with the label."""
+    from .model import DECK_HAND_PRIOR
+    valid = opp_hand_valid(table)[rows]
+    mask = deck_mask.astype(bool) & (deck_group == DECK_HAND_PRIOR) & valid[:, None]
+    y = np.zeros(deck_card.shape, np.float32)
+    if "lbl_opp_hand_hidden" in table.column_names:
+        col = table.column("lbl_opp_hand_hidden")
+        for i, r in enumerate(rows):
+            if valid[i]:
+                hidden = set(col[int(r)].as_py())
+                y[i] = np.isin(deck_card[i], list(hidden)) if hidden else 0.0
+    return y, mask
+
+
+def calibration(p: np.ndarray, y: np.ndarray, bins: int = 10) -> Dict[str, float]:
+    """Log-loss and ECE (equal-width bins) of probabilities `p` for 0/1 labels `y` (flat arrays)."""
+    p = np.clip(np.asarray(p, np.float64), 1e-6, 1 - 1e-6)
+    y = np.asarray(y, np.float64)
+    if p.size == 0:
+        return {"n": 0, "log_loss": float("nan"), "ece": float("nan"), "rate": float("nan")}
+    ll = float(-(y * np.log(p) + (1 - y) * np.log(1 - p)).mean())
+    idx = np.minimum((p * bins).astype(int), bins - 1)
+    ece = 0.0
+    for b in range(bins):
+        m = idx == b
+        if m.any():
+            ece += m.mean() * abs(p[m].mean() - y[m].mean())
+    return {"n": int(p.size), "log_loss": ll, "ece": float(ece), "rate": float(y.mean())}

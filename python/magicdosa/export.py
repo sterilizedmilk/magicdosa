@@ -4,9 +4,12 @@ Contract (also in docs/python-training.md):
 - inputs: shards.MODEL_INPUTS, in that order; integer tensors int64, feature tensors float32, masks bool.
   Dynamic axes: batch, tokens, relations, deck, candidates. No privileged input exists in the graph.
 - outputs: `policy_logits` float32 [batch, candidates] (padded candidates = -1e9; softmax over a row gives the policy
-  over that step's candidates), `value` float32 [batch] (P(win) of the deciding seat, observation only).
+  over that step's candidates), `value` float32 [batch] (P(win) of the deciding seat, observation only), and, only
+  for a network trained with the match-result head (model 5, docs/match-value.md), `match_value` float32 [batch]
+  (P(the deciding seat wins the Bo3 match), draws as 0.5). A network without the head has no such output; agent-core
+  refuses it for `-Dmagicdosa.search.leafValue=match`.
 - metadata_props: protocol_version, encoder_version, vocab_version, model_version (versions.py; model_version is the
-  network structure), model_name (the trained instance, given by the caller, e.g. "gen0-run1"), feature names of
+  network structure), match_head ("true" when `match_value` is there), model_name (the trained instance, given by the caller, e.g. "gen0-run1"), feature names of
   the shard the model was built for, input order.
 The training-only critic is never exported.
 """
@@ -41,7 +44,8 @@ for _name in MODEL_INPUTS:
     elif _name.startswith("cand_"):
         _axes[1] = "candidates"
     DYNAMIC[_name] = _axes
-OUTPUT_AXES = {"policy_logits": {0: "batch", 1: "candidates"}, "value": {0: "batch"}}
+OUTPUT_AXES = {"policy_logits": {0: "batch", 1: "candidates"}, "value": {0: "batch"}, "match_value": {0: "batch"}}
+MATCH_OUTPUT = "match_value"
 
 
 def export_onnx(net: PlayNet, example: Mapping[str, np.ndarray], path: Path | str, model_name: str,
@@ -51,7 +55,9 @@ def export_onnx(net: PlayNet, example: Mapping[str, np.ndarray], path: Path | st
     import onnx
 
     path = Path(path)
-    wrapper = ExportWrapper(net).eval()
+    match = bool(getattr(net.config, "aux_match", False))
+    outputs = list(OUTPUTS) + ([MATCH_OUTPUT] if match else [])
+    wrapper = ExportWrapper(net, match).eval()
     example = _widen(example)
     args = tuple(torch.from_numpy(example[k]) for k in MODEL_INPUTS)
     dims = {name: torch.export.Dim(name, min=1) for name in ("batch", "tokens", "attrs", "relations", "deck",
@@ -60,12 +66,12 @@ def export_onnx(net: PlayNet, example: Mapping[str, np.ndarray], path: Path | st
     with warnings.catch_warnings():
         # the exporter notes that each shared axis name is already taken by the same axis; harmless
         warnings.filterwarnings("ignore", message=".*will not be used, since it shares the same shape constraints")
-        program = torch.onnx.export(wrapper, args, input_names=list(MODEL_INPUTS), output_names=list(OUTPUTS),
+        program = torch.onnx.export(wrapper, args, input_names=list(MODEL_INPUTS), output_names=outputs,
                                     dynamic_shapes=(shapes,), opset_version=opset, dynamo=True, verbose=False)
     model = program.model_proto
     meta = {"protocol_version": str(versions.PROTOCOL_VERSION), "encoder_version": str(versions.ENCODER_VERSION),
             "vocab_version": str(versions.VOCAB_VERSION), "model_version": str(versions.MODEL_VERSION),
-            "model_name": model_name,
+            "model_name": model_name, "match_head": str(match).lower(),
             # F4 (2026-12-04): what the value head learned (magicdosa.value_target); the league compares and
             # promotes only within one value_target
             "value_target": value_target,

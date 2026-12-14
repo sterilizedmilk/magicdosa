@@ -102,6 +102,8 @@ public final class IsMcts {
     }
 
     private Tree last;
+    /** The running search's {@link SearchGame#valueScale()}: the Gumbel floors are multiplied by it (match value). */
+    private double valueScale = 1;
 
     /** The tree of the last search of this instance. */
     public Tree lastTree() {
@@ -141,7 +143,12 @@ public final class IsMcts {
                                SubtreeCarry.Carried carried, double budgetMultiplier) {
         List<String> rootActions = List.copyOf(game.rootActions());
         int n = rootActions.size();
+        valueScale = game.valueScale();
+        if (!(valueScale > 0 && valueScale <= 1)) {
+            throw new IllegalStateException("value scale " + valueScale + " outside (0, 1]");
+        }
         SearchResult.Builder out = new SearchResult.Builder(config, seed, n);
+        out.valueScale(valueScale);
         if (n == 0) {
             throw new IllegalArgumentException("no root candidates");
         }
@@ -197,7 +204,7 @@ public final class IsMcts {
         root.logits = rootLogits;
         Halving halving = gumbel == null ? null
             : new Halving(representatives, gumbel, carried == null ? budget : simulations, seed, game.rootValue(),
-                rootLogits, carried == null ? null : root);
+                rootLogits, carried == null ? null : root, valueScale);
         if (halving != null && carried != null) {
             simulations = halving.budget; // the carried entrants' warm-up simulations on top
         }
@@ -270,6 +277,8 @@ public final class IsMcts {
                 st[1] += v;
                 st[2] += v * v;
             }
+            String rootAction = walk.path.get(0).action;
+            out.deal(arms.getOrDefault(rootAction, rootAction), v); // recording only (docs/value-shape.md)
             if (walk.created != null && game.leafIsNetwork()) {
                 walk.created.netValue = walk.created.seat == root.seat ? v : 1 - v; // the network's value of that node
             }
@@ -310,6 +319,7 @@ public final class IsMcts {
             }
         }
         out.nodes = nodes[0];
+        out.rootArms = arms;
         last = new Tree(root, rootActions);
         if (halving != null) {
             out.gumbelK = halving.k;
@@ -561,8 +571,18 @@ public final class IsMcts {
         }
 
         /** {@code carried}: a root with carried statistics; the k entrants are the best by the full score then. */
+        /** The search's {@link SearchGame#valueScale()}: the root floor is multiplied by it (match value). */
+        final double floorScale;
+
         Halving(List<String> actions, SearchConfig.Gumbel gumbel, long budget, long seed, double rootValue,
                 java.util.Map<String, Double> logits, Node carried) {
+            this(actions, gumbel, budget, seed, rootValue, logits, carried, 1);
+        }
+
+        /** {@code floorScale}: {@link SearchGame#valueScale()}, by which the root's floor is multiplied. */
+        Halving(List<String> actions, SearchConfig.Gumbel gumbel, long budget, long seed, double rootValue,
+                java.util.Map<String, Double> logits, Node carried, double floorScale) {
+            this.floorScale = floorScale;
             this.rootValue = rootValue;
             this.logits = logits;
             this.actions = actions;
@@ -623,7 +643,7 @@ public final class IsMcts {
                 }
             }
             double[] s = GumbelMath.sigmas(lg, n, q, rootValue, null, gumbel.cVisit(), gumbel.cScale(), gumbel.normalize(),
-                gumbel.qFloor());
+                gumbel.qFloor() * floorScale);
             java.util.Map<String, Double> out = new java.util.HashMap<>();
             for (int i = 0; i < n.length; i++) {
                 out.put(edges.get(i).action, s[i]);
@@ -802,7 +822,7 @@ public final class IsMcts {
             q[j] = visits[j] > 0 ? mean[j] : Double.NaN;
         }
         double[] s = GumbelMath.sigmas(logits, visits, q, netValue, null, gm.cVisit(), gm.cScale(), gm.normalize(),
-            gm.qFloor());
+            gm.qFloor() * valueScale);
         if (logits != null) {
             for (int j = 0; j < s.length; j++) {
                 s[j] += Double.isNaN(logits[j]) ? 0 : logits[j];
@@ -1036,7 +1056,7 @@ public final class IsMcts {
             }
             // v_mix from the node's network value (its visit-weighted mean without one), q_tilde over the sample's actions
             double[] pi = GumbelMath.improvedPolicy(lg, n, q, node.netValue, null, gm.cVisit(), gm.cScale(),
-                gm.normalize(), gm.qFloorTree());
+                gm.normalize(), gm.qFloorTree() * valueScale);
             List<Integer> top = new ArrayList<>();
             double best = Double.NEGATIVE_INFINITY;
             for (int j = 0; j < m; j++) {

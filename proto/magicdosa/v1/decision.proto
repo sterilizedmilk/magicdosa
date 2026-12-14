@@ -368,6 +368,21 @@ message CandidateStats {
   uint64 visits = 1;                // N
   optional float mean_value = 2;    // Q: the root seat's mean win probability in [0, 1]; unset when N = 0
   optional float prior = 3;         // the policy prior's logit; unset when the search has no policy prior (uniform)
+  // protocol 51 (2026-12-14 user decision "측정에는 넣자", docs/value-shape.md): the spread of this candidate's arm over
+  // the deals of the simulations that went to it. Only on the decision's first (root) step; unset where none did.
+  // Recording only: no search decision reads it.
+  optional DealValues deal_values = 4;
+}
+
+// protocol 51 (docs/value-shape.md): per-deal simulation values of the root seat, in the search's leaf units (game or
+// match value), over the simulations of this search that were backed up (carried or inherited visits not counted).
+message DealValues {
+  uint32 count = 1;
+  float mean = 2;
+  float variance = 3;               // population variance (divided by count)
+  float below_half = 4;             // share of values < 0.5
+  float above_half = 5;             // share of values > 0.5 (exactly 0.5 is in neither)
+  float extreme = 6;                // share of values <= 0.15 or >= 0.85: the bimodality measure
 }
 
 message StepCandidate {
@@ -502,6 +517,23 @@ message SearchRun {
   // sequential-halving round drew the same deal (common random numbers). false: independent deals per simulation (UCB1,
   // the switch magicdosa.search.commonDeals=false, and protocol 47 and older runs).
   bool common_deals = 40;
+  // protocol 51 (2026-12-14 user decision "매치가치도 미리 넣자", docs/match-value.md): what the leaves were valued by.
+  // GAME: P(win this game), as every earlier run (UNSPECIFIED in protocol 50 and older means GAME). MATCH: the leaf
+  // model's match-result head (P(win the Bo3 match)), a game ending inside the tree by its exact match value; Q values
+  // and root_value are then in match units. match_leverage: L = M(after a win) - M(after a loss) of the root's score
+  // (future games at 0.5), by which the Gumbel floors (q_floor, q_floor_tree) were multiplied; 0 with GAME.
+  LeafValue leaf_value = 41;
+  float match_leverage = 42;
+  // protocol 51 (2026-12-14 user decision "측정에는 넣자", docs/value-shape.md): the root seat's per-deal simulation
+  // values over all simulations of this search (per arm: CandidateStats.deal_values). Recording only.
+  DealValues deal_values = 43;
+}
+
+// protocol 51 (docs/match-value.md), switch magicdosa.search.leafValue
+enum LeafValue {
+  LEAF_VALUE_UNSPECIFIED = 0;
+  LEAF_VALUE_GAME = 1;
+  LEAF_VALUE_MATCH = 2;
 }
 
 enum CarryOutcome {
