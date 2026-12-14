@@ -93,6 +93,71 @@ final class ShadowLibrary {
     }
 
     /**
+     * Verification 2 (belief samples), when the other seat takes its next recorded action: as
+     * {@link #departuresUntilNextRecord}, the objects the record's plain draws name go on top, but only where that
+     * changes nothing a seat knows: every card that moves (the drawn ones and those they pass) is a member of one bottom
+     * group no seat saw the order of ({@code ForgeGameSession#placeKey}, the same non-empty key). The sampled order is
+     * the shadow's own there, and the draw shows which member was on top (cover4 c4-6-1-g1 seat 1 turn 51: Henge put
+     * the whole library of three back in a random order, Geier Reach Sanitarium made seat 1 draw, and the shadow drew
+     * another member: L2 critical at decision 934, held by the memento recovery). Cards of unknown place keep the
+     * real game's IDs already. Returns the number of cards that moved.
+     */
+    int beliefDeparturesUntilNextRecord(long fromSeq) {
+        PrivilegedRecord p = shadowGame.rec.privilegedAfter(fromSeq);
+        long until = p == null ? Long.MAX_VALUE : p.getSeq();
+        int moved = 0;
+        for (int seat = 0; seat < shadowGame.game.getRegisteredPlayers().size(); seat++) {
+            List<Long> drawn = drawsAhead(seat, fromSeq, until);
+            if (drawn.isEmpty()) {
+                continue;
+            }
+            Player owner = shadowGame.game.getRegisteredPlayers().get(seat);
+            List<Card> now = new ArrayList<>();
+            owner.getCardsIn(ZoneType.Library).forEach(now::add);
+            List<Card> top = new ArrayList<>();
+            for (long id : drawn) {
+                Card c = shadowGame.session.cardOf(id);
+                if (c == null || !now.contains(c) || top.contains(c)) {
+                    break; // a draw the shadow cannot name: the run ends there
+                }
+                top.add(c);
+            }
+            if (top.isEmpty()) {
+                continue;
+            }
+            List<Card> order = new ArrayList<>(top);
+            for (Card c : now) {
+                if (!top.contains(c)) {
+                    order.add(c);
+                }
+            }
+            Object key = null;
+            boolean same = true;
+            int changed = 0;
+            for (int i = 0; i < now.size() && same; i++) {
+                if (now.get(i) == order.get(i)) {
+                    continue;
+                }
+                changed++;
+                for (Card c : List.of(now.get(i), order.get(i))) {
+                    Object k = shadowGame.session.placeKey(c);
+                    if (k == null || ((java.util.Map<?, ?>) k).isEmpty() || key != null && !key.equals(k)) {
+                        same = false;
+                        break;
+                    }
+                    key = k;
+                }
+            }
+            if (same && changed > 0) {
+                // the cards keep their IDs and what the seats knew of them: only the sampled order changes
+                owner.getZone(ZoneType.Library).setCards(order);
+                moved += changed;
+            }
+        }
+        return moved;
+    }
+
+    /**
      * The cards the record draws from the seat's library after {@code fromSeq} up to {@code untilSeq}, in order, while
      * the departures are plain draws (library to hand, no shuffle of that library right after: that is a search); the
      * first other departure, look, reveal or shuffle ends the run (the next hidden-state record sets the order then).

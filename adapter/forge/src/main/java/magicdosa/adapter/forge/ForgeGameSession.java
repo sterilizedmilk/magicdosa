@@ -598,6 +598,11 @@ public final class ForgeGameSession {
         return libraryIdentity.swapIdentity(id, oracle, locked, sync, fromSideboard, sameZoneOnly);
     }
 
+    /** {@link GameFacts#placeKey}: what the seats know of where library card {@code c} is (null: an exact place). */
+    public Object placeKey(Card c) {
+        return facts.placeKey(c);
+    }
+
     /** {@link LibraryIdentity#lookedAtFirst}. */
     public int lookedAtFirst(Set<Long> looked) {
         return libraryIdentity.lookedAtFirst(looked);
