@@ -114,6 +114,23 @@ public final class GameRecord {
     }
 
     /** The hidden state recorded at {@code seq} (the last one with that sequence number), or null. */
+    /** The first hidden-state record after {@code seq} (records are read in stream order), or null. */
+    public PrivilegedRecord privilegedAfter(long seq) {
+        int lo = 0;
+        int hi = privileged.size() - 1;
+        PrivilegedRecord out = null;
+        while (lo <= hi) {
+            int mid = (lo + hi) >>> 1;
+            if (privileged.get(mid).getSeq() > seq) {
+                out = privileged.get(mid);
+                hi = mid - 1;
+            } else {
+                lo = mid + 1;
+            }
+        }
+        return out;
+    }
+
     public PrivilegedRecord privilegedAt(long seq) {
         PrivilegedRecord out = null;
         for (PrivilegedRecord p : privileged) {

@@ -1587,7 +1587,13 @@ public final class ShadowGame {
 
         @Override
         public void consume(int seat) {
-            peek(seat);
+            Event next = peek(seat);
+            if (!beliefSamples && next != null) {
+                // verification 1: the draws this action brings take the cards the record names
+                // (ShadowLibrary.departuresUntilNextRecord); at the action, not at a peek, which can look past an effect
+                // still on the stack
+                shadowLibrary.departuresUntilNextRecord(next.getSeq() - 1);
+            }
             opponentIdx++;
         }
 
