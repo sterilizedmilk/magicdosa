@@ -53,7 +53,7 @@ def test_older_protocol_only_when_listed(table, tmp_path):
         shards.read_shard(old)
     assert shards.read_shard(old, [older]).num_rows == table.num_rows
     other_encoder = write(table, tmp_path / "enc.arrow", protocol_version=str(older),
-                          encoder_version=str(versions.ENCODER_VERSION - 1))
+                          encoder_version=str(min(versions.COMPATIBLE_ENCODERS + (versions.ENCODER_VERSION,)) - 1))
     with pytest.raises(shards.VersionMismatch):
         shards.read_shard(other_encoder, [older])
 

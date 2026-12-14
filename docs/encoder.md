@@ -74,6 +74,10 @@ Same tensors as encoder 12; two inputs mean more (user 12-14 "그렇게해", aft
   final vocabulary 8) and the leaves `perf/leaf/gen0-c305-e13-v8.onnx` and `g1k-off-e13-v8.onnx` give outputs equal to
   the encoder 12 / vocabulary 7 exports on 122 coverage shards (19,633 rows); exporting a relabelled checkpoint gives
   the same graph as relabelling the export. The sample shard's metadata says encoder 13 (data unchanged).
+- **Encoder 12 shards** read for training (`versions.COMPATIBLE_ENCODERS = (12,)`, read only; user 12-14 "허용해"):
+  their tensors are the same and differ only in the castable inputs under a static cast lock (an encoder 12 shard
+  may say castable where a lock forbade the cast) and in lacking the `keyword:protection:<from>` attribute. Models,
+  checkpoints and exports stay encoder 13 exactly.
 
 ## Encoder 12 (protocol 49, 2026-12-13)
 

@@ -37,8 +37,9 @@ def metadata(table: pa.Table) -> Dict[str, str]:
 def read_shard(path: Path | str, protocols: Optional[Sequence[int]] = None) -> pa.Table:
     """One game's samples; refuses a shard whose versions differ from versions.py (design: 버전 검증).
     `protocols` lists further accepted protocol versions, for training on older shards whose tensors are the same
-    (versions.COMPATIBLE_PROTOCOLS are always accepted): the encoder version must still match exactly, the vocabulary
-    version too or be one of versions.COMPATIBLE_VOCABS (append-only)
+    (versions.COMPATIBLE_PROTOCOLS are always accepted): the encoder version must be versions.ENCODER_VERSION or one of
+    versions.COMPATIBLE_ENCODERS (same tensors), the vocabulary version too or be one of versions.COMPATIBLE_VOCABS
+    (append-only)
     (the encoder version is what fixes the tensors)."""
     with open(str(path), "rb") as f:          # read fully: a memory map keeps the file locked on Windows
         table = ipc.open_file(pa.BufferReader(f.read())).read_all()
@@ -48,8 +49,9 @@ def read_shard(path: Path | str, protocols: Optional[Sequence[int]] = None) -> p
     if meta.get("protocol_version") not in accepted:
         raise VersionMismatch(f"{path}: protocol_version {meta.get('protocol_version')}, expected one of "
                               f"{sorted(accepted)}")
-    if meta.get("encoder_version") != str(versions.ENCODER_VERSION):
-        raise VersionMismatch(f"{path}: encoder_version {meta.get('encoder_version')}, expected {versions.ENCODER_VERSION}")
+    encoders = {str(versions.ENCODER_VERSION)} | {str(e) for e in versions.COMPATIBLE_ENCODERS}
+    if meta.get("encoder_version") not in encoders:
+        raise VersionMismatch(f"{path}: encoder_version {meta.get('encoder_version')}, expected one of {sorted(encoders)}")
     vocabs = {str(versions.VOCAB_VERSION)} | {str(v) for v in versions.COMPATIBLE_VOCABS}
     if meta.get("vocab_version") not in vocabs:
         raise VersionMismatch(f"{path}: vocab_version {meta.get('vocab_version')}, expected one of {sorted(vocabs)}")
