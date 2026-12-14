@@ -277,6 +277,8 @@ public final class IsMcts {
                 st[1] += v;
                 st[2] += v * v;
             }
+            String rootAction = walk.path.get(0).action;
+            out.deal(arms.getOrDefault(rootAction, rootAction), v); // recording only (docs/value-shape.md)
             if (walk.created != null && game.leafIsNetwork()) {
                 walk.created.netValue = walk.created.seat == root.seat ? v : 1 - v; // the network's value of that node
             }
@@ -317,6 +319,7 @@ public final class IsMcts {
             }
         }
         out.nodes = nodes[0];
+        out.rootArms = arms;
         last = new Tree(root, rootActions);
         if (halving != null) {
             out.gumbelK = halving.k;

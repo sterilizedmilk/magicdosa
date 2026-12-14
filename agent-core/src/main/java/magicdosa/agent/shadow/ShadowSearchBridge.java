@@ -797,7 +797,7 @@ final class ShadowSearchBridge {
                 b.setChosen(0).setMethod(SINGLE_CANDIDATE);
             } else {
                 b.setChosen(s.chosen()).addAllVisitRatio(s.visitRatios())
-                    .addAllCandidateStats(magicdosa.agent.search.SearchResult.candidateStats(s));
+                    .addAllCandidateStats(r.stepCandidateStats(s));
             }
             out.addSteps(b);
             int idx = g.rootCandidate(s.actions().get(s.chosen()));

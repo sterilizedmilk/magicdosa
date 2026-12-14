@@ -119,6 +119,8 @@ COMPATIBLE_PROTOCOLS = (15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 
 # search_match_leverage (the root's leverage with match value, 0 otherwise). Older shards read 0.
 # 19 (2026-12-14 user decision "상대헤드는 넣고 지켜보자"): training-only opponent-head labels lbl_opp_next_kind / _card /
 # _key, lbl_opp_hand_hidden, lbl_opp_hand_valid (magicdosa.aux_labels). Older shards: kind 0 (unknown), valid 0.
+# Also (protocol 50, "측정에는 넣자", docs/value-shape.md, recording only): search_deals_n / _mean / _var / _below /
+# _above / _extreme and cand_deals_n / _mean / _var, the spread of the root seat's per-deal simulation values (0 / NaN before).
 SHARD_SCHEMA_VERSION = 19
 # Encoder 6 (2026-11-29, protocol 21): the combat summary columns at the end of 'global' (combat_known first).
 # Encoder 7 (2026-11-29, protocol 25): decision-context token (kind 5), available-mana 'global' columns, current

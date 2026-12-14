@@ -103,7 +103,8 @@ def with_schema2_columns(table: pa.Table) -> pa.Table:
     if "search_gumbel_noise" not in table.column_names:
         table = table.append_column(pa.field("search_gumbel_noise", pa.int32(), nullable=False),
                                     pa.array(np.zeros(n, dtype=np.int32)))
-    for name, kind in (("cand_visits", pa.int32()), ("cand_q", pa.float32()), ("cand_prior", pa.float32())):
+    for name, kind in (("cand_visits", pa.int32()), ("cand_q", pa.float32()), ("cand_prior", pa.float32()),
+                       ("cand_deals_n", pa.int32()), ("cand_deals_mean", pa.float32()), ("cand_deals_var", pa.float32())):
         if name not in table.column_names:
             table = table.append_column(name, pa.array([[] for _ in range(n)], type=pa.list_(kind)))
     # shard schema 5 (protocol 27): settings not recorded before read as unknown (0, NaN, empty)
@@ -140,7 +141,7 @@ def with_schema2_columns(table: pa.Table) -> pa.Table:
                                         pa.array(np.full(n, np.nan, dtype=np.float32)))
     # shard schema 18 (protocol 50): search_leaf_value (0 not recorded = game value), search_match_leverage below
     for name in ("search_node_key", "search_depth_max", "search_leaf_view", "search_carry",
-                 "search_common_deals", "search_leaf_value"):   # 0: not recorded
+                 "search_common_deals", "search_leaf_value", "search_deals_n"):   # 0: not recorded
         if name not in table.column_names:
             table = table.append_column(pa.field(name, pa.int32(), nullable=False), pa.array(np.zeros(n, dtype=np.int32)))
     for name in ("search_simulations", "search_failed_sims"):   # 0: not recorded
@@ -149,6 +150,12 @@ def with_schema2_columns(table: pa.Table) -> pa.Table:
     if "search_depth_mean" not in table.column_names:   # tree steps per simulation, not recorded before
         table = table.append_column(pa.field("search_depth_mean", pa.float32(), nullable=False),
                                     pa.array(np.full(n, np.nan, dtype=np.float32)))
+    # shard schema 19 (protocol 50, docs/value-shape.md): the per-deal value spread, NaN where not recorded
+    for name in ("search_deals_mean", "search_deals_var", "search_deals_below", "search_deals_above",
+                 "search_deals_extreme"):
+        if name not in table.column_names:
+            table = table.append_column(pa.field(name, pa.float32(), nullable=False),
+                                        pa.array(np.full(n, np.nan, dtype=np.float32)))
     if "search_match_leverage" not in table.column_names:   # shard schema 18: 0, game value
         table = table.append_column(pa.field("search_match_leverage", pa.float32(), nullable=False),
                                     pa.array(np.zeros(n, dtype=np.float32)))
