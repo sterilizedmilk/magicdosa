@@ -1593,6 +1593,9 @@ public final class ShadowGame {
                 // (ShadowLibrary.departuresUntilNextRecord); at the action, not at a peek, which can look past an effect
                 // still on the stack
                 shadowLibrary.departuresUntilNextRecord(next.getSeq() - 1);
+            } else if (beliefSamples && next != null) {
+                // verification 2: the same, where the draws only pick among a random-order group's members
+                result.libraryReorders += shadowLibrary.beliefDeparturesUntilNextRecord(next.getSeq() - 1);
             }
             opponentIdx++;
         }
