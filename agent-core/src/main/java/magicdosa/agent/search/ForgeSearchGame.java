@@ -2629,6 +2629,20 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
                 return notRecorded(r, "no such choice in the record");
             }
             magicdosa.protocol.v1.ResolutionChoice c = e.getResolutionChoice();
+            if (c.getValuesCount() == 1 && !c.hasX()
+                    && c.getValues(0).getValueCase() == magicdosa.protocol.v1.ChoiceValue.ValueCase.NUMBER) {
+                // a chosen number (chooseNumber: Wrath of the Skies' energy paid, cover3 c3-7-1-g2 decision 233): the
+                // candidate offering that number. The policy head's number made another board, whose order question
+                // was not the root's.
+                long number = c.getValues(0).getNumber();
+                for (int i = 0; i < r.getCandidatesCount(); i++) {
+                    Candidate o = r.getCandidates(i);
+                    if (o.hasOption() && o.getOption().hasX() && o.getOption().getX() == number) {
+                        return recorded(r, out, List.of(i), "number (" + base + ")");
+                    }
+                }
+                return notRecorded(r, "the recorded number is not among the copy's");
+            }
             if (c.getValuesCount() > 0 || c.hasX()) {
                 return notRecorded(r, "a choice of values");
             }

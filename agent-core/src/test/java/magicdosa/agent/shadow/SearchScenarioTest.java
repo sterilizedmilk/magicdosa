@@ -512,6 +512,76 @@ class SearchScenarioTest {
         }
     }
 
+    /**
+     * Cover3 12-14 (c3-7-1-g2 decision 233): the other seat's Wrath of the Skies paid 1 energy, then seat 0 ordered its
+     * dying creatures into the graveyard. Before the root, a copy did not take the recorded number ("a choice of
+     * values"): the policy head chose another amount, nothing died, and the copy asked seat 0's priority instead of the
+     * order, so the root never matched. Seat 1 casts Wrath X=1 and pays 1; seat 0's graveyard order is searched.
+     */
+    @Test
+    void theOtherSeatsRecordedNumberIsReplayedBeforeTheRoot() throws Exception {
+        Scenario s = new Scenario("search-recorded-number", 6, 1);
+        s.seat(0).deck("Mountain", 20).deck("Lightning Bolt", 10).deck("Monastery Swiftspear", 15).deck("Dragon's Rage Channeler", 15)
+            .library("Mountain", "Mountain", "Mountain", "Mountain")
+            .hand("Lightning Bolt") // so that seat 0 is asked (and passes) with Wrath on the stack: the anchor
+            .battlefield("Mountain", "Monastery Swiftspear", "Dragon's Rage Channeler");
+        s.seat(1).deck("Plains", 40).deck("Wrath of the Skies", 20)
+            .library("Plains", "Plains", "Plains", "Plains")
+            .hand("Wrath of the Skies")
+            .battlefield("Plains", "Plains", "Plains");
+        s.search = SearchConfig.of(4);
+        s.script = q -> {
+            if (q.getType() == magicdosa.protocol.v1.DecisionType.DECISION_TYPE_PRIORITY) {
+                for (int i = 0; i < q.getCandidatesCount(); i++) {
+                    if (q.getCandidates(i).hasPass()) {
+                        return pick(q, i);
+                    }
+                }
+            }
+            return null;
+        };
+        boolean[] cast = {false};
+        s.seat1Script = q -> {
+            var type = q.getType();
+            int pick = -1;
+            if (type == magicdosa.protocol.v1.DecisionType.DECISION_TYPE_PRIORITY) {
+                for (int i = 0; i < q.getCandidatesCount() && pick < 0; i++) {
+                    if (!cast[0] && q.getCandidates(i).hasCastSpell()) {
+                        cast[0] = true;
+                        pick = i; // Wrath of the Skies
+                    }
+                }
+                for (int i = 0; i < q.getCandidatesCount() && pick < 0; i++) {
+                    if (q.getCandidates(i).hasPass()) {
+                        pick = i;
+                    }
+                }
+            } else if (type == magicdosa.protocol.v1.DecisionType.DECISION_TYPE_CHOOSE_OPTION) {
+                for (int i = 0; i < q.getCandidatesCount() && pick < 0; i++) {
+                    var o = q.getCandidates(i).getOption();
+                    if (o.hasX() ? o.getX() == 1 : o.getIndex() == 1) {
+                        pick = i; // X=1, then 1 energy paid ("pay" is option 1)
+                    }
+                }
+            }
+            return pick < 0 ? null : pick(q, pick);
+        };
+        magicdosa.agent.model.LeafNetwork.use(new FlatNetwork(), "flat");
+        try {
+            ShadowGame.Result r = s.play(1);
+            LiveShadow.Stats st = s.stats;
+            String why = st.line() + " counts " + new java.util.TreeMap<>(st.search) + " samples: " + r.samples;
+            System.out.println("recorded number scenario: " + why);
+            assertTrue(cast[0], "Wrath of the Skies was not cast: " + why);
+            assertTrue(st.search.getOrDefault("root CHOOSE_CARDS", 0) > 0, why);
+            assertTrue(st.search.getOrDefault("replay: the other seat's recorded number (chooseNumber)", 0) > 0, why);
+            assertTrue(st.withoutShadow.keySet().stream().noneMatch(k -> k.contains("search failed")), why);
+            assertEquals(r.decisions, r.decisionsMatched, why);
+        } finally {
+            magicdosa.agent.model.LeafNetwork.use(null, "");
+        }
+    }
+
     private static magicdosa.protocol.v1.DecisionResponse pick(magicdosa.protocol.v1.DecisionRequest q, int i) {
         return magicdosa.protocol.v1.DecisionResponse.newBuilder().setGameId(q.getGameId()).setDecisionId(q.getDecisionId())
             .addChosen(i).build();
