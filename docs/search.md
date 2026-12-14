@@ -72,7 +72,10 @@ This file records how the code does it and what is not done yet. It changes no d
   required attackers are kept (`fitting`, `complete`). The information-set key of a decision is the hash of the
   normalised request without candidates (the deciding seat's observation: public state plus its own cards) plus the
   steps chosen so far in sorted order (order-free multi-selects share nodes). Candidate keys are the candidates'
-  text with the copy's entity IDs; the root's are named by Forge card numbers, which a copy keeps.
+  text with the copy's entity IDs; the root's are named by Forge card numbers, which a copy keeps, an ability on the
+  stack by its place there, and a card made since the anchor (a token) by its place among the cards made since (a
+  copy's card counter can fall behind the shadow's: Forge AI weighing the other seat's token trigger in the shadow
+  makes a card the copy does not, cover3 12-14).
 - Out of the tree (`ROLLOUT`) the rollout policy plays (`SearchConfig.rollout`, `-Dmagicdosa.search.rollout`,
   recorded in `SearchRun.rollout` and the shards' `search_rollout` column, protocol 14):
   - **`plain-forge-ai` (default; a temporary early-stage choice, 2026-11-26 user decision):** at the first loop step

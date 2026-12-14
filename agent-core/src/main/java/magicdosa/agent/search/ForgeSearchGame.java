@@ -918,6 +918,7 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
             throw new IllegalArgumentException("not a search root: " + root.getType() + (anchor == null ? " (no anchor)" : ""));
         }
         this.anchor = rootWithoutAnchor(root) ? null : anchor;
+        this.cardsBeforeAnchor = this.anchor == null ? Integer.MAX_VALUE : cardIdCounter(this.anchor.game());
         this.lazySalt = root.getSeed();
         Player viewerNow = shadow.getRegisteredPlayers().get(root.getSeat());
         for (Player p : shadow.getRegisteredPlayers()) {
@@ -1076,7 +1077,7 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
         this.gameNumber = gameNumber;
         List<String> a = new ArrayList<>();
         for (Candidate c : root.getCandidatesList()) {
-            a.add(rootKey(c, id -> rootName(shadowSession, id)));
+            a.add(rootKey(c, id -> rootName(shadowSession, shadow, id)));
         }
         this.rootNames = List.copyOf(a);
 
@@ -1164,15 +1165,53 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
      * A root object's name: a card by its Forge card number, an ability on the stack by its place there (a copy's
      * abilities have their own IDs and Forge numbers: e12 dry run 12-14, v8dry-game1-0-g3 decision 111, a replicated
      * Consign to Memory's new targets, prowess triggers, were e498.. in the real game and e121.. in every copy), else by
-     * the entity ID.
+     * the entity ID. A card made since the anchor (a token) is named by its place among the cards made since then: the
+     * copy makes them again as it replays the record, in the same order, but its Forge card numbers may run ahead of the
+     * real game's (cover3 12-14, c3-6-1-g1 decision 50: Solitude's target, a Cori-Steel Cutter Monk made this upkeep,
+     * was c154 in the shadow and c155 in every copy).
      */
-    private static String rootName(magicdosa.adapter.forge.ForgeGameSession s, long id) {
+    private String rootName(magicdosa.adapter.forge.ForgeGameSession s, Game game, long id) {
         Card c = s.cardOf(id);
         if (c != null) {
-            return "c" + c.getId();
+            return c.getId() <= cardsBeforeAnchor ? "c" + c.getId() : "n" + madeSincePlace(game, c);
         }
         int place = s.stackPlaceOf(id);
         return place >= 0 ? "s" + place : "e" + id;
+    }
+
+    /** Forge's card counter of the anchor (no card made since an anchor-less root: every card keeps its number). */
+    private final int cardsBeforeAnchor;
+
+    /** The card's place among the cards made since the anchor that are in the game outside the libraries, by number. */
+    private int madeSincePlace(Game game, Card c) {
+        int place = 0;
+        for (Card k : game.getCardsInGame()) {
+            if (k.getId() > cardsBeforeAnchor && k.getId() < c.getId() && !k.isInZone(ZoneType.Library)) {
+                place++;
+            }
+        }
+        return place;
+    }
+
+    private static final java.lang.reflect.Field CARD_ID_COUNTER = cardIdCounterField();
+
+    private static java.lang.reflect.Field cardIdCounterField() {
+        try {
+            java.lang.reflect.Field f = Game.class.getDeclaredField("cardIdCounter");
+            f.setAccessible(true);
+            return f;
+        } catch (NoSuchFieldException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    /** The last Forge card number the game handed out. */
+    private static int cardIdCounter(Game game) {
+        try {
+            return CARD_ID_COUNTER.getInt(game);
+        } catch (IllegalAccessException e) {
+            throw new IllegalStateException(e);
+        }
     }
 
     private void count(String what) {
@@ -3252,7 +3291,7 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
             // elsewhere by the copy's own entity IDs
             List<String> names = new ArrayList<>();
             for (Candidate k : r.getCandidatesList()) {
-                names.add(isRoot ? rootKey(k, id -> rootName(session, id))
+                names.add(isRoot ? rootKey(k, id -> rootName(session, copyGame, id))
                     : com.google.protobuf.TextFormat.shortDebugString(k));
             }
             // with reuse on the canonical key below replaces the information key

@@ -384,7 +384,7 @@ class SearchScenarioTest {
                 }
             }
             if (type == magicdosa.protocol.v1.DecisionType.DECISION_TYPE_CHOOSE_OPTION
-                    && q.getContext().getEnginePrompt().equals("chooseNumberForKeywordCost")) {
+                    && q.getContext().getEnginePrompt().contains("Replicate")) {
                 for (int i = 0; i < q.getCandidatesCount(); i++) {
                     if (q.getCandidates(i).getOption().getX() == 1) {
                         return pick(q, i); // replicate once
@@ -743,6 +743,201 @@ class SearchScenarioTest {
             assertTrue(cast[0], "Wrath of the Skies was not cast: " + why);
             assertTrue(st.search.getOrDefault("root CHOOSE_CARDS", 0) > 0, why);
             assertTrue(st.search.getOrDefault("replay: the other seat's recorded number (chooseNumber)", 0) > 0, why);
+            assertTrue(st.withoutShadow.keySet().stream().noneMatch(k -> k.contains("search failed")), why);
+            assertEquals(r.decisions, r.decisionsMatched, why);
+        } finally {
+            magicdosa.agent.model.LeafNetwork.use(null, "");
+        }
+    }
+
+    /**
+     * cover3 #6 (c3-7-1-g2 decision 471, 2026-12-14): Consign to Memory's replicate copy counters the very trigger the
+     * original targets, so the original stays on the stack with a target that has left it. The copy of that stack lost
+     * the original ("determinize: stack not copied: 0 of 1") and the search failed; now the target is an illegal one in
+     * the copy too and the original fizzles there as in the real game.
+     */
+    @Test
+    void aSpellWhoseAbilityTargetLeftTheStackIsSearched() throws Exception {
+        Scenario s = new Scenario("search-gone-ability-target", 5, 0);
+        s.seat(0).deck("Forest", 30).deck("Gilded Goose", 29).deck("Mishra's Bauble", 1)
+            .library("Forest", "Forest", "Forest", "Forest")
+            .hand("Gilded Goose")
+            .battlefield("Forest", "Forest", "Mishra's Bauble"); // the Bauble: seat 0 is asked with Consign on the stack
+        s.seat(1).deck("Island", 30).deck("Consign to Memory", 30)
+            .library("Island", "Island", "Island", "Island")
+            .hand("Consign to Memory")
+            .battlefield("Island", "Island", "Island");
+        s.search = SearchConfig.of(6);
+        boolean[] goose = {false};
+        boolean[] consigned = {false};
+        boolean[] sameTarget = {false};
+        boolean[] asked = {false};
+        s.script = q -> {
+            if (q.getType() != magicdosa.protocol.v1.DecisionType.DECISION_TYPE_PRIORITY) {
+                return null;
+            }
+            if (sameTarget[0] && q.getObservation().getStackCount() == 1) {
+                asked[0] = true; // the original Consign alone, its target countered by its copy (decision 471's root)
+            }
+            for (int i = 0; i < q.getCandidatesCount(); i++) {
+                var c = q.getCandidates(i);
+                if (!goose[0] && c.hasCastSpell() && cardName(q, c.getCastSpell().getCardId()).equals("Gilded Goose")) {
+                    goose[0] = true;
+                    return pick(q, i);
+                }
+            }
+            for (int i = 0; i < q.getCandidatesCount(); i++) {
+                if (q.getCandidates(i).hasPass()) {
+                    return pick(q, i);
+                }
+            }
+            return null;
+        };
+        s.seat1Script = q -> {
+            var type = q.getType();
+            if (type == magicdosa.protocol.v1.DecisionType.DECISION_TYPE_PRIORITY && !consigned[0]
+                    && q.getObservation().getStackCount() > 0) {
+                for (int i = 0; i < q.getCandidatesCount(); i++) {
+                    var c = q.getCandidates(i);
+                    if (c.hasCastSpell() && cardName(q, c.getCastSpell().getCardId()).equals("Consign to Memory")) {
+                        consigned[0] = true;
+                        return pick(q, i); // at Gilded Goose's Food trigger
+                    }
+                }
+            }
+            if (type == magicdosa.protocol.v1.DecisionType.DECISION_TYPE_CHOOSE_OPTION
+                    && q.getContext().getEnginePrompt().contains("Replicate")) {
+                for (int i = 0; i < q.getCandidatesCount(); i++) {
+                    if (q.getCandidates(i).getOption().getX() == 1) {
+                        return pick(q, i); // replicate once
+                    }
+                }
+            }
+            if (type == magicdosa.protocol.v1.DecisionType.DECISION_TYPE_TARGET && q.getContext().getNewTargets()) {
+                // the replicate copy's new target: the one it has, the trigger the original Consign targets
+                java.util.Set<Long> targeted = new java.util.HashSet<>();
+                q.getContext().getTargetsList().forEach(t -> targeted.add(t.getEntityId()));
+                for (int i = 0; i < q.getCandidatesCount(); i++) {
+                    var c = q.getCandidates(i);
+                    if (c.hasTarget() && targeted.contains(c.getTarget().getEntityId())) {
+                        sameTarget[0] = true;
+                        return pick(q, i);
+                    }
+                }
+            }
+            if (type == magicdosa.protocol.v1.DecisionType.DECISION_TYPE_TARGET && q.getCandidatesCount() > 0) {
+                return pick(q, 0); // Consign's own target: the trigger
+            }
+            if (type == magicdosa.protocol.v1.DecisionType.DECISION_TYPE_PRIORITY) {
+                for (int i = 0; i < q.getCandidatesCount(); i++) {
+                    if (q.getCandidates(i).hasPass()) {
+                        return pick(q, i);
+                    }
+                }
+            }
+            return null;
+        };
+        magicdosa.agent.model.LeafNetwork.use(new FlatNetwork(), "flat");
+        try {
+            ShadowGame.Result r = s.play(1);
+            LiveShadow.Stats st = s.stats;
+            String why = st.line() + " counts " + new java.util.TreeMap<>(st.search) + " samples: " + r.samples;
+            System.out.println("gone ability target scenario: " + why);
+            assertTrue(sameTarget[0], "the replicate copy did not target the original's trigger: " + why);
+            assertTrue(asked[0], "seat 0 was not asked with the original Consign alone on the stack: " + why);
+            assertTrue(st.withoutShadow.keySet().stream().noneMatch(k -> k.contains("search failed")), why);
+            assertTrue(st.search.keySet().stream().noneMatch(k -> k.contains("stack not copied")), why);
+            assertEquals(r.decisions, r.decisionsMatched, why);
+        } finally {
+            magicdosa.agent.model.LeafNetwork.use(null, "");
+        }
+    }
+
+    /**
+     * cover3 #2 (c3-6-1-g1 decision 50, 2026-12-14): a root target made since the anchor. Seat 0 evokes Solitude in seat
+     * 1's upkeep; seat 1 answers with two Lightning Bolts, the second making a Cori-Steel Cutter Monk, and seat 0 is not
+     * asked again (nothing to do) until Solitude's trigger targets, the Monk among the creatures. In the shadow, Forge AI
+     * ordering seat 1's prowess and Cutter triggers weighs the token trigger and makes a token card for it (TokenAi.
+     * spawnToken); the copies, replaying from seat 0's last priority with the record's order, make no such card. The
+     * Monk then had another Forge card number in every copy (c155 in the shadow, c154 in the copies) and the root names
+     * differed. Cards made since the anchor are now named by their place among those cards.
+     */
+    @Test
+    void aTokenMadeSinceTheAnchorIsSearched() throws Exception {
+        Scenario s = new Scenario("search-token-since-anchor", 6, 1);
+        s.seat(0).deck("Plains", 30).deck("Solitude", 30)
+            .library("Plains", "Plains", "Plains", "Plains")
+            .hand("Solitude", "Solitude")
+            .battlefield();
+        s.seat(1).deck("Mountain", 30).deck("Lightning Bolt", 26).deck("Cori-Steel Cutter", 2).deck("Monastery Swiftspear", 2)
+            .library("Mountain", "Mountain", "Mountain", "Mountain")
+            .hand("Lightning Bolt", "Lightning Bolt")
+            .battlefield("Mountain", "Mountain", "Mountain", "Cori-Steel Cutter", "Monastery Swiftspear");
+        s.search = SearchConfig.of(6);
+        int[] bolts = {0};
+        s.seat1Script = q -> {
+            if (q.getType() == magicdosa.protocol.v1.DecisionType.DECISION_TYPE_PRIORITY && bolts[0] < 2
+                    && q.getObservation().getStackCount() > 0) {
+                for (int i = 0; i < q.getCandidatesCount(); i++) {
+                    var c = q.getCandidates(i);
+                    if (c.hasCastSpell() && cardName(q, c.getCastSpell().getCardId()).equals("Lightning Bolt")) {
+                        bolts[0]++;
+                        return pick(q, i); // the second spell: Cori-Steel Cutter makes a Monk
+                    }
+                }
+            }
+            if (q.getType() == magicdosa.protocol.v1.DecisionType.DECISION_TYPE_TARGET) {
+                for (int i = 0; i < q.getCandidatesCount(); i++) {
+                    if (q.getCandidates(i).getTarget().hasPlayerSeat() && q.getCandidates(i).getTarget().getPlayerSeat() == 0) {
+                        return pick(q, i);
+                    }
+                }
+            }
+            if (q.getType() == magicdosa.protocol.v1.DecisionType.DECISION_TYPE_CHOOSE_OPTION && q.getCandidatesCount() == 2) {
+                return pick(q, 1); // yes: the Cutter is attached to the Monk (as in c3-6-1-g1)
+            }
+            if (q.getType() == magicdosa.protocol.v1.DecisionType.DECISION_TYPE_PRIORITY) {
+                for (int i = 0; i < q.getCandidatesCount(); i++) {
+                    if (q.getCandidates(i).hasPass()) {
+                        return pick(q, i);
+                    }
+                }
+            }
+            return null; // Forge AI's own (the trigger order, the Monk to attach to)
+        };
+        boolean[] evoked = {false};
+        boolean[] monkTarget = {false};
+        s.script = q -> {
+            if (q.getType() == magicdosa.protocol.v1.DecisionType.DECISION_TYPE_PRIORITY) {
+                for (int i = 0; i < q.getCandidatesCount(); i++) {
+                    var c = q.getCandidates(i);
+                    if (!evoked[0] && c.hasCastSpell() && cardName(q, c.getCastSpell().getCardId()).equals("Solitude")) {
+                        evoked[0] = true;
+                        return pick(q, i); // evoked, the other Solitude exiled
+                    }
+                }
+                for (int i = 0; i < q.getCandidatesCount(); i++) {
+                    if (q.getCandidates(i).hasPass()) {
+                        return pick(q, i);
+                    }
+                }
+            }
+            if (q.getType() == magicdosa.protocol.v1.DecisionType.DECISION_TYPE_TARGET) {
+                java.util.Set<Long> tokens = new java.util.HashSet<>();
+                q.getObservation().getObjectsList().stream().filter(g -> g.getToken()).forEach(g -> tokens.add(g.getId()));
+                monkTarget[0] |= q.getCandidatesList().stream().anyMatch(c -> tokens.contains(c.getTarget().getEntityId()));
+            }
+            return null;
+        };
+        magicdosa.agent.model.LeafNetwork.use(new FlatNetwork(), "flat");
+        try {
+            ShadowGame.Result r = s.play(1);
+            LiveShadow.Stats st = s.stats;
+            String why = st.line() + " counts " + new java.util.TreeMap<>(st.search) + " samples: " + r.samples;
+            System.out.println("token since anchor scenario: " + why);
+            assertTrue(evoked[0] && bolts[0] == 2, "Solitude evoked " + evoked[0] + ", Bolts " + bolts[0] + ": " + why);
+            assertTrue(monkTarget[0], "no target request naming the Monk: " + why);
+            assertTrue(st.search.getOrDefault("root TARGET", 0) > 0, why);
             assertTrue(st.withoutShadow.keySet().stream().noneMatch(k -> k.contains("search failed")), why);
             assertEquals(r.decisions, r.decisionsMatched, why);
         } finally {
