@@ -1824,4 +1824,62 @@ class ShadowScenarioTest {
             clean(r);
         }
     }
+
+    /**
+     * Random-sideboard coverage 12-14 (Azorius, 10 decisions without search): Orim's Chant cast kicked on the other
+     * seat's draw step in response to its own Silence, on itself, paid with Mystic Gate's {W}{W}. The shadow cast it
+     * without its kicker, one {W} stayed floating.
+     */
+    @Test
+    void theOtherSeatsKickedOrimsChantIsKicked() throws Exception {
+        String chant = Scenario.keys().oracleIdByName("Orim's Chant");
+        for (String name : new String[] {"chant-0", "chant-1"}) { // names seed the games
+            Scenario s = new Scenario(name, 5, 1);
+            s.seat(0).deck("Mountain", 56).deck("Lightning Bolt", 4)
+                .library("Mountain", "Mountain", "Mountain").hand("Lightning Bolt") // seat 0 is asked, its request shows the stack
+                .battlefield("Mountain", "Mountain");
+            s.seat(1).deck("Plains", 44).deck("Island", 4).deck("Orim's Chant", 4).deck("Mystic Gate", 4).deck("Silence", 4)
+                .library("Plains", "Plains", "Plains", "Plains").hand("Orim's Chant", "Silence")
+                .battlefield("Mystic Gate", "Island", "Plains");
+            String silenceId = Scenario.keys().oracleIdByName("Silence");
+            boolean[] silence = {false};
+            boolean[] cast = {false};
+            int[] kicked = {0};
+            s.seat1Script = r -> {
+                int pick = -1;
+                if (r.getType() == magicdosa.protocol.v1.DecisionType.DECISION_TYPE_PRIORITY && !cast[0]
+                        && r.getObservation().getGame().getStep() == magicdosa.protocol.v1.Step.STEP_DRAW) {
+                    // in a draw step, where Forge AI casts neither: both are replayed the human way
+                    for (int i = 0; i < r.getCandidatesCount() && pick < 0; i++) {
+                        var c = r.getCandidates(i);
+                        if (!silence[0] && c.hasCastSpell() && c.getCastSpell().getSpell().getCard().getOracleId().equals(silenceId)) {
+                            pick = i; // then Orim's Chant in response, on itself (the coverage game)
+                            silence[0] = true;
+                        } else if (silence[0] && c.hasCastSpell() && c.getCastSpell().getSpell().getCard().getOracleId().equals(chant)) {
+                            pick = i;
+                            cast[0] = true;
+                        }
+                    }
+                } else if (r.getType() == magicdosa.protocol.v1.DecisionType.DECISION_TYPE_CHOOSE_OPTION) {
+                    for (int i = 0; i < r.getCandidatesCount() && pick < 0; i++) {
+                        if (r.getCandidates(i).getOption().getOptionalCostsList().contains("kicker")) {
+                            pick = i;
+                            kicked[0]++;
+                        }
+                    }
+                } else if (r.getType() == magicdosa.protocol.v1.DecisionType.DECISION_TYPE_TARGET) {
+                    for (int i = 0; i < r.getCandidatesCount() && pick < 0; i++) {
+                        if (r.getCandidates(i).getTarget().hasPlayerSeat() && r.getCandidates(i).getTarget().getPlayerSeat() == 1) {
+                            pick = i;
+                        }
+                    }
+                }
+                return pick(r, pick);
+            };
+            ShadowGame.Result r = s.play(2);
+            assertTrue(cast[0], name + ": seat 1 did not cast Orim's Chant");
+            assertEquals(1, kicked[0], name + ": kicker chosen");
+            clean(r);
+        }
+    }
 }
