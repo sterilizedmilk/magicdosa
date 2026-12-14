@@ -346,6 +346,9 @@ public final class ShadowGame {
     static final java.util.concurrent.atomic.AtomicBoolean HANG_TEST_FIRED = new java.util.concurrent.atomic.AtomicBoolean();
     /** Tests only: the decision whose search throws a StackOverflowError once per JVM (0: never). */
     static long SEARCH_ERROR_TEST_AT = 0;
+    /** Tests only: the search at this decision makes each simulation take SLOW_SEARCH_TEST_MS (0: none). */
+    static long SLOW_SEARCH_TEST_AT = 0;
+    static long SLOW_SEARCH_TEST_MS = 0;
     static final java.util.concurrent.atomic.AtomicBoolean SEARCH_ERROR_TEST_FIRED = new java.util.concurrent.atomic.AtomicBoolean();
     /** Tests only: the live decision at which the shadow thread throws once per JVM (0: never). */
     static long ERROR_TEST_AT = 0;

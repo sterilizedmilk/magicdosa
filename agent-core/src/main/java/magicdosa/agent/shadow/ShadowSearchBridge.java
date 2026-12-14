@@ -413,7 +413,17 @@ final class ShadowSearchBridge {
             if (real.getDecisionId() == ShadowGame.SEARCH_ERROR_TEST_AT && ShadowGame.SEARCH_ERROR_TEST_FIRED.compareAndSet(false, true)) {
                 throw new StackOverflowError("test search error at decision " + ShadowGame.SEARCH_ERROR_TEST_AT); // tests only
             }
-            resp = searchedOnce(real);
+            boolean slow = real.getDecisionId() == ShadowGame.SLOW_SEARCH_TEST_AT; // tests only
+            if (slow) {
+                magicdosa.agent.search.SearchProgress.slowForTests(ShadowGame.SLOW_SEARCH_TEST_MS);
+            }
+            try {
+                resp = searchedOnce(real);
+            } finally {
+                if (slow) {
+                    magicdosa.agent.search.SearchProgress.slowForTests(0);
+                }
+            }
         } catch (ShadowGame.Unwind | ThreadDeath u) {
             throw u; // the shadow's own unwinds, the hang safeguard ending this thread
         } catch (Throwable e) {

@@ -213,6 +213,7 @@ public final class IsMcts {
         Map<String, Integer> dealIndex = new HashMap<>();
         int dealRound = -1;
         for (long it = 0; it < simulations; it++) {
+            SearchProgress.beat(); // the previous simulation ended (or the search started): the safeguard's heartbeat
             String forced = null;
             if (halving != null) {
                 forced = halving.next(root);

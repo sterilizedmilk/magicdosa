@@ -43,6 +43,8 @@ public final class LiveShadow implements ShadowGame.Live {
     private static final AtomicInteger RUNNING = new AtomicInteger();
     /** Safeguard against a hung shadow (never a decision budget): the stream thread stops waiting after this. */
     private final long HANG_MS = Long.getLong("magicdosa.shadowHangMs", 600_000);
+    /** Simulations the shadow's searches finished (SearchProgress): the hang safeguard fires only while it stands still. */
+    private final java.util.concurrent.atomic.AtomicLong progress = new java.util.concurrent.atomic.AtomicLong();
 
     /** Totals over the games of this JVM (for the agent-core summary line). */
     private static final Stats TOTAL = new Stats();
@@ -249,12 +251,20 @@ public final class LiveShadow implements ShadowGame.Live {
             answered = false;
             lock.notifyAll();
             // safeguard only (2026-11-24 directive): it never picks a decision; a game where it fires is marked
-            // outside the reproducibility guarantee
+            // outside the reproducibility guarantee. It fires after HANG_MS without progress: a search that finished a
+            // simulation since the last look is working, however long the whole search takes (SearchProgress)
             long deadline = System.currentTimeMillis() + HANG_MS;
+            long seen = progress.get();
             while (!answered && !shadowDone) {
                 long left = deadline - System.currentTimeMillis();
                 if (left <= 0) {
-                    return null; // hung: handled outside the lock
+                    long now = progress.get();
+                    if (now == seen) {
+                        return null; // hung: handled outside the lock
+                    }
+                    seen = now;
+                    deadline = System.currentTimeMillis() + HANG_MS;
+                    continue;
                 }
                 lock.wait(left);
             }
@@ -725,6 +735,7 @@ public final class LiveShadow implements ShadowGame.Live {
 
     /** The shadow thread: plays the shadow game and hands its result over. */
     private void runShadow() {
+        magicdosa.agent.search.SearchProgress.set(progress); // the hang safeguard's heartbeat from this thread's searches
         ShadowGame.Result r;
         long t0 = magicdosa.agent.Timing.start(); // measurement only: the shadow thread from start to end
         String detail = null;
