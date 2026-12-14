@@ -1098,6 +1098,13 @@ public final class ShadowGame {
                 throw new Unwind("test: skip to turn " + skipTestTo, Unwind.Kind.NEXT_TURN, skipTestTo - 1);
             }
             GameRecord.Snapshot real = shadowRecovery.snapshotOfTurn(turn);
+            if (real == null && rec.gameOver != null && rec.gameOver.getReason() == magicdosa.protocol.v1.GameEndReason.GAME_END_REASON_TIME
+                    && turn > rec.gameOver.getTurns()) {
+                // the match clock ended the real game before this turn started (cover2 12-14, Azorius mirrors: turn 25's
+                // untap was recorded, then the game was over on time): the shadow ends where the record does, without a
+                // turn-start comparison the real game never made or a replay of a turn it never played
+                throw new Unwind("the real game ended on time", Unwind.Kind.END);
+            }
             result.snapshots++;
             shadowRecovery.lastComparedTurn = turn;
             if (real == null) {
