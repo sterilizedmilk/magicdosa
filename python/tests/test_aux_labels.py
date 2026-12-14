@@ -83,13 +83,20 @@ def test_finetune_with_aux_heads(table, config, tmp_path):
     out = tmp_path / "out"
     finetune.main(["--runs", str(d), "--init", str(init), "--out", str(out), "--val", "0.25", "--test", "0.25",
                    "--batch", "16", "--threads", "1", "--epochs", "0.5", "--value-target", "mc",
-                   "--aux-life-weight", "0.1", "--aux-match-weight", "0.25"])
+                   "--aux-life-weight", "0.1", "--aux-match-weight", "0.25",
+                   "--allow-empty-heads"])   # the fixture predates the opponent labels and has no policy row
     events = [json.loads(x) for x in (out / "log.jsonl").read_text().splitlines()]
     assert any(e["event"] == "aux" for e in events)
     ck = torch.load(str(out / "best.pt"), map_location="cpu")
     assert ck["config"]["aux_life"] and ck["config"]["aux_match"]
     net, _ = finetune.load_net(out / "best.pt")
     assert hasattr(net, "life") and hasattr(net, "match")
+
+
+def test_a_weighted_head_without_labelled_rows_is_refused():
+    finetune.check_head_rows({"policy": (1.0, 5), "aux_life": (0.0, 0)})
+    with pytest.raises(SystemExit, match="aux_opp_next"):
+        finetune.check_head_rows({"policy": (1.0, 5), "aux_opp_next": (0.1, 0)})
 
 
 def _with_opp_labels(table):

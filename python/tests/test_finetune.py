@@ -251,7 +251,8 @@ def test_main_with_league_config(table, config, tmp_path):
     out = tmp_path / "out"
     finetune.main(["--league-config", str(cfg), "--exclude", str(ex), "--runs", str(d), "--init", str(init),
                    "--out", str(out), "--val", "0.3", "--test", "0.3", "--batch", "16", "--threads", "1",
-                   "--value-target", "mc"])   # the test shards have no turn-boundary rows
+                   "--value-target", "mc",    # the test shards have no turn-boundary rows
+                   "--allow-empty-heads"])     # nor opponent labels or policy rows
     start = json.loads((out / "log.jsonl").read_text().splitlines()[0])
     assert start["args"]["epochs"] == 0.5 and start["args"]["lr"] == 1e-3 and start["args"]["balance_matchups"]
     assert start["args"]["weight_decay"] == 1e-4 and start["excluded_holdout_shards"] == 1

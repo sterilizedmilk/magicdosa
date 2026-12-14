@@ -38,7 +38,7 @@ import json
 import time
 import zlib
 from pathlib import Path
-from typing import Dict, Iterable, List, Optional, Sequence
+from typing import Dict, Iterable, List, Optional, Sequence, Tuple
 
 import numpy as np
 
@@ -120,6 +120,15 @@ def matchup(table) -> str:
     return f"{m.get('our_deck', '?')} vs {m.get('opponent_deck', '?')}"
 
 
+def check_head_rows(heads: Dict[str, Tuple[float, int]]) -> None:
+    """Refuses to train when a head with a weight has no labelled training row (it would not learn, without an error).
+    `heads`: name -> (loss weight, labelled rows)."""
+    empty = sorted(name for name, (weight, rows) in heads.items() if weight > 0 and rows == 0)
+    if empty:
+        raise SystemExit(f"no labelled training row for: {', '.join(empty)}; "
+                         "set that head's weight to 0 or pass --allow-empty-heads")
+
+
 def load(paths: Sequence[Path], protocols: Sequence[int], mix: Dict[str, int] | None = None,
          matchups: List[str] | None = None, games: List[int] | None = None, keys: List[str] | None = None,
          runs: Sequence[Path | str] = ()):
@@ -142,6 +151,9 @@ def load(paths: Sequence[Path], protocols: Sequence[int], mix: Dict[str, int] | 
         for path, t in zip(paths, tables):
             keys.extend([match_key_of(Path(path), runs)] * t.num_rows)
     common = [c for c in tables[0].column_names if all(c in t.column_names for t in tables)]
+    lost = sorted({c for t in tables for c in t.column_names if c.startswith("lbl_")} - set(common))
+    if lost:   # shards.read_shard must fill a new label column for older shards, or the buffer loses it unnoticed
+        raise shards.VersionMismatch(f"label columns only some shards carry would be dropped: {lost}")
     return imitation.concat([t.select(common) for t in tables])
 
 
@@ -667,6 +679,8 @@ def main(argv: Iterable[str] | None = None) -> None:
     p.add_argument("--aux-opp-hand-weight", type=float, default=0.1,
                    help="user 12-14: weight of the training-only opponent hidden-hand head (0: no head)")
     p.add_argument("--seed", type=int, default=1)
+    p.add_argument("--allow-empty-heads", action="store_true",
+                   help="train although a head with a weight has no labelled row (buffers older than its labels)")
     p.add_argument("--allow-no-explore-mulligan", action="store_true",
                    help="train on self-play runs that did not play the league's exploration mulligans (2026-12-13 check)")
     if known.league_config:
@@ -753,9 +767,19 @@ def main(argv: Iterable[str] | None = None) -> None:
     write({"event": "value_target", **spec.to_json(), "target_net": vt_net if vprime is not None else None,
            "boundary_rows": int(shards.boundary_rows(tables["train"]).sum())})
     net, _ = load_net(a.init, features)
+    heads = {"policy": (a.policy_weight, int(policy_mask(tables["train"], train_rows, target).sum())),
+             "value": (a.value_weight, int(vt[1].sum()))}
     if use_aux:
         from .model import add_aux_heads
         from . import aux_labels
+        heads.update(
+            aux_life=(a.aux_life_weight, int((~np.isnan(aux["life"][:, 0])).sum())),
+            aux_match=(a.aux_match_weight, int((~np.isnan(aux["match"])).sum())),
+            aux_opp_next=(a.aux_opp_next_weight, int((aux["opp_next"][:, 0] > 0).sum())),
+            aux_opp_hand=(a.aux_opp_hand_weight, int(aux_labels.opp_hand_valid(tables["train"]).sum())))
+    if not a.allow_empty_heads:
+        check_head_rows(heads)
+    if use_aux:
         add_aux_heads(net, a.aux_life_weight > 0, a.aux_match_weight > 0, a.aux_opp_next_weight > 0,
                       a.aux_opp_hand_weight > 0)
         write({"event": "aux", "life_rows": int((~np.isnan(aux["life"][:, 0])).sum()),
