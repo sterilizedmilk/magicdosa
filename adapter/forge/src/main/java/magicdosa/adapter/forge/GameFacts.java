@@ -468,6 +468,9 @@ final class GameFacts {
         }
         List<Card> lib = libraryOf(c);
         int idx = lib.indexOf(c);
+        if (idx < 0) {
+            return null; // the card names a library that does not hold it: no known place (seen in a shadow copy)
+        }
         // a place counted from the top (bottom) holds while the seat knows every card above (below) it: Forge's Dig
         // puts the cards it does not take on the bottom in a random order inside the library, without a move the
         // session sees, and a card known on top before is then somewhere the seat does not know
