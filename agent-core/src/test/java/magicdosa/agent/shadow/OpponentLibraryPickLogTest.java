@@ -22,7 +22,7 @@ import org.junit.jupiter.api.Test;
 class OpponentLibraryPickLogTest {
 
     /** A leaf network that knows nothing: every request is worth 0.5 to the seat asked. */
-    private static final class FlatNetwork implements magicdosa.agent.model.Evaluator {
+    static final class FlatNetwork implements magicdosa.agent.model.Evaluator {
         @Override
         public Evaluation evaluate(DecisionRequest request, List<Integer> candidates, List<Integer> chosen) {
             float[] p = new float[candidates.size()];
@@ -46,7 +46,8 @@ class OpponentLibraryPickLogTest {
         searchedWithoutFailures("se12-gen1a-66-g2-t7.pb.gz", 56);
     }
 
-    private static void searchedWithoutFailures(String log, long root) throws Exception {
+    /** The search at decision {@code root} of the log ran with no failed simulation. */
+    static void searchedWithoutFailures(String log, long root) throws Exception {
         DecisionResponse r = RealRootLifePaymentTest.searchRoot(log, root, true, new FlatNetwork(), "flat");
         assertNotNull(r, "the root was not searched");
         assertTrue(r.getStepsCount() > 0 && r.getSteps(0).getMethod().hasRan(), "no search ran: " + r);
