@@ -767,3 +767,57 @@ def test_multideck_holdout_gets_no_exploration_mulligans(root, monkeypatch):
     loop.Loop(root, executor=f).make_multideck_holdout()
     hold = [j for k, j in f.calls if k == "selfplay"]
     assert hold and all(not league.explore_mulligan_props(j["argv"]) for j in hold)
+
+
+def _register_cand(root, tmp_path, name="gen1a"):
+    lg = league.League(root)
+    pt, onnx = tmp_path / f"{name}.pt", tmp_path / f"{name}.onnx"
+    pt.write_bytes(b"pt")
+    onnx.write_bytes(b"onnx")
+    league.register(lg, name, str(pt), str(onnx), "abc123")  # a candidate, not the champion
+    return lg
+
+
+def _set_selfplay(root, **kv):
+    cfg = json.loads((root / "league.json").read_text())
+    cfg.setdefault("selfplay", {}).update(kv)
+    (root / "league.json").write_text(json.dumps(cfg))
+
+
+def test_selfplay_model_gen_default_is_the_champion(root):
+    lp = loop.Loop(root, executor=Fake())
+    assert lp.selfplay_player() == "gen0"
+    assert sum("gen0" in p and "leafModel" in p for p in lp.selfplay_plan()["props"]) == 2
+
+
+def test_selfplay_model_gen_plays_the_self_play_games_only(root, tmp_path):
+    lg = _register_cand(root, tmp_path)
+    _set_selfplay(root, model_gen="gen1a", props=["-Dmagicdosa.search.gumbelNoise=true"])
+    lp = loop.Loop(root, executor=Fake())
+    assert lp.selfplay_player() == "gen1a" and lp.champion == "gen0"
+    props = lp.selfplay_plan()["props"]
+    assert sum("gen1a" in p and "leafModel" in p for p in props) == 2 and not any("gen0" in p and "leafModel" in p for p in props)
+    hold = lp.play_plan(10, "holdout-gen0", lp.holdout_dir(), "hgen0-", reserved="holdout")  # holdouts stay champion
+    assert sum("gen0" in p and "leafModel" in p for p in hold["props"]) == 2
+    assert lp.run(until="collect") == "input-coverage"
+    st = json.loads((root / "loop" / lp.gen / "state.json").read_text())
+    assert st["steps"]["selfplay"]["player"] == "gen1a"
+    lg = league.League(root)
+    assert [e["generation"] for e in lg.state["selfplay"]] == ["gen1a"]  # the buffer records who played
+    assert lg.state["champion"] == "gen0"
+
+
+def test_selfplay_model_gen_gets_the_champions_prior_health_refusal(root, tmp_path):
+    lg = _register_cand(root, tmp_path)
+    (lg.gen_dir("gen0") / "prior-health.json").write_text(json.dumps({"passed": True, "time": "t"}))  # champion passed
+    _set_selfplay(root, model_gen="gen1a", props=["-Dmagicdosa.search.prior=policy"])
+    with pytest.raises(loop.StepFailed, match="prior=policy refused: gen1a has no prior-health verdict"):
+        loop.Loop(root, executor=Fake()).selfplay_plan()
+    (lg.gen_dir("gen1a") / "prior-health.json").write_text(json.dumps({"passed": True, "time": "t"}))
+    assert "-Dmagicdosa.search.prior=policy" in loop.Loop(root, executor=Fake()).selfplay_plan()["props"]
+
+
+def test_selfplay_model_gen_unregistered_fails_loudly(root):
+    _set_selfplay(root, model_gen="nope")
+    with pytest.raises(loop.StepFailed, match="selfplay.model_gen 'nope' is not a registered generation"):
+        loop.Loop(root, executor=Fake()).selfplay_plan()
