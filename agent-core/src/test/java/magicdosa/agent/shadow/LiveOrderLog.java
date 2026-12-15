@@ -23,7 +23,7 @@ final class LiveOrderLog {
     private LiveOrderLog() {}
 
     /** The seat's shadow follows the log to its end with no decision left without search. */
-    static void followedWithoutSkips(String resource, int seat) throws Exception {
+    static ShadowGame.Result followedWithoutSkips(String resource, int seat) throws Exception {
         List<LogRecord> records = GameRecord.read(Path.of(LiveOrderLog.class.getResource(resource).toURI()));
         LogHeader h = records.get(0).getHeader();
         Hello hello = Hello.newBuilder().setGameId(h.getGameId()).setMatchId(h.getMatchId()).setGameNumber(h.getGameNumber())
@@ -75,6 +75,7 @@ final class LiveOrderLog {
             ShadowGame.Result result = shadow.stopAndResult();
             assertEquals(0, shadow.stats().shadowErrors, "shadow errors; first: " + shadow.shadowErrorLine());
             assertEquals(List.of(), skipped, "decisions without search; samples: " + (result == null ? "none" : result.samples));
+            return result;
         } finally {
             ShadowGame.FOLLOW = null;
             ShadowGame.SEARCH_ONLY = null;

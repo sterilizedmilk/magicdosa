@@ -1546,6 +1546,11 @@ public final class ShadowGame {
         extendRecord();
         for (Player p : game.getRegisteredPlayers()) {
             shadowLibrary.departuresOnTop(game.getRegisteredPlayers().indexOf(p), real.getAppliedSeq());
+            // and, as before the decision, the cards the viewer was looking at keep their places above them: the answered
+            // effect still holds the library's top (Birthing Ritual's seven), and a later draw put on top of them went to
+            // the bottom in their last one's stead, which then stayed on top, known there, where the real game has it in
+            // the bottom group (gen1a 101-g2 turn 13, 128-g2 turn 12: the turn start differed, rebuilt or skipped)
+            shadowLibrary.knownPositions(game.getRegisteredPlayers().indexOf(p), real.getObservation());
         }
     }
 
