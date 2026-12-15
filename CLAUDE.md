@@ -137,7 +137,7 @@ vocab 3). 최종 게이트 fin4: 16조합×60 네 가지(순수 Forge AI, 결정
 https://claude.ai/artifact/NRbTKugmT5UTSKjephvyod
 
 3단계(탐색, IS-MCTS) 완료(2026-11-29 승인, main 79c26b4, protocol 20 / encoder 5 / vocab 3 / shard schema 3).
-4단계 준비 중 현재 main(12-14): protocol 51(변경 이력은 `Versions.PROTOCOL` 주석; 50 payOrNot 공개, 51 매치 가치 스위치·딜별 가치 분포 기록) / encoder 13(encoder 12의 매치 시계, 부여·제거된 능력, 선택 제약, 상대 덱 토큰의 카드별 손패 사전확률에 더해 '낼 수 있음' 입력이 정적 시전 잠금(Teeg, Voice of Victory 등)을 Forge 검사로 반영하고 보호 색을 속성으로 낸다; `docs/encoder.md`) / vocab 8(12-14, 75장 사이드 키, `k:protection:<색>`) / model 5(매치 가치 헤드 자리; 상대 다음 수·손패 헤드는 가중치 0.1로 학습) / shard schema 19. 출발 모델은 start-noaux(encoder 13·vocab 8·model 5로 다시 낸 `-m5` 파일, 출력 동일). 매치 가치(`magicdosa.search.leafValue`)는 기본 game. encoder 12 샤드는 읽기 호환(12-14 사용자 결정). 1세대 자가 대국은 무작위 사이드보딩을 쓴다. encoder 11 모델(gen1)은 거부되며 `magicdosa.widen`으로 넓혀 쓴다, Forge는 최신 master에
+4단계 준비 중 현재 main(12-15): protocol 52(변경 이력은 `Versions.PROTOCOL` 주석; 50 payOrNot 공개, 51 매치 가치 스위치·딜별 가치 분포 기록, 52 스택이 빈 뒤 끊는 플레이아웃 스위치 기록) / encoder 13(encoder 12의 매치 시계, 부여·제거된 능력, 선택 제약, 상대 덱 토큰의 카드별 손패 사전확률에 더해 '낼 수 있음' 입력이 정적 시전 잠금(Teeg, Voice of Victory 등)을 Forge 검사로 반영하고 보호 색을 속성으로 낸다; `docs/encoder.md`) / vocab 8(12-14, 75장 사이드 키, `k:protection:<색>`) / model 5(매치 가치 헤드 자리; 상대 다음 수·손패 헤드는 가중치 0.1로 학습) / shard schema 20. 출발 모델은 start-noaux(encoder 13·vocab 8·model 5로 다시 낸 `-m5` 파일, 출력 동일). 매치 가치(`magicdosa.search.leafValue`)는 기본 game. encoder 12 샤드는 읽기 호환(12-14 사용자 결정). 1세대 자가 대국은 무작위 사이드보딩을 쓴다. encoder 11 모델(gen1)은 거부되며 `magicdosa.widen`으로 넓혀 쓴다, Forge는 최신 master에
 로컬 패치 커밋 bb13cb2(2.0.17-SNAPSHOT, 게임별 ID 카운터·`AiCache`; `forge-patches/`로 재생성, 로컬 전용이라 `git submodule update`만으로는
 못 받는다). Forge 2.0.16 시절의 기준선·시드 결과는 이어지지 않는다. encoder 6은 전투 계산 특징값
 `CombatSummary`(11-29 지시 2번), encoder 7은 입력 보강(결정 맥락 토큰, 쓸 수 있는 마나, 현재 특성, 속성 목록; `docs/encoder.md`),
@@ -157,7 +157,9 @@ https://claude.ai/artifact/X9GiZ2yndHnp2bYKHTea1i
   턴 안 트리 출구는 정책 헤드로 턴 끝까지 두고 평가한다(턴 플레이아웃, 12-05 F4 수정). 플레이아웃은 임시 보조 장치로,
   학습하면서 끈다(12-14: 끈 쪽 같은 시간·같은 예산 h2h 모두 실패). 1요청·2요청 상한도 같은 시간 h2h에서 실패했지만(이젯 미러),
   4단계 1세대 자가 대국은 판 수를 늘리려고 1요청 상한(`setup-v8.sh <build> 1`)으로 둔다(12-15 사용자 결정; 중간 점검에서 야그모스
-  콤보 마무리·이긴 국면 전환을 확인). 보조 장치는 세대마다 다시 잰다.
+  콤보 마무리·이긴 국면 전환을 확인). 새 2라운드(e12-gen1b)부터 상한은
+  스택이 빌 때까지 기다렸다 끊는다(`-Dmagicdosa.search.turnPlayoutCutQuiet=true`, 12-15 사용자 결정; 해결 도중 평가가 빈 보드
+  Solitude 같은 헛수를 만들었다). 보조 장치는 세대마다 다시 잰다.
 - 구현 메모는 `docs/search.md`, 성능은 `docs/search-perf.md`, 신경망 추론은 `docs/inference.md`.
 - 실행: `--policy search --budget-per-candidate 12 --budget-multiplier 1|2|4`(예산은 시뮬레이션 수, 시간 아님).
 - 지평선(다음 턴 시작)은 실행 속도를 위한 임시 설정이다(2026-11-26 사용자 결정). 플레이 성능을 해치므로 영구 정책으로

@@ -85,6 +85,8 @@ class ShardSearchStatsTest {
             .setDealValues(magicdosa.protocol.v1.DealValues.newBuilder().setCount(5).setMean(0.6f).setVariance(0.24f)
                 .setBelowHalf(0.4f).setAboveHalf(0.6f).setExtreme(1f))
             .setNodeKey(magicdosa.protocol.v1.SearchNodeKey.SEARCH_NODE_KEY_CANONICAL).setDepthMean(2.5f).setDepthMax(4)
+            .setTurnPlayout(magicdosa.protocol.v1.TurnPlayout.TURN_PLAYOUT_POLICY).setTurnPlayoutMaxRequests(1)
+            .setTurnPlayoutCutQuiet(true)
             .setLeafModel("m.onnx").setLeafModelSha256("0123456789abcdef")).build();
         Method stopped = Method.newBuilder().setSkipped(SearchSkipReason.SEARCH_SKIP_REASON_SHADOW_STOPPED).build();
         Path file = w.write(Hello.newBuilder().setGameId("g1").setMatchId("m1").setGameNumber(1).build(), List.of(
@@ -131,6 +133,11 @@ class ShardSearchStatsTest {
             assertEquals(1, ((IntVector) root.getVector("search_copy_knowledge")).get(0));
             assertEquals(0, ((IntVector) root.getVector("search_copy_knowledge")).get(1));
             assertEquals(1, ((IntVector) root.getVector("search_common_deals")).get(0)); // shard schema 16
+            // shard schema 20 (protocol 52): the turn playout's cap and where it cuts, -1 / 0 without search
+            assertEquals(1, ((IntVector) root.getVector("search_playout_max_requests")).get(0));
+            assertEquals(-1, ((IntVector) root.getVector("search_playout_max_requests")).get(1));
+            assertEquals(1, ((IntVector) root.getVector("search_playout_cut_quiet")).get(0));
+            assertEquals(0, ((IntVector) root.getVector("search_playout_cut_quiet")).get(1));
             // shard schema 19 (docs/value-shape.md): the per-deal value spread, 0 / NaN without search or record
             assertEquals(5, ((IntVector) root.getVector("search_deals_n")).get(0));
             assertEquals(0, ((IntVector) root.getVector("search_deals_n")).get(1));

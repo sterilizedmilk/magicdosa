@@ -45,7 +45,7 @@ public final class IsMcts {
     public static volatile double THROUGH_PASS;
     public static volatile boolean THROUGH_SUB;
     public static volatile int K_PROBE;
-    public static volatile int BUDGET_PROBE = 1;
+    public static volatile double BUDGET_PROBE = 1;
     private static final int THROUGH_MAX = 30;
 
     /** One tree level: prior masses over the offered actions (NaN unknown), the pick, and whether it was walked through. */
@@ -53,8 +53,11 @@ public final class IsMcts {
             double topPrior, String picked, boolean pickedPass, boolean through, long visits) {
     }
 
-    /** One simulation: its levels from the root on, the node it would expand next (null: the horizon or game over). */
-    public record LevelTrace(int rootSeat, List<TraceLevel> levels, TraceLevel exit, double value) {
+    /**
+     * One simulation: the root action's index and the halving round it ran in, the network's value of the root, the levels
+     * from the root on, and the node it would expand next (null: the horizon or game over).
+     */
+    public record LevelTrace(int rootSeat, int arm, int round, double rootNet, List<TraceLevel> levels, TraceLevel exit, double value) {
     }
 
     private final SearchConfig config;
@@ -190,7 +193,7 @@ public final class IsMcts {
                 representatives.add(a);
             }
         }
-        long fullBudget = config.budgetFor(representatives.size()) * BUDGET_PROBE;
+        long fullBudget = Math.round(config.budgetFor(representatives.size()) * BUDGET_PROBE);
         if (config.gumbel() != null && budgetMultiplier != 1.0) {
             fullBudget = Math.max(1, Math.round(fullBudget * budgetMultiplier));
         }
@@ -317,7 +320,8 @@ public final class IsMcts {
             }
             var levelTrace = LEVEL_TRACE;
             if (levelTrace != null) {
-                levelTrace.accept(new LevelTrace(root.seat, List.copyOf(walk.levels),
+                levelTrace.accept(new LevelTrace(root.seat, rootActions.indexOf(rootAction),
+                    halving == null ? 0 : halving.round, game.rootValue(), List.copyOf(walk.levels),
                     walk.exit == null ? null : walk.level(walk.created, walk.exit, -1, false), v));
             }
             for (int i = 0; i < walk.path.size(); i++) {

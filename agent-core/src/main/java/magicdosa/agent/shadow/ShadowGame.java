@@ -322,8 +322,9 @@ public final class ShadowGame {
     static volatile java.util.Set<Long> SEARCH_ONLY;
 
     /**
-     * Measurement only (with {@link #FOLLOW}; DepthProbe): runs the searches of a followed request in place of the one
-     * search, given the request and the search, and returns the answer to play. Null: one search.
+     * Measurement only (with {@link #FOLLOW}; PlayoutCutCompare): runs the searches of a followed request in place of the
+     * one search, given the request and the search (it may search the same root many times, with other settings or
+     * seeds), and returns the answer to play. Null: one search.
      */
     static volatile java.util.function.BiFunction<DecisionRequest, java.util.function.Function<DecisionRequest, DecisionResponse>,
         DecisionResponse> SEARCHES;

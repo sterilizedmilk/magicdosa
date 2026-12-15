@@ -751,6 +751,21 @@ def test_search_props_go_on_every_search_mode_side(lg, tmp_path):
         league.gen0_runs(lg, "gen3", tmp_path / "runs")
 
 
+def test_the_quiet_playout_cut_goes_where_the_cap_goes(lg, tmp_path):
+    # 2026-12-15 (protocol 52): the cap and the quiet cut together in search.props: both sides of the promotion, every
+    # search side of the benchmark, gates and acceptance; the full-budget check lets them through as it does the cap
+    cap, quiet = "search.turnPlayoutMaxRequests=1", "search.turnPlayoutCutQuiet=true"
+    lg.config["search"] = {"props": ["-Dmagicdosa." + cap, "-Dmagicdosa." + quiet]}
+    p = league.plan(lg, "gen4", tmp_path / "runs")
+    runs = p + league.gen0_runs(lg, "gen3", tmp_path / "runs") \
+        + league.gate_plan(lg, "gen4", tmp_path / "runs", check=False)
+    league.check_full_budget(runs, "test")
+    for side in ("A", "B"):
+        s = f"-Dmagicdosa.side{side}.magicdosa."
+        assert s + cap in p[0]["props"] and s + quiet in p[0]["props"]
+        assert all((s + cap in r["props"]) == (s + quiet in r["props"]) for r in runs)
+
+
 def test_gen0_acceptance_health_held_until_a_person_accepts_it(lg, tmp_path):
     runs = tmp_path / "runs"
     plan = league.gen0_runs(lg, "gen3", runs)

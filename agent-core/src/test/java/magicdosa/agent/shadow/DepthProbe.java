@@ -35,11 +35,11 @@ import java.util.TreeSet;
  * simulation. Run with forge-gui as the working directory and the search's properties, carry off.
  */
 public final class DepthProbe {
-    record Variant(String name, double pass, boolean sub, SearchHorizon horizon, int k, int mult, long salt) {
+    record Variant(String name, double pass, boolean sub, SearchHorizon horizon, int k, double mult, long salt) {
         static Variant of(String s) {
             String[] p = s.split(":");
             return new Variant(p[0], Double.parseDouble(p[1]), p[2].equals("1"),
-                p[3].equals("-") ? null : SearchConfig.horizonNamed(p[3]), Integer.parseInt(p[4]), Integer.parseInt(p[5]),
+                p[3].equals("-") ? null : SearchConfig.horizonNamed(p[3]), Integer.parseInt(p[4]), Double.parseDouble(p[5]),
                 Long.parseLong(p[6]));
         }
     }
@@ -181,9 +181,9 @@ public final class DepthProbe {
         }
     }
 
-    /** value, then the levels and the exit node: type/step/turn/seat/mine/stack/flags/offered/pass/top/visits/pick. */
+    /** value, root arm, round, root net value, then the levels and the exit node: type/step/turn/seat/mine/stack/flags/offered/pass/top/visits/pick. */
     private static String sim(IsMcts.LevelTrace t) {
-        StringBuilder b = new StringBuilder(String.format(java.util.Locale.ROOT, "%.4f", t.value()));
+        StringBuilder b = new StringBuilder(String.format(java.util.Locale.ROOT, "%.5f\t%d\t%d\t%.5f", t.value(), t.arm(), t.round(), t.rootNet()));
         for (IsMcts.TraceLevel l : t.levels()) {
             b.append('\t').append(one(l, t.rootSeat()));
         }
