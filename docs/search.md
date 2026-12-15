@@ -892,10 +892,16 @@ valued there.
 - A game that ends on the way is valued exactly. Mana payment stays delegated, as everywhere in a copy.
 - In-turn exits no longer reach the combat leaf. Without a horizon, the playout still ends at the turn boundary.
 
-**Switches**, recorded as `SearchRun.turn_playout` and `turn_playout_max_requests`; not in the shards:
+**Switches**, recorded as `SearchRun.turn_playout` and `turn_playout_max_requests` (in the shards from schema 20):
 - `-Dmagicdosa.search.turnPlayout=policy` (the default) or `off` (protocol 38's way).
 - `-Dmagicdosa.search.turnPlayoutMaxRequests=N` sets the playout's length: after N requests the network values the
   request asked. 0, the default, means no cap.
+- `-Dmagicdosa.search.turnPlayoutCutQuiet=true` (2026-12-15, default off): with a cap, the cut waits for a priority or
+  combat declaration with an empty stack, the policy head answering until then, so the network never values a spell or
+  an evoke sacrifice that has not resolved. What ends the wait: the turn boundary, the game's end, or
+  `turnPlayoutQuietWaitMax` requests (50, then cut in place, counted "turn playout: quiet wait over"). Recorded as
+  `SearchRun.turn_playout_cut_quiet` (protocol 52) and in the shards (schema 20: `search_playout_max_requests`,
+  `search_playout_cut_quiet`; older shards read -1, not recorded, and 0).
 
 **Measured** (12-05) on the 50 F1 roots: 48 with a land offered, 2 attack roots. The search used 12 per candidate, 1×,
 Gumbel, noise off, reproducible mode, leaf gen0-c305. The F1 logs predate protocol 36, and main's shadow matches none of

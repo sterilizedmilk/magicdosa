@@ -334,6 +334,8 @@ public final class SearchResult {
             .setTurnPlayout(recordedTurnPlayout())
             .setTurnPlayoutMaxRequests(recordedTurnPlayout() == magicdosa.protocol.v1.TurnPlayout.TURN_PLAYOUT_POLICY
                 ? ForgeSearchGame.TURN_PLAYOUT_MAX_REQUESTS : 0)
+            .setTurnPlayoutCutQuiet(recordedTurnPlayout() == magicdosa.protocol.v1.TurnPlayout.TURN_PLAYOUT_POLICY
+                && ForgeSearchGame.TURN_PLAYOUT_MAX_REQUESTS > 0 && ForgeSearchGame.TURN_PLAYOUT_CUT_QUIET)
             .setReducedBudget(reducedBudget()).setFullBudget(fullBudget)
             .setFullBudgetP(randomization == null ? 0f : (float) randomization.fullP())
             .setReducedBudgetFraction(randomization == null ? 0f : (float) randomization.reducedFraction())

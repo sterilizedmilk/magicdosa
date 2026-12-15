@@ -57,7 +57,7 @@ public final class ShardWriter {
 
     private static final List<String> INT_COLS = List.of("game_number", "seat", "acting_seat", "decision_type", "step",
         "steps", "bundle_step", "decider", "prior", "search_skip_reason", "search_rollout", "search_horizon", "search_leaf_evaluation", "search_status", "search_tree_reuse", "kill_check", "kill_check_approximate", "search_algorithm", "search_gumbel_noise", "not_teacher_choice", "payment_format",
-        "search_gumbel_k", "search_q_normalize", "search_combat_leaf", "search_root_arms", "search_copy_knowledge", "search_node_key", "search_depth_max", "search_leaf_view", "search_carry", "search_common_deals", "search_leaf_value", "search_deals_n", "lbl_opp_next_kind", "lbl_opp_next_card", "lbl_opp_next_key", "lbl_opp_hand_valid", "row_kind", "game_turn", "chosen",
+        "search_gumbel_k", "search_q_normalize", "search_combat_leaf", "search_root_arms", "search_copy_knowledge", "search_node_key", "search_depth_max", "search_leaf_view", "search_carry", "search_common_deals", "search_leaf_value", "search_playout_max_requests", "search_playout_cut_quiet", "search_deals_n", "lbl_opp_next_kind", "lbl_opp_next_card", "lbl_opp_next_key", "lbl_opp_hand_valid", "row_kind", "game_turn", "chosen",
         "mull_hands6", "mull_hands5", "mull_hands4", "mull_cached", "mull_explored",
         "end_reason", "turns", "oov", "lbl_life_ended_1", "lbl_life_ended_2");
     private static final List<String> FLOAT_COLS = List.of("search_c_visit", "search_c_scale", "search_q_floor",
@@ -131,8 +131,11 @@ public final class ShardWriter {
      * search_deals_above, search_deals_extreme (0 / NaN without search), and per candidate of the root step, parallel to
      * cand_visits, CandidateStats.deal_values: cand_deals_n, cand_deals_mean, cand_deals_var (0 / NaN where not
      * recorded). Older shards read 0 and NaN.
+     * 20 (protocol 52, 2026-12-15, docs/search.md): search_playout_max_requests (the turn playout's cap: 0 none, the
+     * playout reached the turn boundary; -1 no search or no turn playout) and search_playout_cut_quiet (1: the capped
+     * playout was valued only with nothing unresolved). Older shards read -1 (not recorded) and 0.
      */
-    public static final int SHARD_SCHEMA_VERSION = 19;
+    public static final int SHARD_SCHEMA_VERSION = 20;
 
     /** {@code row_kind}: a decision step. */
     public static final int ROW_DECISION = 0;
@@ -574,6 +577,10 @@ public final class ShardWriter {
         r.put("search_common_deals", run != null && run.getCommonDeals() ? 1 : 0); // shard schema 16 (protocol 48)
         r.put("search_leaf_value", run == null ? 0 : run.getLeafValueValue()); // shard schema 18 (protocol 51)
         r.put("search_match_leverage", run == null ? 0f : run.getMatchLeverage()); // shard schema 18 (protocol 51)
+        // shard schema 20 (protocol 52): where the turn playout was cut; a run before protocol 39 has no turn playout
+        r.put("search_playout_max_requests", run == null || run.getTurnPlayout()
+            != magicdosa.protocol.v1.TurnPlayout.TURN_PLAYOUT_POLICY ? -1 : run.getTurnPlayoutMaxRequests());
+        r.put("search_playout_cut_quiet", run != null && run.getTurnPlayoutCutQuiet() ? 1 : 0);
         // shard schema 19 (protocol 51, docs/value-shape.md): the per-deal value spread, recording only
         boolean deals = run != null && run.hasDealValues() && run.getDealValues().getCount() > 0;
         r.put("search_deals_n", deals ? run.getDealValues().getCount() : 0);

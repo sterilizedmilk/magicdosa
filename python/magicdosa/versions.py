@@ -1,6 +1,8 @@
 """Versions checked against agent-core. Keep in step with magicdosa.protocol.Versions and AgentCore.ENCODER_VERSION."""
 
-PROTOCOL_VERSION = 51
+PROTOCOL_VERSION = 52
+# 52 (2026-12-15, docs/search.md): SearchRun.turn_playout_cut_quiet (shard schema 20 search_playout_max_requests,
+# search_playout_cut_quiet); protocol 51 and older shards are read as is (cap not recorded, not quiet).
 # 51 (2026-12-14, user decision "매치가치도 미리 넣자", docs/match-value.md): SearchRun.leaf_value, match_leverage (shard
 # schema 18 search_leaf_value, search_match_leverage); protocol 50 and older shards are read as is (game value, leverage 0).
 # 50 (2026-12-14, Rakdos shadow mismatches): an agent seat's "payOrNot" answer (a cost of mana alone paid while
@@ -65,7 +67,7 @@ PROTOCOL_VERSION = 51
 # Older protocols whose shards have the same tensors, read without being asked for: 15 (protocol 16 only added
 # LEAF_EVALUATION_NETWORK, a new value of the search_leaf_evaluation column, 2026-11-28) and 16 (protocol 17 added the
 # per-candidate search statistics; read_shard fills their columns for older shards).
-COMPATIBLE_PROTOCOLS = (15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50)
+COMPATIBLE_PROTOCOLS = (15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51)
 # Shard layout (schema metadata shard_schema_version; agent-core ShardWriter.SHARD_SCHEMA_VERSION). A shard without it
 # is 1. 2 (protocol 17): search_status, search_root_value, cand_visits, cand_q, cand_prior, search_tree_reuse,
 # search_inherited_visits, kill_check (0 not checked, 1 none, 2 confirmed kill, 3 confirmed death), kill_check_approximate.
@@ -121,7 +123,10 @@ COMPATIBLE_PROTOCOLS = (15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 
 # _key, lbl_opp_hand_hidden, lbl_opp_hand_valid (magicdosa.aux_labels). Older shards: kind 0 (unknown), valid 0.
 # Also (protocol 51, "측정에는 넣자", docs/value-shape.md, recording only): search_deals_n / _mean / _var / _below /
 # _above / _extreme and cand_deals_n / _mean / _var, the spread of the root seat's per-deal simulation values (0 / NaN before).
-SHARD_SCHEMA_VERSION = 19
+# 20 (protocol 52, 2026-12-15): search_playout_max_requests (the turn playout's cap: 0 none, -1 no search, no turn playout
+# or not recorded) and search_playout_cut_quiet (1: the capped playout was valued only with an empty stack). Older
+# shards read -1 (never a guessed cap) and 0.
+SHARD_SCHEMA_VERSION = 20
 # Encoder 6 (2026-11-29, protocol 21): the combat summary columns at the end of 'global' (combat_known first).
 # Encoder 7 (2026-11-29, protocol 25): decision-context token (kind 5), available-mana 'global' columns, current
 # characteristics, mode multi-hot, potential casts, token fallback key, attribute lists (attr_*). docs/encoder.md.

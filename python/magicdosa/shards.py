@@ -158,6 +158,11 @@ def with_schema2_columns(table: pa.Table) -> pa.Table:
     for name in ("search_simulations", "search_failed_sims"):   # 0: not recorded
         if name not in table.column_names:
             table = table.append_column(pa.field(name, pa.int64(), nullable=False), pa.array(np.zeros(n, dtype=np.int64)))
+    # shard schema 20 (protocol 52): the turn playout's cap was not recorded in shards before (-1); no quiet cut existed
+    for name, unknown in (("search_playout_max_requests", -1), ("search_playout_cut_quiet", 0)):
+        if name not in table.column_names:
+            table = table.append_column(pa.field(name, pa.int32(), nullable=False),
+                                        pa.array(np.full(n, unknown, dtype=np.int32)))
     if "search_depth_mean" not in table.column_names:   # tree steps per simulation, not recorded before
         table = table.append_column(pa.field("search_depth_mean", pa.float32(), nullable=False),
                                     pa.array(np.full(n, np.nan, dtype=np.float32)))

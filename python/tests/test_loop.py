@@ -194,6 +194,19 @@ def test_search_props_reach_both_selfplay_sides_and_keep_the_prior_health_refusa
     assert "-Dmagicdosa.sideB.magicdosa.search.prior=policy" in props
 
 
+def test_the_quiet_playout_cut_reaches_both_selfplay_sides(root):
+    # 2026-12-15 (protocol 52): the cap and the quiet cut together in search.props, self-play and holdout alike
+    cfg = json.loads((root / "league.json").read_text())
+    keys = ["search.turnPlayoutMaxRequests=1", "search.turnPlayoutCutQuiet=true"]
+    cfg["search"] = {"props": ["-Dmagicdosa." + k for k in keys]}
+    (root / "league.json").write_text(json.dumps(cfg))
+    lp = loop.Loop(root, executor=Fake())
+    holdout = lp.play_plan(10, "holdout-gen0", lp.holdout_dir(), "hgen0-", reserved="holdout")
+    for plan in (lp.selfplay_plan(), holdout):
+        for side in ("A", "B"):
+            assert all(f"-Dmagicdosa.side{side}.magicdosa.{k}" in plan["props"] for k in keys)
+
+
 @needs_torch
 def test_failure_then_resume_skips_finished_steps(root):
     f = Fake(fail={"magicdosa.finetune"})

@@ -527,6 +527,11 @@ message SearchRun {
   // protocol 51 (2026-12-14 user decision "측정에는 넣자", docs/value-shape.md): the root seat's per-deal simulation
   // values over all simulations of this search (per arm: CandidateStats.deal_values). Recording only.
   DealValues deal_values = 43;
+  // protocol 52 (2026-12-15): with a capped turn playout (turn_playout_max_requests > 0) the network valued the first
+  // request after the cap with nothing unresolved (a priority or combat declaration with an empty stack), the policy
+  // head answering until then (at most 50 requests). false: the request right after the cap, wherever it was, also with a
+  // spell or a trigger on the stack (the default, and protocol 51 and older runs).
+  bool turn_playout_cut_quiet = 44;
 }
 
 // protocol 51 (docs/match-value.md), switch magicdosa.search.leafValue
