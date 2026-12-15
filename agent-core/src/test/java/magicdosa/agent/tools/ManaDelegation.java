@@ -94,6 +94,7 @@ public final class ManaDelegation {
         int isletUsed;          // ... and was used
         final Map<String, Integer> waysCount = new TreeMap<>();
         int pickLost;           // a way left a strict superset of castable hand cards
+        int pickLostHand;       // ... a hand card or pair among the lost (not only an ability of a permanent)
         int pickLostInstant;    // ... an instant / flash card among the lost (the opponent's turn)
         int pickLostCastLater;  // ... and the seat cast a lost card later in the window anyway
         final Map<String, Integer> lostCards = new TreeMap<>();
@@ -295,6 +296,9 @@ public final class ManaDelegation {
         return out;
     }
 
+    /** Cards of the four decks whose activated abilities with a mana cost are used from the hand. */
+    static final Set<String> HAND_ABILITIES = Set.of("Otawara, Soaring City", "Boseiju, Who Endures", "Troll of Khazad-dum");
+
     static List<Item> hand(Observation o, int seat, Scripts scripts) {
         List<Item> out = new ArrayList<>();
         for (GameObject g : o.getObjectsList()) {
@@ -326,11 +330,14 @@ public final class ManaDelegation {
         }
         // activated abilities with a mana cost of the seat's permanents (Fiery Islet's draw, equip, ...)
         for (GameObject g : o.getObjectsList()) {
-            if (g.getZone() != Zone.ZONE_BATTLEFIELD || g.getControllerSeat() != seat) {
-                continue;
-            }
             String name = ManaPaymentSurvey.nameOf(g, scripts);
             if (name == null) {
+                continue;
+            }
+            // an ability used from the hand (channel, landcycling) counts for the card in hand, never on the battlefield
+            boolean fromHand = HAND_ABILITIES.contains(name);
+            if (fromHand ? g.getZone() != Zone.ZONE_HAND || g.getOwnerSeat() != seat
+                    : g.getZone() != Zone.ZONE_BATTLEFIELD || g.getControllerSeat() != seat) {
                 continue;
             }
             List<ScriptCost> costs = scripts.abilityCosts(name);
@@ -345,7 +352,7 @@ public final class ManaDelegation {
                     }
                 }
                 out.add(new Item(name + "#" + g.getId() + " ability" + (costs.size() > 1 ? " " + (k + 1) : ""), g.getOracleId(), true,
-                    specific, generic, costs.get(k).usesSource() ? g.getId() : -g.getId()));
+                    specific, generic, costs.get(k).usesSource() && !fromHand ? g.getId() : -g.getId()));
             }
         }
         return out;
@@ -884,6 +891,7 @@ public final class ManaDelegation {
             t.pickLost++;
             Set<String> lost = new LinkedHashSet<>(better.castable());
             lost.removeAll(actual.castable());
+            t.pickLostHand += lost.stream().anyMatch(x -> !x.contains(" ability")) ? 1 : 0;
             boolean instant = false;
             boolean later = false;
             for (String s : lost) {
@@ -988,7 +996,7 @@ public final class ManaDelegation {
         l.add("  the ways differ in what the hand can still cast: " + t.castMatters + " (" + pct(t.castMatters, t.judged)
             + "); differ in life: " + t.lifeMatters + " (" + pct(t.lifeMatters, t.judged) + ")");
         l.add("  paid way left fewer castable cards than another way: " + t.pickLost + " (" + pct(t.pickLost, t.judged)
-            + "), an instant/flash card among them " + t.pickLostInstant + ", a lost card cast later in the window anyway "
+            + "), a hand card or pair among them " + t.pickLostHand + ", an instant/flash card or ability among them " + t.pickLostInstant + ", a lost card cast later in the window anyway "
             + t.pickLostCastLater);
         l.add("  paid more life than a way leaving the same castable cards: " + t.lifeAvoidable);
         l.add("  trade-off (another way keeps a different castable card): " + t.tradeOff + "; a way paying less life keeps"

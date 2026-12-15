@@ -38,7 +38,7 @@ import java.util.stream.Stream;
  * count as the same answer. Requests are the logged ones with the derived inputs the response kept
  * ({@link CombatFeatures#asEncoded}).
  *
- * <p>Usage: {@code DelegatedDecisions <model.onnx or -> <mana payment: every Nth step, 0 none> <log dir>...}
+ * <p>Usage: {@code DelegatedDecisions <model.onnx or -> <mana payment: every Nth step, 0 none> <cardsfolder> <log dir>...}
  */
 public final class DelegatedDecisions {
     private DelegatedDecisions() {}
@@ -66,7 +66,9 @@ public final class DelegatedDecisions {
         Map<String, Tally> head = new TreeMap<>();
         Map<String, Integer> games = new TreeMap<>();
         int mana = 0;
-        for (int a = 2; a < args.length; a++) {
+        ManaPaymentSurvey.Scripts scripts = new ManaPaymentSurvey.Scripts(Path.of(args[2]));
+        Map<String, Integer> picks = new TreeMap<>();
+        for (int a = 3; a < args.length; a++) {
             List<Path> files;
             try (Stream<Path> s = Files.walk(Path.of(args[a]))) {
                 files = s.filter(p -> p.getFileName().toString().endsWith(".pb.gz")).sorted().toList();
@@ -109,6 +111,14 @@ public final class DelegatedDecisions {
                     }
                     String key = (delegated ? "delegated " : "searched ") + type;
                     judge(net, d, head.computeIfAbsent(key + " | " + (delegated ? method : "all"), k -> new Tally()));
+                    if (delegated && t != DecisionType.DECISION_TYPE_MANA_PAYMENT) {
+                        judge(net, d, head.computeIfAbsent("by card " + type + " " + method + " | " + source(r, scripts), k -> new Tally()));
+                        DecisionRequest q = CombatFeatures.asEncoded(r, d.getResponse());
+                        if (!ForgeSearchGame.nothingFits(q)) {
+                            picks.merge(type + " " + method + " | " + source(r, scripts) + " | Forge AI " + shown(q, d.getAppliedList(), scripts)
+                                + " | head " + shown(q, new NetworkPolicy(net, "head").decide(q).getChosenList(), scripts), 1, Integer::sum);
+                        }
+                    }
                     if (delegated) {
                         judge(net, d, head.computeIfAbsent(key + " | deck " + deck(h, r.getSeat()), k -> new Tally()));
                     }
@@ -121,6 +131,9 @@ public final class DelegatedDecisions {
             .forEach(e -> System.out.printf("%7d  %s%n", e.getValue(), e.getKey()));
         System.out.println("\ndelegated decisions: type | method | deck");
         byDeck.forEach((k, v) -> System.out.printf("%7d  %s%n", v, k));
+        System.out.println("\nmost frequent answers: decision | source | Forge AI's | the head's");
+        picks.entrySet().stream().sorted((x, y) -> y.getValue() - x.getValue()).limit(70)
+            .forEach(e -> System.out.printf("%6d  %s%n", e.getValue(), e.getKey()));
         System.out.println("\npolicy head: n, forced (one answer), judged, agree with the recorded answer, by chance,"
             + " entropy/uniform, mean P(recorded first pick), mean top P, top P > 0.9 on another answer, prior differs/compared");
         head.forEach((k, t) -> System.out.printf(Locale.ROOT,
@@ -128,6 +141,36 @@ public final class DelegatedDecisions {
             k, t.n, t.forced, t.judged, 100.0 * t.agree / Math.max(1, t.judged), 100 * t.chance / Math.max(1, t.judged),
             t.entropy / Math.max(1, t.steps), t.pForge / Math.max(1, t.steps), t.topProb / Math.max(1, t.steps),
             100.0 * t.confidentOther / Math.max(1, t.steps), t.differ, t.compared));
+    }
+
+    static String source(DecisionRequest r, ManaPaymentSurvey.Scripts scripts) {
+        var c = r.getContext();
+        String id = c.hasSpell() ? c.getSpell().getCard().getOracleId() : "";
+        if (id.isEmpty()) {
+            id = r.getObservation().getObjectsList().stream().filter(g -> g.getId() == c.getSourceId()).map(GameObject::getOracleId)
+                .findFirst().orElse("");
+        }
+        return id.isEmpty() ? "-" : scripts.name(id);
+    }
+
+    static String objectName(DecisionRequest r, long id, ManaPaymentSurvey.Scripts scripts) {
+        return r.getObservation().getObjectsList().stream().filter(g -> g.getId() == id)
+            .map(g -> String.valueOf(ManaPaymentSurvey.nameOf(g, scripts))).findFirst().orElse("?");
+    }
+
+    /** The picks by card name or option label. */
+    static String shown(DecisionRequest r, List<Integer> chosen, ManaPaymentSurvey.Scripts scripts) {
+        List<String> out = new ArrayList<>();
+        for (int i : chosen) {
+            Candidate c = r.getCandidates(i);
+            long id = c.hasCardId() ? c.getCardId() : c.hasTarget() ? c.getTarget().getEntityId() : 0;
+            String n = r.getObservation().getObjectsList().stream().filter(g -> g.getId() == id)
+                .map(g -> ManaPaymentSurvey.nameOf(g, scripts)).findFirst().orElse(null);
+            out.add(n != null ? n : c.hasOption() ? "option " + c.getOption().getIndex() + " " + c.getOption().getLabel()
+                : c.hasTriggerSource() ? objectName(r, c.getTriggerSource().getSourceId(), scripts)
+                    + " " + c.getTriggerSource().getAbility().toString().replaceAll("oracle_id: \\S+|\\s+", " ").trim() : c.getActionCase().toString());
+        }
+        return out.toString();
     }
 
     static String deck(LogHeader h, int seat) {
@@ -219,8 +262,13 @@ public final class DelegatedDecisions {
                 double max = s.getCandidateStatsList().stream().mapToDouble(x -> x.getPrior()).max().orElse(0);
                 double sum = s.getCandidateStatsList().stream().mapToDouble(x -> Math.exp(x.getPrior() - max)).sum();
                 double diff = 0;
+                // recorded: (1 - mix) x the policy + mix x uniform; candidates merged into one arm share a logit (left out)
+                if (s.getCandidateStatsList().stream().map(x -> x.getPrior()).distinct().count() < p.length) {
+                    return;
+                }
+                double mix = s.getMethod().getRan().getPriorMix();
                 for (int k = 0; k < p.length; k++) {
-                    diff = Math.max(diff, Math.abs(p[k] - Math.exp(s.getCandidateStats(k).getPrior() - max) / sum));
+                    diff = Math.max(diff, Math.abs((1 - mix) * p[k] + mix / p.length - Math.exp(s.getCandidateStats(k).getPrior() - max) / sum));
                 }
                 t.compared++;
                 t.differ += diff > 0.02 ? 1 : 0;
