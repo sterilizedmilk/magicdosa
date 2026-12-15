@@ -296,7 +296,7 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
      * Prototype (2026-12-15, default off; {@code magicdosa.search.turnPlayoutCutQuiet}): with a cap on the turn playout's
      * length, the cut waits for a quiet request ({@link #quiet}), the policy head answering until then, so the network
      * never values a spell or a triggered ability (an evoke's sacrifice) that has not resolved. The turn boundary still
-     * ends the playout, and so does {@link #QUIET_WAIT_MAX}. Not recorded in SearchRun.
+     * ends the playout, and so does {@link #QUIET_WAIT_MAX}. Recorded as SearchRun.turn_playout_cut_quiet.
      */
     public static volatile boolean TURN_PLAYOUT_CUT_QUIET = Boolean.getBoolean("magicdosa.search.turnPlayoutCutQuiet");
 

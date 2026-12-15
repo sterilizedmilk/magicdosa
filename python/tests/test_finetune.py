@@ -113,6 +113,20 @@ def test_a_newer_shard_schema_is_refused(table, tmp_path):
         shards.read_shard(newer)
 
 
+def test_load_mixes_schema_19_and_20_shards(table, tmp_path):
+    # protocol 52 / shard schema 20: the playout cut's columns; gen1 trains on round 1 (schema 19) with newer shards
+    cols = ["search_playout_max_requests", "search_playout_cut_quiet"]
+    n = table.num_rows
+    base = table.drop_columns([c for c in cols if c in table.column_names])
+    old = write(base, tmp_path / "s19.arrow", protocol_version="51", shard_schema_version="19")
+    for c in cols:
+        base = base.append_column(pa.field(c, pa.int32(), nullable=False), pa.array(np.ones(n, dtype=np.int32)))
+    new = write(base, tmp_path / "s20.arrow", protocol_version="52", shard_schema_version="20")
+    t = finetune.load([old, new], [])
+    assert t.column(cols[0]).to_pylist() == [-1] * n + [1] * n
+    assert t.column(cols[1]).to_pylist() == [0] * n + [1] * n
+
+
 def test_load_drops_columns_only_some_shards_carry(table, tmp_path):
     a = write(table, tmp_path / "a.arrow")
     b = write(table.drop_columns(["search_rollout"]), tmp_path / "b.arrow")

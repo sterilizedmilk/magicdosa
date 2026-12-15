@@ -147,6 +147,13 @@ def test_older_shards_read_unknown_opponent_labels():
     assert not hidden.nullable and not hidden.type.value_field.nullable
 
 
+def test_older_shards_read_an_unrecorded_playout_cap():
+    """Shard schema 20 (protocol 52): an older shard never recorded the turn playout's cap: -1, not a guess; not quiet."""
+    table = shards.read_shard(SAMPLE)
+    assert (table.column("search_playout_max_requests").to_numpy() == -1).all()
+    assert (table.column("search_playout_cut_quiet").to_numpy() == 0).all()
+
+
 def test_older_shards_read_no_node_key():
     """Shard schema 9 (protocol 35): search_node_key; an older shard did not record it and reads 0 everywhere."""
     table = shards.read_shard(SAMPLE)
