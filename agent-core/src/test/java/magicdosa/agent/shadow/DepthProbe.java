@@ -63,6 +63,11 @@ public final class DepthProbe {
                 if (line.isBlank()) {
                     continue;
                 }
+                String pause = pause();
+                if (pause != null) {
+                    System.out.println("paused: " + pause);
+                    System.exit(3);
+                }
                 String[] p = line.trim().split("\\s+");
                 TreeSet<Long> roots = new TreeSet<>();
                 for (String d : p[2].split(",")) {
@@ -82,6 +87,25 @@ public final class DepthProbe {
             code = 1;
         }
         System.exit(code);
+    }
+
+    /** Between games: why the run should stop for now (commit below {@code -DminFreeMb}, or an entry in a {@code -DyieldTo} folder), or null. */
+    private static String pause() throws java.io.IOException {
+        long free = ((com.sun.management.OperatingSystemMXBean) java.lang.management.ManagementFactory.getOperatingSystemMXBean())
+            .getFreeSwapSpaceSize() >> 20; // on Windows the commit still available
+        if (free < Long.getLong("minFreeMb", 0)) {
+            return free + " MB commit free";
+        }
+        for (String dir : System.getProperty("yieldTo", "").split(";")) {
+            if (!dir.isEmpty() && Files.isDirectory(Path.of(dir))) {
+                try (var entries = Files.list(Path.of(dir))) {
+                    if (entries.findAny().isPresent()) {
+                        return dir + " has an entry";
+                    }
+                }
+            }
+        }
+        return null;
     }
 
     private static void write(Path out, String lines) {
