@@ -257,7 +257,7 @@ User directive 2026-11-29, item 4 (planning issue 2). These starting values live
 | setting | value | read by |
 | --- | --- | --- |
 | `games` | 500 self-play games per generation | Nothing yet: the loop runner that plays self-play is not written. chain.sh has its own batch sizes. |
-| `buffer_generations` | 4, a sliding window | `league add-selfplay <root> <generation> <runs...>` records which generation played which runs. `league buffer <root>` prints the runs of the last 4 generations that played, rejected ones included, to pass as `finetune --runs`. |
+| `buffer_generations` | 4, a sliding window | `league add-selfplay <root> <generation> <runs...>` records which generation played which runs (one entry = one self-play batch = one loop round). `league buffer <root>` prints the runs of the last 4 batches, whoever played them and rejected ones included, to pass as `finetune --runs`. |
 | `balance_matchups` | true | finetune `--balance-matchups`. Each epoch draws train rows evenly per matchup (shard metadata `our_deck vs opponent_deck`), without replacement where a matchup has enough rows and with replacement where it has fewer. |
 | `passes_per_sample` | 2 (was 4; directive 2026-11-29 "망 크기·과적합") | finetune `epochs = passes_per_sample / buffer_generations` = 0.5, fractional: each generation passes over half of its buffer, so each sample is seen about twice over its 4 generations. The value head overfits after about one pass (gen1-gen3: best epoch 1 every time). finetune evaluates such a run at 4 points and keeps the one with the lowest validation value loss. |
 | `value_positions_per_game` | 32 | finetune `--value-positions-per-game`: the value loss on at most N positions per game (about 87 on average), drawn anew each pass; the policy keeps every position. Chosen on 2026-11-29 (docs/python-training.md "Value overfitting"). |
@@ -757,7 +757,7 @@ Before any step (and before `loop holdout`) the loop checks that this Python pac
    `<train dir>/input-coverage.txt`; the state records how many request fields reach no network input without an
    expected reason (`unread_unexpected`, a review item, not a stop; docs/encoder.md "Input coverage").
 3. `train`: finetune `--league-config` (it reads the `generation` keys, e.g. `passes_per_sample`) with
-   `--exclude holdout.txt`, over `league buffer` (the last 4 generations), starting from `league.train_start`
+   `--exclude holdout.txt`, over `league buffer` (the last 4 self-play batches), starting from `league.train_start`
    (user decision 12-03 item 4, carry-on training).
    - Training starts from the latest candidate rejected by its promotion SPRT (H0 accepted or the cap decision),
      so a rejected candidate's training is carried on. Otherwise it starts from the champion's `model.pt`.

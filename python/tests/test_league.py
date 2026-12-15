@@ -502,17 +502,99 @@ def test_holdout_from_split_and_added_runs(tmp_path):
     assert lg.state["holdout"][1]["definition"]["seed_range"] == "3,000,000-3,000,099"
 
 
-def test_buffer_slides_over_the_last_four_generations(lg, tmp_path):
+def test_buffer_slides_over_the_last_four_batches(lg, tmp_path):
     for k in range(5, 10):
         pt, onnx = _files(tmp_path, f"gen{k}")
         league.register(lg, f"gen{k}", pt, onnx, "b")
     for k in (3, 4, 5, 6, 7):
         league.add_selfplay(lg, f"gen{k}", [f"b{k}a", f"b{k}b"])
     assert league.buffer_runs(lg) == ["b4a", "b4b", "b5a", "b5b", "b6a", "b6b", "b7a", "b7b"]
-    league.add_selfplay(lg, "gen4", ["b4c"])  # gen4 plays again: it moves to the newest end
-    assert league.buffer_runs(lg)[:2] == ["b4a", "b4b"] and "b5a" in league.buffer_runs(lg)
-    league.add_selfplay(lg, "gen8", ["b8"])
-    assert "b5a" not in league.buffer_runs(lg) and "b8" in league.buffer_runs(lg)
+    league.add_selfplay(lg, "gen4", ["b4c"])  # gen4 plays again: a new batch at the newest end
+    assert league.buffer_runs(lg) == ["b5a", "b5b", "b6a", "b6b", "b7a", "b7b", "b4c"]
+
+
+def test_buffer_holds_four_batches_while_the_champion_keeps_playing(lg):
+    """P10: with the champion playing every batch (candidates rejected), the window still slides."""
+    for k in range(1, 10):
+        league.add_selfplay(lg, "gen3", [f"sp{k}"])
+    assert league.buffer_runs(lg) == ["sp6", "sp7", "sp8", "sp9"]
+
+
+def test_two_rounds_of_one_generation_are_two_batches(lg):
+    """e12: the old buffer (played under e12-gen0), round 1 and round 2 (both played by gen1a) are three batches, all
+    in a window of four; a discarded run that was never collected is not in it."""
+    league.add_selfplay(lg, "gen3", ["old-gen1-buffer"])
+    league.add_selfplay(lg, "gen3", ["round1"])
+    league.add_selfplay(lg, "gen4", ["round2"])
+    assert league.buffer_runs(lg) == ["old-gen1-buffer", "round1", "round2"]
+    league.add_selfplay(lg, "gen4", ["round3"])
+    league.add_selfplay(lg, "gen4", ["round4"])
+    assert league.buffer_runs(lg) == ["round1", "round2", "round3", "round4"]
+
+
+def test_behaviour_rows_parse_mana_waste_cells():
+    md = ("| matchup | mode | games | ⑥ mana burned / turn | ⑦ colour screw | ⑧ mana left (b)+(c) |\n"
+          "| --- | --- | ---: | ---: | ---: | ---: |\n"
+          "| all | value-greedy | 478 | 0.071 (1.23/game; R 1.10 U 0.13) | n/a (protocol < 25) "
+          "| 55.6% (b 11.1%, c 44.4%, a 0.0% of 9 turns; 0.89 lands) |\n")
+    row = league.behaviour_rows(md)["all|value-greedy"]
+    counts = row.pop("_counts")
+    assert row == {"games": 478, "⑥ mana burned / turn": 0.071, "⑧ mana left (b)+(c)": 55.6}
+    assert counts == {"⑧ mana left (b)+(c)": [5, 9, "share"]}   # ⑥ needs the ⑤ mean turns column
+
+
+def test_behaviour_counts_from_a_metrics_row():
+    md = ("| matchup | mode | games | win % | ③ land not played | ④ pass share | ⑤ mean turns | ⑥ mana burned / turn "
+          "| ⑦ colour screw | ⑧ mana left (b)+(c) |\n| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |\n"
+          "| all | search | 109 | 86.2 | 6.6% (30/457) | 30.6% (816/2669) | 12.0 | 0.042 (0.50/game; U 0.30 R 0.20) "
+          "| 9.1% (244/2688) | 14.2% (b 5.3%, c 8.9%, a 1.2% of 583 turns; 0.21 lands) |\n")
+    c = league.behaviour_rows(md)["all|search"]["_counts"]
+    assert c["③ land not played"] == [30, 457, "share"] and c["④ pass share"] == [816, 2669, "share"]
+    assert c["⑦ colour screw"] == [244, 2688, "share"] and c["⑧ mana left (b)+(c)"] == [83, 583, "share"]
+    assert c["⑥ mana burned / turn"] == [54, 1308, "rate"]   # 0.50/game x 109 games; 109 x 12.0 turns
+
+
+def test_behaviour_alarms_need_significance_and_enough_sample():
+    """P14 (user decision 12-03): the magnitude rule AND the 95% interval of the difference above 0; a denominator
+    under 100 in either cell is not judged ("표본 부족")."""
+    old = {"⑦ colour screw": 9.0}
+    worse = {"⑦ colour screw": 10.5}                                   # +16.7% relative
+    assert league.check_alarms(CFG, None, _bench(0.7, n=300, **worse), _bench(0.7, n=300, **old)) == []  # noise
+    al = league.check_alarms(CFG, None, _bench(0.7, n=20000, **worse), _bench(0.7, n=20000, **old))
+    assert len(al) == 1 and "95% interval of the difference above 0" in al[0]
+    low, notes = [], []
+    assert league.check_alarms(CFG, None, _bench(0.7, n=99, **{"⑦ colour screw": 30.0}), _bench(0.7, n=5000, **old),
+                               insufficient=notes) == []
+    assert len(notes) == 1 and "표본 부족" in notes[0] and "n 99 / 5000" in notes[0]
+    assert league.behaviour_worse_significant([60, 1000, "rate"], [30, 1000, "rate"])        # Poisson, 2x
+    assert not league.behaviour_worse_significant([33, 1000, "rate"], [30, 1000, "rate"])
+    assert league.behaviour_worse_significant([300, 1000, "share"], [400, 1000, "share"], either=True)
+    no_counts = {"cells": {"random/search": {"matches": 200, "score": 0.7, "behaviour": {"⑦ colour screw": 30.0}}}}
+    notes = []
+    assert league.check_alarms(CFG, None, no_counts, _bench(0.7, **old), insufficient=notes) == []
+    assert "표본 부족" in notes[0]                                    # an old benchmark.json without counts
+
+SAMPLE_SHARD = Path(__file__).parent / "data" / "sample-shard.arrow"
+
+
+def test_holdout_from_split_and_added_runs(tmp_path):
+    import shutil
+    split = tmp_path / "split.json"
+    names = [str(tmp_path / f"s{i}.arrow") for i in range(50, 0, -1)]
+    shutil.copy(SAMPLE_SHARD, tmp_path / "s1.arrow")  # the first shard is read (check_holdout)
+    split.write_text(json.dumps({"test": names}))
+    lg = league.init(tmp_path / "l", holdout_from=str(split))
+    paths = (lg.root / "holdout.txt").read_text().split()
+    assert len(paths) == 40 and paths[0] == str(tmp_path / "s1.arrow")
+    assert lg.state["holdout"][0]["definition"]["split"] == str(split)
+    run = tmp_path / "gen0-holdout"
+    (run / "w0").mkdir(parents=True)
+    for k in range(3):
+        shutil.copy(SAMPLE_SHARD, run / "w0" / f"m{k}.arrow")
+    assert league.holdout_add(lg, [str(run)], "3,000,000-3,000,099", "new deck Esper") == 3
+    assert league.holdout_add(lg, [str(run)], "3,000,000-3,000,099", "again") == 0
+    assert len((lg.root / "holdout.txt").read_text().split()) == 43
+    assert lg.state["holdout"][1]["definition"]["seed_range"] == "3,000,000-3,000,099"
 
 
 def test_behaviour_rows_parse_metrics_table():
