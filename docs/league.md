@@ -827,3 +827,17 @@ Still manual:
   per side.
 - BehaviorMetrics reports a `value-greedy` seat as its own mode since 2026-11-30 (before, it counted as `search`), so
   a `value-greedy` cell reads the `all|value-greedy` row (`MODE_ROW`) and no longer mixes with a search side.
+
+## Comparing training arms (gen1 comparison, 2026-12-16)
+
+`python -m magicdosa.arm_compare` scores trained arms on one test split by a rule fixed before any result
+(`league-e12-train/gen1-compare/PLAN.md`):
+
+- Number: per matchup (our deck vs opponent deck) the mean policy cross-entropy against the completed-Q search target
+  plus the mean value BCE against the real results, then the equal-weight mean over matchups. Lower is better.
+- Noise: bootstrap over matches (2,000 draws, paired between arms). An arm replaces the reference only if the 95%
+  interval of its difference from the reference is wholly below zero; of several, the lowest; none: the reference.
+  Arms outside `--choose` (like A5) are scored, never chosen.
+- Guard: if the chosen arm has a deck whose own average is worse than the reference's with the interval wholly above
+  zero, the verdict is "ask the user".
+- Output: `arm-compare.md` and `.json` (per arm and per deck differences with intervals). Run it with 2 threads.
