@@ -764,7 +764,7 @@ The steps run in this order:
      - A `held` generation (an alarm or an unhealthy run, waiting for a person) neither counts nor becomes a
        start.
      - A promotion or a rollback resets the count to 0 and the start to the new champion.
-   - Self-play always uses the champion.
+   - Self-play uses the champion (or `selfplay.model_gen` when set).
    - The start is fixed in the loop state at `train` and passed to `register --train-start`. It is recorded in
      `meta.json` and in the generation's state entry, and `promotion.json` records it as `train_start`
      (`{"generation", "model"}`).
