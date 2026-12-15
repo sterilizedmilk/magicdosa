@@ -24,7 +24,7 @@ import numpy as np
 import torch
 
 from . import versions
-from .model import ExportWrapper, PlayNet
+from .model import ExportWrapper, PlayNet, upgrade_state
 from .shards import MODEL_INPUTS
 
 OUTPUTS = ("policy_logits", "value")
@@ -122,7 +122,7 @@ def main(argv=None) -> None:
     # the ONNX metadata names the shard's features: the checkpoint must have been trained on the same ones (S4)
     check_checkpoint(ck, a.checkpoint, {g: names[g] for g in ("global", "token", "candidate")})
     net = PlayNet(ModelConfig(**ck["config"]))
-    net.load_state_dict(ck["state"])
+    net.load_state_dict(upgrade_state(ck["state"], net, ck["model_version"]))
     example = shards.training_batch(table, range(min(4, table.num_rows)))["inputs"]
     from .value_target import from_checkpoint
     print(export_onnx(net, example, a.out, a.name, names, value_target=from_checkpoint(ck)))

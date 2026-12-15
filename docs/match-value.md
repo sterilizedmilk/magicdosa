@@ -54,7 +54,7 @@ gen0, checks, 12-14), 9 include a `time` end reason, all in Azorius Control and 
 
 ## 2. Design
 
-### Network (model 5)
+### Network (model 5; model 6 keeps it)
 
 - `PlayNet.forward` gains a third output only in export: `match_value = sigmoid(match_logit)` from the existing
   `match_logit` head (`add_aux_heads`; today it is training-only and not exported).
