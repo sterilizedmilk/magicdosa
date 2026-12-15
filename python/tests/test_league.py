@@ -206,7 +206,7 @@ def test_alarm_waivers_per_named_alarm_and_generation_range(lg, tmp_path):
     f.write_text(json.dumps([{"alarm": "policy-fit-share:*", "reason": "sharp prior expected", "from": "gen4", "to": "gen4"},
                              {"alarm": "policy-kl", "reason": "imitation champion", "from": "gen3"}]))
     d = league.promote(lg, "gen4", win)
-    assert d["outcome"] == "promoted" and sorted(w["alarm"] for w in d["alarms_waived"]) == ["policy-kl", "policy-fit-share:1"]
+    assert d["outcome"] == "promoted" and sorted(w["alarm"] for w in d["alarms_waived"]) == ["policy-fit-share:1", "policy-kl"]
     saved = json.loads((lg.gen_dir("gen4") / "promotion.json").read_text(encoding="utf-8"))
     assert {w["reason"] for w in saved["alarms_waived"]} == {"sharp prior expected", "imitation champion"}
     f.write_text(json.dumps([{"alarm": "policy-kl", "from": "gen3"}]))            # no reason: refused
