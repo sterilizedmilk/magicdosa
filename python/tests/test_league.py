@@ -178,8 +178,8 @@ def test_alarm_names():
                              "policy's 0.95 (> 0.9, target entropy 0.3, 90 rows)") == "policy-fit-share:2"
     assert league.alarm_name("policy fit, decision type 1: excess over the training target 0.4 vs reference 0.1 "
                              "(up over 50% and 0.05 nats, 80 rows)") == "policy-fit-change:1"
-    assert league.alarm_name("policy KL vs reference: mean over 6 decision types 0.9 > 0.5") == "policy-kl"
-    assert league.alarm_name("holdout izzet: policy KL vs reference: mean over 6 decision types 0.9 > 0.5") \
+    assert league.alarm_name("policy KL vs the champion: mean over 6 decision types 0.9 > 0.5") == "policy-kl"
+    assert league.alarm_name("holdout izzet: policy KL vs the champion: mean over 6 decision types 0.9 > 0.5") \
         == "policy-kl@izzet"
     assert league.alarm_name("run health, benchmark forge-ai/search recheck: 1 problem") == "health:forge-ai/search"
     assert league.alarm_name("benchmark random/search: match score 60.0% vs champion 75.0% (down)") \
@@ -194,7 +194,7 @@ def test_alarm_waivers_per_named_alarm_and_generation_range(lg, tmp_path):
     reason and a generation range; the rest still hold; no waive-all."""
     two = ["policy fit, decision type 1: excess over the training target 0.9 is 0.95 of the uniform policy's 0.95 "
            "(> 0.9, target entropy 0.3, 80 rows)",
-           "policy KL vs reference: mean over 6 decision types 0.9 > 0.5"]
+           "policy KL vs the champion: mean over 6 decision types 0.9 > 0.5"]
     _alarms(lg, two)
     win = [(0, 2), (0, 2), (2, 1)] * 100
     f = lg.root / "alarm-waivers.json"
@@ -573,7 +573,7 @@ def test_alarms_with_policy_fn_on_holdout(lg, tmp_path, table):
     out = league.alarms(lg, "gen4", **fns)
     assert calls == ["gen4", "gen3"]
     # gen4 puts 0.98 on the candidate the target gives 0.1: far from its target, worse than gen3, and KL
-    assert [t.split(":")[0] for t in out["triggered"]] == ["policy fit, decision type 1"] * 2 + ["policy KL vs reference"]
+    assert [t.split(":")[0] for t in out["triggered"]] == ["policy fit, decision type 1"] * 2 + ["policy KL vs the champion"]
     assert out["policy"]["1"]["excess_share"] > 0.9 and out["policy_targets"]["gen3"] == "completed-q"
 
 
@@ -588,7 +588,7 @@ def test_alarms_skip_the_fit_for_a_generation_not_trained_on_the_holdout_target(
     _, fns = _holdout_fakes(lg, {"gen4": "imitation", "gen3": "imitation"})
     fns["target_fn"] = lambda *a: pytest.fail("no target for an imitation generation")
     out = league.alarms(lg, "gen4", **fns)
-    assert [t.split(":")[0] for t in out["triggered"]] == ["policy KL vs reference"]
+    assert [t.split(":")[0] for t in out["triggered"]] == ["policy KL vs the champion"]
     assert any("fit to the training target not checked" in n for n in out["notes"])
 
 
@@ -642,7 +642,7 @@ def test_phase4_gates_need_a_policy_health_check(lg, tmp_path):
     f.write_text(json.dumps({"triggered": [], "policy": None}))
     with pytest.raises(SystemExit, match="no policy check"):
         league.gate_plan(lg, "gen4", tmp_path)
-    f.write_text(json.dumps({"triggered": ["policy KL vs reference: mean over 3 decision types 0.9 > 0.5"],
+    f.write_text(json.dumps({"triggered": ["policy KL vs the champion: mean over 3 decision types 0.9 > 0.5"],
                              "policy": {"1": {}}}))
     with pytest.raises(SystemExit, match="policy KL"):
         league.gate_plan(lg, "gen4", tmp_path)
@@ -1449,3 +1449,15 @@ def test_behaviour_rows_carry_the_deck_metrics():
     assert y["⑪ combo assembled, not finished"] == 100.0 and "⑫ Blood Moon self-harm" not in y
     assert r["⑫ Blood Moon self-harm"] == 30.8 and r["⑬ life paid when low"] == 91
     assert "⑪ combo assembled, not finished" not in r
+
+
+def test_kl_reference_is_the_current_champion_not_the_parent(lg, tmp_path, table):
+    """C1 (12-03): gen4 was registered with parent gen3; once gen5 is champion the KL and excess reference is gen5."""
+    pt, onnx = _files(tmp_path, "gen5")
+    league.register(lg, "gen5", pt, onnx, "g5")
+    lg.state["generations"]["gen3"]["status"] = "retired"
+    lg.state["champion"] = "gen5"
+    calls, fns = _holdout_fakes(lg, {"gen4": "completed-q", "gen5": "completed-q", "gen3": "completed-q"})
+    out = league.alarms(lg, "gen4", **fns)
+    assert calls == ["gen4", "gen5"] and out["reference"] == "gen5" and out["kl_reference"] == "gen5"
+    assert out["parent"] == "gen3"

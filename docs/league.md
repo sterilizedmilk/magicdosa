@@ -149,7 +149,7 @@ thresholds are in `league.json` under `alarms`.
 | Flattened policy | Mean policy entropy of a decision type on the holdout is above `entropy_flat_ratio` (0.95) × its uniform entropy. |
 | Policy fit to the training target (2026-12-08) | A decision type's excess share is above `excess_share_max` (0.9): the policy's cross-entropy to its own training target is nearly as far above the target's entropy as the uniform policy's is (below). |
 | Policy fit against the reference (2026-12-08) | A decision type's excess rose over the reference generation's by more than `excess_change_ratio` (50%) of the reference's excess and by more than `excess_change_min` (0.05 nats). A fall is no alarm. Only when both generations trained on the same kind of policy target. |
-| KL | KL(reference ‖ new) on the holdout, as the unweighted mean over decision types, exceeds `kl_max` (0.5 nats). |
+| KL | KL(current champion ‖ new) on the holdout (C1, 12-03: always the current champion, never the parent recorded at registration nor the generation training started from), as the unweighted mean over decision types, exceeds `kl_max` (0.5 nats). |
 | Behaviour, worse direction only | `① kill not closed`, `② free damage missed` or `③ land not played` rises by `behaviour_worse` (10 points) or more against the champion's same benchmark cell. |
 | Behaviour, either direction | `④ pass share` moves by `behaviour_either` (10 points) or more. |
 | Mana waste, worse direction only (2026-11-30) | `⑥ mana burned / turn`, `⑦ colour screw` or `⑧ mana left (b)+(c)` is higher than the champion's same benchmark cell by `behaviour_worse_ratio` (10% of the champion's value) or more; a rise from 0 counts. Definitions in `docs/behavior-metrics.md`; observation only. |
@@ -214,8 +214,8 @@ differs by under 10% per type (largest rise .003 nats, type 2), far under the 50
 `excess_change_ratio` and `excess_change_min` need. The absolute floor keeps a tiny excess that doubles
 (say .02 → .06) from firing.
 
-How entropy and KL are computed: the PyTorch checkpoints of the new generation and of the reference (its parent,
-the champion when it was registered) run over the same fixed holdout. This is cheaper than reading logged outputs,
+How entropy and KL are computed: the PyTorch checkpoints of the new generation and of the reference (the current
+champion, C1) run over the same fixed holdout. This is cheaper than reading logged outputs,
 needs no game runs, and lets both models answer the same decisions. Logged search outputs would hold the search's
 choices, not the network's, and only for the states each generation reached.
 
