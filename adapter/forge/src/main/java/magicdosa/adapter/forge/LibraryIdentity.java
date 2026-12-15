@@ -95,23 +95,7 @@ final class LibraryIdentity {
         if (b == null && fromSideboard) {
             for (Card c : owner.getCardsIn(ZoneType.Sideboard)) {
                 if (oracle.equals(session.keys.oracleId(c))) {
-                    if (!listed(a) || !listed(c)) {
-                        return -1; // a card in the middle of a move (see listed)
-                    }
-                    forge.game.zone.Zone za = a.getZone();
-                    forge.game.zone.Zone sb = c.getZone();
-                    session.ids.replace(a, c);
-                    session.facts.replaced(a, c); // what seats knew of the place goes with the card now there
-                    List<Card> ca = new ArrayList<>(za.getCards());
-                    ca.set(ca.indexOf(a), c);
-                    List<Card> cs = new ArrayList<>(sb.getCards());
-                    cs.set(cs.indexOf(c), a);
-                    session.asOneChange(() -> {
-                        za.setCards(ca);
-                        sb.setCards(cs);
-                    });
-                    swapRemembered(a, c);
-                    return 2;
+                    return fromSideboard(a, c) ? 2 : -1;
                 }
             }
         }
@@ -120,6 +104,47 @@ final class LibraryIdentity {
         }
         swapCards(a, b);
         return 1;
+    }
+
+    /** Sideboard card {@code c} takes the place and ID of hand or library card {@code a}; false in the middle of a move. */
+    private boolean fromSideboard(Card a, Card c) {
+        if (!listed(a) || !listed(c)) {
+            return false; // a card in the middle of a move (see listed)
+        }
+        forge.game.zone.Zone za = a.getZone();
+        forge.game.zone.Zone sb = c.getZone();
+        session.ids.replace(a, c);
+        session.facts.replaced(a, c); // what seats knew of the place goes with the card now there
+        List<Card> ca = new ArrayList<>(za.getCards());
+        ca.set(ca.indexOf(a), c);
+        List<Card> cs = new ArrayList<>(sb.getCards());
+        cs.set(cs.indexOf(c), a);
+        session.asOneChange(() -> {
+            za.setCards(ca);
+            sb.setCards(cs);
+        });
+        swapRemembered(a, c);
+        return true;
+    }
+
+    /**
+     * A sampled 60 that holds a copy too many: hidden card {@code id} goes to its owner's sideboard, and a sideboard
+     * card of another name takes its place and ID. False when the sideboard has none.
+     */
+    public boolean outOfSixty(long id) {
+        session.syncZones();
+        Card a = session.ids.cardOf(id);
+        if (a == null || a.isToken() || !(a.isInZone(ZoneType.Library) || a.isInZone(ZoneType.Hand))) {
+            return false;
+        }
+        String oracle = session.keys.oracleId(a);
+        for (Card c : a.getOwner().getCardsIn(ZoneType.Sideboard)) {
+            String other = session.keys.oracleId(c);
+            if (other != null && !other.isEmpty() && !other.equals(oracle)) {
+                return fromSideboard(a, c);
+            }
+        }
+        return false;
     }
 
     /**
