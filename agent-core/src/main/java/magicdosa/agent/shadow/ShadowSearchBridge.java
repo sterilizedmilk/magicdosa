@@ -324,6 +324,9 @@ final class ShadowSearchBridge {
     private magicdosa.agent.model.NetworkCache keptNetCache() {
         magicdosa.agent.model.NetworkCache c = lastNetCache;
         lastNetCache = null; // handed on once: the next search owns the entries
+        if (ShadowGame.SEARCHES != null) {
+            return null; // measurement only: every setting on the same root pays for its own answers
+        }
         return c != null && lastNetCacheTurn == shadowGame.game.getPhaseHandler().getTurn() ? c : null;
     }
 

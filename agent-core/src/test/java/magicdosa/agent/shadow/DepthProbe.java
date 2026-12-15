@@ -112,7 +112,9 @@ public final class DepthProbe {
                 return search.apply(real);
             }
             DecisionResponse played = null;
-            for (Variant v : variants) {
+            List<Variant> order = new ArrayList<>(variants); // rotated per root, so no setting always runs first
+            java.util.Collections.rotate(order, (int) Long.remainderUnsigned(real.getSeed(), variants.size()));
+            for (Variant v : order) {
                 IsMcts.LEVELS = true;
                 IsMcts.THROUGH_PASS = v.pass();
                 IsMcts.THROUGH_SUB = v.sub();
