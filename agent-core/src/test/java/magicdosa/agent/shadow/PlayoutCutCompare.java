@@ -27,15 +27,16 @@ import java.util.TreeSet;
  * the same seed (so the same deals), while the shadow follows the log.
  * <p>
  * {@code PlayoutCutCompare <perCandidate> <multiplier> <variants> <roots file> <out.tsv>}: a roots line is
- * {@code <log.pb.gz> <seat> <decision id>,<decision id>,...}; a variant is {@code <name>:<cap>:<any|quiet>:<seed salt>},
+ * {@code <log.pb.gz> <seat> <decision id>,<decision id>,...}; a variant is {@code <name>:<cap>:<mode>:<seed salt>}
+ * (mode any, quiet, resolve-policy (D1), resolve-pass (D2), quiet+pass (P), quiet+floor (S)),
  * comma separated. One output line per root, variant and root candidate, and one {@code #} line per search with its
  * cost and counts. Run with forge-gui as the working directory and the search's properties, carry off.
  */
 public final class PlayoutCutCompare {
-    record Variant(String name, int cap, boolean quiet, long salt) {
+    record Variant(String name, int cap, String mode, long salt) {
         static Variant of(String s) {
             String[] p = s.split(":");
-            return new Variant(p[0], Integer.parseInt(p[1]), p[2].equals("quiet"), Long.parseLong(p[3]));
+            return new Variant(p[0], Integer.parseInt(p[1]), p[2], Long.parseLong(p[3]));
         }
     }
 
@@ -109,7 +110,10 @@ public final class PlayoutCutCompare {
             DecisionResponse played = null;
             for (Variant v : variants) {
                 ForgeSearchGame.TURN_PLAYOUT_MAX_REQUESTS = v.cap();
-                ForgeSearchGame.TURN_PLAYOUT_CUT_QUIET = v.quiet();
+                ForgeSearchGame.TURN_PLAYOUT_CUT_QUIET = v.mode().startsWith("quiet");
+                ForgeSearchGame.TURN_PLAYOUT_RESOLVE = v.mode().startsWith("resolve-") ? v.mode().substring(8) : "";
+                magicdosa.agent.search.IsMcts.KEEP_PASS = v.mode().endsWith("+pass");
+                magicdosa.agent.search.IsMcts.FLOOR_BY_VALUE = v.mode().endsWith("+floor");
                 Map<String, Integer> before = new HashMap<>(shadow.stats().search);
                 ShadowGame.FOLLOW_OWN = null;
                 long c0 = cpu();

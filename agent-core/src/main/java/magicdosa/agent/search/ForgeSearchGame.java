@@ -307,6 +307,16 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
      */
     public static volatile int QUIET_WAIT_MAX = Integer.getInteger("magicdosa.search.turnPlayoutQuietWaitMax", 50);
 
+    /**
+     * Measurement variants D1 and D2 (2026-12-15 user idea, default off; {@code magicdosa.search.turnPlayoutResolve}): no
+     * turn playout. A walk that leaves the tree in the root seat's turn is valued there when the request is quiet
+     * ({@link #quiet}); otherwise what is on the stack resolves first and the next quiet request is valued. Until then
+     * {@code policy} (D1): the policy head answers everything; {@code pass} (D2): both seats pass priority and the policy
+     * head answers only the other requests (targets, modes, cards, trigger order). {@link #QUIET_WAIT_MAX} bounds the
+     * wait, the turn boundary ends it. Takes the place of the cap. Not recorded in SearchRun.
+     */
+    public static volatile String TURN_PLAYOUT_RESOLVE = System.getProperty("magicdosa.search.turnPlayoutResolve", "");
+
     /** Nothing waits to resolve and no action is under way: a priority or combat declaration with an empty stack. */
     static boolean quiet(DecisionType type, Game g) {
         return (type == DecisionType.DECISION_TYPE_PRIORITY || type == DecisionType.DECISION_TYPE_DECLARE_ATTACKERS
@@ -912,6 +922,16 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
     }
 
     /** The candidate index an action of the root decision's steps names; -1 for "done". */
+    @Override
+    public String passAction() {
+        for (int i = 0; i < root.getCandidatesCount(); i++) {
+            if (root.getCandidates(i).hasPass()) {
+                return rootNames.get(i);
+            }
+        }
+        return null;
+    }
+
     public int rootCandidate(String action) {
         return action.equals(DONE) ? -1 : rootNames.indexOf(action);
     }
@@ -3100,6 +3120,20 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
         }
 
         /** A fast policy's answer: "policy" (the policy head, comparison only), "random", or else Forge AI's. */
+        /** Variant D2: the pass candidate of a priority request while the stack resolves; null: the policy head answers. */
+        private DecisionResponse passWhileResolving(DecisionRequest r, DecisionResponse.Builder out) {
+            if (!TURN_PLAYOUT_RESOLVE.equals("pass") || r.getType() != DecisionType.DECISION_TYPE_PRIORITY) {
+                return null;
+            }
+            for (int i = 0; i < r.getCandidatesCount(); i++) {
+                if (r.getCandidates(i).hasPass()) {
+                    count("turn playout: passed while resolving");
+                    return out.addChosen(i).build();
+                }
+            }
+            return null;
+        }
+
         private DecisionResponse fastAnswer(DecisionRequest r, DecisionResponse.Builder out, String policy) {
             if (r.getConstraints().getMax() == 0) {
                 return out.build();
@@ -3213,7 +3247,11 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
             if (combatPlayout && !valueNext && !inCombat(copyGame.getPhaseHandler())) {
                 valueNext = true; // combat damage is over: the network values this request
             }
-            if (turnPlayout && !valueNext && TURN_PLAYOUT_MAX_REQUESTS > 0 && turnPlayoutRequests >= TURN_PLAYOUT_MAX_REQUESTS
+            if (turnPlayout && !valueNext && !TURN_PLAYOUT_RESOLVE.isEmpty()
+                    && (turnPlayoutRequests >= QUIET_WAIT_MAX || quiet(r.getType(), copyGame))) {
+                valueNext = true; // D1, D2: the stack has resolved
+            }
+            if (turnPlayout && !valueNext && TURN_PLAYOUT_RESOLVE.isEmpty() && TURN_PLAYOUT_MAX_REQUESTS > 0 && turnPlayoutRequests >= TURN_PLAYOUT_MAX_REQUESTS
                     && (!TURN_PLAYOUT_CUT_QUIET || turnPlayoutRequests >= QUIET_WAIT_MAX || quiet(r.getType(), copyGame))) {
                 if (TURN_PLAYOUT_CUT_QUIET && !quiet(r.getType(), copyGame)) {
                     count("turn playout: quiet wait over");
@@ -3308,7 +3346,8 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
             }
             if (!isRoot && turnPlayout) {
                 turnPlayoutRequests++;
-                return fastAnswer(r, out, "policy");
+                DecisionResponse pass = passWhileResolving(r, out);
+                return pass != null ? pass : fastAnswer(r, out, "policy");
             }
             if (!isRoot && chooser.outOfTree() && playout()) {
                 return playoutAnswer(r, out);
@@ -3513,6 +3552,19 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
                         }
                         count("turn playout: tree exit " + r.getType().name().replace("DECISION_TYPE_", "")
                             + (inCombat(copyGame.getPhaseHandler()) ? " in combat" : ""));
+                        if (!TURN_PLAYOUT_RESOLVE.isEmpty() && chosen.isEmpty() && quiet(r.getType(), copyGame)) {
+                            List<Integer> stepCandidates = new ArrayList<>(fit);
+                            if (doneAllowed) {
+                                stepCandidates.add(-1);
+                            }
+                            double v = r.getSeat() == rootSeat || !LEAF_ROOT_VIEW
+                                ? leaf(net("exit").evaluate(CombatFeatures.attach(r, copyGame, session), stepCandidates, chosen))
+                                : Double.NaN;
+                            valueNext = true;
+                            count("turn playout: cut quiet at the exit");
+                            leafValue = leafFor(r, session, copyGame, v, "exit");
+                            throw new LeafReached();
+                        }
                     } else if (leafNetwork != null && !playout() && chooser.outOfTree() && combatLeafOn()
                             && inCombat(copyGame.getPhaseHandler())) {
                         // the walk left the tree inside combat: played on until combat damage is over (COMBAT_LEAF)
@@ -3555,7 +3607,8 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
                         }
                         if (chosen.isEmpty() && turnPlayout) {
                             turnPlayoutRequests++;
-                            return fastAnswer(r, out, "policy");
+                            DecisionResponse pass = passWhileResolving(r, out);
+                            return pass != null ? pass : fastAnswer(r, out, "policy");
                         }
                         if (chosen.isEmpty() && combatPlayout) {
                             combatRequests++;

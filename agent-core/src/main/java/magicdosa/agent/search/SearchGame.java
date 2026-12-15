@@ -125,4 +125,9 @@ public interface SearchGame {
         default void leafPriors(float[] priors) {
         }
     }
+
+    /** The root action that passes priority (variant P, measurement), or null. */
+    default String passAction() {
+        return null;
+    }
 }

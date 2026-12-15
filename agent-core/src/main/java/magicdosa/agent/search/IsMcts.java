@@ -204,7 +204,13 @@ public final class IsMcts {
         root.logits = rootLogits;
         Halving halving = gumbel == null ? null
             : new Halving(representatives, gumbel, carried == null ? budget : simulations, seed, game.rootValue(),
-                rootLogits, carried == null ? null : root, valueScale);
+                rootLogits, carried == null ? null : root, valueScale * floorByValue(game.rootValue()));
+        if (halving != null && KEEP_PASS) {
+            halving.keep = game.passAction();
+            if (halving.keep != null && rootActions.contains(halving.keep) && !halving.remaining.contains(halving.keep)) {
+                halving.remaining.set(halving.remaining.size() - 1, halving.keep);
+            }
+        }
         if (halving != null && carried != null) {
             simulations = halving.budget; // the carried entrants' warm-up simulations on top
         }
@@ -532,6 +538,23 @@ public final class IsMcts {
     }
 
     /**
+     * Measurement variant P (2026-12-15 user idea, default off; {@code magicdosa.search.keepPass}): the root's pass stays in
+     * every round of sequential halving, so it reaches the last comparison with the finalist's visits. The budget and the
+     * selection rule do not change. Not recorded in SearchRun.
+     */
+    public static volatile boolean KEEP_PASS = Boolean.getBoolean("magicdosa.search.keepPass");
+
+    /**
+     * Measurement variant S (2026-12-15, default off; {@code magicdosa.search.floorByValue}): the root's normalizer floor
+     * times max(0.1, 4v(1-v)), v the network's root value. Not recorded in SearchRun.
+     */
+    public static volatile boolean FLOOR_BY_VALUE = Boolean.getBoolean("magicdosa.search.floorByValue");
+
+    static double floorByValue(double v) {
+        return FLOOR_BY_VALUE && !Double.isNaN(v) ? Math.max(0.1, 4 * v * (1 - v)) : 1;
+    }
+
+    /**
      * Gumbel sequential halving at the root (2026-11-28 directive; Danihelka et al. 2022). The k = min(maxK, actions)
      * candidates with the highest g + logits enter (g: Gumbel(0, 1) noise from the seed when {@code noise}, else 0;
      * logits all 0, a uniform prior; ties by a per-action rank from the seed). ceil(log2 k) rounds: each gives every
@@ -540,6 +563,8 @@ public final class IsMcts {
      * the budget. The answer is the best remaining candidate by the same score.
      */
     static final class Halving {
+        /** {@link #KEEP_PASS}: the action that no halving drops; null: none. */
+        String keep;
         final List<String> actions;
         final SearchConfig.Gumbel gumbel;
         final long budget;
@@ -671,7 +696,12 @@ public final class IsMcts {
                     } else if (remaining.size() > 1) {
                         List<String> sorted = new ArrayList<>(remaining);
                         sorted.sort(order(a -> score(root, a)));
-                        remaining = new ArrayList<>(sorted.subList(0, (remaining.size() + 1) / 2));
+                        int left2 = (remaining.size() + 1) / 2;
+                        boolean kept = left2 > 1 && keep != null && sorted.indexOf(keep) >= left2;
+                        remaining = new ArrayList<>(sorted.subList(0, left2));
+                        if (kept) {
+                            remaining.set(left2 - 1, keep); // variant P: pass in place of the worst survivor
+                        }
                     }
                 }
                 long left = budget - spent;
