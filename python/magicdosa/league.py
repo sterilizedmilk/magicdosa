@@ -7,7 +7,7 @@
     python -m magicdosa.league plan <root> <name> [--runs <runs dir>]   # promotion + benchmark runs, one per line
     python -m magicdosa.league bench-summary <root> <name> [--runs <dir>] [--metrics <dir>]
     python -m magicdosa.league alarms <root> <name> [--no-policy] [--threads 4]
-    python -m magicdosa.league promote <root> <name> [--runs <dir>] [--accept-alarms <reason>]
+    python -m magicdosa.league promote <root> <name> [--runs <dir>]   (alarm waivers: <root>/alarm-waivers.json)
     python -m magicdosa.league rollback <root> [--to <name>] --reason <text>
     python -m magicdosa.league status <root>
 
@@ -85,12 +85,21 @@ DEFAULT_CONFIG: Dict = {
         # mana waste (user directive 2026-11-30), relative to the champion's same cell: alarm if worse (up) by this
         # fraction or more (a rise from 0 counts); observation only, never a training signal
         "behaviour_worse_ratio": {"⑥ mana burned / turn": 0.10, "⑦ colour screw": 0.10, "⑧ mana left (b)+(c)": 0.10},
+        # P14 (user decision 12-03 "행동 비율 경보"): every behaviour alarm also needs the 95% interval of the difference
+        # between the two rates (Wald; Poisson for ⑥'s per-turn rate) to lie wholly on the worse side, and is not
+        # judged when either cell's denominator is under behaviour_min_denominator ("표본 부족", insufficient sample)
+        "behaviour_min_denominator": 100,
         # benchmark cell match score: alarm if at least this many points below the champion's same cell AND the 95%
         # interval of the difference (Wald, two independent proportions) lies wholly below zero
         "matchup_drop_points": 10.0,
         "matchup_min_matches": 30,
         "require_alarms": True,  # promote refuses without a fresh alarms.json
     },
+    # Search health of each generation's self-play (user decision 2026-12-03 item 5; magicdosa/search_health.py):
+    # alarm when the depth-1 share is more than depth1_points above the baseline (the first measurement, on the fixed
+    # build) or a failure / shadow error / recovery-failed rate is above rate_ratio x baseline (and above rate_floor).
+    # The loop stops on an alarm until rerun with --accept-search-health <reason>.
+    "search_health": {"depth1_points": 10.0, "rate_ratio": 2.0, "rate_floor": 0.001},
     # Fixed holdout decision set for policy entropy/KL, frozen in <root>/holdout.txt. kind "runs": every shard under
     # `runs`, played on `seed_range` (a league seed block of its own, never trained on); kind "split-test": the first
     # `shards` games of a training split's test part. The phase-4 holdout is a dedicated run of the bootstrap champion
@@ -484,10 +493,89 @@ def value_target_of(checkpoint: str | Path) -> str:
     return from_checkpoint(ck) if isinstance(ck, dict) else "unreadable (not a checkpoint)"
 
 
+def record_search_health(lg: League, name: str, m: Dict) -> List[str]:
+    """Stores a generation's search-health measurement in league state (search_health[name]). The first one becomes
+    the baseline (search_health_baseline; 12-03 item 5: the first fixed-build measurement), so only the shadow-stop
+    rule (12-04, no baseline) applies to it; later ones also get the baseline rules."""
+    from . import search_health
+    lg.state.setdefault("search_health", {})[name] = m
+    base = lg.state.get("search_health_baseline")
+    if base is None:
+        lg.state["search_health_baseline"] = {"generation": name, "time": _now(), "metrics": m}
+        lg.event("search-health-baseline", name)
+        alarms = search_health.check(m, None, lg.config.get("search_health"))
+    else:
+        alarms = search_health.check(m, base["metrics"], lg.config.get("search_health"))
+    lg.event("search-health", name, alarms=len(alarms),
+             open_shadow_stops=sum(1 for s in m.get("shadow_stops", []) if s.get("status") == "open"))
+    lg.save()
+    return alarms
+
+
 def generation_value_target(lg: "League", name: str) -> str:
     """The registered generation's value target (meta.json; read from its checkpoint for older registrations)."""
     meta = json.loads((lg.gen_dir(name) / "meta.json").read_text(encoding="utf-8"))
     return meta.get("value_target") or value_target_of(lg.gen_dir(name) / "model.pt")
+
+
+def hold_selfplay(lg: League, name: str, run: str, alarms: List[str]) -> None:
+    """C6 (12-03): a generation stopped by a search-health alarm keeps its self-play out of the buffer until the
+    cause is known (state held_selfplay; the loop does not collect it). release_selfplay records the cause."""
+    lg.state.setdefault("held_selfplay", {})[name] = {"time": _now(), "run": run, "alarms": alarms}
+    lg.event("selfplay-held", name, alarms=len(alarms))
+    lg.save()
+
+
+def release_selfplay(lg: League, name: str, cause: str) -> None:
+    h = lg.state.get("held_selfplay", {}).pop(name, None)
+    if h is not None:
+        lg.state.setdefault("released_selfplay", {})[name] = {**h, "released": _now(), "cause": cause}
+        lg.event("selfplay-released", name, cause=cause)
+        lg.save()
+
+
+SHADOW_CAUSES = "shadow-stop-causes.tsv"
+
+
+def shadow_causes(lg: League) -> List[Dict]:
+    """The known shadow-stop causes: <root>/shadow-stop-causes.tsv, next to the league state, kept by the shadow
+    fix session (design-wording-1203 section 3). One cause per line, `match<TAB>cause`, '#' comments; a stop whose
+    shadow_error line contains `match` is known, any other is unknown (open). No file: every stop is unknown."""
+    f = lg.root / SHADOW_CAUSES
+    out = []
+    for line in f.read_text(encoding="utf-8").splitlines() if f.exists() else []:
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        match, _, cause = line.partition("\t")
+        if match.strip():
+            out.append({"match": match.strip(), "cause": cause.strip() or "(no text)"})
+    return out
+
+
+def add_shadow_cause(lg: League, match: str, cause: str) -> Dict:
+    """Appends a known cause to the list file (12-04: each stop is an open defect until its cause is known)."""
+    if not match.strip() or "\t" in match or "\n" in match + cause:
+        raise SystemExit("--match must be one non-empty line without tabs")
+    f = lg.root / SHADOW_CAUSES
+    head = "" if f.exists() else ("# Known shadow-stop causes (docs/league.md, search health): match<TAB>cause. A stop "
+                                  "whose shadow_error line contains match is known; kept by the shadow fix session.\n")
+    with open(f, "a", encoding="utf-8", newline="\n") as h:
+        h.write(head + f"{match.strip()}\t{cause.strip()}\n")
+    lg.event("shadow-cause", None, match=match, cause=cause)
+    lg.save()
+    return {"match": match.strip(), "cause": cause.strip()}
+
+
+def rebaseline_search_health(lg: League, reason: str) -> Optional[Dict]:
+    """C6 (12-03): after a user-approved merge that changes the search, entity IDs or the protocol, the search-health
+    baseline is measured again: the current one goes to search_health_baselines (history) and the next measurement
+    (the first self-play on the new build) becomes the baseline."""
+    old = lg.state.pop("search_health_baseline", None)
+    if old is not None:
+        lg.state.setdefault("search_health_baselines", []).append({**old, "replaced": _now(), "reason": reason})
+    lg.event("search-health-rebaseline", None, reason=reason)
+    lg.save()
+    return old
 
 
 def check_value_target(lg: "League", name: str, other: Optional[str], accept: Optional[str]) -> Optional[str]:
@@ -503,8 +591,31 @@ def check_value_target(lg: "League", name: str, other: Optional[str], accept: Op
             f"(--accept-value-target) to compare or promote across value targets")
 
 
+CARRY_RESET = 3  # user decision 12-03 item 4: after this many rejections in a row, training starts from the champion again
+
+
+def train_start(lg: League) -> str:
+    """The generation the next generation trains from (user decision 2026-12-03 item 4, carry-on training; C2): the
+    latest candidate rejected by its promotion SPRT (H0 accepted or the cap decision), so training carries on from it;
+    the champion otherwise. Read from the league events: each "rejected" adds one to the count of rejections in a
+    row; "promoted", "rollback" and "bootstrap" reset it to 0 (and the start to the new champion); "held" (an alarm or
+    an unhealthy run, waiting for a person) neither counts nor becomes a start. At CARRY_RESET rejections in a row (3,
+    6, ...) the start is the champion again, and the next rejected one starts a new carry chain. Self-play always
+    uses the champion."""
+    streak, last = 0, None
+    for e in lg.state.get("events", []):
+        if e["event"] == "rejected":
+            streak, last = streak + 1, e["name"]
+        elif e["event"] in ("promoted", "rollback", "bootstrap"):
+            streak, last = 0, None
+    if streak == 0 or streak % CARRY_RESET == 0 or last not in lg.state["generations"]:
+        return lg.state["champion"]
+    return last
+
+
 def register(lg: League, name: str, checkpoint: str, onnx: str, build: str, data: str = "", seeds: str = "",
-             split: Optional[str] = None, bootstrap: bool = False, train_log: Optional[str] = None) -> Dict:
+             split: Optional[str] = None, bootstrap: bool = False, train_log: Optional[str] = None,
+             train_start_gen: Optional[str] = None) -> Dict:
     if name in lg.state["generations"]:
         raise SystemExit(f"generation {name} is already registered")
     d = lg.gen_dir(name)
@@ -525,9 +636,12 @@ def register(lg: League, name: str, checkpoint: str, onnx: str, build: str, data
             "onnx": {"source": str(onnx), "sha256": _sha(d / "model.onnx")},
             "training_data": data, "training_seeds": seeds, "holdout_overlap": len(overlap),
             "training_log": str(train_log) if train_log else None,
-            "value_target": value_target_of(d / "model.pt")}
+            "value_target": value_target_of(d / "model.pt"),
+            "train_start": _train_start_record(lg, train_start_gen)}
     (d / "meta.json").write_text(json.dumps(meta, indent=1, ensure_ascii=False), encoding="utf-8")
     lg.state["generations"][name] = {"status": "candidate", "parent": lg.state["champion"], "registered": meta["registered"]}
+    if meta["train_start"]:
+        lg.state["generations"][name]["train_start"] = meta["train_start"]
     lg.event("registered", name, parent=lg.state["champion"], build=build, holdout_overlap=len(overlap))
     if bootstrap:
         if lg.state["champion"] is not None:
@@ -1735,8 +1849,35 @@ def _num(cell: str) -> Optional[float]:
     return float(m.group(1)) if m else None
 
 
+def behaviour_counts(row: Dict[str, str]) -> Dict[str, List]:
+    """Numerator, denominator and kind ("share" or "rate") of each behaviour column of a BehaviorMetrics row (P14):
+    "x% (k/n)" cells; ⑧ "... of N turns" (k = its share x N); ⑥ per turn, a Poisson rate (k = burned per game x
+    games, n = games x mean turns)."""
+    out: Dict[str, List] = {}
+    for col, cell in row.items():
+        m = re.search(r"\((\d+)/(\d+)\)", cell)
+        if m:
+            out[col] = [int(m.group(1)), int(m.group(2)), "share"]
+    left = next((c for c in row if c.startswith("⑧")), None)
+    if left:
+        m = re.search(r"of (\d+) turns", row[left])
+        v = _num(row[left])
+        if m and v is not None:
+            n = int(m.group(1))
+            out[left] = [round(v / 100 * n), n, "share"]
+    burned = next((c for c in row if c.startswith("⑥")), None)
+    turns = next((c for c in row if c.startswith("⑤ mean turns")), None)
+    if burned and turns and "games" in row:
+        m = re.search(r"\(([\d.]+)/game", row[burned])
+        games, mean = _num(row["games"]), _num(row[turns])
+        if m and games and mean:
+            out[burned] = [round(float(m.group(1)) * games), round(games * mean), "rate"]
+    return out
+
+
 def behaviour_rows(md: str) -> Dict[str, Dict[str, float]]:
-    """BehaviorMetrics table rows keyed "<matchup>|<mode>": column -> leading number of the cell."""
+    """BehaviorMetrics table rows keyed "<matchup>|<mode>": column -> leading number of the cell, plus "_counts"
+    (behaviour_counts: numerator and denominator per column, for P14's significance test)."""
     lines = [l for l in md.splitlines() if l.startswith("|")]
     if len(lines) < 3:
         return {}
@@ -1747,8 +1888,9 @@ def behaviour_rows(md: str) -> Dict[str, Dict[str, float]]:
         if len(cells) != len(head):
             continue
         row = dict(zip(head, cells))
-        out[f"{row.get('matchup')}|{row.get('mode')}"] = {k: v for k, v in ((k, _num(c)) for k, c in row.items()
-                                                          if k not in ("matchup", "mode")) if v is not None}
+        out[f"{row.get('matchup')}|{row.get('mode')}"] = {
+            **{k: v for k, v in ((k, _num(c)) for k, c in row.items() if k not in ("matchup", "mode")) if v is not None},
+            "_counts": behaviour_counts(row)}
     return out
 
 
@@ -1944,28 +2086,57 @@ def effective_cell(c: Dict) -> Dict:
     return r if r and r.get("finished") else c
 
 
-def cell_alarms(a: Dict, cell: str, c: Dict, o: Dict) -> List[str]:
-    """Win-rate and behaviour alarms of one benchmark cell against the champion's same cell."""
+def behaviour_worse_significant(new: List, old: List, either: bool = False, z: float = 1.96) -> bool:
+    """P14: the 95% interval of new rate - old rate lies wholly above 0 (either: wholly on one side). Shares: Wald for
+    two independent proportions; per-turn rates: Poisson."""
+    (k1, n1, kind), (k2, n2, _) = new, old
+    r1, r2 = k1 / n1, k2 / n2
+    if kind == "rate":
+        se = math.sqrt(k1 / n1 ** 2 + k2 / n2 ** 2)
+    else:
+        se = math.sqrt(r1 * (1 - r1) / n1 + r2 * (1 - r2) / n2)
+    d = r1 - r2
+    return (abs(d) if either else d) - z * se > 0
+
+
+def cell_alarms(a: Dict, cell: str, c: Dict, o: Dict, insufficient: Optional[List[str]] = None) -> List[str]:
+    """Win-rate and behaviour alarms of one benchmark cell against the champion's same cell. A behaviour alarm needs
+    its magnitude rule AND a significant difference (P14); with a denominator under behaviour_min_denominator in
+    either cell it is not judged and goes to `insufficient` ("표본 부족")."""
     out = []
     if (min(c["matches"], o["matches"]) >= a["matchup_min_matches"]
             and 100 * (o["score"] - c["score"]) >= a["matchup_drop_points"] and score_drop_significant(c, o)):
         out.append(f"benchmark {cell}: match score {100 * c['score']:.1f}% vs champion {100 * o['score']:.1f}% "
                    f"(down {a['matchup_drop_points']:g}+ points, 95% interval of the drop above zero)")
     nb, ob = c.get("behaviour") or {}, o.get("behaviour") or {}
+    nc, oc = nb.get("_counts") or {}, ob.get("_counts") or {}
+    floor = a.get("behaviour_min_denominator", 100)
+
+    def judged(col: str, line: str, either: bool = False) -> None:
+        if col not in nc or col not in oc or min(nc[col][1], oc[col][1]) < floor:
+            if insufficient is not None:
+                n = f"n {nc[col][1] if col in nc else '?'} / {oc[col][1] if col in oc else '?'}"
+                insufficient.append(f"behaviour {cell} {col}: 표본 부족 (insufficient sample: {n}, under {floor}); "
+                                    f"not judged ({line})")
+            return
+        if behaviour_worse_significant(nc[col], oc[col], either):
+            out.append(f"{line}, 95% interval of the difference above 0")
+
     for col, lim in a["behaviour_worse"].items():
         if col in nb and col in ob and nb[col] - ob[col] >= lim:
-            out.append(f"behaviour {cell} {col}: {nb[col]:g} vs champion {ob[col]:g} (worse by {lim:g}+ points)")
+            judged(col, f"behaviour {cell} {col}: {nb[col]:g} vs champion {ob[col]:g} (worse by {lim:g}+ points)")
     for col, lim in a["behaviour_either"].items():
         if col in nb and col in ob and abs(nb[col] - ob[col]) >= lim:
-            out.append(f"behaviour {cell} {col}: {nb[col]:g} vs champion {ob[col]:g} (changed by {lim:g}+ points)")
+            judged(col, f"behaviour {cell} {col}: {nb[col]:g} vs champion {ob[col]:g} (changed by {lim:g}+ points)",
+                   either=True)
     for col, r in a.get("behaviour_worse_ratio", {}).items():
         if col in nb and col in ob and nb[col] > ob[col] and nb[col] >= ob[col] * (1 + r) - 1e-9:
-            out.append(f"behaviour {cell} {col}: {nb[col]:g} vs champion {ob[col]:g} (worse by {100 * r:g}%+)")
+            judged(col, f"behaviour {cell} {col}: {nb[col]:g} vs champion {ob[col]:g} (worse by {100 * r:g}%+)")
     return out
 
 
 def check_alarms(cfg: Dict, policy: Optional[Dict], bench: Optional[Dict], champ_bench: Optional[Dict],
-                 rechecks: Optional[List[Dict]] = None) -> List[str]:
+                 rechecks: Optional[List[Dict]] = None, insufficient: Optional[List[str]] = None) -> List[str]:
     """Triggered alarms. A light benchmark cell (length "light") without a finished recheck does not trigger its
     win-rate and behaviour alarms: they go to `rechecks` ({"cell", "alarms"}) and wait for the full-length recheck,
     whose numbers then stand for the cell (effective_cell). Run-health alarms never wait."""
@@ -2004,7 +2175,7 @@ def check_alarms(cfg: Dict, policy: Optional[Dict], bench: Optional[Dict], champ
             if not o:
                 continue
             eff = effective_cell(c)
-            found = cell_alarms(a, cell, eff, effective_cell(o))
+            found = cell_alarms(a, cell, eff, effective_cell(o), insufficient)
             if found and eff is c and c.get("length") == "light":
                 if rechecks is not None:
                     rechecks.append({"cell": cell, "alarms": found})
@@ -2070,18 +2241,19 @@ def alarms(lg: League, name: str, use_policy: bool = True, policy_fn=policy_outp
     elif champ_bench is None:
         notes.append("champion has no benchmark.json: win-rate and behaviour alarms not checked")
     rechecks: List[Dict] = []
+    insufficient: List[str] = []
     if len(by_part) > 1:
         triggered = [f"holdout {label}: {t}" for label, pol in by_part.items()
                      for t in check_alarms(lg.config, pol, None, None)]
-        triggered += check_alarms(lg.config, None, bench, champ_bench, rechecks)
+        triggered += check_alarms(lg.config, None, bench, champ_bench, rechecks, insufficient)
     else:
-        triggered = check_alarms(lg.config, policy, bench, champ_bench, rechecks)
+        triggered = check_alarms(lg.config, policy, bench, champ_bench, rechecks, insufficient)
     if rechecks:
         notes.append("light benchmark cells with alarms wait for a full-length recheck (league-at.sh recheck, then "
                      "bench-summary and alarms again): " + ", ".join(r["cell"] for r in rechecks))
     out = {"generation": name, "time": _now(), "reference": ref, "champion": champ, "policy_targets": kinds,
-           "triggered": triggered, "rechecks": rechecks, "notes": notes, "policy": policy,
-           **({"policy_by_holdout": by_part} if len(by_part) > 1 else {})}
+           "triggered": triggered, "insufficient_sample": insufficient, "rechecks": rechecks, "notes": notes,
+           "policy": policy, **({"policy_by_holdout": by_part} if len(by_part) > 1 else {})}
     (lg.gen_dir(name) / "alarms.json").write_text(json.dumps(out, indent=1, ensure_ascii=False), encoding="utf-8")
     lg.event("alarms", name, triggered=len(out["triggered"]), rechecks=len(rechecks))
     lg.save()
@@ -2090,13 +2262,86 @@ def alarms(lg: League, name: str, use_policy: bool = True, policy_fn=policy_outp
 
 # ---------------------------------------------------------------- promote / rollback
 
-def promote(lg: League, name: str, results: list, accept_alarms: Optional[str] = None,
-            excluded: Optional[Dict] = None, health: Optional[Dict] = None,
+ALARM_WAIVERS = "alarm-waivers.json"
+
+
+def alarm_name(text: str) -> str:
+    """The name of a triggered alarm (P18: waivers are per named alarm), from its text:
+    policy-flat:<type>, policy-fit-share:<type>, policy-fit-change:<type>, policy-kl, health:<cell>,
+    bench-score:<cell>, behaviour:<cell>:<column>; other:<text> for anything else. An alarm raised on one holdout part
+    ("holdout <label>: ...") gets "@<label>" appended."""
+    part = ""
+    m = re.match(r"holdout (\S+): (.*)", text, flags=re.S)
+    if m:
+        part, text = "@" + m.group(1), m.group(2)
+    m = re.match(r"policy entropy, decision type (\w+): .*\(flattened", text)
+    if m:
+        return f"policy-flat:{m.group(1)}{part}"
+    m = re.match(r"policy fit, decision type (\w+): .*of the uniform policy's", text)
+    if m:
+        return f"policy-fit-share:{m.group(1)}{part}"
+    m = re.match(r"policy fit, decision type (\w+): .* vs reference", text)
+    if m:
+        return f"policy-fit-change:{m.group(1)}{part}"
+    if text.startswith("policy KL vs reference"):
+        return "policy-kl" + part
+    m = re.match(r"run health, benchmark (\S+?)( recheck)?:", text)
+    if m:
+        return f"health:{m.group(1)}"
+    m = re.match(r"benchmark (\S+): match score", text)
+    if m:
+        return f"bench-score:{m.group(1)}"
+    m = re.match(r"behaviour (\S+) (.+?): ", text)
+    if m:
+        return f"behaviour:{m.group(1)}:{m.group(2)}"
+    return "other:" + text
+
+
+def _gen_index(lg: League, name: str) -> Optional[int]:
+    """Position of a generation in the league state (generations are listed in the order they were registered)."""
+    names = list(lg.state["generations"])
+    return names.index(name) if name in names else None
+
+
+def alarm_waivers(lg: League) -> List[Dict]:
+    """The user's alarm waivers (P18, user decision 12-03 "경보 면제"): <root>/alarm-waivers.json, written by the user
+    ahead of time, a list of {"alarm": <name or fnmatch pattern of alarm_name>, "reason": ..., "from": "<generation>",
+    "to": "<generation>"} (generation names; the range follows registration order, both ends included; "to" may be
+    left out for no end). A name not registered yet is fine (waivers are written ahead): a "from" not registered
+    covers nothing yet, a "to" not registered leaves the end open. Entries without an alarm, a reason or a
+    from-generation are refused: a waiver must say what it waives, why and from when."""
+    f = lg.root / ALARM_WAIVERS
+    if not f.exists():
+        return []
+    out = json.loads(f.read_text(encoding="utf-8"))
+    for w in out:
+        if not (w.get("alarm") and str(w.get("reason", "")).strip() and str(w.get("from", "")).strip()):
+            raise SystemExit(f"{f}: a waiver needs alarm, reason and from (a generation name): {w}")
+    return out
+
+
+def waiver_for(lg: League, waivers: List[Dict], alarm: str, gen: str) -> Optional[Dict]:
+    """The first waiver that covers this named alarm for this generation."""
+    import fnmatch
+    n = _gen_index(lg, gen)
+    for w in waivers:
+        lo = _gen_index(lg, w["from"])
+        hi = _gen_index(lg, w["to"]) if w.get("to") else None
+        if n is None or lo is None or n < lo or (hi is not None and n > hi):
+            continue
+        if fnmatch.fnmatchcase(alarm, w["alarm"]):
+            return w
+    return None
+
+
+def promote(lg: League, name: str, results: list, excluded: Optional[Dict] = None, health: Optional[Dict] = None,
             accept_health: Optional[str] = None, accept_value_target: Optional[str] = None,
             by_deck: Optional[Dict] = None) -> Dict:
     """SPRT verdict + alarms + run health (direction A5) -> promoted, rejected or held. `excluded` (matches given up
     on) and `health` (run_health of the promotion run) are recorded in promotion.json; an unhealthy run holds the
-    verdict, whichever way it went, unless `accept_health` gives a reason."""
+    verdict, whichever way it went, unless `accept_health` gives a reason. A triggered alarm holds unless the user's
+    waiver file covers that named alarm for this generation (P18); the waivers applied go into promotion.json.
+    There is no waive-all: a missing alarms.json and pending benchmark rechecks are never waived."""
     g = lg.gen(name)
     if g["status"] not in ("candidate", "held"):
         raise SystemExit(f"{name} is {g['status']}, not a candidate")
@@ -2137,20 +2382,30 @@ def promote(lg: League, name: str, results: list, accept_alarms: Optional[str] =
         return _record(lg, name, decision, event="rejected")
     af = lg.gen_dir(name) / "alarms.json"
     al = json.loads(af.read_text(encoding="utf-8")) if af.exists() else None
-    if al is None and lg.config["alarms"]["require_alarms"] and not accept_alarms:
+    if al is None and lg.config["alarms"]["require_alarms"]:
         g["status"] = "held"
         decision.update(outcome="held", reason=why + "; no alarms.json: run `league alarms` first")
         return _record(lg, name, decision, event="held")
-    if al and al.get("rechecks") and not accept_alarms:
+    if al and al.get("rechecks"):
         decision.update(outcome="not decided", reason=why + "; benchmark rechecks pending (light cells with alarms): "
                         + ", ".join(r["cell"] for r in al["rechecks"]))
         return _record(lg, name, decision)
-    if al and al["triggered"] and not accept_alarms:
+    waivers = alarm_waivers(lg)
+    left, waived = [], []
+    for t in (al or {}).get("triggered", []):
+        n = alarm_name(t)
+        w = waiver_for(lg, waivers, n, name)
+        if w:
+            waived.append({"alarm": n, "text": t, "reason": w["reason"], "waiver": w})
+        else:
+            left.append(t)
+    if waived:
+        decision["alarms_waived"] = waived
+    if left:
         g["status"] = "held"
-        decision.update(outcome="held", reason=why + "; alarms triggered: " + "; ".join(al["triggered"]))
+        decision.update(outcome="held", reason=why + "; alarms triggered: " + "; ".join(
+            f"[{alarm_name(t)}] {t}" for t in left))
         return _record(lg, name, decision, event="held")
-    if accept_alarms:
-        decision["alarms_accepted"] = accept_alarms
     if champ:
         lg.gen(champ)["status"] = "retired"
     g["status"] = "champion"
@@ -2189,7 +2444,16 @@ def inherit_prior_health(lg: League, name: str, previous: Optional[str]) -> Dict
     return {"inherited": False, "source": previous, "reason": reason, "alarms": alarms}
 
 
+def _train_start_record(lg: League, gen: Optional[str]) -> Optional[Dict]:
+    """{"generation", "model"} of a training start (the model file as it was when training began)."""
+    if not gen:
+        return None
+    return {"generation": gen, "model": str(lg.model(gen, "pt"))}
+
+
 def _record(lg: League, name: str, decision: Dict, event: Optional[str] = None, **detail) -> Dict:
+    # the model the candidate trained from (12-03 item 4: carry-on training from a rejected candidate)
+    decision.setdefault("train_start", lg.state["generations"].get(name, {}).get("train_start"))
     (lg.gen_dir(name) / "promotion.json").write_text(json.dumps(decision, indent=1, ensure_ascii=False), encoding="utf-8")
     if event:
         lg.event(event, name, reason=decision["reason"], **detail)
@@ -2238,13 +2502,18 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
     s.add_argument("--data", default=""); s.add_argument("--seeds", default=""); s.add_argument("--split")
     s.add_argument("--bootstrap", action="store_true")
     s.add_argument("--train-log", help="finetune log.jsonl (training time for league_report)")
+    s.add_argument("--train-start", help="the generation whose model the training started from (train_start)")
+    s = sub.add_parser("search-health-rebaseline", help="C6: the next self-play measurement becomes the baseline")
+    s.add_argument("root"); s.add_argument("--reason", required=True)
+    s = sub.add_parser("shadow-cause", help="12-04: record the cause of shadow stops whose error line contains --match")
+    s.add_argument("root"); s.add_argument("--match", required=True); s.add_argument("--cause", required=True)
     for c in ("plan", "bench-summary", "promote", "gate-plan", "gate-summary", "cycle-summary"):
         s = sub.add_parser(c); s.add_argument("root"); s.add_argument("name")
         s.add_argument("--runs", default="E:/magicdosa-runs/league-runs")
         if c == "bench-summary":
             s.add_argument("--metrics", default="E:/magicdosa-runs/metrics")
         if c == "promote":
-            s.add_argument("--accept-alarms")
+            s.add_argument("--accept-alarms", help="removed (P18): waive alarms one by one in <root>/alarm-waivers.json")
             s.add_argument("--accept-health", help="reason to use a promotion run whose summaries report problems")
             s.add_argument("--accept-value-target",
                            help="reason to promote over a champion whose value head learned another value target")
@@ -2286,7 +2555,8 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
     elif a.cmd == "buffer":
         print(" ".join(buffer_runs(lg)))
     elif a.cmd == "register":
-        meta = register(lg, a.name, a.checkpoint, a.onnx, a.build, a.data, a.seeds, a.split, a.bootstrap, a.train_log)
+        meta = register(lg, a.name, a.checkpoint, a.onnx, a.build, a.data, a.seeds, a.split, a.bootstrap, a.train_log,
+                        a.train_start)
         print(json.dumps(meta, ensure_ascii=False))
     elif a.cmd == "gate-plan":
         for p in gate_plan(lg, a.name, a.runs):
@@ -2348,13 +2618,23 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
         p = [x for x in plan(lg, a.name, a.runs) if is_promotion_run(x)]
         if not p:
             raise SystemExit("no champion to play against (register with --bootstrap)")
+        if a.accept_alarms is not None:
+            raise SystemExit("--accept-alarms was removed (P18, user decision 12-03): only the user waives, one named "
+                             f"alarm at a time, in {lg.root / ALARM_WAIVERS} (alarm, reason, from/to generation)")
         results, excluded = run_results(lg, p[0]["dir"])
-        d = promote(lg, a.name, results, a.accept_alarms, excluded=excluded, health=run_health(p[0]["dir"]),
+        d = promote(lg, a.name, results, excluded=excluded, health=run_health(p[0]["dir"]),
                     accept_health=a.accept_health, accept_value_target=a.accept_value_target,
                     by_deck=run_by_deck(p[0]["dir"]) if p[0].get("mix") else None)
         print(f"{d['outcome']}: {d['reason']}\n{d['verdict']}")
     elif a.cmd == "rollback":
         print(f"champion is now {rollback(lg, a.to, a.reason)}")
+    elif a.cmd == "shadow-cause":
+        e = add_shadow_cause(lg, a.match, a.cause)
+        print(f"shadow stops matching {e['match']!r}: known ({e['cause']})")
+    elif a.cmd == "search-health-rebaseline":
+        old = rebaseline_search_health(lg, a.reason)
+        print(f"search-health baseline {'of ' + old['generation'] + ' ' if old else ''}retired; the next self-play "
+              "measurement becomes the baseline")
     else:
         st = lg.state
         print(f"champion {st['champion']}")

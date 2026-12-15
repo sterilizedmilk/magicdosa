@@ -52,7 +52,7 @@ from typing import Callable, Dict, List, Optional, Sequence
 
 from . import league
 
-STEPS = ["selfplay", "collect", "input-coverage", "train", "export", "register", "alarms-policy", "promotion-run", "benchmark-runs",
+STEPS = ["selfplay", "search-health", "collect", "input-coverage", "train", "export", "register", "alarms-policy", "promotion-run", "benchmark-runs",
          "bench-summary", "alarms", "bench-recheck", "promote", "cycle", "report"]
 
 DEFAULT_LOOP: Dict = {
@@ -158,8 +158,10 @@ class DryRun(Executor):
 
 class Loop:
     def __init__(self, root: str | Path, gen: Optional[str] = None, executor: Optional[Executor] = None,
-                 dry_run: bool = False, accept_selfplay: Optional[str] = None):
+                 dry_run: bool = False, accept_selfplay: Optional[str] = None,
+                 accept_search_health: Optional[str] = None):
         self.accept_selfplay = accept_selfplay
+        self.accept_search_health = accept_search_health
         self.lg = league.League(root)
         self.root = self.lg.root
         self.cfg = league._merge(DEFAULT_LOOP, self.lg.config.get("loop", {}))
@@ -549,6 +551,38 @@ class Loop:
         self.mark("selfplay", run=str(self.selfplay_dir()), seed=plan["seed"], player=self.selfplay_player(),
                   matches=sum(u[2] for u in units), games=games, **detail)
 
+    def step_search_health(self) -> None:
+        """Search health of this generation's self-play (12-03 item 5): stored in league state, the first one is the
+        baseline; an alarm against it stops the loop until a person reruns with --accept-search-health <reason>."""
+        from . import search_health
+        if self.dry:
+            print(f"  search health of {self.selfplay_dir()} (league state search_health; alarms stop the loop)",
+                  file=getattr(self.ex, "out", sys.stdout))
+            self.mark("search-health")
+            return
+        m = search_health.measure_run(self.selfplay_dir(), league.shadow_causes(self.lg))
+        self.dir.mkdir(parents=True, exist_ok=True)
+        (self.dir / "search-health.json").write_text(json.dumps(m, indent=1), encoding="utf-8")
+        alarms = league.record_search_health(self.lg, self.gen, m)
+        self.lg = league.League(self.root)
+        base = self.lg.state["search_health_baseline"]
+        unchecked = search_health.notes(m, base["metrics"] if base["generation"] != self.gen else None)
+        for n in unchecked:   # printed into the loop log and kept in the state: never a silent pass
+            print(f"{self.gen}: search health {n}")
+        if alarms and not self.accept_search_health:
+            # C6: its self-play stays out of the buffer (not collected) until the cause is known
+            league.hold_selfplay(self.lg, self.gen, str(self.selfplay_dir()), alarms)
+            raise StepFailed("search health: " + "; ".join(alarms) + f" ({self.dir / 'search-health.json'}); its "
+                             "self-play is held out of the buffer; find the cause, then rerun with "
+                             "--accept-search-health <cause>")
+        if alarms:
+            league.release_selfplay(self.lg, self.gen, self.accept_search_health)
+            self.lg = league.League(self.root)
+            self.state.setdefault("accepted", []).append({"time": _now(), "what": "search-health", "problems": alarms,
+                                                          "reason": self.accept_search_health})
+        self.mark("search-health", alarms=alarms, not_measured=unchecked,
+                  baseline=self.lg.state["search_health_baseline"]["generation"])
+
     def play(self, plan: Dict, what: str) -> tuple:
         """Plays the plan's units, resuming finished ones (summary.txt) and replaying crashed ones; adds a unit when
         the games fall short. Returns (units, games); games None in a dry run."""
@@ -704,16 +738,25 @@ class Loop:
             runs = runs + [str(self.selfplay_dir())]
         return runs
 
+    def train_start(self) -> str:
+        """The generation this one trains from (league.train_start: carry-on from a rejected candidate), fixed when
+        training starts so a resumed loop and the register step use the same one."""
+        return self.state["steps"].get("train", {}).get("train_start") or self.state.get("train_start")             or league.train_start(self.lg)
+
     def step_train(self) -> None:
         out = self.train_dir()
+        start = self.train_start()
+        if not self.dry:
+            self.state["train_start"] = start
+            self.save()
         if not (out / "best.pt").exists() or not (out / "metrics.json").exists():
             argv = ["-m", "magicdosa.finetune", "--league-config", str(self.root / "league.json"),
-                    "--runs", *self.buffer(), "--init", str(self.lg.model(self.champion, "pt")), "--out", str(out),
+                    "--runs", *self.buffer(), "--init", str(self.lg.model(start, "pt")), "--out", str(out),
                     "--threads", str(self.cfg["train_threads"])]
             if (self.root / "holdout.txt").exists() or self.dry:
                 argv += ["--exclude", str(self.root / "holdout.txt")]
             self._run([self.py(*argv, log="train")], "training")
-        self.mark("train", out=str(out))
+        self.mark("train", out=str(out), train_start=start)
 
     def step_export(self) -> None:
         out = self.train_dir()
@@ -735,7 +778,8 @@ class Loop:
                     "--onnx", str(out / f"{self.gen}.onnx"), "--build", str(self.cfg["build"]),
                     "--data", " ".join(self.buffer()), "--seeds",
                     f"self-play {sp.get('seed')}+{sp.get('matches')} matches (block of {self.gen})",
-                    "--split", str(out / "split.json"), "--train-log", str(out / "log.jsonl")]
+                    "--split", str(out / "split.json"), "--train-log", str(out / "log.jsonl"),
+                    "--train-start", self.train_start()]
             self._run([self.py(*argv, log="register")], "register")
             self.lg = league.League(self.root)
         self.mark("register")
@@ -892,6 +936,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     r.add_argument("--dry-run", action="store_true")
     r.add_argument("--until", choices=STEPS)
     r.add_argument("--accept-selfplay", help="reason to use self-play units whose summaries report problems")
+    r.add_argument("--accept-search-health", help="reason to go on past search-health alarms (12-03 item 5)")
     s = sub.add_parser("status")
     s.add_argument("root")
     h = sub.add_parser("holdout", help="dedicated holdout run of the champion on its own seed block (once)")
@@ -918,7 +963,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             left = [x for x in STEPS if x not in st["steps"]]
             print(f"{d.name}: champion {st['champion']}, {'finished ' + st['finished'] if st.get('finished') else 'next ' + (left[0] if left else '-')}")
         return 0
-    loop = Loop(a.root, a.gen, dry_run=a.dry_run, accept_selfplay=a.accept_selfplay)
+    loop = Loop(a.root, a.gen, dry_run=a.dry_run, accept_selfplay=a.accept_selfplay,
+                accept_search_health=getattr(a, "accept_search_health", None))
     try:
         res = loop.run(a.until)
     except Stopped as e:
