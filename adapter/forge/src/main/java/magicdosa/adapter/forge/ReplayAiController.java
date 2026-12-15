@@ -384,7 +384,11 @@ public class ReplayAiController extends ObservedAiController {
             // the record names a target by its ID after the costs were paid: a target sacrificed for the cost (Goblin
             // Bombardment sacrificing the Dryad Arbor it targets) has its graveyard ID there, unknown before the cost
             // is paid (random-sideboard cover2 12-14, Yawgmoth): the cost card it was is the target
-            long before = t.hasPlayerSeat() || recordedCosts.isEmpty() ? 0 : source.movedFrom(t.getEntityId());
+            // (a token has no ID after the cost: the record names it 0, and the cost's one token is the target. Read as
+            // no target, Yawgmoth's "up to one" ability drew its card where the real one had lost its target: se12-gen1a
+            // 125-g2 turn 18, 418-g1 turn 20)
+            long before = t.hasPlayerSeat() || recordedCosts.isEmpty() ? 0
+                : t.getEntityId() == 0 ? onlyCeased(recordedCosts) : source.movedFrom(t.getEntityId());
             recordedTargets.add(before != 0 && recordedCosts.contains(before)
                 ? t.toBuilder().setEntityId(before).build() : t);
         }
@@ -415,6 +419,12 @@ public class ReplayAiController extends ObservedAiController {
             pendingCast = null;
             pendingActivation = null;
         }
+    }
+
+    /** The one card of {@code ids} that ceased to exist as the cost was paid (a token); 0 when none or several did. */
+    private long onlyCeased(List<Long> ids) {
+        List<Long> ceased = ids.stream().filter(source::ceased).toList();
+        return ceased.size() == 1 ? ceased.get(0) : 0;
     }
 
     private String lastLog() {
