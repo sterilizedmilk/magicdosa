@@ -1187,6 +1187,16 @@ class SearchScenarioTest {
         assertTrue(quiet.getOrDefault("turn playout: cut quiet", 0) > 0, quiet.toString());
         assertEquals(0, quiet.getOrDefault("turn playout: cut stack not empty", 0), quiet.toString());
         assertEquals(0, quiet.getOrDefault("turn playout: cut inside an action", 0), quiet.toString());
+        assertEquals(0, quiet.getOrDefault("turn playout: quiet wait over", 0), quiet.toString());
+        // the bound of the wait (a stack that never empties): with one request allowed the cut comes there all the same
+        int was = magicdosa.agent.search.ForgeSearchGame.QUIET_WAIT_MAX;
+        magicdosa.agent.search.ForgeSearchGame.QUIET_WAIT_MAX = 1;
+        try {
+            java.util.Map<String, Integer> over = evokeWithCap("search-cut-quiet-bound", true);
+            assertTrue(over.getOrDefault("turn playout: quiet wait over", 0) > 0, over.toString());
+        } finally {
+            magicdosa.agent.search.ForgeSearchGame.QUIET_WAIT_MAX = was;
+        }
     }
 
     private static java.util.Map<String, Integer> evokeWithCap(String name, boolean quiet) throws Exception {

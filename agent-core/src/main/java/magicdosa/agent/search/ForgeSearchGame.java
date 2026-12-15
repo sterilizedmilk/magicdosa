@@ -296,9 +296,16 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
      * Prototype (2026-12-15, default off; {@code magicdosa.search.turnPlayoutCutQuiet}): with a cap on the turn playout's
      * length, the cut waits for a quiet request ({@link #quiet}), the policy head answering until then, so the network
      * never values a spell or a triggered ability (an evoke's sacrifice) that has not resolved. The turn boundary still
-     * ends the playout. Not recorded in SearchRun.
+     * ends the playout, and so does {@link #QUIET_WAIT_MAX}. Not recorded in SearchRun.
      */
     public static volatile boolean TURN_PLAYOUT_CUT_QUIET = Boolean.getBoolean("magicdosa.search.turnPlayoutCutQuiet");
+
+    /**
+     * What bounds the wait for a quiet request: after this many requests answered by the policy head the cut comes at the
+     * next request wherever it is (counted "quiet wait over"), so a loop of triggers or activations that never empties the
+     * stack cannot run on. A playout to the turn boundary answers about 10 requests.
+     */
+    public static volatile int QUIET_WAIT_MAX = Integer.getInteger("magicdosa.search.turnPlayoutQuietWaitMax", 50);
 
     /** Nothing waits to resolve and no action is under way: a priority or combat declaration with an empty stack. */
     static boolean quiet(DecisionType type, Game g) {
@@ -3207,7 +3214,10 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
                 valueNext = true; // combat damage is over: the network values this request
             }
             if (turnPlayout && !valueNext && TURN_PLAYOUT_MAX_REQUESTS > 0 && turnPlayoutRequests >= TURN_PLAYOUT_MAX_REQUESTS
-                    && (!TURN_PLAYOUT_CUT_QUIET || quiet(r.getType(), copyGame))) {
+                    && (!TURN_PLAYOUT_CUT_QUIET || turnPlayoutRequests >= QUIET_WAIT_MAX || quiet(r.getType(), copyGame))) {
+                if (TURN_PLAYOUT_CUT_QUIET && !quiet(r.getType(), copyGame)) {
+                    count("turn playout: quiet wait over");
+                }
                 valueNext = true; // the playout's length is reached: the network values this request
             }
             if (valueNext && askedRoot && r.getCandidatesCount() > 0) {
