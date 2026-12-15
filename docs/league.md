@@ -266,6 +266,8 @@ User directive 2026-11-29, item 6.
     `finetune --league-config` refuse self-play runs whose shards show another setting, or (older shards of schema
     15+) no explored mulligan in at least 60 value-network MULLIGAN rows (`pregame_metrics.explore_problems`).
     `finetune --allow-no-explore-mulligan` trains on them anyway, with a warning.
+- **Playout cut** (2026-12-15, docs/search.md): the turn playout's cap and `-Dmagicdosa.search.turnPlayoutCutQuiet=true`
+  go together in `search.props`, so self-play, the holdout, promotion, gates and benchmarks search the same way.
 - **Random sideboarding** (audit 1214 D1; design 학습·평가 "Bo3 매치 처리와 사이드보딩": the match module starts from
   random swaps; user decision 12-14: from generation 1, "1세대부터 무작위로 사이드보딩해"): `selfplay.sideboard` (default
   `random`) becomes `-Dmagicdosa.sideboard=random` on self-play runs only, for both seats.
