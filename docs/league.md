@@ -149,7 +149,7 @@ thresholds are in `league.json` under `alarms`.
 | Flattened policy | Mean policy entropy of a decision type on the holdout is above `entropy_flat_ratio` (0.95) × its uniform entropy. |
 | Policy fit to the training target (2026-12-08) | A decision type's excess share is above `excess_share_max` (0.9): the policy's cross-entropy to its own training target is nearly as far above the target's entropy as the uniform policy's is (below). |
 | Policy fit against the reference (2026-12-08) | A decision type's excess rose over the reference generation's by more than `excess_change_ratio` (50%) of the reference's excess and by more than `excess_change_min` (0.05 nats). A fall is no alarm. Only when both generations trained on the same kind of policy target. |
-| KL | KL(reference ‖ new) on the holdout, as the unweighted mean over decision types, exceeds `kl_max` (0.5 nats). |
+| KL | KL(current champion ‖ new) on the holdout (C1, 12-03: always the current champion, never the parent recorded at registration nor the generation training started from), as the unweighted mean over decision types, exceeds `kl_max` (0.5 nats). |
 | Behaviour, worse direction only | `① kill not closed`, `② free damage missed` or `③ land not played` rises by `behaviour_worse` (10 points) or more against the champion's same benchmark cell. |
 | Behaviour, either direction | `④ pass share` moves by `behaviour_either` (10 points) or more. |
 | Mana waste, worse direction only (2026-11-30) | `⑥ mana burned / turn`, `⑦ colour screw` or `⑧ mana left (b)+(c)` is higher than the champion's same benchmark cell by `behaviour_worse_ratio` (10% of the champion's value) or more; a rise from 0 counts. Definitions in `docs/behavior-metrics.md`; observation only. |
@@ -214,8 +214,8 @@ differs by under 10% per type (largest rise .003 nats, type 2), far under the 50
 `excess_change_ratio` and `excess_change_min` need. The absolute floor keeps a tiny excess that doubles
 (say .02 → .06) from firing.
 
-How entropy and KL are computed: the PyTorch checkpoints of the new generation and of the reference (its parent,
-the champion when it was registered) run over the same fixed holdout. This is cheaper than reading logged outputs,
+How entropy and KL are computed: the PyTorch checkpoints of the new generation and of the reference (the current
+champion, C1) run over the same fixed holdout. This is cheaper than reading logged outputs,
 needs no game runs, and lets both models answer the same decisions. Logged search outputs would hold the search's
 choices, not the network's, and only for the states each generation reached.
 
@@ -257,7 +257,7 @@ User directive 2026-11-29, item 4 (planning issue 2). These starting values live
 | setting | value | read by |
 | --- | --- | --- |
 | `games` | 500 self-play games per generation | Nothing yet: the loop runner that plays self-play is not written. chain.sh has its own batch sizes. |
-| `buffer_generations` | 4, a sliding window | `league add-selfplay <root> <generation> <runs...>` records which generation played which runs. `league buffer <root>` prints the runs of the last 4 generations that played, rejected ones included, to pass as `finetune --runs`. |
+| `buffer_generations` | 4, a sliding window | `league add-selfplay <root> <generation> <runs...>` records which generation played which runs (one entry = one self-play batch = one loop round). `league buffer <root>` prints the runs of the last 4 batches, whoever played them and rejected ones included, to pass as `finetune --runs`. |
 | `balance_matchups` | true | finetune `--balance-matchups`. Each epoch draws train rows evenly per matchup (shard metadata `our_deck vs opponent_deck`), without replacement where a matchup has enough rows and with replacement where it has fewer. |
 | `passes_per_sample` | 2 (was 4; directive 2026-11-29 "망 크기·과적합") | finetune `epochs = passes_per_sample / buffer_generations` = 0.5, fractional: each generation passes over half of its buffer, so each sample is seen about twice over its 4 generations. The value head overfits after about one pass (gen1-gen3: best epoch 1 every time). finetune evaluates such a run at 4 points and keeps the one with the lowest validation value loss. |
 | `value_positions_per_game` | 32 | finetune `--value-positions-per-game`: the value loss on at most N positions per game (about 87 on average), drawn anew each pass; the policy keeps every position. Chosen on 2026-11-29 (docs/python-training.md "Value overfitting"). |
@@ -701,6 +701,8 @@ archive that lacks a file the run reads (`sprt_status.py` among them, which `lea
 
 The steps run in this order:
 
+Before any step (and before `loop holdout`) the loop checks that this Python package and the frozen build speak the same protocol: `versions.PROTOCOL_VERSION` against the build's `Versions.PROTOCOL`, read from `<chain_dir>/builds/<build>/protocol/target/classes/magicdosa/protocol/Versions.class` without a JVM. It refuses on a mismatch or a missing build (audit-python N1).
+
 1. `selfplay`: the champion against itself in HeadToHead, search 1× on both sides with the champion's model
    (the mirror of `loop.deck`, or every matchup with `selfplay_matchups.mode` `all`: "Multi-deck self-play").
    It uses `selfplay.props` (Gumbel noise on). The search horizon and the combat leaf are agent-core defaults
@@ -755,7 +757,7 @@ The steps run in this order:
    `<train dir>/input-coverage.txt`; the state records how many request fields reach no network input without an
    expected reason (`unread_unexpected`, a review item, not a stop; docs/encoder.md "Input coverage").
 3. `train`: finetune `--league-config` (it reads the `generation` keys, e.g. `passes_per_sample`) with
-   `--exclude holdout.txt`, over `league buffer` (the last 4 generations), starting from `league.train_start`
+   `--exclude holdout.txt`, over `league buffer` (the last 4 self-play batches), starting from `league.train_start`
    (user decision 12-03 item 4, carry-on training).
    - Training starts from the latest candidate rejected by its promotion SPRT (H0 accepted or the cap decision),
      so a rejected candidate's training is carried on. Otherwise it starts from the champion's `model.pt`.
@@ -771,7 +773,7 @@ The steps run in this order:
 4. `export`: ONNX of `best.pt`.
 5. `register`.
 6. `alarms-policy`: entropy, fit to the training target and KL on the holdout.
-7. `promotion-run`: `league-at.sh promote` with `NO_DECIDE=1`.
+7. `promotion-run`: `league-at.sh promote` with `NO_DECIDE=1`. `league-at.sh` runs under Git Bash: `loop.bash` when set (a path, or a name on PATH), else Git for Windows' `bash.exe` (its usual install paths, then next to `git`). WSL's System32 bash is refused because it cannot read the Windows paths (12-03 gen1: exit 127; audit-python P17). With no usable bash the step stops with an error that names what was tried.
 8. `benchmark-runs`: `league-at.sh bench`.
 9. `bench-summary`.
 10. `alarms`: now with behaviour and win rate against the champion's benchmark.
@@ -825,3 +827,17 @@ Still manual:
   per side.
 - BehaviorMetrics reports a `value-greedy` seat as its own mode since 2026-11-30 (before, it counted as `search`), so
   a `value-greedy` cell reads the `all|value-greedy` row (`MODE_ROW`) and no longer mixes with a search side.
+
+## Comparing training arms (gen1 comparison, 2026-12-16)
+
+`python -m magicdosa.arm_compare` scores trained arms on one test split by a rule fixed before any result
+(`league-e12-train/gen1-compare/PLAN.md`):
+
+- Number: per matchup (our deck vs opponent deck) the mean policy cross-entropy against the completed-Q search target
+  plus the mean value BCE against the real results, then the equal-weight mean over matchups. Lower is better.
+- Noise: bootstrap over matches (2,000 draws, paired between arms). An arm replaces the reference only if the 95%
+  interval of its difference from the reference is wholly below zero; of several, the lowest; none: the reference.
+  Arms outside `--choose` (like A5) are scored, never chosen.
+- Guard: if the chosen arm has a deck whose own average is worse than the reference's with the interval wholly above
+  zero, the verdict is "ask the user".
+- Output: `arm-compare.md` and `.json` (per arm and per deck differences with intervals). Run it with 2 threads.

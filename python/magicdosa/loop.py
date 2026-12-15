@@ -45,6 +45,7 @@ import os
 import random
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -64,7 +65,9 @@ DEFAULT_LOOP: Dict = {
     "chain_scripts": None,
     "forge_gui": "E:/workspace/magicdosa/forge/forge-gui",
     "java": "E:/jdk/jdk17/bin/java",
-    "bash": "bash",
+    # league-at.sh runs under this bash. None (default): Git Bash (on Windows a plain "bash" is WSL's System32 bash,
+    # which cannot read Windows paths: gen1 12-03 exit 127; audit-python P17); a path or a name on PATH when set
+    "bash": None,
     "python": sys.executable,
     "decks": "E:/workspace/magicdosa/decks",
     "deck": "IzzetProwess.dck",
@@ -117,6 +120,94 @@ class StepFailed(RuntimeError):
 
 class Stopped(RuntimeError):
     pass
+
+
+def class_int_constant(class_file: str | Path, field: str) -> Optional[int]:
+    """The value of a `static final int` field of a compiled Java class (its ConstantValue attribute), read from the
+    class file without a JVM. None when the field or its constant is not there."""
+    import struct
+    b = Path(class_file).read_bytes()
+    if b[:4] != bytes.fromhex("cafebabe"):
+        raise ValueError(f"{class_file}: not a class file")
+    pos = 8
+    (count,) = struct.unpack_from(">H", b, pos)
+    pos += 2
+    pool: Dict[int, object] = {}
+    i = 1
+    sizes = {7: 2, 8: 2, 9: 4, 10: 4, 11: 4, 12: 4, 15: 3, 16: 2, 17: 4, 18: 4, 19: 2, 20: 2}
+    while i < count:
+        tag = b[pos]
+        pos += 1
+        if tag == 1:
+            (n,) = struct.unpack_from(">H", b, pos)
+            pool[i] = b[pos + 2:pos + 2 + n].decode("utf-8", "replace")
+            pos += 2 + n
+        elif tag == 3:
+            pool[i] = struct.unpack_from(">i", b, pos)[0]
+            pos += 4
+        elif tag == 4:
+            pos += 4
+        elif tag in (5, 6):
+            pos += 8
+            i += 1                      # longs and doubles take two pool slots
+        else:
+            pos += sizes[tag]
+        i += 1
+    pos += 6                            # access flags, this class, super class
+    (n_if,) = struct.unpack_from(">H", b, pos)
+    pos += 2 + 2 * n_if
+    (n_fields,) = struct.unpack_from(">H", b, pos)
+    pos += 2
+    for _ in range(n_fields):
+        _flags, name, _desc, n_attr = struct.unpack_from(">HHHH", b, pos)
+        pos += 8
+        for _ in range(n_attr):
+            aname, alen = struct.unpack_from(">HI", b, pos)
+            if pool.get(name) == field and pool.get(aname) == "ConstantValue":
+                value = pool.get(struct.unpack_from(">H", b, pos + 6)[0])
+                return value if isinstance(value, int) else None
+            pos += 6 + alen
+    return None
+
+
+GIT_BASH = ("C:/Program Files/Git/bin/bash.exe", "C:/Program Files/Git/usr/bin/bash.exe",
+            "C:/Program Files (x86)/Git/bin/bash.exe")
+
+
+def _wsl_bash(path: str) -> bool:
+    p = path.replace("\\", "/").lower()
+    return os.name == "nt" and ("/system32/" in p or "/windowsapps/" in p)
+
+
+def resolve_bash(configured: Optional[str]) -> str:
+    """The bash that runs league-at.sh (audit-python P17): loop.bash when set (a path, or a name on PATH), else Git
+    Bash (Windows: the usual install paths, then next to git on PATH; elsewhere bash on PATH). WSL's bash
+    (System32, WindowsApps) is refused: it cannot read the Windows paths league-at.sh is given. StepFailed when
+    nothing usable is found, naming what was tried."""
+    tried = []
+    if configured:
+        found = configured if Path(configured).is_file() else shutil.which(configured)
+        if found and not _wsl_bash(found):
+            return found
+        raise StepFailed(f"league.json loop.bash {configured!r}: " + (f"{found} is WSL's bash" if found else
+                         "not found") + "; set it to Git Bash's bash.exe (C:/Program Files/Git/bin/bash.exe)")
+    if os.name == "nt":
+        cands = list(GIT_BASH)
+        git = shutil.which("git")
+        if git:
+            root = Path(git).resolve().parent.parent
+            cands += [str(root / "bin" / "bash.exe"), str(root / "usr" / "bin" / "bash.exe")]
+        for c in cands:
+            tried.append(c)
+            if Path(c).is_file():
+                return c
+    else:
+        found = shutil.which("bash")
+        if found:
+            return found
+        tried.append("bash on PATH")
+    raise StepFailed("no Git Bash found for league-at.sh (tried " + ", ".join(tried) + "); install Git for Windows or "
+                     "set league.json loop.bash to its bash.exe")
 
 
 # ---------------------------------------------------------------- command execution
@@ -246,12 +337,30 @@ class Loop:
         text = tpl.read_text(encoding="utf-8").strip() if tpl.exists() else "__CLASSES__"
         return text.replace("__CLASSES__", str(Path(self.cfg["chain_dir"]) / "builds" / b).replace("/", "\\"))
 
+    def check_protocol(self) -> None:
+        """N1 (audit-python): this Python package and the frozen build must speak the same protocol. Compares
+        versions.PROTOCOL_VERSION with the build's Versions.PROTOCOL (read from its Versions.class) and refuses on a
+        mismatch, or when the build is not there."""
+        from . import versions
+        b = self.cfg["build"]
+        if not b:
+            raise StepFailed("league.json loop.build (a frozen build hash) is not set")
+        f = Path(self.cfg["chain_dir"]) / "builds" / str(b) / "protocol" / "target" / "classes" / "magicdosa" /             "protocol" / "Versions.class"
+        if not f.is_file():
+            raise StepFailed(f"frozen build {b}: no {f} (freeze-build.sh, or set league.json loop.build)")
+        java = class_int_constant(f, "PROTOCOL")
+        if java != versions.PROTOCOL_VERSION:
+            raise StepFailed(f"protocol mismatch: build {b} has Versions.PROTOCOL {java}, this Python package "
+                             f"versions.PROTOCOL_VERSION {versions.PROTOCOL_VERSION}; freeze the code of the build's "
+                             f"commit (freeze-code.sh) or point loop.build at a build of this code")
+
     # run
     def run(self, until: Optional[str] = None) -> str:
         """Runs the remaining steps; returns "finished", "stopped" or the step it stopped before (--until)."""
         if self.unnamed_resume:
             raise StepFailed(f"generation {self.gen} is unfinished: pass --gen {self.gen} to resume it, "
                              "or --gen <name> to start another")
+        self.check_protocol()
         if self.lg.state["champion"] is None:
             raise StepFailed("the league has no champion: register the first generation with --bootstrap")
         now = self.lg.state["champion"]
@@ -647,6 +756,7 @@ class Loop:
         """The phase-4 holdout (pre-gen0 audit B4): a dedicated self-play run of the champion (the bootstrap gen0) on
         a seed block of its own, `holdout.games` games, never in the training buffer; its shards freeze holdout.txt.
         Played once, before the first generation; refused when holdout.txt already has shards."""
+        self.check_protocol()
         if self.lg.state["champion"] is None:
             raise StepFailed("the league has no champion: register the first generation with --bootstrap")
         if league.holdout_shards(self.lg):
@@ -834,7 +944,7 @@ class Loop:
         else:
             env["SPRT_WORKERS"] = str(self.cfg["parallel"]["workers"])
         script = str(Path(self.cfg.get("chain_scripts") or self.cfg["chain_dir"]) / "league-at.sh")
-        return {"argv": [self.cfg["bash"], script, str(self.root), self.gen, str(self.cfg["build"]), only],
+        return {"argv": [resolve_bash(self.cfg.get("bash")), script, str(self.root), self.gen, str(self.cfg["build"]), only],
                 "env": env, "log": self.log(f"league-at-{only}")}
 
     def runs_done(self, what: Callable[[Dict], bool]) -> List[str]:

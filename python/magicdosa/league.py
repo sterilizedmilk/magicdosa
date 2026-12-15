@@ -467,16 +467,14 @@ def add_selfplay(lg: League, by: str, runs: List[str]) -> List[str]:
 
 
 def buffer_runs(lg: League) -> List[str]:
-    """Self-play runs of the last generation.buffer_generations generations that played (sliding replay buffer).
-    Rejected generations' data stays in: the window counts generations whose self-play was recorded."""
+    """Self-play runs of the last generation.buffer_generations self-play batches, in collection order (sliding replay
+    buffer). One batch per add_selfplay entry (one per loop round), whoever played it and whatever became of its
+    candidate: a rejected generation's data stays in, but the window always holds at most buffer_generations batches.
+    Two rounds of one generation (e12-gen1a, e12-gen1b) are two batches. (Before 12-04 the window was keyed by the
+    playing generation, so during a rejection streak, with the champion playing every batch, nothing ever left it:
+    pre-gen0 audit S1 / audit-python-1203 P10.)"""
     sp = lg.state.get("selfplay", [])
-    order: List[str] = []
-    for e in sp:
-        if e["generation"] in order:
-            order.remove(e["generation"])
-        order.append(e["generation"])
-    keep = set(order[-lg.config["generation"]["buffer_generations"]:])
-    return [r for e in sp if e["generation"] in keep for r in e["runs"]]
+    return [r for e in sp[-lg.config["generation"]["buffer_generations"]:] for r in e["runs"]]
 
 
 def value_target_of(checkpoint: str | Path) -> str:
@@ -2164,7 +2162,7 @@ def check_alarms(cfg: Dict, policy: Optional[Dict], bench: Optional[Dict], champ
         if "kl_ref_new" in r:
             kls.append(r["kl_ref_new"])
     if kls and sum(kls) / len(kls) > a["kl_max"]:
-        out.append(f"policy KL vs reference: mean over {len(kls)} decision types {sum(kls) / len(kls):.3f} > {a['kl_max']}")
+        out.append(f"policy KL vs the champion: mean over {len(kls)} decision types {sum(kls) / len(kls):.3f} > {a['kl_max']}")
     for cell, c in (bench or {}).get("cells", {}).items():
         for what, h in (("", c.get("health")), (" recheck", (c.get("recheck") or {}).get("health"))):
             if h is not None and not h["ok"]:
@@ -2186,7 +2184,9 @@ def check_alarms(cfg: Dict, policy: Optional[Dict], bench: Optional[Dict], champ
 
 def alarms(lg: League, name: str, use_policy: bool = True, policy_fn=policy_outputs, target_fn=holdout_targets,
            kind_fn=generation_policy_target) -> Dict:
-    ref = lg.gen(name).get("parent") or lg.state["champion"]
+    # C1 (12-03): the reference model of the KL and fit-change alarms is the current champion, not the parent recorded at
+    # registration nor the generation training started from (carry-on), so drift from the champion shows up
+    ref = lg.state["champion"] or lg.gen(name).get("parent")
     notes = []
     policy = None
     by_part: Dict[str, Dict] = {}
@@ -2251,7 +2251,10 @@ def alarms(lg: League, name: str, use_policy: bool = True, policy_fn=policy_outp
     if rechecks:
         notes.append("light benchmark cells with alarms wait for a full-length recheck (league-at.sh recheck, then "
                      "bench-summary and alarms again): " + ", ".join(r["cell"] for r in rechecks))
-    out = {"generation": name, "time": _now(), "reference": ref, "champion": champ, "policy_targets": kinds,
+    out = {"generation": name, "time": _now(), "reference": ref, "kl_reference": ref,
+           "parent": lg.gen(name).get("parent"),
+           "train_start": (lg.gen(name).get("train_start") or {}).get("generation"), "champion": champ,
+           "policy_targets": kinds,
            "triggered": triggered, "insufficient_sample": insufficient, "rechecks": rechecks, "notes": notes,
            "policy": policy, **({"policy_by_holdout": by_part} if len(by_part) > 1 else {})}
     (lg.gen_dir(name) / "alarms.json").write_text(json.dumps(out, indent=1, ensure_ascii=False), encoding="utf-8")
@@ -2283,7 +2286,7 @@ def alarm_name(text: str) -> str:
     m = re.match(r"policy fit, decision type (\w+): .* vs reference", text)
     if m:
         return f"policy-fit-change:{m.group(1)}{part}"
-    if text.startswith("policy KL vs reference"):
+    if text.startswith("policy KL vs the champion"):
         return "policy-kl" + part
     m = re.match(r"run health, benchmark (\S+?)( recheck)?:", text)
     if m:
