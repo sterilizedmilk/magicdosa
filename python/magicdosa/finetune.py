@@ -591,11 +591,11 @@ def check_checkpoint(ck: Dict, path, features: Dict[str, Sequence[str]] | None =
 
 def load_net(path: str | Path, features: Dict[str, Sequence[str]] | None = None):
     import torch
-    from .model import ModelConfig, PlayNet
+    from .model import ModelConfig, PlayNet, upgrade_state
     ck = torch.load(str(path), map_location="cpu")
     check_checkpoint(ck, path, features)
     net = PlayNet(ModelConfig(**ck["config"]))
-    net.load_state_dict(ck["state"])
+    net.load_state_dict(upgrade_state(ck["state"], net, ck["model_version"]))
     return net, ck
 
 

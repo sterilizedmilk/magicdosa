@@ -169,6 +169,10 @@ COMPATIBLE_VOCABS = (7,)
 # card name), PlayEncoder.deck_feat and hand_mix.
 # 5 (2026-12-14, match value at search leaves, docs/match-value.md): ONNX output match_value (the match-result head)
 # when the network has the head, metadata match_head. Inputs unchanged: a model-4 checkpoint exports as model 5 as is.
-MODEL_VERSION = 5
-# checkpoint model versions whose weights a MODEL_VERSION network takes unchanged (finetune.check_checkpoint)
-SAME_WEIGHTS_MODELS = (4, 5)
+# 6 (2026-12-16, user "고쳐"): the deck tokens are also summed per group, weighted by copies (Encoder.deck_sum_mix);
+# the one mean over all groups could not tell my deck from the opponent's, main from sideboard, or 1 copy from 4.
+# ONNX inputs and outputs unchanged. Older checkpoints load with the new part at zero output (model.upgrade_state).
+MODEL_VERSION = 6
+# checkpoint model versions a MODEL_VERSION network takes with the same outputs (model.upgrade_state adds model 6's
+# zero-output part; finetune.check_checkpoint)
+SAME_WEIGHTS_MODELS = (4, 5, 6)

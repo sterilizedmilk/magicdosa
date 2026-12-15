@@ -60,6 +60,8 @@ def widen_state(old: Mapping[str, object], old_features: Mapping[str, Sequence[s
             out[k] = w
         elif k.endswith("deck_feat.weight"):
             out[k] = torch.zeros_like(v)
+        elif ".deck_sum_mix." in k and k not in old:      # model 6: a fresh net's output layer is zero already
+            out[k] = v
         elif ".hand_mix.2." in k or k.startswith("hand_mix.2."):
             out[k] = torch.zeros_like(v)
         elif k in old:
@@ -130,12 +132,13 @@ def widen_vocab_state(old: Mapping[str, object], old_vocab: Mapping[str, int], n
 
 def widen_vocab(ck: Mapping[str, object], new_vocab: Mapping[str, int]):
     """(net, config dict) of checkpoint `ck` (model 4) on the vocabulary counts `new_vocab` (shards.vocab_sizes)."""
-    from .model import ModelConfig, PlayNet
+    from .model import ModelConfig, PlayNet, upgrade_state
     cfg = dict(ck["config"])
     old_vocab = dict(cfg["vocab"])
     cfg["vocab"] = dict(new_vocab)
     net = PlayNet(ModelConfig(**cfg))
-    net.load_state_dict(widen_vocab_state(ck["state"], old_vocab, new_vocab, net))
+    old = upgrade_state(ck["state"], net, ck.get("model_version"))
+    net.load_state_dict(widen_vocab_state(old, old_vocab, new_vocab, net))
     return net, asdict(net.config)
 
 
@@ -158,7 +161,7 @@ def main(argv=None) -> None:
         net, cfg = widen_vocab({**ck, "state": state}, new_vocab)
         out = {k: v for k, v in ck.items() if k not in ("config", "state", "vocab_version")}
         out.update(config=cfg, state=net.state_dict(), vocab_version=versions.VOCAB_VERSION,
-                   vocab_widened_from=a.init)
+                   model_version=versions.MODEL_VERSION, vocab_widened_from=a.init)
         torch.save(out, a.out)
         print(f"widened {a.init} -> {a.out}: vocabulary " + ", ".join(
             f"{k} {ck['config']['vocab'][k]}->{new_vocab[k]}" for k in new_vocab))
