@@ -61,8 +61,8 @@ def test_plan_has_promotion_and_twelve_cells_with_fixed_fresh_seeds(lg, tmp_path
     assert "-Dmagicdosa.agentPolicyA=random" in rnd and "-Dmagicdosa.sideB.magicdosa.network.temperature=1" in rnd
 
 
-def _alarms(lg, triggered=()):
-    (lg.gen_dir("gen4") / "alarms.json").write_text(json.dumps({"triggered": list(triggered)}), encoding="utf-8")
+def _alarms(lg, triggered=(), name="gen4"):
+    (lg.gen_dir(name) / "alarms.json").write_text(json.dumps({"triggered": list(triggered)}), encoding="utf-8")
 
 
 def test_the_holdout_seed_block_is_reserved(lg, tmp_path):
