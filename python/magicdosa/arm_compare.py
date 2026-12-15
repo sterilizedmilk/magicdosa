@@ -112,6 +112,22 @@ def decide(agg: Dict[str, np.ndarray], reference: str, choose: Sequence[str], de
     return out
 
 
+def split_overlap(test_split: str, prior_splits: Sequence[str], runs: Sequence[str], parts=("train", "val")) -> Dict:
+    """Shards and match keys of the test part that an arm trained or validated on: the `parts` of each earlier
+    split.json (the training run of a start model such as gen1a). Zero on both means the test is clean for that arm."""
+    from .finetune import match_key_of
+    test = [Path(p).resolve() for p in json.loads(Path(test_split).read_text(encoding="utf-8"))["test"]]
+    test_keys = {match_key_of(p, runs) for p in test}
+    out = {}
+    for sp in prior_splits:
+        d = json.loads(Path(sp).read_text(encoding="utf-8"))
+        seen = [Path(p).resolve() for part in parts for p in d.get(part, [])]
+        keys = {match_key_of(p, runs) for p in seen}
+        out[str(sp)] = {"test_shards": len(test), "prior_shards": len(seen),
+                        "shared_shards": len(set(test) & set(seen)), "shared_match_keys": len(test_keys & keys)}
+    return out
+
+
 def load_test(split_file: str, runs: Sequence[str], protocols: Sequence[int], part: str = "test"):
     from . import shards
     from .finetune import load, match_key_of
@@ -126,7 +142,7 @@ def load_test(split_file: str, runs: Sequence[str], protocols: Sequence[int], pa
 
 def run(split_file: str, runs: Sequence[str], league_config: Optional[str], arms: Dict[str, str], reference: str,
         choose: Optional[Sequence[str]] = None, draws: int = 2000, seed: int = 1, protocols: Sequence[int] = (),
-        part: str = "test", threads: int = 2) -> Dict:
+        part: str = "test", threads: int = 2, prior_splits: Sequence[str] = ()) -> Dict:
     from .finetune import completed_q_target, league_defaults, load_net
     from .pretrain import _setup_threads
     _setup_threads(threads)
@@ -151,6 +167,10 @@ def run(split_file: str, runs: Sequence[str], league_config: Optional[str], arms
     out["matchups"] = {str(n): int(np.isin(matchup, [i]).sum()) for i, n in enumerate(um)}
     out["rows"] = rows
     out["part"] = part
+    if prior_splits:
+        out["overlap"] = split_overlap(split_file, prior_splits, runs)
+        if any(v["shared_shards"] or v["shared_match_keys"] for v in out["overlap"].values()):
+            out["verdict"] += "; TEST OVERLAPS A PRIOR TRAINING SPLIT, the comparison is not clean"
     return out
 
 
@@ -176,6 +196,12 @@ def markdown(res: Dict) -> str:
             lines.append(f"| {a} | " + " | ".join(
                 f"{r['deck_diff'][d]['diff']:+.4f} [{r['deck_diff'][d]['interval'][0]:+.4f}, "
                 f"{r['deck_diff'][d]['interval'][1]:+.4f}]" for d in decks) + " |")
+    if res.get("overlap"):
+        lines += ["", "Overlap of the test part with the train and val parts of earlier splits (must be 0):", "",
+                  "| earlier split.json | test shards | its train+val shards | shared shards | shared match keys |",
+                  "| --- | --- | --- | --- | --- |"]
+        lines += [f"| {k} | {v['test_shards']} | {v['prior_shards']} | {v['shared_shards']} | {v['shared_match_keys']} |"
+                  for k, v in res["overlap"].items()]
     lines += ["", f"**Verdict: {res['verdict']}**"]
     return "\n".join(lines) + "\n"
 
@@ -193,13 +219,16 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
     p.add_argument("--protocols", type=int, nargs="*", default=[])
     p.add_argument("--part", default="test", choices=("test", "val"))
     p.add_argument("--threads", type=int, default=2)
+    p.add_argument("--prior-split", action="append", default=[],
+                   help="split.json of an earlier training run (e.g. gen1a's): its train and val shards must not be in "
+                        "the test part; the overlap is counted and printed (repeat)")
     p.add_argument("--out", help="folder for arm-compare.json and arm-compare.md")
     a = p.parse_args(argv)
     arms = dict(x.split("=", 1) for x in a.arm)
     if a.reference not in arms:
         raise SystemExit(f"--reference {a.reference} is not one of the arms")
     res = run(a.split, a.runs, a.league_config, arms, a.reference, a.choose, a.boot, a.seed, a.protocols, a.part,
-              a.threads)
+              a.threads, a.prior_split)
     md = markdown(res)
     print(md)
     if a.out:
