@@ -343,3 +343,8 @@ identical to the base build's (visits, Q, value, depth histogram).
 Timed, perf/lock, quiet machine, base 4793feeb vs the change alternating twice, SearchReplay of hang-y16 seat 1 with
 start-noaux-e13-v8-m5 (thread CPU per search, s): D302 (144 sims) 62.6 / 57.8 → 52.4 / 50.1 (−15%), D305 (132 sims)
 44.7 / 43.2 → 37.8 / 38.2 (−14%).
+
+Extended to the other two `payableNow` loops (the observation's potential casts, `AgentPlayerController.getAbilityToPlay`):
+same identity checks, all with 0 differences (check mode 154,028 cached lookups, 161,228 life budgets). No measurable
+further gain on the same replay, first version vs extended, alternating twice (thread CPU, s): D302 52.9 / 49.8 → 49.0 / 49.8,
+D305 36.9 / 37.2 → 37.0 / 36.9; the difference is within the spread between runs. Searches identical.
