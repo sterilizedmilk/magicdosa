@@ -1659,7 +1659,7 @@ public class ReplayAiController extends ObservedAiController {
     private ResolutionChoice castCosts(Event e, Event oc) {
         List<String> seen = source.castOptionalCosts(seat, e);
         if (seen == null) {
-            return oc == null ? null : oc.getResolutionChoice();
+            return oc == null ? null : named(e, oc.getResolutionChoice());
         }
         ResolutionChoice.Builder b = ResolutionChoice.newBuilder().setEnginePrompt("chooseOptionalCosts");
         for (String n : seen) {
@@ -1683,6 +1683,35 @@ public class ReplayAiController extends ObservedAiController {
             }
         }
         return b.build();
+    }
+
+    /**
+     * An agent seat's recorded chooseOptionalCosts names its costs by index into the spell's optional costs
+     * (ObservedAiController#chooseOptionalCosts); the cast's comparisons go by name (Forge AI's own action, the listed
+     * ability), where an index-only choice read as no optional cost (gen1 round 1 holdout, Azorius mirror
+     * hme12-gen0-61-g1 turn 11 and hme12-gen0-52-g1 turn 63: the other seat's kicked Orim's Chant was replayed by
+     * Forge AI's unkicked cast when the viewer had no decision with the spell on the stack; IDs then ran one behind,
+     * search skipped). The names come from the card's spell whose optional costs the indices fit.
+     */
+    private ResolutionChoice named(Event e, ResolutionChoice r) {
+        if (r.getValuesCount() > 0 || r.getOptionsCount() == 0) {
+            return r;
+        }
+        Card c = card(e.getCastSpell().getCardId());
+        if (c == null) {
+            return r;
+        }
+        for (SpellAbility sa : c.getSpells()) {
+            List<forge.game.spellability.OptionalCostValue> costs = forge.game.GameActionUtil.getOptionalCostValues(sa);
+            if (costs.isEmpty() || r.getOptionsList().stream().anyMatch(i -> i < 0 || i >= costs.size())) {
+                continue;
+            }
+            ResolutionChoice.Builder b = r.toBuilder().clearOptions();
+            r.getOptionsList().forEach(i -> b.addValues(
+                magicdosa.protocol.v1.ChoiceValue.newBuilder().setText(costs.get(i).getType().name())));
+            return b.build();
+        }
+        return r;
     }
 
     /** The recorded optional costs of a Forge AI seat's cast, taken with it when Forge AI weighed another combination. */

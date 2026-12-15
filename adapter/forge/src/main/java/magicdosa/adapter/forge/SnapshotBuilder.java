@@ -345,6 +345,13 @@ public final class SnapshotBuilder {
                     continue;
                 }
                 c = game.getCardState(c);
+                if (g.getAttachedToId() != 0 && c.isCreature() && g.getCharacteristics().getTypesList().contains("Aura")
+                        && !g.getCharacteristics().getTypesList().contains("Creature")) {
+                    // a creature card cast with bestow is an Aura attached to a creature, not a creature (gen1 round 1
+                    // holdout hme12-gen0-89-g1 seat 0 turns 5-11: a bestowed Detective's Phoenix rebuilt as an unattached
+                    // creature, L2 attacked_this_turn and attached_to_id, recovery 2 did not hold)
+                    c.animateBestow();
+                }
                 if (g.getAttachedToId() != 0) {
                     Card host = byId.get(g.getAttachedToId());
                     if (host != null) {

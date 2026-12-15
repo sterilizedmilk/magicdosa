@@ -993,6 +993,22 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
                 }
             }
         }
+        if (this.anchor != null) {
+            // the cards the root seat saw in the other seat's library since the anchor and that are still there: a
+            // choice since (Surgical Extraction's search, one pick per request) showed them, and the seat knows them
+            // after it closed. Without them the copy dealt that library anew, so the replayed search found fewer of
+            // the named cards than the record chose from (se12-gen1a-203-g2 decision 37: "replay differs at step 3",
+            // recorded CHOOSE_CARDS/3, asked /1 or /2). Only the other seat: the root seat's own library holds the
+            // same cards in every deal (its hand is known), and a shuffle since makes the look stale.
+            for (int n : this.anchor.ownSeen()) {
+                Card c = shadow.findById(n);
+                if (c != null && c.getOwner() != viewerNow && c.isInZone(ZoneType.Library)
+                        && !this.anchor.afterShuffles().containsKey(shadow.getRegisteredPlayers().indexOf(c.getOwner()))
+                        && seenNow.add(n)) {
+                    count("deal: a card the root seat saw in the other seat's library since the anchor kept there");
+                }
+            }
+        }
         libraryPositionsNow.forEach((seat, at) -> {
             Map<Integer, Integer> seen = new HashMap<>();
             boolean anchored = this.anchor != null && ANCHOR_ORDER && this.anchor.tops().containsKey(seat);
