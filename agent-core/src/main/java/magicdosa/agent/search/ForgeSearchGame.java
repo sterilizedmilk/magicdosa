@@ -292,6 +292,20 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
      */
     public static volatile int TURN_PLAYOUT_MAX_REQUESTS = Integer.getInteger("magicdosa.search.turnPlayoutMaxRequests", 0);
 
+    /**
+     * Prototype (2026-12-15, default off; {@code magicdosa.search.turnPlayoutCutQuiet}): with a cap on the turn playout's
+     * length, the cut waits for a quiet request ({@link #quiet}), the policy head answering until then, so the network
+     * never values a spell or a triggered ability (an evoke's sacrifice) that has not resolved. The turn boundary still
+     * ends the playout. Not recorded in SearchRun.
+     */
+    public static volatile boolean TURN_PLAYOUT_CUT_QUIET = Boolean.getBoolean("magicdosa.search.turnPlayoutCutQuiet");
+
+    /** Nothing waits to resolve and no action is under way: a priority or combat declaration with an empty stack. */
+    static boolean quiet(DecisionType type, Game g) {
+        return (type == DecisionType.DECISION_TYPE_PRIORITY || type == DecisionType.DECISION_TYPE_DECLARE_ATTACKERS
+            || type == DecisionType.DECISION_TYPE_DECLARE_BLOCKERS) && g.getStack().isEmpty() && !g.getStack().isResolving();
+    }
+
     static String turnPlayout(String v) {
         return switch (v) {
             case "policy", "on", "true" -> "policy";
@@ -3192,7 +3206,8 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
             if (combatPlayout && !valueNext && !inCombat(copyGame.getPhaseHandler())) {
                 valueNext = true; // combat damage is over: the network values this request
             }
-            if (turnPlayout && !valueNext && TURN_PLAYOUT_MAX_REQUESTS > 0 && turnPlayoutRequests >= TURN_PLAYOUT_MAX_REQUESTS) {
+            if (turnPlayout && !valueNext && TURN_PLAYOUT_MAX_REQUESTS > 0 && turnPlayoutRequests >= TURN_PLAYOUT_MAX_REQUESTS
+                    && (!TURN_PLAYOUT_CUT_QUIET || quiet(r.getType(), copyGame))) {
                 valueNext = true; // the playout's length is reached: the network values this request
             }
             if (valueNext && askedRoot && r.getCandidatesCount() > 0) {
@@ -3205,6 +3220,11 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
                     stepCandidates.add(-1);
                 }
                 if (!stepCandidates.isEmpty()) {
+                    if (turnPlayout) {
+                        // measurement: where the cap cuts (the network values a position with something unresolved or not)
+                        count("turn playout: cut " + (quiet(r.getType(), copyGame) ? "quiet"
+                            : copyGame.getStack().isEmpty() ? "inside an action" : "stack not empty"));
+                    }
                     long tn = magicdosa.agent.Timing.start();
                     // the asked seat's own request only where it is the value (the root seat's, or the old view)
                     double v = r.getSeat() == rootSeat || !LEAF_ROOT_VIEW

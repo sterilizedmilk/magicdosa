@@ -1174,6 +1174,53 @@ class SearchScenarioTest {
     }
 
     /**
+     * Prototype (2026-12-15, {@code magicdosa.search.turnPlayoutCutQuiet}, default off): with a cap of one request, the
+     * network values positions where a spell has not resolved (Solitude cast for its evoke cost: the spell, then its
+     * sacrifice and exile triggers on the stack); with the quiet cut it never does, the policy head plays on until the
+     * stack is empty.
+     */
+    @Test
+    void theQuietCutNeverValuesAnUnresolvedStack() throws Exception {
+        java.util.Map<String, Integer> any = evokeWithCap("search-cut-any", false);
+        assertTrue(any.getOrDefault("turn playout: cut stack not empty", 0) > 0, any.toString());
+        java.util.Map<String, Integer> quiet = evokeWithCap("search-cut-quiet", true);
+        assertTrue(quiet.getOrDefault("turn playout: cut quiet", 0) > 0, quiet.toString());
+        assertEquals(0, quiet.getOrDefault("turn playout: cut stack not empty", 0), quiet.toString());
+        assertEquals(0, quiet.getOrDefault("turn playout: cut inside an action", 0), quiet.toString());
+    }
+
+    private static java.util.Map<String, Integer> evokeWithCap(String name, boolean quiet) throws Exception {
+        Scenario s = new Scenario(name, 5, 0);
+        s.seat(0).deck("Plains", 30).deck("Solitude", 30)
+            .library("Plains", "Plains", "Plains", "Plains")
+            .hand("Solitude", "Solitude", "Solitude")
+            .battlefield("Plains");
+        s.seat(1).deck("Forest", 60)
+            .library("Forest", "Forest", "Forest", "Forest")
+            .hand("Forest")
+            .battlefield("Forest");
+        s.search = SearchConfig.of(24);
+        magicdosa.agent.model.LeafNetwork.use(new FlatNetwork(), "flat");
+        int was = magicdosa.agent.search.ForgeSearchGame.TURN_PLAYOUT_MAX_REQUESTS;
+        boolean wasQuiet = magicdosa.agent.search.ForgeSearchGame.TURN_PLAYOUT_CUT_QUIET;
+        String wasPlayout = magicdosa.agent.search.ForgeSearchGame.TURN_PLAYOUT;
+        magicdosa.agent.search.ForgeSearchGame.TURN_PLAYOUT = "policy";
+        magicdosa.agent.search.ForgeSearchGame.TURN_PLAYOUT_MAX_REQUESTS = 1;
+        magicdosa.agent.search.ForgeSearchGame.TURN_PLAYOUT_CUT_QUIET = quiet;
+        try {
+            ShadowGame.Result r = s.play(1);
+            System.out.println("turn playout cut scenario quiet=" + quiet + ": " + s.stats.line());
+            assertEquals(r.decisions, r.decisionsMatched, s.stats.line());
+            return s.stats.search;
+        } finally {
+            magicdosa.agent.model.LeafNetwork.use(null, "");
+            magicdosa.agent.search.ForgeSearchGame.TURN_PLAYOUT = wasPlayout;
+            magicdosa.agent.search.ForgeSearchGame.TURN_PLAYOUT_MAX_REQUESTS = was;
+            magicdosa.agent.search.ForgeSearchGame.TURN_PLAYOUT_CUT_QUIET = wasQuiet;
+        }
+    }
+
+    /**
      * Combat leaf (2026-11-29 directive, confirmed kills left unclosed): with a network leaf, a walk that leaves the tree
      * inside combat plays on with Forge AI through combat damage. The other seat is at 2 life against three attackers
      * and one blocker, so the lethal lines end the game there and are valued 1, not the flat network's 0.5; off, the
