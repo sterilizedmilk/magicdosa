@@ -984,11 +984,18 @@ public class ReplayAiController extends ObservedAiController {
     private final class RecordedCost extends forge.ai.AiCostDecision {
         private final SpellAbility ability;
         private final boolean ahead;
+        /** The record's next moves by zone, read before the payment's own choice was taken; null: read when asked. */
+        private final Map<ZoneType, List<Long>> moves;
 
         RecordedCost(Player p, SpellAbility ability, boolean effect, boolean ahead) {
+            this(p, ability, effect, ahead, null);
+        }
+
+        RecordedCost(Player p, SpellAbility ability, boolean effect, boolean ahead, Map<ZoneType, List<Long>> moves) {
             super(p, ability, effect);
             this.ability = ability;
             this.ahead = ahead;
+            this.moves = moves;
         }
 
         private forge.game.cost.PaymentDecision recorded(forge.game.cost.CostPartWithList cost, CardCollectionView valid,
@@ -1003,7 +1010,8 @@ public class ReplayAiController extends ObservedAiController {
                 if (zone == null) {
                     return ai.get();
                 }
-                for (long id : ReplayAiController.this.source.movesAhead(seat, zone)) {
+                for (long id : moves != null ? moves.getOrDefault(from, List.of())
+                        : ReplayAiController.this.source.movesAhead(seat, zone)) {
                     Card c = card(id);
                     if (c != null && valid.contains(c) && !out.contains(c) && out.size() < amount) {
                         out.add(c);
@@ -1794,9 +1802,17 @@ public class ReplayAiController extends ObservedAiController {
 
     @Override
     protected boolean answerPayCostToPreventEffect(forge.game.cost.Cost cost, SpellAbility sa, boolean alreadyPaid, FCollectionView<Player> allPayers) {
+        // the cards the payment uses move before the record's choice event: read ahead while the choice is not taken
+        Map<ZoneType, List<Long>> moves = choosesCards(cost) ? movesAhead() : null;
         ResolutionChoice r = choice("payCostToPreventEffect");
         if (r != null && !flag(r, false)) {
             return false;
+        }
+        if (r != null && moves != null && !cost.hasManaCost() && forge.ai.ComputerUtilCost.canPayCost(cost, sa, player, true)) {
+            // "unless they discard a card" (Ob Nixilis, the Adversary): paid with the card the record moves, where Forge
+            // AI picked its own from the hand, another object and, in verification 2, a sampled one (se12-gen1a-38-g2
+            // turn 9: the real seat discarded Pia, Aether Ascetic, the shadow another card)
+            return new forge.game.cost.CostPayment(cost, sa).payComputerCosts(new RecordedCost(player, sa, true, true, moves));
         }
         // the payment itself is Forge AI's, as in the real game
         boolean paid = super.answerPayCostToPreventEffect(cost, sa, alreadyPaid, allPayers);
@@ -1816,6 +1832,16 @@ public class ReplayAiController extends ObservedAiController {
             }
         }
         return paid;
+    }
+
+    /** The cards the record moves next out of each zone a cost takes cards from ({@link ReplaySource#movesAhead}). */
+    private Map<ZoneType, List<Long>> movesAhead() {
+        Map<ZoneType, List<Long>> out = new java.util.EnumMap<>(ZoneType.class);
+        out.put(ZoneType.Hand, source.movesAhead(seat, magicdosa.protocol.v1.Zone.ZONE_HAND));
+        out.put(ZoneType.Battlefield, source.movesAhead(seat, magicdosa.protocol.v1.Zone.ZONE_BATTLEFIELD));
+        out.put(ZoneType.Graveyard, source.movesAhead(seat, magicdosa.protocol.v1.Zone.ZONE_GRAVEYARD));
+        out.put(ZoneType.Library, source.movesAhead(seat, magicdosa.protocol.v1.Zone.ZONE_LIBRARY));
+        return out;
     }
 
     /** Pays {@code cost} when it is only life; false (nothing paid) otherwise. */
