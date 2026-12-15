@@ -279,6 +279,12 @@ User directive 2026-11-29, item 6.
   - agent-core's default is `none` (the main 60, the pregame rule's pass, an intended delegation as before), so the
     holdout and every evaluation run keep the main 60. `check_full_budget` refuses the property there, and it is
     refused in `search.props` and `selfplay.props`. `none` turns it off.
+- **Self-play model (user 12-15):** `selfplay.model_gen` (optional, default the champion) names a registered
+  generation whose model plays the self-play games, so round 2 can self-play the interim model without promoting it.
+  It applies to the self-play step only: the buffer entry (`add-selfplay`), the step's `player` and the collect
+  step's pregame metrics name the generation that played, and the policy-prior refusal applies to it as to a
+  champion (it needs its own `prior-health.json`). Training init, holdouts, the promotion opponent and the champion
+  stay as they were. An unregistered name stops the step.
 - **Cycle check:** every `cycle.every` generations (3, counted in registration order), `plan` adds short matches
   of the new net (B) against the nets `cycle.back` generations earlier (2 and 3, A). Both sides play search, and
   the runs use kind `bench` (100 games).

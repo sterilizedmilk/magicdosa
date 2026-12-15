@@ -211,6 +211,18 @@ class Loop:
     def champion(self) -> str:
         return self.state["champion"]
 
+    def selfplay_player(self) -> str:
+        """The generation whose model plays the self-play games: league.json selfplay.model_gen when set (a registered
+        generation, user 12-15: round 2 plays the interim model without promoting it), else the champion. Training
+        init, the holdouts, the promotion opponent and the champion stay as they are."""
+        name = self.lg.config["selfplay"].get("model_gen")
+        if not name:
+            return self.champion
+        if name not in self.lg.state["generations"]:
+            raise StepFailed(f"league.json selfplay.model_gen {name!r} is not a registered generation "
+                             f"(registered: {', '.join(sorted(self.lg.state['generations']))})")
+        return name
+
     # paths
     def selfplay_dir(self) -> Path:
         return Path(self.cfg["selfplay_dir"]) / self.gen
@@ -282,7 +294,8 @@ class Loop:
     def selfplay_plan(self) -> Dict:
         mu = self.matchups()
         games = self.lg.config["generation"]["games"] if mu["mode"] == "single" else int(mu["games"])
-        plan = self.play_plan(games, f"selfplay-{self.gen}", self.selfplay_dir(), f"s{self.gen}-")
+        plan = self.play_plan(games, f"selfplay-{self.gen}", self.selfplay_dir(), f"s{self.gen}-",
+                              player=self.selfplay_player())
         if mu["mode"] == "single":
             return plan
         return self.multi_deck(plan, list(mu["decks"]), dict(mu["weights"]), one_jvm=bool(mu["one_jvm"]))
@@ -402,8 +415,8 @@ class Loop:
         return self.cfg["deck"], self.cfg["deck"]
 
     def play_plan(self, games: int, seed_run: str, out: Path, prefix: str, reserved: Optional[str] = None,
-                  evaluation: bool = False) -> Dict:
-        """Champion-vs-itself HeadToHead units for `games` games on the seed block of `seed_run` (the reserved block
+                  evaluation: bool = False, player: Optional[str] = None) -> Dict:
+        """Champion-vs-itself (`player` instead of the champion when given: self-play with selfplay.model_gen) HeadToHead units for `games` games on the seed block of `seed_run` (the reserved block
         `reserved` names, for the holdout run). The holdouts (reserved, or `evaluation`) search on the full budget."""
         sp = self.lg.config["selfplay"]
         par = self.cfg["parallel"]
@@ -417,7 +430,8 @@ class Loop:
             seed = self.lg.seeds_for(seed_run, reserved)
         except SystemExit as e:
             raise StepFailed(str(e))
-        model = str(self.lg.model(self.champion))
+        player = player or self.champion
+        model = str(self.lg.model(player))
         search = league.search_props(self.lg)
         shared = league.budget_random_props(search + list(sp.get("props", [])))
         if shared:
@@ -454,7 +468,7 @@ class Loop:
             props.append(f"-Dmagicdosa.h2hThreads={par['threads']}")
         # the search's policy prior only for a champion whose prior-health verdict passed (docs/league.md)
         try:
-            league.check_prior_props(self.lg, self.champion, props)
+            league.check_prior_props(self.lg, player, props)
         except SystemExit as e:
             raise StepFailed(str(e))
         return {"games": games, "seed": seed, "units": [(f"u{i}", i * per, per) for i in range(units)],
@@ -532,7 +546,7 @@ class Loop:
         detail = {}
         if "matchups" in plan and not self.dry:
             detail["matchups"] = league.selfplay_matchups([self.selfplay_dir()])
-        self.mark("selfplay", run=str(self.selfplay_dir()), seed=plan["seed"],
+        self.mark("selfplay", run=str(self.selfplay_dir()), seed=plan["seed"], player=self.selfplay_player(),
                   matches=sum(u[2] for u in units), games=games, **detail)
 
     def play(self, plan: Dict, what: str) -> tuple:
@@ -662,12 +676,12 @@ class Loop:
                                                         float(self.lg.config["selfplay"].get("explore_mulligan", 0) or 0))
             if problems:
                 raise StepFailed("self-play without the league's exploration mulligans: " + "; ".join(problems))
-            league.add_selfplay(self.lg, self.champion, [str(self.selfplay_dir())])
+            league.add_selfplay(self.lg, self.selfplay_player(), [str(self.selfplay_dir())])
         else:
-            print(f"  league add-selfplay {self.root} {self.champion} {self.selfplay_dir()}",
+            print(f"  league add-selfplay {self.root} {self.selfplay_player()} {self.selfplay_dir()}",
                   file=getattr(self.ex, "out", sys.stdout))
         # the champion's own mulligans in this self-play (pregame.json "play"; observation only, 2026-12-07)
-        self._observe([self.league_cmd("pregame-metrics", str(self.root), self.champion, "--play",
+        self._observe([self.league_cmd("pregame-metrics", str(self.root), self.selfplay_player(), "--play",
                                        str(self.selfplay_dir()), log="pregame-play")], "pregame metrics (play)")
         self.mark("collect")
 
