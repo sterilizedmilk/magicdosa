@@ -91,7 +91,12 @@ public interface SearchGame {
      * prior is uniform.
      */
     record Decision(int seat, String infoKey, List<String> actions, boolean continuation,
-                    java.util.function.Supplier<float[]> priors) {
+                    java.util.function.Supplier<float[]> priors, Level level) {
+        public Decision(int seat, String infoKey, List<String> actions, boolean continuation,
+                        java.util.function.Supplier<float[]> priors) {
+            this(seat, infoKey, actions, continuation, priors, null);
+        }
+
         public Decision(int seat, String infoKey, List<String> actions, boolean continuation) {
             this(seat, infoKey, actions, continuation, null);
         }
@@ -99,6 +104,13 @@ public interface SearchGame {
         public Decision(int seat, String infoKey, List<String> actions) {
             this(seat, infoKey, actions, false);
         }
+    }
+
+    /**
+     * Measurement only (depth study 2026-12-15): what a decision is. {@code pass}: the index of "pass" (or of "done" at
+     * the first step of an attack or block declaration) among the actions, -1 without one.
+     */
+    record Level(String type, String step, int turn, boolean rootSeatsTurn, int stack, int pass) {
     }
 
     /** Answers the decisions of a simulation. */

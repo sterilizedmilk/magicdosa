@@ -365,12 +365,15 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
         return this;
     }
 
+    /** Measurement only (depth study 2026-12-15, DepthProbe): the horizon in place of the settings'. Null: the settings'. */
+    public static volatile magicdosa.protocol.v1.SearchHorizon HORIZON_PROBE;
+
     /** The search's rollout policy, horizon and leaf evaluation ({@link SearchConfig}). */
     public ForgeSearchGame withSettings(SearchConfig c) {
         this.reuse = c.gumbel() != null ? TreeReuse.Mode.OFF : TreeReuse.MODE; // Gumbel search starts fresh
         this.rollout = c.rollout();
-        this.horizon = c.horizon();
-        this.combatLeaf = combatLeafSetting(c.horizon());
+        this.horizon = HORIZON_PROBE == null ? c.horizon() : HORIZON_PROBE;
+        this.combatLeaf = combatLeafSetting(this.horizon);
         this.leafEvaluation = c.leafEvaluation();
         this.policyPrior = c.gumbel() != null && c.gumbel().policyPrior();
         return this;
@@ -3178,6 +3181,24 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
             }
         }
 
+        /** Measurement only ({@link IsMcts#LEVELS}): what this tree decision is. */
+        private SearchGame.Level level(DecisionRequest r, List<Integer> fit, List<Integer> chosen, boolean doneAllowed) {
+            PhaseHandler ph = copyGame.getPhaseHandler();
+            int pass = -1;
+            if (r.getType() == DecisionType.DECISION_TYPE_PRIORITY) {
+                for (int i = 0; i < fit.size(); i++) {
+                    if (r.getCandidates(fit.get(i)).hasPass()) {
+                        pass = i;
+                    }
+                }
+            } else if (doneAllowed && chosen.isEmpty() && (r.getType() == DecisionType.DECISION_TYPE_DECLARE_ATTACKERS
+                    || r.getType() == DecisionType.DECISION_TYPE_DECLARE_BLOCKERS)) {
+                pass = fit.size();
+            }
+            return new SearchGame.Level(r.getType().name().replace("DECISION_TYPE_", ""), String.valueOf(ph.getPhase()),
+                ph.getTurn(), ph.getPlayerTurn() == copyGame.getRegisteredPlayers().get(rootSeat), copyGame.getStack().size(), pass);
+        }
+
         @Override
         public DecisionResponse decide(DecisionRequest r) {
             delegate = false;
@@ -3450,7 +3471,7 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
                         KEY_TRACE.accept(r.getSeat() + "|" + (chosen.isEmpty() ? info : info + "|" + chosenKey) + " -> " + actions);
                     }
                     pick = chooser.choose(new Decision(r.getSeat(), chosen.isEmpty() ? info : info + "|" + chosenKey, actions,
-                        !chosen.isEmpty(), priors));
+                        !chosen.isEmpty(), priors, IsMcts.LEVELS ? level(r, fit, chosen, doneAllowed) : null));
                     treeSteps++;
                     if (DEPTH_STATS && Boolean.getBoolean("magicdosa.search.debug") && chooser.outOfTree() && !isRoot
                             && r.getSeat() == rootSeat) {

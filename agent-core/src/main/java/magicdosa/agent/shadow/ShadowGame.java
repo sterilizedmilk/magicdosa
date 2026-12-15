@@ -321,6 +321,13 @@ public final class ShadowGame {
      */
     static volatile java.util.Set<Long> SEARCH_ONLY;
 
+    /**
+     * Measurement only (with {@link #FOLLOW}; DepthProbe): runs the searches of a followed request in place of the one
+     * search, given the request and the search, and returns the answer to play. Null: one search.
+     */
+    static volatile java.util.function.BiFunction<DecisionRequest, java.util.function.Function<DecisionRequest, DecisionResponse>,
+        DecisionResponse> SEARCHES;
+
     /** Measurement only: XORed into each search's seed, to measure how much an answer depends on the seed (0: none). */
     static final long SEED_SALT = Long.getLong("magicdosa.search.seedSalt", 0);
 
@@ -1440,7 +1447,8 @@ public final class ShadowGame {
                         return DecisionResponse.getDefaultInstance();
                     }
                     FOLLOW_OWN = null;
-                    resp = searchBridge.searched(real);
+                    var searches = SEARCHES;
+                    resp = searches == null ? searchBridge.searched(real) : searches.apply(real, searchBridge::searched);
                     DecisionResponse own = FOLLOW_OWN; // measurement only (SearchReplay -Dfollow): judge the search's answer
                     if (own != null && own.getDecisionId() == real.getDecisionId()) {
                         searchBridge.judgeCombat(real, own);

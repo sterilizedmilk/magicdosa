@@ -33,6 +33,30 @@ public final class IsMcts {
      */
     public static volatile boolean COMMON_DEALS = Boolean.parseBoolean(System.getProperty("magicdosa.search.commonDeals", "true"));
 
+    /**
+     * Depth study 2026-12-15, measurement only, every switch off in production. {@link #LEVEL_TRACE} receives each
+     * backed-up simulation's tree levels. The others are counterfactual walks: {@link #THROUGH_PASS} > 0 walks on through
+     * a new priority node whose prior on pass is at least this (or that offers one action) instead of ending the walk
+     * there; {@link #THROUGH_SUB} does the same, by the highest prior, at a new node that only completes a play (targets,
+     * options, cards, trigger order, later steps). Every action stays in the node and later visits select as always.
+     */
+    public static volatile java.util.function.Consumer<LevelTrace> LEVEL_TRACE;
+    public static volatile boolean LEVELS;
+    public static volatile double THROUGH_PASS;
+    public static volatile boolean THROUGH_SUB;
+    public static volatile int K_PROBE;
+    public static volatile int BUDGET_PROBE = 1;
+    private static final int THROUGH_MAX = 30;
+
+    /** One tree level: prior masses over the offered actions (NaN unknown), the pick, and whether it was walked through. */
+    public record TraceLevel(SearchGame.Level at, int seat, boolean continuation, int offered, double passPrior,
+            double topPrior, String picked, boolean pickedPass, boolean through, long visits) {
+    }
+
+    /** One simulation: its levels from the root on, the node it would expand next (null: the horizon or game over). */
+    public record LevelTrace(int rootSeat, List<TraceLevel> levels, TraceLevel exit, double value) {
+    }
+
     private final SearchConfig config;
     /** Playout cap randomization (self-play only; null: every decision gets the full budget). */
     private final BudgetRandomization randomization;
@@ -166,7 +190,7 @@ public final class IsMcts {
                 representatives.add(a);
             }
         }
-        long fullBudget = config.budgetFor(representatives.size());
+        long fullBudget = config.budgetFor(representatives.size()) * BUDGET_PROBE;
         if (config.gumbel() != null && budgetMultiplier != 1.0) {
             fullBudget = Math.max(1, Math.round(fullBudget * budgetMultiplier));
         }
@@ -290,6 +314,11 @@ public final class IsMcts {
                     acts.add(e.action);
                 }
                 simTrace.accept(new SimTrace(root, List.copyOf(walk.traceKeys), acts, List.copyOf(walk.traceOffered), v, walk.added));
+            }
+            var levelTrace = LEVEL_TRACE;
+            if (levelTrace != null) {
+                levelTrace.accept(new LevelTrace(root.seat, List.copyOf(walk.levels),
+                    walk.exit == null ? null : walk.level(walk.created, walk.exit, -1, false), v));
             }
             for (int i = 0; i < walk.path.size(); i++) {
                 Node at = walk.pathNodes.get(i);
@@ -595,7 +624,7 @@ public final class IsMcts {
                 g.put(a, gumbel.noise() ? -Math.log(-Math.log(Math.max(u, Double.MIN_VALUE))) : 0.0);
                 rank.put(a, r.nextDouble());
             }
-            this.k = Math.min(gumbel.maxK(), actions.size());
+            this.k = Math.min(K_PROBE > 0 ? K_PROBE : gumbel.maxK(), actions.size());
             this.rounds = k <= 1 ? 1 : 32 - Integer.numberOfLeadingZeros(k - 1); // ceil(log2 k)
             List<String> byPrior = new ArrayList<>(actions);
             if (carried == null) {
@@ -903,6 +932,10 @@ public final class IsMcts {
         /** {@link #SIM_TRACE} only: each path step's node key and the number of actions offered there. */
         final List<String> traceKeys = new ArrayList<>();
         final List<Integer> traceOffered = new ArrayList<>();
+        /** {@link #LEVEL_TRACE} only. */
+        final List<TraceLevel> levels = new ArrayList<>();
+        SearchGame.Decision exit;
+        private int throughs;
         private boolean started;
         private boolean outOfTree;
         /** Gumbel: the root action sequential halving gave this simulation. */
@@ -972,6 +1005,26 @@ public final class IsMcts {
                 Edge last = path.get(path.size() - 1);
                 String key = d.seat() + "|" + d.infoKey();
                 node = last.next.get(key);
+                int go = node == null && added == 0 ? through(d) : -1;
+                if (go >= 0) {
+                    // measurement only: a level without a real choice, walked through instead of ending the walk
+                    throughs++;
+                    node = new Node(d.seat(), d.continuation());
+                    for (String a : d.actions()) {
+                        node.edges.computeIfAbsent(a, x -> new Edge(x, rng.nextLong())).available++;
+                    }
+                    if (d.priors() != null && d.actions().size() > 1) {
+                        mergeLogits(node, d.actions(), d.priors().get());
+                    }
+                    last.next.put(key, node);
+                    nodes[0]++;
+                    if (LEVEL_TRACE != null) {
+                        levels.add(level(node, d, go, true));
+                    }
+                    path.add(node.edges.get(d.actions().get(go)));
+                    pathNodes.add(node);
+                    return go;
+                }
                 if (node == null && added > 0) {
                     // a walk adds one node: after a new pass-only node the next missing node ends the walk unexpanded
                     outOfTree = true;
@@ -988,6 +1041,7 @@ public final class IsMcts {
                     // expansion: one new node per simulation, then the rollout policy plays on
                     created = new Node(d.seat(), d.continuation());
                     createdActions = d.actions();
+                    exit = LEVEL_TRACE != null && d.level() != null ? d : null;
                     last.next.put(key, created);
                     nodes[0]++;
                     added++;
@@ -999,11 +1053,66 @@ public final class IsMcts {
                 : config.gumbel() != null ? gumbelSelect(node, d) : select(node, d.actions());
             path.add(node.edges.get(d.actions().get(pick)));
             pathNodes.add(node);
+            if (LEVEL_TRACE != null && d.level() != null) {
+                levels.add(level(node, d, pick, false));
+            }
             if (SIM_TRACE != null) {
                 traceKeys.add(node == root ? "root" : d.seat() + "|" + d.infoKey());
                 traceOffered.add(new java.util.HashSet<>(d.actions()).size());
             }
             return pick;
+        }
+
+        /** Measurement only: the action a new node is walked through by ({@link #THROUGH_PASS}), or -1. */
+        private int through(SearchGame.Decision d) {
+            if ((THROUGH_PASS <= 0 && !THROUGH_SUB) || d.level() == null || throughs >= THROUGH_MAX) {
+                return -1;
+            }
+            boolean sub = d.continuation() || switch (d.level().type()) {
+                case "PRIORITY", "DECLARE_ATTACKERS", "DECLARE_BLOCKERS" -> false;
+                default -> true;
+            };
+            if (sub ? !THROUGH_SUB : THROUGH_PASS <= 0) {
+                return -1;
+            }
+            if (d.actions().size() == 1) {
+                return 0;
+            }
+            if (d.priors() == null || !sub && (d.level().pass() < 0 || !d.level().type().equals("PRIORITY"))) {
+                return -1;
+            }
+            float[] p = d.priors().get();
+            if (!sub) {
+                return p[d.level().pass()] >= THROUGH_PASS ? d.level().pass() : -1;
+            }
+            int best = 0;
+            for (int i = 1; i < p.length; i++) {
+                if (p[i] > p[best]) {
+                    best = i;
+                }
+            }
+            return best;
+        }
+
+        /** Measurement only: one {@link TraceLevel} (call before the simulation's visits are added). */
+        private TraceLevel level(Node node, SearchGame.Decision d, int pick, boolean through) {
+            double sum = 0, pass = 0, top = 0;
+            java.util.Set<String> seen = new java.util.HashSet<>();
+            for (int i = 0; i < d.actions().size(); i++) {
+                if (!seen.add(d.actions().get(i))) {
+                    continue;
+                }
+                Double x = node == null || node.logits == null ? null : node.logits.get(d.actions().get(i));
+                double q = x == null ? 0 : Math.exp(x);
+                sum += q;
+                top = Math.max(top, q);
+                if (i == d.level().pass()) {
+                    pass = q;
+                }
+            }
+            return new TraceLevel(d.level(), d.seat(), d.continuation(), seen.size(), sum > 0 ? pass / sum : Double.NaN,
+                sum > 0 ? top / sum : Double.NaN, pick < 0 ? "" : abbreviate(d.actions().get(pick)), pick >= 0 && pick == d.level().pass(),
+                through, node == null ? 0 : node.visits);
         }
 
         /** The root action sequential halving scheduled (counted as available, as a selection would). */
