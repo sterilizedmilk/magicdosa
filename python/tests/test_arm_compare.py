@@ -48,3 +48,20 @@ def test_aggregate_sums_policy_and_value_rows_per_match_and_matchup():
     out = ac.aggregate(ce, bce, np.array([0, 0, 1, 1]), np.array([0, 0, 1, 1]), 2, 2)
     assert out[0, 0].tolist() == [3.0, 2.0, 0.5, 1.0]
     assert out[1, 1].tolist() == [4.0, 1.0, 1.0, 2.0] and out[0, 1].sum() == 0
+
+
+def test_split_overlap_counts_shared_shards_and_match_keys(tmp_path):
+    import json
+    run = tmp_path / "run"
+    for n in ("m1-g1", "m1-g2", "m2-g1", "m3-g1"):
+        (run / "x").mkdir(parents=True, exist_ok=True)
+        (run / "x" / f"{n}.arrow").write_text("")
+    p = lambda n: str(run / "x" / f"{n}.arrow")
+    new = tmp_path / "new.json"
+    new.write_text(json.dumps({"train": [], "val": [], "test": [p("m1-g1"), p("m3-g1")]}))
+    old = tmp_path / "old.json"
+    old.write_text(json.dumps({"train": [p("m1-g2")], "val": [p("m2-g1")], "test": [p("m3-g1")]}))
+    r = ac.split_overlap(str(new), [str(old)], [str(run)])[str(old)]
+    assert r["shared_shards"] == 0 and r["shared_match_keys"] == 1 and r["test_shards"] == 2   # m1: the other game
+    old.write_text(json.dumps({"train": [p("m2-g1")], "val": [], "test": []}))
+    assert ac.split_overlap(str(new), [str(old)], [str(run)])[str(old)]["shared_match_keys"] == 0
