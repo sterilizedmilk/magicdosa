@@ -233,9 +233,23 @@ public final class PlayoutCutCompare {
                 magicdosa.agent.search.IsMcts.KEEP_PASS = v.mode().endsWith("+pass");
                 magicdosa.agent.search.IsMcts.FLOOR_BY_VALUE = v.mode().endsWith("+floor");
                 magicdosa.agent.search.IsMcts.BUDGET_TIMES = (int) number(v.mode(), '*');
+                magicdosa.agent.search.IsMcts.TREE_DEPTH = v.mode().contains("@") ? (int) number(v.mode(), '@') : 0;
                 magicdosa.agent.search.IsMcts.FLOOR_TIMES = number(v.mode(), '~');
                 magicdosa.agent.search.IsMcts.subChoiceQ(v.mode().contains("+sub"));
                 magicdosa.agent.search.IsMcts.NEAR_TIE = v.mode().contains("+ext") ? 2 : 0; // always goes on: cut later
+                if (v.mode().contains("+play")) { // the position played on to the end of the turn, a search at every decision
+                    magicdosa.agent.search.SearchGame[] at = new magicdosa.agent.search.SearchGame[1];
+                    int times = magicdosa.agent.search.IsMcts.BUDGET_TIMES;
+                    magicdosa.agent.search.IsMcts.BUDGET_TIMES = 1;
+                    magicdosa.agent.search.IsMcts.PROBE = (g, arms, seed) -> at[0] = g;
+                    played = search.apply(real);
+                    magicdosa.agent.search.IsMcts.PROBE = null;
+                    magicdosa.agent.search.IsMcts.BUDGET_TIMES = times;
+                    write(out, "@play\t" + game + "\t" + real.getDecisionId() + "\t" + v.name() + "\t" + PlayOn.run(at[0], seat, keys,
+                        config, 0x504C41594F4EL ^ real.getDecisionId() ^ v.salt(), Integer.getInteger("playon.maxSearches", 400),
+                        Integer.getInteger("playon.maxSeconds", 3600)) + "\n");
+                    continue;
+                }
                 StringBuilder extra = new StringBuilder();
                 String head = game + "\t" + real.getDecisionId() + "\t" + v.name() + "\t";
                 if (v.mode().startsWith("line-")) {
