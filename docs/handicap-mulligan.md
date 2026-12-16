@@ -16,3 +16,11 @@ lopsided matchup. A measurement only: never training, promotion, benchmark, hold
   acceptance runs. The run's agent JVMs get it with `-Dmagicdosa.agentJvmArgs=-Dmagicdosa.handicapMulligan=true`.
 - **Shards:** meta `forced_mulligans` ("n0,n1", empty without a handicap); `shards.read_shard` raises `HandicapShard`
   for a nonzero handicap unless `handicap_ok=True` (training and gate readers never pass it).
+
+## Guards (2026-12-17)
+
+- `finetune.split_runs` and `imitation.split_games` (the files behind split.json) skip every handicap shard
+  (`shards.is_handicap_shard`, read from the shard's schema): no handicap game is ever train, val, test or held out.
+- `league.write_schedule` refuses a schedule with a larger share of handicap matches than `selfplay.handicap_share_max`
+  of league.json (default 0.0; the coordinator proposes 15% to the user). Schedule entries `(deck0, deck1, n0, n1)`
+  carry the handicap; the hand-written measurement schedules pass their own cap.

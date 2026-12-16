@@ -34,6 +34,21 @@ def metadata(table: pa.Table) -> Dict[str, str]:
     return {k.decode(): v.decode() for k, v in raw.items()}
 
 
+def handicap_of(meta: Dict[str, str]) -> bool:
+    """Whether shard metadata carries a handicap mulligan (forced_mulligans "n0,n1" with a nonzero count)."""
+    return any(n not in ("", "0") for n in meta.get("forced_mulligans", "").split(","))
+
+
+def is_handicap_shard(path: Path | str) -> bool:
+    """Whether the shard file is a handicap mulligan game, read from the schema only (no rows loaded)."""
+    try:
+        with pa.OSFile(str(path), "rb") as f:
+            raw = ipc.open_file(f).schema.metadata or {}
+    except pa.ArrowInvalid:   # not a readable shard: whoever reads it for real refuses it with the reason
+        return False
+    return handicap_of({k.decode(): v.decode() for k, v in raw.items()})
+
+
 class HandicapShard(ValueError):
     """A shard of a handicap mulligan measurement (meta forced_mulligans, 2026-12-17) given to a training or gate reader."""
 
@@ -48,7 +63,7 @@ def read_shard(path: Path | str, protocols: Optional[Sequence[int]] = None, hand
     with open(str(path), "rb") as f:          # read fully: a memory map keeps the file locked on Windows
         table = ipc.open_file(pa.BufferReader(f.read())).read_all()
     meta = metadata(table)
-    if not handicap_ok and any(n not in ("", "0") for n in meta.get("forced_mulligans", "").split(",")):
+    if not handicap_ok and handicap_of(meta):
         raise HandicapShard(f"{path}: a handicap mulligan game (forced_mulligans {meta['forced_mulligans']}): a measurement, "
                             "never training, gate, promotion, benchmark or holdout data")
     accepted = ({str(versions.PROTOCOL_VERSION)} | {str(p) for p in versions.COMPATIBLE_PROTOCOLS}

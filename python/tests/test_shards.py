@@ -222,3 +222,23 @@ def test_handicap_mulligan_shards_are_never_read_as_training_data(tmp_path):
             assert shards.read_shard(path, handicap_ok=True).num_rows == table.num_rows
         else:
             assert shards.read_shard(path).num_rows == table.num_rows
+
+
+def test_splits_never_contain_handicap_shards(tmp_path):
+    """2026-12-17: a handicap mulligan game never lands in train, val, test or an imitation split, whatever its match hash."""
+    from magicdosa import finetune, imitation
+    table = shards.read_shard(SAMPLE)
+    run = tmp_path / "run"
+    run.mkdir()
+    for i in range(60):
+        meta = dict(table.schema.metadata)
+        meta[b"forced_mulligans"] = (b"0,4" if i % 3 == 0 else b"")
+        with pa.OSFile(str(run / f"m{i}-g1.arrow"), "wb") as sink:
+            with ipc.new_file(sink, table.schema.with_metadata(meta)) as writer:
+                writer.write_table(table)
+    sp = finetune.split_runs([run], 0.2, 0.2)
+    got = {p.name for part in sp.values() for p in part}
+    assert got == {f"m{i}-g1.arrow" for i in range(60) if i % 3}
+    assert all(shards.is_handicap_shard(run / f"m{i}-g1.arrow") == (i % 3 == 0) for i in range(60))
+    sg = imitation.split_games([run], fraction=0.2, val=0.2)
+    assert {p.name for part in (sg.train, sg.held_out, sg.val) for p in part} == got

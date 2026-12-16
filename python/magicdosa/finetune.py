@@ -81,6 +81,7 @@ def not_training_data(parts: Sequence[str]) -> bool:
 def split_runs(runs: Sequence[Path | str], val: float, test: float,
                exclude: Sequence[Path | str] = ()) -> Dict[str, List[Path]]:
     """Games of the runs by match hash into train / val / test; `exclude` (e.g. the league holdout) is left out."""
+    from . import shards
     skip = {Path(x).resolve() for x in exclude}
     split = {"train": [], "val": [], "test": []}
     seen = set()
@@ -91,6 +92,8 @@ def split_runs(runs: Sequence[Path | str], val: float, test: float,
         for path in sorted(run.rglob("*.arrow")):
             parts = path.relative_to(run).parts
             if not_training_data(parts) or (skip and path.resolve() in skip):
+                continue
+            if shards.is_handicap_shard(path):   # a handicap mulligan measurement never trains, validates or tests
                 continue
             h = zlib.crc32(match_key(path, run).encode()) % 10000
             part = "test" if h < test * 10000 else "val" if h < (test + val) * 10000 else "train"

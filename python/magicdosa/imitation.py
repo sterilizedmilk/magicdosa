@@ -80,7 +80,7 @@ def split_games(runs: Sequence[Path | str], fraction: float = 0.05,
     split = Split([], [], [], [])
     for run in map(Path, runs):
         for path in sorted(run.rglob("*.arrow")):
-            if not_training_data(path.relative_to(run).parts[:-1]):
+            if not_training_data(path.relative_to(run).parts[:-1]) or shards.is_handicap_shard(path):
                 continue
             h = zlib.crc32(split_key(path, run).encode()) % 10000
             if pairing_run and run.name == pairing_run and pairing(path) == pairing_name:

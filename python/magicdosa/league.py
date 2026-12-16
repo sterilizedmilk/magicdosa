@@ -144,7 +144,10 @@ DEFAULT_CONFIG: Dict = {
     # the holdout, gates, promotion, benchmark or acceptance (agent-core's default is none); the property itself is
     # refused in search.props / selfplay.props.
     "selfplay": {"exploration": "gumbel-noise", "opening_randomisation": False, "opponents": "self",
-                 "props": ["-Dmagicdosa.search.gumbelNoise=true"], "explore_mulligan": 0.10, "sideboard": "random"},
+                 "props": ["-Dmagicdosa.search.gumbelNoise=true"], "explore_mulligan": 0.10, "sideboard": "random",
+                 # share of a self-play or promotion schedule's matches that may carry a forced-mulligan handicap
+                 # (docs/handicap-mulligan.md); 0: none (the measurement schedules are written by hand with their own cap)
+                 "handicap_share_max": 0.0},
     # Budget randomization (playout cap randomization) per deck and seat (user decisions 2026-12-07; replaces the
     # 11-30 start rule). Every deck starts off and stays off until it is turned on by hand: `on` lists the decks that
     # are on (the automatic Forge AI-based rule was dropped the same day; when to turn a deck on is decided later by a
@@ -1011,11 +1014,31 @@ def mix_schedule(decks: Sequence[str], weights: Dict[str, float], matches: int, 
     return out[:matches]
 
 
-def write_schedule(path: str | Path, schedule: Sequence[tuple], first: int = 0) -> str:
-    """HeadToHead's -Dmagicdosa.h2hSchedule file: "<match> <deck0> <deck1>" per match, match = first + index."""
+def handicap_share(schedule: Sequence[tuple]) -> float:
+    """Share of the schedule's matches with a forced-mulligan handicap (entries (deck0, deck1, n0, n1) with n0 or n1 > 0)."""
+    if not schedule:
+        return 0.0
+    return sum(1 for e in schedule if len(e) > 2 and (e[2] or e[3])) / len(schedule)
+
+
+def check_handicap_share(schedule: Sequence[tuple], share_max: float = 0.0) -> None:
+    """Refuses a schedule whose handicap matches exceed `share_max` of its matches (league.json selfplay.handicap_share_max,
+    default 0: no handicap in league schedules; user decision 2026-12-17 asks for a cap on a handicap's share of self-play)."""
+    share = handicap_share(schedule)
+    if share > share_max + 1e-12:
+        raise SystemExit(f"schedule: {100 * share:.1f}% of the matches carry a forced-mulligan handicap, over the allowed "
+                         f"{100 * share_max:.1f}% (selfplay.handicap_share_max)")
+
+
+def write_schedule(path: str | Path, schedule: Sequence[tuple], first: int = 0, handicap_share_max: float = 0.0) -> str:
+    """HeadToHead's -Dmagicdosa.h2hSchedule file: "<match> <deck0> <deck1>" per match, match = first + index; an entry
+    (deck0, deck1, n0, n1) adds the forced mulligans of seat 0 and seat 1 (docs/handicap-mulligan.md), allowed only up to
+    `handicap_share_max` of the matches (default 0: refused)."""
+    check_handicap_share(schedule, handicap_share_max)
     f = Path(path)
     f.parent.mkdir(parents=True, exist_ok=True)
-    f.write_text("".join(f"{first + i} {d0} {d1}\n" for i, (d0, d1) in enumerate(schedule)), encoding="utf-8")
+    f.write_text("".join(f"{first + i} " + " ".join(str(x) for x in e) + "\n" for i, e in enumerate(schedule)),
+                 encoding="utf-8")
     return str(f)
 
 
@@ -1035,7 +1058,8 @@ def mix_props(lg: League, run: str, seed: int, grid: bool = False) -> List[str]:
     weights = {} if grid else dict(mu["weights"])
     f = lg.root / "schedules" / f"{run}.txt"
     if not f.exists():  # frozen once written: a run keeps its schedule while it resumes, whatever the config does
-        write_schedule(f, mix_schedule(list(mu["decks"]), weights, n, seed, cross_weight=2.0 if grid else 1.0))
+        write_schedule(f, mix_schedule(list(mu["decks"]), weights, n, seed, cross_weight=2.0 if grid else 1.0),
+                       handicap_share_max=float(lg.config["selfplay"].get("handicap_share_max", 0.0)))
     # forward slashes: the props pass through bash (league-at.sh)
     return [f"-Dmagicdosa.h2hSchedule={f.as_posix()}"] + h2h_costs_props(lg)
 

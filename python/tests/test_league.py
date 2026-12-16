@@ -1555,3 +1555,20 @@ def test_kl_reference_is_the_current_champion_not_the_parent(lg, tmp_path, table
     out = league.alarms(lg, "gen4", **fns)
     assert calls == ["gen4", "gen5"] and out["reference"] == "gen5" and out["kl_reference"] == "gen5"
     assert out["parent"] == "gen3"
+
+
+def test_handicap_schedule_share_is_capped_by_the_setting(tmp_path):
+    """2026-12-17: forced-mulligan handicaps may be at most selfplay.handicap_share_max of a schedule's matches (default 0)."""
+    plain = [("A.dck", "B.dck")] * 8
+    mixed = plain[:6] + [("A.dck", "B.dck", 0, 4), ("B.dck", "A.dck", 3, 0)]           # 2 of 8 = 25%
+    assert league.handicap_share(plain) == 0 and league.handicap_share(mixed) == 0.25
+    assert league.handicap_share([("A.dck", "B.dck", 0, 0)]) == 0                       # an all-zero pair is none
+    assert league.DEFAULT_CONFIG["selfplay"]["handicap_share_max"] == 0.0
+    league.write_schedule(tmp_path / "p.txt", plain)
+    with pytest.raises(SystemExit, match="25.0%.*0.0%"):
+        league.write_schedule(tmp_path / "m.txt", mixed)                                  # the default cap is 0
+    with pytest.raises(SystemExit, match="25.0%.*15.0%"):
+        league.write_schedule(tmp_path / "m.txt", mixed, handicap_share_max=0.15)
+    f = league.write_schedule(tmp_path / "m.txt", mixed, handicap_share_max=0.25)
+    assert (tmp_path / "m.txt").read_text().splitlines()[6:] == ["6 A.dck B.dck 0 4", "7 B.dck A.dck 3 0"]
+    assert f == str(tmp_path / "m.txt")
