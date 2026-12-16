@@ -52,8 +52,8 @@ public final class HandPrior {
     public static final List<String> GLOBAL = List.of("e12_hand_known", "e12_hand_hidden", "e12_hand_pool",
         "e12_hand_pool75", "e12_hand_approx");
 
-    /** One name: its vocabulary card index, oracle_id and the {@link #COLUMNS} values. */
-    public record Name(int card, String oracleId, float[] feat) {}
+    /** One name: its vocabulary card index, oracle_id, copies not yet seen and the {@link #COLUMNS} values. */
+    public record Name(int card, String oracleId, int copies, float[] feat) {}
 
     /** The prior: names in vocabulary order, the global values, and the counts behind them. */
     public record Prior(List<Name> names, float[] global, int hidden, int pool, int unknownObjects, boolean pool75) {}
@@ -148,7 +148,7 @@ public final class HandPrior {
             }
             f[6] = pool75 && !main.contains(e.getKey()) ? 1 : 0;
             f[7] = 1;
-            names.add(new Name(vocab.card(e.getKey()), e.getKey(), f));
+            names.add(new Name(vocab.card(e.getKey()), e.getKey(), r, f));
         }
         names.sort(Comparator.comparingInt(Name::card).thenComparing(Name::oracleId));
         return new Prior(List.copyOf(names), g, hidden, m, unknown, pool75);

@@ -532,6 +532,12 @@ message SearchRun {
   // head answering until then (at most 50 requests). false: the request right after the cap, wherever it was, also with a
   // spell or a trigger on the stack (the default, and protocol 51 and older runs).
   bool turn_playout_cut_quiet = 44;
+  // protocol 54 (2026-12-17, docs/hand-belief.md): the other seat's hidden hand dealt by the opponent-hand head's
+  // probabilities: the head model's file name and the first 16 hex digits of its SHA-256, and the share of deals still
+  // drawn uniformly. Empty and 0: every deal uniform (the default, and protocol 53 and older runs).
+  string hand_model = 45;
+  string hand_model_sha256 = 46;
+  float hand_uniform = 47;
 }
 
 // protocol 51 (docs/match-value.md), switch magicdosa.search.leafValue

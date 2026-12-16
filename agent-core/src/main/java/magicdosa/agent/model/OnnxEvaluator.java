@@ -74,11 +74,16 @@ public final class OnnxEvaluator implements Evaluator {
 
     /** Refuses metadata whose model structure, encoder, vocabulary or feature names differ from this agent-core's. */
     static void check(Map<String, String> meta, Vocab vocab) {
+        check(meta, vocab, INPUTS);
+    }
+
+    /** {@link #check(Map, Vocab)} of a model with these inputs. */
+    static void check(Map<String, String> meta, Vocab vocab, List<String> inputs) {
         Map<String, String> expected = new LinkedHashMap<>();
         expected.put("model_version", String.valueOf(AgentCore.MODEL_VERSION));
         expected.put("encoder_version", String.valueOf(AgentCore.ENCODER_VERSION));
         expected.put("vocab_version", String.valueOf(vocab.version()));
-        expected.put("inputs", String.join(",", INPUTS));
+        expected.put("inputs", String.join(",", inputs));
         // feature names are optional in the metadata; when present they must be the encoder's
         Map<String, String> features = new java.util.LinkedHashMap<>(); // in this order in a refusal's text
         features.put("global_features", String.join(",", Encoder.GLOBAL));
@@ -119,6 +124,10 @@ public final class OnnxEvaluator implements Evaluator {
     /** The exact tensors' contents {@link #evaluate(DecisionRequest, List, List)} feeds the model for this step. */
     @Override
     public NetworkInput input(DecisionRequest request, List<Integer> candidates, List<Integer> chosen) {
+        return input(encoder, request, candidates, chosen);
+    }
+
+    static NetworkInput input(Encoder encoder, DecisionRequest request, List<Integer> candidates, List<Integer> chosen) {
         // a request has no privileged block (Q11: it is a separate log record), and the graph has no privileged input
         if (candidates.isEmpty()) {
             throw new IllegalArgumentException("a step without candidates");
@@ -142,37 +151,16 @@ public final class OnnxEvaluator implements Evaluator {
         double match = Double.NaN;
         Map<String, OnnxTensor> in = new HashMap<>();
         try {
-            int tw = Encoder.TOKEN.size(), cw = Encoder.CANDIDATE.size();
-            int tokens = x.tokenKind.length;
-            in.put("global", OnnxTensor.createTensor(env, new float[][] {x.global}));
-            in.put("token_kind", longs(x.tokenKind, 0));
-            in.put("token_card", longs(x.tokenCard, 0));
-            in.put("token_key", longs(x.tokenKey, 0));
-            in.put("token_feat", OnnxTensor.createTensor(env, new float[][][] {rows(x.tokenFeat, Math.max(tokens, 1), tw)}));
-            in.put("token_mask", mask(tokens));
-            in.put("attr_token", longs(x.attrToken, -1));
-            in.put("attr_string", longs(x.attrString, 0));
-            in.put("attr_value", OnnxTensor.createTensor(env, new float[][] {x.attrValue.length == 0 ? new float[1] : x.attrValue}));
-            in.put("attr_mask", mask(x.attrToken.length));
-            in.put("rel_src", longs(x.relSrc, -1));
-            in.put("rel_dst", longs(x.relDst, -1));
-            in.put("rel_kind", longs(x.relKind, 0));
-            in.put("rel_mask", mask(x.relSrc.length));
-            in.put("deck_card", longs(x.deckCard, 0));
-            in.put("deck_count", longs(x.deckCount, 0));
-            in.put("deck_group", longs(x.deckGroup, 0));
-            in.put("deck_mask", mask(x.deckCard.length));
-            in.put("deck_feat", OnnxTensor.createTensor(env, new float[][][] {rows(x.deckFeat, Math.max(x.deckCard.length, 1),
-                Encoder.DECK.size())}));
+            observation(env, x, in);
             in.put("decision_type", OnnxTensor.createTensor(env, new long[] {x.decisionType}));
-            in.put("cand_kind", longs(x.candKind, 0));
-            in.put("cand_ref0", longs(x.candRef0, -1));
-            in.put("cand_ref1", longs(x.candRef1, -1));
-            in.put("cand_card", longs(x.candCard, 0));
-            in.put("cand_key", longs(x.candKey, 0));
-            in.put("cand_string", longs(x.candString, 0));
-            in.put("cand_feat", OnnxTensor.createTensor(env, new float[][][] {rows(x.candFeat, x.candidates, cw)}));
-            in.put("cand_mask", mask(x.candidates));
+            in.put("cand_kind", longs(env, x.candKind, 0));
+            in.put("cand_ref0", longs(env, x.candRef0, -1));
+            in.put("cand_ref1", longs(env, x.candRef1, -1));
+            in.put("cand_card", longs(env, x.candCard, 0));
+            in.put("cand_key", longs(env, x.candKey, 0));
+            in.put("cand_string", longs(env, x.candString, 0));
+            in.put("cand_feat", OnnxTensor.createTensor(env, new float[][][] {rows(x.candFeat, x.candidates, Encoder.CANDIDATE.size())}));
+            in.put("cand_mask", mask(env, x.candidates));
             try (OrtSession.Result r = session.run(in)) {
                 logits = ((float[][]) value(r, "policy_logits"))[0];
                 value = ((float[]) value(r, "value"))[0];
@@ -189,6 +177,32 @@ public final class OnnxEvaluator implements Evaluator {
             throw new IllegalStateException("policy over " + logits.length + " candidates, the step has " + x.candidates);
         }
         return new Evaluation(softmax(logits), Math.min(1, Math.max(0, value)), clamp(match));
+    }
+
+    /** The observation's tensors (every input but the decision type and the candidates) of {@code x}, batch 1. */
+    static void observation(OrtEnvironment env, NetworkInput x, Map<String, OnnxTensor> in) throws OrtException {
+        int tw = Encoder.TOKEN.size();
+        int tokens = x.tokenKind.length;
+        in.put("global", OnnxTensor.createTensor(env, new float[][] {x.global}));
+        in.put("token_kind", longs(env, x.tokenKind, 0));
+        in.put("token_card", longs(env, x.tokenCard, 0));
+        in.put("token_key", longs(env, x.tokenKey, 0));
+        in.put("token_feat", OnnxTensor.createTensor(env, new float[][][] {rows(x.tokenFeat, Math.max(tokens, 1), tw)}));
+        in.put("token_mask", mask(env, tokens));
+        in.put("attr_token", longs(env, x.attrToken, -1));
+        in.put("attr_string", longs(env, x.attrString, 0));
+        in.put("attr_value", OnnxTensor.createTensor(env, new float[][] {x.attrValue.length == 0 ? new float[1] : x.attrValue}));
+        in.put("attr_mask", mask(env, x.attrToken.length));
+        in.put("rel_src", longs(env, x.relSrc, -1));
+        in.put("rel_dst", longs(env, x.relDst, -1));
+        in.put("rel_kind", longs(env, x.relKind, 0));
+        in.put("rel_mask", mask(env, x.relSrc.length));
+        in.put("deck_card", longs(env, x.deckCard, 0));
+        in.put("deck_count", longs(env, x.deckCount, 0));
+        in.put("deck_group", longs(env, x.deckGroup, 0));
+        in.put("deck_mask", mask(env, x.deckCard.length));
+        in.put("deck_feat", OnnxTensor.createTensor(env, new float[][][] {rows(x.deckFeat, Math.max(x.deckCard.length, 1),
+            Encoder.DECK.size())}));
     }
 
     /** The {@code match_value} output's name (model 5, docs/match-value.md). */
@@ -321,7 +335,7 @@ public final class OnnxEvaluator implements Evaluator {
     }
 
     /** [1, max(n, 1)] int64; an empty list is one masked slot holding {@code fill}. */
-    private OnnxTensor longs(int[] a, long fill) throws OrtException {
+    private static OnnxTensor longs(OrtEnvironment env, int[] a, long fill) throws OrtException {
         long[] out = new long[Math.max(a.length, 1)];
         if (a.length == 0) {
             out[0] = fill;
@@ -332,7 +346,7 @@ public final class OnnxEvaluator implements Evaluator {
         return OnnxTensor.createTensor(env, new long[][] {out});
     }
 
-    private OnnxTensor mask(int n) throws OrtException {
+    private static OnnxTensor mask(OrtEnvironment env, int n) throws OrtException {
         boolean[] out = new boolean[Math.max(n, 1)];
         java.util.Arrays.fill(out, 0, n, true);
         return OnnxTensor.createTensor(env, new boolean[][] {out});

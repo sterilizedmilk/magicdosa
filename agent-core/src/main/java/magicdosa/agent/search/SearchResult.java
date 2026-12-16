@@ -344,7 +344,10 @@ public final class SearchResult {
             .setLeafValue(MatchValue.ON ? magicdosa.protocol.v1.LeafValue.LEAF_VALUE_MATCH
                 : magicdosa.protocol.v1.LeafValue.LEAF_VALUE_GAME)
             .setMatchLeverage(MatchValue.ON ? (float) valueScale : 0f)
-            .setDealValues(dealValues)).build();
+            .setDealValues(dealValues)
+            .setHandModel(magicdosa.agent.model.HandHead.fileName())
+            .setHandModelSha256(magicdosa.agent.model.HandHead.sha256())
+            .setHandUniform(magicdosa.agent.model.HandHead.fileName().isEmpty() ? 0f : (float) HandBelief.UNIFORM)).build();
     }
 
     /**

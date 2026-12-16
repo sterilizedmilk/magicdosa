@@ -134,6 +134,16 @@ public final class AgentCore {
             }
             System.out.println("agent-core: search leaves valued by match value (docs/match-value.md)");
         }
+        if (magicdosa.agent.model.HandHead.get() != null) {
+            // docs/hand-belief.md: loaded now, so a model that does not fit stops the start, not the first search
+            double uniform = magicdosa.agent.search.HandBelief.UNIFORM;
+            if (search == null || magicdosa.agent.search.LazyHand.ON || !(uniform >= 0 && uniform <= 1)) {
+                throw new IllegalArgumentException("-Dmagicdosa.search.handBelief needs --policy search, no"
+                    + " -Dmagicdosa.search.lazyHand and -Dmagicdosa.search.handBeliefUniform in [0, 1]");
+            }
+            System.out.println("agent-core: the other seat's hidden hand dealt by " + magicdosa.agent.model.HandHead.fileName()
+                + " " + magicdosa.agent.model.HandHead.sha256() + ", uniform share " + uniform + " (docs/hand-belief.md)");
+        }
         if (magicdosa.agent.search.BudgetRandomization.SETTING != null) {
             // self-play only (2026-11-30 directive item 3); the league loop refuses it on gates and benchmarks
             System.out.println("agent-core: " + magicdosa.agent.search.BudgetRandomization.SETTING.describe()

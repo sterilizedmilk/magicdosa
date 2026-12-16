@@ -720,7 +720,8 @@ final class ShadowSearchBridge {
         }
         magicdosa.agent.search.ForgeSearchGame g = new magicdosa.agent.search.ForgeSearchGame(shadowGame.game, shadowGame.session, real, shadowGame.keys,
             decks, shadowGame.gamesWon, shadowGame.rec.header.getMatchId(), shadowGame.rec.header.getGameNumber(), anchor).withSettings(shadowGame.live.search())
-            .withNetworkLeaf(magicdosa.agent.model.LeafNetwork.get(), keptNetCache());
+            .withNetworkLeaf(magicdosa.agent.model.LeafNetwork.get(), keptNetCache())
+            .withHandBelief(magicdosa.agent.model.HandHead.get());
         long t0 = magicdosa.agent.Timing.start(); // measurement only
         long debugStart = System.nanoTime(); // measurement only (the debug line)
         long debugCpu = java.lang.management.ManagementFactory.getThreadMXBean().getCurrentThreadCpuTime(); // measurement only

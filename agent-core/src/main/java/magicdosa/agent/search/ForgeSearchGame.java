@@ -236,6 +236,52 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
         return this;
     }
 
+    /** Tests and measurement: each simulation's dealt cards of the other seat's hidden hand (oracle IDs, sorted). */
+    static volatile java.util.function.Consumer<List<String>> DEAL_TRACE;
+
+    public static void dealTrace(java.util.function.Consumer<List<String>> trace) {
+        DEAL_TRACE = trace;
+    }
+
+    /** Null: the other seat's hand is dealt uniformly (the default); else by {@link HandBelief}. */
+    private magicdosa.agent.model.HandModel handModel;
+    private HandBelief handBelief;
+    private int handBeliefHidden;
+
+    /** Deals the other seat's hidden hand by this model's probabilities (docs/hand-belief.md). Null turns it off. */
+    public ForgeSearchGame withHandBelief(magicdosa.agent.model.HandModel model) {
+        if (model != null && LazyHand.ON) {
+            throw new IllegalArgumentException("magicdosa.search.handBelief with magicdosa.search.lazyHand: the lazy hand"
+                + " decides the cards by the uniform probability");
+        }
+        this.handModel = model;
+        return this;
+    }
+
+    /** The belief of this search, fitted once from the root request's observation; null without a model or a hidden hand. */
+    private HandBelief handBelief() {
+        if (handModel != null && handBelief == null) {
+            long t0 = magicdosa.agent.Timing.start(); // measurement only
+            List<Integer> candidates = new ArrayList<>();
+            for (String a : rootActions) {
+                candidates.add(rootCandidate(a));
+            }
+            magicdosa.agent.model.HandModel.Answer a = handModel.hand(root, candidates);
+            List<HandBelief.Target> targets = new ArrayList<>();
+            for (int i = 0; i < a.p().length; i++) {
+                magicdosa.agent.encoder.HandPrior.Name n = a.prior().names().get(i);
+                targets.add(new HandBelief.Target(n.oracleId(), n.copies(), a.p()[i]));
+            }
+            handBeliefHidden = a.prior().hidden();
+            handBelief = HandBelief.fit(targets, targets.isEmpty() ? 0 : handBeliefHidden, HandBelief.UNIFORM);
+            if (handBelief.residual() > 0.01) {
+                count("hand belief: fit off by more than .01");
+            }
+            magicdosa.agent.Timing.add("search.handBelief", t0);
+        }
+        return handBelief;
+    }
+
     /**
      * This search's exact cache of the leaf network's answers ({@link magicdosa.agent.model.NetworkCache}, property
      * {@code magicdosa.search.netCache}); null without a leaf network.
@@ -1494,18 +1540,57 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
             while (pool.size() > freeZone.size()) {
                 pool.remove(pool.size() - 1);
             }
-            for (int i = pool.size() - 1; i > 0; i--) {
-                int j = rng.nextInt(i + 1);
-                Card t = pool.get(i);
-                pool.set(i, pool.get(j));
-                pool.set(j, t);
+            HandBelief belief = po == viewer ? null : handBelief();
+            if (belief == null) {
+                for (int i = pool.size() - 1; i > 0; i--) {
+                    int j = rng.nextInt(i + 1);
+                    Card t = pool.get(i);
+                    pool.set(i, pool.get(j));
+                    pool.set(j, t);
+                }
+                for (int k = 0; k < pool.size(); k++) {
+                    lists.get(freeZone.get(k)).set(freeIndex.get(k), pool.get(k));
+                }
+            } else {
+                dealByBelief(belief, pool, freeZone, freeIndex, lists, rng);
             }
-            for (int k = 0; k < pool.size(); k++) {
-                lists.get(freeZone.get(k)).set(freeIndex.get(k), pool.get(k));
+            java.util.function.Consumer<List<String>> trace = DEAL_TRACE;
+            if (trace != null && po != viewer) {
+                List<String> dealtHand = new ArrayList<>();
+                for (int k = 0; k < freeZone.size(); k++) {
+                    if (freeZone.get(k) == ZoneType.Hand) {
+                        dealtHand.add(keys.oracleId(lists.get(ZoneType.Hand).get(freeIndex.get(k))));
+                    }
+                }
+                java.util.Collections.sort(dealtHand);
+                trace.accept(dealtHand);
             }
             for (ZoneType z : zones) {
                 pc.getZone(z).setCards(lists.get(z));
             }
+        }
+    }
+
+    /**
+     * The other seat's free hand slots by {@link HandBelief}, the rest of the pool to its library at random. The pool is
+     * the copy's own (the shadow's sampled cards, games 2 and 3 its sampled 60); the weights are per copy of a name, so
+     * they hold for whatever number of copies and hand slots this copy has (an anchor from before a draw has fewer).
+     */
+    private void dealByBelief(HandBelief belief, List<Card> pool, List<ZoneType> freeZone, List<Integer> freeIndex,
+                              Map<ZoneType, List<Card>> lists, SplittableRandom rng) {
+        int h = java.util.Collections.frequency(freeZone, ZoneType.Hand);
+        if (pool.size() != freeZone.size()) {
+            throw new IllegalStateException("hand belief: " + pool.size() + " cards for " + freeZone.size() + " places");
+        }
+        if (h != handBeliefHidden) {
+            count("hand belief: the dealt hand has other than the root's hidden cards");
+        }
+        List<Card> dealt = belief.deal(pool, h, keys::oracleId, rng);
+        int hand = 0;
+        int library = h;
+        for (int k = 0; k < freeZone.size(); k++) {
+            Card c = dealt.get(freeZone.get(k) == ZoneType.Hand ? hand++ : library++);
+            lists.get(freeZone.get(k)).set(freeIndex.get(k), c);
         }
     }
 
