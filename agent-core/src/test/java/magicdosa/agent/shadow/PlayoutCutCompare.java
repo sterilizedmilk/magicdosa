@@ -234,6 +234,8 @@ public final class PlayoutCutCompare {
                 magicdosa.agent.search.IsMcts.FLOOR_BY_VALUE = v.mode().endsWith("+floor");
                 magicdosa.agent.search.IsMcts.BUDGET_TIMES = (int) number(v.mode(), '*');
                 magicdosa.agent.search.IsMcts.FLOOR_TIMES = number(v.mode(), '~');
+                magicdosa.agent.search.IsMcts.subChoiceQ(v.mode().contains("+sub"));
+                magicdosa.agent.search.IsMcts.NEAR_TIE = v.mode().contains("+ext") ? 2 : 0; // always goes on: cut later
                 StringBuilder extra = new StringBuilder();
                 String head = game + "\t" + real.getDecisionId() + "\t" + v.name() + "\t";
                 if (v.mode().startsWith("line-")) {
@@ -247,6 +249,8 @@ public final class PlayoutCutCompare {
                         loop(extra, "@loop\t" + head, g, real, seed, Integer.parseInt(l[1]), Integer.parseInt(l[2]));
                 }
                 Map<String, double[]> subs = new java.util.TreeMap<>();
+                magicdosa.agent.search.IsMcts.SUB_TRACE = (a, x) -> extra.append("@q\t").append(head).append(a).append('\t')
+                    .append((long) x[0]).append('\t').append(x[1]).append('\t').append(x[2]).append('\n');
                 Map<String, double[]> leaves = new java.util.TreeMap<>();
                 magicdosa.agent.search.IsMcts.SIM_TRACE = t -> {
                     ForgeSearchGame.LeafAt at = ForgeSearchGame.LAST_LEAF.get();
@@ -268,6 +272,7 @@ public final class PlayoutCutCompare {
                 DecisionResponse own = ShadowGame.FOLLOW_OWN;
                 magicdosa.agent.search.IsMcts.PROBE = null;
                 magicdosa.agent.search.IsMcts.SIM_TRACE = null;
+                magicdosa.agent.search.IsMcts.SUB_TRACE = null;
                 leaves.forEach((k, x) -> extra.append("@leaf\t").append(head).append(k).append('\t').append((long) x[0])
                     .append('\t').append(x[1] / x[0]).append('\n'));
                 subs.forEach((k, x) -> extra.append("@sub\t").append(head).append(k).append('\t').append((long) x[0])

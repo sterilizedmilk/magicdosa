@@ -89,9 +89,15 @@ public interface SearchGame {
      * {@code priors}: the network's policy over {@code actions} (softmax probabilities, parallel to them), evaluated only
      * when the search asks (the policy prior at a tree node that has none yet); null when the game has no network or the
      * prior is uniform.
+     * {@code completes}: a choice inside an action (cards, a target, a mode, a number), not a new move (SubChoice only).
      */
     record Decision(int seat, String infoKey, List<String> actions, boolean continuation,
-                    java.util.function.Supplier<float[]> priors) {
+                    java.util.function.Supplier<float[]> priors, boolean completes) {
+        public Decision(int seat, String infoKey, List<String> actions, boolean continuation,
+                        java.util.function.Supplier<float[]> priors) {
+            this(seat, infoKey, actions, continuation, priors, continuation);
+        }
+
         public Decision(int seat, String infoKey, List<String> actions, boolean continuation) {
             this(seat, infoKey, actions, continuation, null);
         }

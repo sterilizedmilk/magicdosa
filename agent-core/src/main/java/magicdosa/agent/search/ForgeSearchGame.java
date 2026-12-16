@@ -3631,7 +3631,11 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
                         KEY_TRACE.accept(r.getSeat() + "|" + (chosen.isEmpty() ? info : info + "|" + chosenKey) + " -> " + actions);
                     }
                     pick = chooser.choose(new Decision(r.getSeat(), chosen.isEmpty() ? info : info + "|" + chosenKey, actions,
-                        !chosen.isEmpty(), priors));
+                        !chosen.isEmpty(), priors, !chosen.isEmpty() || switch (r.getType()) {
+                            case DECISION_TYPE_CHOOSE_CARDS, DECISION_TYPE_TARGET, DECISION_TYPE_CHOOSE_OPTION,
+                                DECISION_TYPE_MANA_PAYMENT -> true;
+                            default -> false;
+                        }));
                     treeSteps++;
                     if (DEPTH_STATS && Boolean.getBoolean("magicdosa.search.debug") && chooser.outOfTree() && !isRoot
                             && r.getSeat() == rootSeat) {

@@ -54,6 +54,7 @@ public final class IsMcts {
         long visits;
         long available;
         double reward;                // summed, from the point of view of the node's deciding seat
+        List<SubChoice.Sim> sims;     // root actions only, with SubChoice on or measured
         final Map<String, Node> next = new HashMap<>();
 
         Edge(String action, long rank) {
@@ -66,6 +67,7 @@ public final class IsMcts {
     static final class Node {
         final int seat;
         final boolean continuation;
+        boolean completes;            // a choice that completes the action above it (SearchGame.Decision)
         long visits;
         /** Gumbel: the network's value of this node for its seat (the leaf value of the walk that added it); NaN. */
         double netValue = Double.NaN;
@@ -222,7 +224,15 @@ public final class IsMcts {
         out.commonDeals = commonDeals;
         Map<String, Integer> dealIndex = new HashMap<>();
         int dealRound = -1;
-        for (long it = 0; it < simulations; it++) {
+        boolean extended = false;
+        String passKey = halving == null ? null : game.passAction();
+        for (long it = 0; it < simulations || !extended && halving != null && nearTie(halving, root); it++) {
+            if (it >= simulations) { // prototype: a second halving over every arm, on top of the first one's statistics
+                extended = true;
+                halving = new Halving(representatives, gumbel, budget * (EXTEND_TIMES - 1), seed, game.rootValue(), rootLogits,
+                    root, halving.floorScale);
+                simulations = it + halving.budget;
+            }
             SearchProgress.beat(); // the previous simulation ended (or the search started): the safeguard's heartbeat
             String forced = null;
             if (halving != null) {
@@ -235,7 +245,7 @@ public final class IsMcts {
             out.iterations++;
             SplittableRandom dealRng = simRng.split(); // independent deals: the same split as before common deals
             if (commonDeals) {
-                int round = halving.round - 1;
+                int round = halving.round - 1 + (extended ? 100 : 0); // new deals for the second halving
                 if (round != dealRound) {
                     dealIndex.clear();
                     dealRound = round;
@@ -301,6 +311,17 @@ public final class IsMcts {
                 }
                 simTrace.accept(new SimTrace(root, List.copyOf(walk.traceKeys), acts, List.copyOf(walk.traceOffered), v, walk.added));
             }
+            if ((SubChoice.ON || SUB_TRACE != null) && !rootAction.equals(passKey)) {
+                int end = 1;
+                while (end < walk.path.size() && walk.pathNodes.get(end).completes && walk.pathNodes.get(end).seat == root.seat) {
+                    end++;
+                }
+                Edge e = walk.path.get(0);
+                if (e.sims == null) {
+                    e.sims = new ArrayList<>();
+                }
+                e.sims.add(new SubChoice.Sim(List.copyOf(walk.pathNodes.subList(1, end)), List.copyOf(walk.path.subList(1, end)), v));
+            }
             for (int i = 0; i < walk.path.size(); i++) {
                 Node at = walk.pathNodes.get(i);
                 Edge e = walk.path.get(i);
@@ -327,6 +348,14 @@ public final class IsMcts {
             String repr = arms.get(rootActions.get(i));
             if (repr != null) {
                 visits[i] = root.edges.get(repr).visits; // a member reports its arm's statistics
+            }
+        }
+        if (SUB_TRACE != null) {
+            for (Edge e : root.edges.values()) {
+                if (e.visits > 0) {
+                    SUB_TRACE.accept(e.action, new double[] {e.visits, e.reward / e.visits, e.sims == null ? e.reward / e.visits
+                        : SubChoice.value(e.sims, 0, gumbel, halving.floorScale)});
+                }
             }
         }
         out.nodes = nodes[0];
@@ -558,6 +587,39 @@ public final class IsMcts {
     public static volatile double FLOOR_TIMES = 1;
     public static volatile int BUDGET_TIMES = 1;
 
+    /**
+     * Prototype (2026-12-17, default off): when the two best root arms' Q differ by less than this, the search goes on
+     * until it has spent {@link #EXTEND_TIMES} its budget. 0: never. Not recorded in SearchRun.
+     */
+    public static volatile double NEAR_TIE = Double.parseDouble(System.getProperty("magicdosa.search.nearTie", "0"));
+    public static volatile int EXTEND_TIMES = Integer.getInteger("magicdosa.search.nearTieBudget", 4);
+
+    /** Measurement only: after a search, every visited root action with {visits, mean, {@link SubChoice} value}. */
+    public static volatile java.util.function.BiConsumer<String, double[]> SUB_TRACE;
+
+    /** {@link SubChoice} on or off (measurement harness). */
+    public static void subChoiceQ(boolean on) {
+        SubChoice.ON = on;
+    }
+
+    private static boolean nearTie(Halving h, Node root) {
+        if (NEAR_TIE <= 0 || EXTEND_TIMES < 2 || root.visits == 0) {
+            return false;
+        }
+        List<String> seen = new ArrayList<>();
+        for (String a : h.actions) {
+            if (root.edges.get(a).visits > 0) {
+                seen.add(a);
+            }
+        }
+        if (seen.size() < 2) {
+            return false;
+        }
+        seen.sort(h.order(a -> h.score(root, a)));
+        return Math.abs(SubChoice.q(root.edges.get(seen.get(0)), h.gumbel, h.floorScale)
+            - SubChoice.q(root.edges.get(seen.get(1)), h.gumbel, h.floorScale)) < NEAR_TIE;
+    }
+
     /** Measurement only: called with the game, its root arms (representatives) and the seed before each search. */
     public interface Probe {
         void accept(SearchGame game, List<String> arms, long seed);
@@ -677,7 +739,7 @@ public final class IsMcts {
             double[] q = new double[edges.size()];
             for (int i = 0; i < n.length; i++) {
                 n[i] = edges.get(i).visits;
-                q[i] = n[i] == 0 ? Double.NaN : edges.get(i).reward / n[i];
+                q[i] = n[i] == 0 ? Double.NaN : SubChoice.q(edges.get(i), gumbel, floorScale);
             }
             double[] lg = null;
             if (logits != null) {
@@ -816,7 +878,7 @@ public final class IsMcts {
             for (Edge e : node.edges.values()) {
                 actions.add(e.action);
                 v[i] = e.visits;
-                mean[i] = e.visits == 0 ? 0 : e.reward / e.visits;
+                mean[i] = e.visits == 0 ? 0 : first ? SubChoice.q(e, config.gumbel(), halving.floorScale) : e.reward / e.visits;
                 i++;
             }
             int best;
@@ -1036,6 +1098,7 @@ public final class IsMcts {
                 } else if (node == null) {
                     // expansion: one new node per simulation, then the rollout policy plays on
                     created = new Node(d.seat(), d.continuation());
+                    created.completes = d.completes();
                     createdActions = d.actions();
                     last.next.put(key, created);
                     nodes[0]++;
