@@ -154,7 +154,9 @@ def load(paths: Sequence[Path], protocols: Sequence[int], mix: Dict[str, int] | 
     lost = sorted({c for t in tables for c in t.column_names if c.startswith("lbl_")} - set(common))
     if lost:   # shards.read_shard must fill a new label column for older shards, or the buffer loses it unnoticed
         raise shards.VersionMismatch(f"label columns only some shards carry would be dropped: {lost}")
-    return imitation.concat([t.select(common) for t in tables])
+    selected = [t.select(common) for t in tables]
+    tables.clear()   # the selection shares its buffers; concat(consume=True) lets each column go once combined
+    return imitation.concat(selected, consume=True)
 
 
 VISITS = {"kind": "visits"}

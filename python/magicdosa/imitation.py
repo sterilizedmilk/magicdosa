@@ -94,24 +94,39 @@ def split_games(runs: Sequence[Path | str], fraction: float = 0.05,
     return split
 
 
-def concat(tables: Sequence[pa.Table]) -> pa.Table:
-    """Games with the same feature names as one single-chunk table carrying the first game's metadata."""
+def concat(tables: Sequence[pa.Table], consume: bool = False) -> pa.Table:
+    """Games with the same feature names as one single-chunk table carrying the first game's metadata. Column by column,
+    so the peak is the inputs plus the largest column, not twice the inputs; with `consume` (a list the caller no longer
+    needs) each input's column is dropped once it is combined, which frees the inputs as the output grows."""
     meta = tables[0].schema.metadata
     names = [shards.feature_names(tables[0], g) for g in ("global", "token", "candidate")]
     for t in tables[1:]:
         if [shards.feature_names(t, g) for g in ("global", "token", "candidate")] != names:
             raise shards.VersionMismatch("feature names differ between imitation shards")
-    plain = [_large_lists(t.replace_schema_metadata(None)) for t in tables]
-    return pa.concat_tables(plain).combine_chunks().replace_schema_metadata(meta)
+    work = [t.replace_schema_metadata(None) for t in tables]
+    if consume:
+        tables.clear()
+    fields, columns = [], []
+    for f in work[0].schema:
+        parts = [_large_list(t.column(f.name)) for t in work]
+        if any(p.type != parts[0].type for p in parts):
+            raise pa.ArrowInvalid(f"column {f.name} has different types between shards")
+        col = pa.chunked_array(parts, type=parts[0].type).combine_chunks()
+        del parts
+        fields.append(pa.field(f.name, col.type, f.nullable))
+        columns.append(pa.chunked_array([col]))
+        if consume:
+            work = [t.drop_columns([f.name]) for t in work]
+        del col
+    return pa.Table.from_arrays(columns, schema=pa.schema(fields, metadata=meta))
 
 
-def _large_lists(table: pa.Table) -> pa.Table:
-    """The table with every list column as a large_list (64-bit offsets). A buffer of three self-play batches holds more
+def _large_list(column: pa.ChunkedArray) -> pa.ChunkedArray:
+    """The column as a large_list (64-bit offsets) when it is a list. A buffer of three self-play batches holds more
     than 2^31 feature values in one column, which a plain list's 32-bit offsets cannot combine into one chunk
     (ArrowInvalid: offset overflow while concatenating arrays, 12-16 gen1 arm training)."""
-    fields = [pa.field(f.name, pa.large_list(f.type.value_field), f.nullable) if pa.types.is_list(f.type) else f
-              for f in table.schema]
-    return table.cast(pa.schema(fields)) if any(pa.types.is_list(f.type) for f in table.schema) else table
+    t = column.type
+    return column.cast(pa.large_list(t.value_field)) if pa.types.is_list(t) else column
 
 
 # Column marking rows whose recorded answer is not the teacher's own choice (audit S4: the shadow Forge AI's chosen
