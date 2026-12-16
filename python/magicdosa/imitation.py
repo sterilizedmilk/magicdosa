@@ -11,6 +11,8 @@ match, never by decision step.
 
 from __future__ import annotations
 
+import itertools
+import os
 import zlib
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -111,17 +113,33 @@ def concat(tables: Sequence[pa.Table], consume: bool = False) -> pa.Table:
         parts = [t.column(f.name) for t in work]
         if any(p.type != parts[0].type for p in parts):
             raise pa.ArrowInvalid(f"column {f.name} has different types between shards")
-        col = _combine(parts)
+        if consume:
+            work = [t.drop_columns([f.name]) for t in work]   # `parts` is now the only reference to the input column
+        col = _combine(parts, free=consume)
         del parts
         fields.append(pa.field(f.name, col.type, f.nullable))
         columns.append(pa.chunked_array([col]))
-        if consume:
-            work = [t.drop_columns([f.name]) for t in work]
         del col
     return pa.Table.from_arrays(columns, schema=pa.schema(fields, metadata=meta))
 
 
-def _combine(parts: Sequence[pa.ChunkedArray]) -> pa.Array:
+def _values_buffer(n: int, dtype) -> np.ndarray:
+    """The array a combined column's values are copied into. A column of more than MAGICDOSA_CONCAT_MMAP_MIN bytes
+    (default 1 GiB) goes to a file under MAGICDOSA_CONCAT_SCRATCH when that is set: a mapped file is not charged to the
+    system commit limit the way an allocation is, which a three-batch buffer's 10 GB column needs beside its inputs (12-17,
+    ArrowMemoryError with other jobs running). The files stay for the caller to delete; without the variable it is np.empty."""
+    scratch = os.environ.get("MAGICDOSA_CONCAT_SCRATCH")
+    if scratch and n * np.dtype(dtype).itemsize > int(os.environ.get("MAGICDOSA_CONCAT_MMAP_MIN", 1 << 30)):
+        Path(scratch).mkdir(parents=True, exist_ok=True)
+        f = Path(scratch) / f"concat-{os.getpid()}-{next(_SCRATCH_COUNT)}.bin"
+        return np.memmap(f, dtype=dtype, mode="w+", shape=(n,))
+    return np.empty(n, dtype=dtype)
+
+
+_SCRATCH_COUNT = itertools.count()
+
+
+def _combine(parts: Sequence[pa.ChunkedArray], free: bool = False) -> pa.Array:
     """The parts as one array; a list column becomes a large_list (64-bit offsets). A buffer of three self-play
     batches holds more than 2^31 feature values in one column, which a plain list's 32-bit offsets cannot combine into
     one chunk (ArrowInvalid: offset overflow while concatenating arrays, 12-16 gen1 arm training). The list is built
@@ -129,6 +147,8 @@ def _combine(parts: Sequence[pa.ChunkedArray]) -> pa.Array:
     columns (12 ms per row, hours for a three-batch buffer)."""
     chunks = [c for p in parts for c in p.chunks]
     t = parts[0].type
+    if free:
+        parts.clear()     # a list the caller gave up: the chunks are now referenced only from `chunks`
     if not chunks:
         return pa.array([], type=pa.large_list(t.value_field) if pa.types.is_list(t) else t)
     if not (pa.types.is_list(t) or pa.types.is_large_list(t)):
@@ -137,7 +157,21 @@ def _combine(parts: Sequence[pa.ChunkedArray]) -> pa.Array:
         raise pa.ArrowInvalid("a list column of a shard has null rows")
     lengths = np.concatenate([np.diff(c.offsets.to_numpy()) for c in chunks])
     offsets = np.concatenate([np.zeros(1, dtype=np.int64), np.cumsum(lengths, dtype=np.int64)])
-    values = pa.concat_arrays([c.flatten() for c in chunks])
+    vt = t.value_type
+    if free and (pa.types.is_integer(vt) or pa.types.is_floating(vt)):
+        # copy chunk by chunk into one buffer and release each chunk once copied: the peak is the inputs plus one chunk,
+        # not the inputs plus the whole output (a three-batch buffer's largest column is over 10 GB)
+        flat = _values_buffer(int(offsets[-1]), vt.to_pandas_dtype())
+        pos = 0
+        chunks.reverse()
+        while chunks:
+            v = chunks.pop().flatten().to_numpy(zero_copy_only=False)
+            flat[pos:pos + len(v)] = v
+            pos += len(v)
+            del v
+        values = pa.array(flat, type=vt)
+    else:
+        values = pa.concat_arrays([c.flatten() for c in chunks])
     return pa.LargeListArray.from_arrays(pa.array(offsets), values, type=pa.large_list(t.value_field))
 
 
