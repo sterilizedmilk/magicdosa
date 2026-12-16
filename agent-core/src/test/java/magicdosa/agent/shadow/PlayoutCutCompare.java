@@ -270,7 +270,9 @@ public final class PlayoutCutCompare {
                 magicdosa.agent.search.IsMcts.SUB_TRACE = (a, x) -> extra.append("@q\t").append(head).append(a).append('\t')
                     .append((long) x[0]).append('\t').append(x[1]).append('\t').append(x[2]).append('\n');
                 Map<String, double[]> leaves = new java.util.TreeMap<>();
+                Map<String, List<Integer>> depths = new java.util.TreeMap<>();
                 magicdosa.agent.search.IsMcts.SIM_TRACE = t -> {
+                    depths.computeIfAbsent(t.actions().get(0), k -> new ArrayList<>()).add(t.actions().size());
                     ForgeSearchGame.LeafAt at = ForgeSearchGame.LAST_LEAF.get();
                     String kind = at.kind() + "\t" + (at.kind().equals("mid") ? at.phase() : "-") + "\t" + (at.landPlayed() ? 1 : 0);
                     double[] x = leaves.computeIfAbsent(t.actions().get(0) + "\t" + kind, k -> new double[2]);
@@ -293,6 +295,8 @@ public final class PlayoutCutCompare {
                 magicdosa.agent.search.IsMcts.SUB_TRACE = null;
                 leaves.forEach((k, x) -> extra.append("@leaf\t").append(head).append(k).append('\t').append((long) x[0])
                     .append('\t').append(x[1] / x[0]).append('\n'));
+                // per root action, the tree decisions of every simulation in order (the root's own action counts as one)
+                depths.forEach((k, x) -> extra.append("@depth\t").append(head).append(k).append('\t').append(x).append('\n'));
                 subs.forEach((k, x) -> extra.append("@sub\t").append(head).append(k).append('\t').append((long) x[0])
                     .append('\t').append(x[1] / x[0]).append('\n'));
                 write(out, lines(game, real, v, own, before, shadow.stats().search, ms) + extra);
