@@ -198,11 +198,16 @@ def league_defaults(path: str | Path) -> Dict[str, object]:
 
 
 def completed_q_target(c_visit: float = 50.0, c_scale: float = 0.1, q_normalize: bool = True,
-                       q_floor: float | None = None) -> Dict[str, object]:
-    """q_floor: the normalizer floor (targets module notes); None takes targets.Q_FLOOR."""
+                       q_floor: float | None = None, unmix_prior: bool = False) -> Dict[str, object]:
+    """q_floor: the normalizer floor (targets module notes); None takes targets.Q_FLOOR. unmix_prior (2026-12-17
+    comparison arms D/E): the target's prior is the policy head's own distribution over the root arms, without the
+    search's uniform mix (targets.unmix_logits); the key is only present when set, so default targets compare equal."""
     from . import targets
-    return {"kind": "completed-q", "c_visit": c_visit, "c_scale": c_scale, "q_normalize": q_normalize,
-            "q_floor": targets.Q_FLOOR if q_floor is None else q_floor}
+    out = {"kind": "completed-q", "c_visit": c_visit, "c_scale": c_scale, "q_normalize": q_normalize,
+           "q_floor": targets.Q_FLOOR if q_floor is None else q_floor}
+    if unmix_prior:
+        out["unmix_prior"] = True
+    return out
 
 
 def _list(table, name: str, rows: np.ndarray, width: int, fill, dtype) -> np.ndarray:
@@ -256,6 +261,9 @@ def batch(table, rows: np.ndarray, value_only: bool = False,
             prior = _list(table, "cand_prior", rows, width, np.nan, np.float64)[pm]
             root = table.column("search_root_value").to_numpy()[rows][pm].astype(np.float64)
             rep = targets.representatives(cls[pm], mask[pm])      # one candidate per root arm
+            if target.get("unmix_prior") and "search_prior_mix" in table.column_names:
+                prior = targets.unmix_logits(prior, rep, table.column("search_prior_mix").to_numpy(
+                    zero_copy_only=False)[rows][pm].astype(np.float64))
             # match value (shard schema 18, docs/match-value.md): Q in match units, the floor scaled by the root's
             # leverage as the search scaled it, so it keeps its meaning in game-value units
             lev = table.column("search_match_leverage").to_numpy()[rows][pm].astype(np.float64)
@@ -668,6 +676,8 @@ def main(argv: Iterable[str] | None = None) -> None:
                    help="min-max stretch of q_hat over the row's candidates before sigma")
     p.add_argument("--q-floor", type=float, default=None,
                    help="floor on the min-max normalizer (targets.Q_FLOOR when not given; 0 = plain min-max)")
+    p.add_argument("--unmix-prior", action="store_true",
+                   help="policy target: use the policy head's prior without the search's uniform mix (comparison arm D/E)")
     p.add_argument("--reset-policy-head", action="store_true",
                    help="keep the init checkpoint's encoder and value head, re-initialize the policy head")
     p.add_argument("--aux-life-weight", type=float, default=0.0,
@@ -691,7 +701,7 @@ def main(argv: Iterable[str] | None = None) -> None:
     check_explore_mulligan(a.league_config, a.runs, a.allow_no_explore_mulligan, a.eval_only)
     from .pretrain import _setup_threads
     _setup_threads(a.threads)
-    target = completed_q_target(a.c_visit, a.c_scale, a.q_normalize == "on", a.q_floor) if a.policy_target == "completed-q" else VISITS
+    target = completed_q_target(a.c_visit, a.c_scale, a.q_normalize == "on", a.q_floor, a.unmix_prior) if a.policy_target == "completed-q" else VISITS
 
     import torch
     from . import imitation, versions

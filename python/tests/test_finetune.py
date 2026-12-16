@@ -205,6 +205,28 @@ def test_completed_q_targets_only_on_completed_searches(table):
     assert (visits_mode["policy_mask"] == play).all()
 
 
+def test_unmix_prior_option_changes_only_the_prior_the_target_reads(table):
+    t, visits, q = _searched(table, np.full(table.num_rows, shards.STATUS_COMPLETED))
+    rng = np.random.default_rng(1)
+    n_cand = shards.list_lengths(t, "cand_kind")
+    prior = pa.array([list(rng.normal(size=k).astype(np.float32)) for k in n_cand], type=pa.list_(pa.float32()))
+    t = t.set_column(t.column_names.index("cand_prior"), "cand_prior", prior)
+    rows = np.arange(t.num_rows)
+    base = finetune.batch(t, rows, target=finetune.completed_q_target())["targets"]["policy_target"]
+    assert "unmix_prior" not in finetune.completed_q_target()                  # default target dict unchanged
+    on = finetune.completed_q_target(unmix_prior=True)
+    assert on["unmix_prior"] and finetune.completed_q_target(unmix_prior=False) == finetune.completed_q_target()
+    for mix in (0.0, float("nan")):                                             # no mix recorded: the same target
+        tm = t.set_column(t.column_names.index("search_prior_mix"), "search_prior_mix",
+                          pa.array(np.full(t.num_rows, mix, np.float32)))
+        assert np.array_equal(finetune.batch(tm, rows, target=on)["targets"]["policy_target"],
+                              finetune.batch(tm, rows, target=finetune.completed_q_target())["targets"]["policy_target"])
+    t2 = t.set_column(t.column_names.index("search_prior_mix"), "search_prior_mix", pa.array(np.full(t.num_rows, 0.2, np.float32)))
+    off = finetune.batch(t2, rows, target=finetune.completed_q_target())["targets"]["policy_target"]
+    assert np.array_equal(off, base)                                            # the option off: today's target
+    assert not np.allclose(finetune.batch(t2, rows, target=on)["targets"]["policy_target"], base)
+
+
 def test_completed_q_leaves_shards_without_stats_value_only(table):
     t, _, _ = _searched(table, np.full(table.num_rows, shards.STATUS_COMPLETED))
     empty = pa.array([[] for _ in range(t.num_rows)], type=pa.list_(pa.int32()))

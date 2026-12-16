@@ -161,3 +161,18 @@ def test_match_value_rows_scale_the_floor_by_their_leverage():
     assert np.allclose(game, match, atol=1e-6)
     unscaled = targets.completed_q(n, q, root, mask, q_floor=0.05)
     assert not np.allclose(game[1], unscaled[1], atol=1e-3)
+
+
+def test_unmix_logits_recovers_the_policy_distribution_under_the_root_mix():
+    rng = np.random.default_rng(0)
+    pi = rng.dirichlet(np.ones(4), size=3)
+    mask = np.array([[1, 1, 1, 1], [1, 1, 1, 0], [1, 1, 0, 0]], bool)
+    pi = np.where(mask, pi, 0.0)
+    pi = pi / pi.sum(-1, keepdims=True)
+    k = mask.sum(-1, keepdims=True)
+    mixed = np.where(mask, np.log((1 - 0.2) * np.where(mask, pi, 1.0) + 0.2 / k), np.nan)
+    back = targets.unmix_logits(mixed, mask, 0.2)
+    sm = np.where(mask, np.exp(back), 0.0)
+    assert np.allclose(sm / sm.sum(-1, keepdims=True), pi, atol=1e-6)
+    same = targets.unmix_logits(mixed, mask, np.array([0.0, np.nan, 0.0]))     # nothing to undo: untouched
+    assert np.array_equal(np.nan_to_num(same), np.nan_to_num(mixed))
