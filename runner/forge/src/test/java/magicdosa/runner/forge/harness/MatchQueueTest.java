@@ -25,7 +25,7 @@ class MatchQueueTest {
         Map<Integer, String[]> s = HeadToHead.schedule(f.toString(), 0, 2);
         assertArrayEquals(new String[] {"A.dck", "B.dck"}, s.get(0));
         assertArrayEquals(new String[] {"A.dck", "B.dck", "0", "3"}, s.get(1));
-        Files.writeString(f, "0 A.dck B.dck 0 5\n");
+        Files.writeString(f, "0 A.dck B.dck 0 7\n");
         org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException.class, () -> HeadToHead.schedule(f.toString(), 0, 1));
         Files.writeString(f, "0 A.dck B.dck 2\n");
         org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException.class, () -> HeadToHead.schedule(f.toString(), 0, 1));

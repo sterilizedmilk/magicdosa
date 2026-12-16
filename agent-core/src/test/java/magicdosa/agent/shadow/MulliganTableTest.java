@@ -216,8 +216,8 @@ class MulliganTableTest {
     @Test
     void aForcedMulliganIsTakenWhateverTheValuesAndRecordedAsExplored() {
         Evaluator net = new Lands();
-        for (int forced = 0; forced <= 4; forced++) {
-            for (int taken = 0; taken <= 3; taken++) {
+        for (int forced = 0; forced <= 6; forced++) {
+            for (int taken = 0; taken <= 6; taken++) {
                 DecisionRequest r = request(3, taken, 5, "x", 0);
                 PregameValue pv = new PregameValue(net);
                 pv.forcedMulligans(forced);

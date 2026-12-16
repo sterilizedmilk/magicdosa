@@ -1,10 +1,10 @@
 # Handicap mulligan (measurement, 2026-12-17)
 
-A seat can be made to take N mulligans (0..4) before it decides freely, to find how large a handicap evens out a
+A seat can be made to take N mulligans (0..6) before it decides freely, to find how large a handicap evens out a
 lopsided matchup. A measurement only: never training, promotion, benchmark, holdout or gate data.
 
 - **Schedule:** `-Dmagicdosa.h2hSchedule` lines are `<match> <deck0> <deck1>` or, with a handicap,
-  `<match> <deck0> <deck1> <n0> <n1>` (forced mulligans of seat 0 and seat 1, each 0..4; a missing pair means 0).
+  `<match> <deck0> <deck1> <n0> <n1>` (forced mulligans of seat 0 and seat 1, each 0..6; a missing pair means 0).
   The decks belong to the seats; side A sits in seat 0 in even matches, so the handicap follows the deck.
 - **Transport:** protocol 53, `Hello.forced_mulligans` (per seat) and `LogHeader.forced_mulligans`.
 - **Decision:** `PregameValue` answers a MULLIGAN with a mulligan while the seat has taken fewer than N (also at four

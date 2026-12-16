@@ -101,8 +101,8 @@ public final class HeadToHead {
             if (f.length == 5) {
                 for (int i = 3; i < 5; i++) {
                     int n = Integer.parseInt(f[i]);
-                    if (n < 0 || n > 4) {
-                        throw new IllegalArgumentException("h2hSchedule " + file + ": forced mulligans " + n + " not in 0..4: " + line);
+                    if (n < 0 || n > 6) {
+                        throw new IllegalArgumentException("h2hSchedule " + file + ": forced mulligans " + n + " not in 0..6: " + line);
                     }
                 }
             }

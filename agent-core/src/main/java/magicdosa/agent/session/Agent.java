@@ -119,8 +119,8 @@ public final class Agent {
                 return "forced mulligans " + h.getForcedMulligansList() + " need -Dmagicdosa.handicapMulligan=true (a measurement, never "
                     + "a gate, promotion, benchmark, holdout or training game)";
             }
-            if (h.getForcedMulligansCount() != 2 || h.getForcedMulligansList().stream().anyMatch(n -> n > 4)) {
-                return "forced mulligans " + h.getForcedMulligansList() + ": two seats, each 0..4";
+            if (h.getForcedMulligansCount() != 2 || h.getForcedMulligansList().stream().anyMatch(n -> n > 6)) {
+                return "forced mulligans " + h.getForcedMulligansList() + ": two seats, each 0..6";
             }
             if (!magicdosa.agent.shadow.PregameValue.on()) {
                 return "forced mulligans are taken by the mulligan decision of -Dmagicdosa.pregame.valueNetwork=true";
