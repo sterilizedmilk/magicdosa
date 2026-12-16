@@ -57,7 +57,10 @@ def test_concat_uses_64_bit_list_offsets_and_batches_alike(table):
     lists = [f for f in table.schema if pa.types.is_list(f.type)]
     assert lists and all(pa.types.is_large_list(both.schema.field(f.name).type) for f in lists)
     eaten = [table, table]
-    assert imitation.concat(eaten, consume=True).equals(both) and not eaten
+    eaten_table = imitation.concat(eaten, consume=True)   # float NaNs make Table.equals false, so compare batches
+    assert not eaten and eaten_table.schema.equals(both.schema) and eaten_table.num_rows == both.num_rows
+    for k, v in shards.make_batch(eaten_table).items():
+        assert np.array_equal(v, shards.make_batch(both)[k], equal_nan=v.dtype.kind == 'f'), k
     one, two = shards.make_batch(table), shards.make_batch(both)
     for k, v in one.items():
         assert np.array_equal(two[k][:len(v)], v), k
