@@ -64,6 +64,10 @@ Waivers (P18, user decision 12-03 "경보 면제"):
   - The range follows registration order and includes both ends; `to` may be left out for no end.
   - A generation name not registered yet is fine: an unregistered `from` covers nothing yet, an unregistered `to` leaves the end open.
   - An entry without an alarm, a reason or `from` is refused.
+- **A promotion needs the win-rate and behaviour checks (2026-12-17, user decision "1세대 후속 조치"):** `promote` holds
+  when the generation has no `benchmark.json`, the champion has none to compare with, or `alarms.json` says those alarms
+  were not checked. Only the user's waiver named `benchmark-missing` for that generation lets it through; the applied
+  waiver goes into `promotion.json` like any other.
 - `promote` (and the loop's promote step) applies only the waivers that cover a triggered alarm's name for that
   generation. Each applied waiver goes into `promotion.json` under `alarms_waived`, with its reason. Any other alarm
   still holds, and the held reason lists each alarm with its `[name]`.

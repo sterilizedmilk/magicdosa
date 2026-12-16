@@ -61,8 +61,41 @@ def test_plan_has_promotion_and_twelve_cells_with_fixed_fresh_seeds(lg, tmp_path
     assert "-Dmagicdosa.agentPolicyA=random" in rnd and "-Dmagicdosa.sideB.magicdosa.network.temperature=1" in rnd
 
 
-def _alarms(lg, triggered=(), name="gen4"):
+def _alarms(lg, triggered=(), name="gen4", benchmarks=True):
     (lg.gen_dir(name) / "alarms.json").write_text(json.dumps({"triggered": list(triggered)}), encoding="utf-8")
+    if benchmarks:
+        _benchmarks(lg, name)
+
+
+def _benchmarks(lg, name):
+    """The benchmark files `league alarms` compared (a promotion needs them since 2026-12-17)."""
+    for g in (name, lg.state["champion"]):
+        if g:
+            lg.gen_dir(g).mkdir(parents=True, exist_ok=True)
+            (lg.gen_dir(g) / "benchmark.json").write_text("{}", encoding="utf-8")
+
+
+def test_promotion_is_held_without_the_benchmark_unless_the_user_waives_it(lg):
+    _alarms(lg, benchmarks=False)
+    d = league.promote(lg, "gen4", [(0, 2), (0, 2), (2, 1)] * 100)
+    assert d["outcome"] == "held" and "benchmark" in d["reason"] and "benchmark-missing" in d["reason"]
+    assert lg.state["champion"] != "gen4"
+    # the champion's missing benchmark counts alike
+    lg.gen_dir("gen4").mkdir(parents=True, exist_ok=True)
+    (lg.gen_dir("gen4") / "benchmark.json").write_text("{}", encoding="utf-8")
+    (lg.gen_dir(lg.state["champion"]) / "benchmark.json").unlink(missing_ok=True)
+    assert league.promote(lg, "gen4", [(0, 2), (0, 2), (2, 1)] * 100)["outcome"] == "held"
+    # a waiver for another alarm does not cover it; the named one does and is recorded in promotion.json
+    wf = lg.root / "alarm-waivers.json"
+    wf.write_text(json.dumps([{"alarm": "policy-kl", "from": "gen4", "reason": "other"}]), encoding="utf-8")
+    assert league.promote(lg, "gen4", [(0, 2), (0, 2), (2, 1)] * 100)["outcome"] == "held"
+    wf.write_text(json.dumps([{"alarm": "benchmark-missing", "from": "gen4", "to": "gen4",
+                               "reason": "benchmark not run (user, 12-17)"}]), encoding="utf-8")
+    d = league.promote(lg, "gen4", [(0, 2), (0, 2), (2, 1)] * 100)
+    assert d["outcome"] == "promoted" and lg.state["champion"] == "gen4"
+    assert [w["alarm"] for w in d["alarms_waived"]] == ["benchmark-missing"]
+    saved = json.loads((lg.gen_dir("gen4") / "promotion.json").read_text(encoding="utf-8"))
+    assert saved["alarms_waived"][0]["reason"] == "benchmark not run (user, 12-17)"
 
 
 def test_the_holdout_seed_block_is_reserved(lg, tmp_path):
@@ -109,6 +142,7 @@ def test_a_promoted_generation_inherits_prior_health_only_after_a_clean_policy_c
     win = [(0, 2), (0, 2), (2, 1)] * 100
     (lg.gen_dir("gen3") / "prior-health.json").write_text(json.dumps({"passed": True, "time": "t0"}))
     (lg.gen_dir("gen4") / "alarms.json").write_text(json.dumps({"triggered": [], "policy": {"per_type": {}}}))
+    _benchmarks(lg, "gen4")
     d = league.promote(lg, "gen4", win)
     assert d["outcome"] == "promoted" and d["prior_health"]["inherited"] is True
     assert d["prior_health"]["source"] == "gen3"
@@ -124,6 +158,7 @@ def test_a_promoted_generation_inherits_prior_health_only_after_a_clean_policy_c
         pt, onnx = _files(tmp_path, n)
         league.register(lg, n, pt, onnx, "x")
         (lg.gen_dir(n) / "alarms.json").write_text(json.dumps(alarms))
+        _benchmarks(lg, n)
         if accept:
             (lg.root / "alarm-waivers.json").write_text(json.dumps(
                 [{"alarm": "policy-flat:6", "reason": accept, "from": n, "to": n}]))
@@ -923,7 +958,7 @@ def test_rollback_twice_goes_further_back(lg, tmp_path):
     league.promote(lg, "gen4", [(0, 2), (0, 2), (2, 1)] * 100)
     pt, onnx = _files(tmp_path, "gen5")
     league.register(lg, "gen5", pt, onnx, "b")
-    (lg.gen_dir("gen5") / "alarms.json").write_text(json.dumps({"triggered": []}), encoding="utf-8")
+    _alarms(lg, name="gen5")
     league.promote(lg, "gen5", [(0, 2), (0, 2), (2, 1)] * 100)
     assert lg.state["champion"] == "gen5"
     assert league.rollback(lg, None, "gen5 bad") == "gen4"

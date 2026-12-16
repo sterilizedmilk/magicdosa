@@ -2349,6 +2349,21 @@ def waiver_for(lg: League, waivers: List[Dict], alarm: str, gen: str) -> Optiona
     return None
 
 
+def benchmark_missing(lg: League, name: str, champ: Optional[str], al: Optional[Dict]) -> List[str]:
+    """Why the win-rate and behaviour alarms could not be judged for `name` (empty when they were): no benchmark.json of
+    the generation, none of the champion to compare with (no champion at all is the first generation: nothing to
+    compare), or the alarms.json notes say they were not checked."""
+    out = []
+    if not (lg.gen_dir(name) / "benchmark.json").exists():
+        out.append(f"{name} has no benchmark.json")
+    if champ and champ != name and not (lg.gen_dir(champ) / "benchmark.json").exists():
+        out.append(f"champion {champ} has no benchmark.json")
+    for n in (al or {}).get("notes", []):
+        if "win-rate and behaviour alarms not checked" in n and not out:
+            out.append(n)
+    return out
+
+
 def promote(lg: League, name: str, results: list, excluded: Optional[Dict] = None, health: Optional[Dict] = None,
             accept_health: Optional[str] = None, accept_value_target: Optional[str] = None,
             by_deck: Optional[Dict] = None) -> Dict:
@@ -2407,6 +2422,20 @@ def promote(lg: League, name: str, results: list, excluded: Optional[Dict] = Non
         return _record(lg, name, decision)
     waivers = alarm_waivers(lg)
     left, waived = [], []
+    # 2026-12-17 (user decision "1세대 후속 조치"): a promotion needs the win-rate and behaviour checks. Without the
+    # generation's benchmark.json, or the champion's to compare with, `league alarms` could not run them (its notes say
+    # so): the verdict is held unless the user's waiver file has a `benchmark-missing` entry for this generation.
+    missing = benchmark_missing(lg, name, champ, al)
+    if missing:
+        w = waiver_for(lg, waivers, "benchmark-missing", name)
+        if w:
+            waived.append({"alarm": "benchmark-missing", "text": "; ".join(missing), "reason": w["reason"], "waiver": w})
+        else:
+            g["status"] = "held"
+            decision.update(outcome="held", reason=why + "; win-rate and behaviour alarms not checked ("
+                            + "; ".join(missing) + "): run the benchmark and `league alarms`, or the user waives "
+                            "`benchmark-missing` in " + ALARM_WAIVERS)
+            return _record(lg, name, decision, event="held")
     for t in (al or {}).get("triggered", []):
         n = alarm_name(t)
         w = waiver_for(lg, waivers, n, name)
