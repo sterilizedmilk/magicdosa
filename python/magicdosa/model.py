@@ -426,5 +426,19 @@ class ExportWrapper(nn.Module):
         return logits, value
 
 
+class OppHandWrapper(nn.Module):
+    """Positional-argument view of PlayNet's observation encoder and opponent-hand head for export (aux_opp_hand only)."""
+
+    def __init__(self, net: PlayNet, inputs: Sequence[str]):
+        super().__init__()
+        self.net = net
+        self.inputs = tuple(inputs)
+
+    def forward(self, *args: Tensor):
+        x = dict(zip(self.inputs, args))
+        pooled, _ = self.net.encoder(x)
+        return self.net.opp_hand_logits(x, pooled)
+
+
 def to_tensors(arrays: Mapping[str, "object"]) -> Dict[str, Tensor]:
     return {k: torch.from_numpy(v) for k, v in arrays.items()}

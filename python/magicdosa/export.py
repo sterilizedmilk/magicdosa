@@ -12,6 +12,11 @@ Contract (also in docs/python-training.md):
   network structure), match_head ("true" when `match_value` is there), model_name (the trained instance, given by the caller, e.g. "gen0-run1"), feature names of
   the shard the model was built for, input order.
 The training-only critic is never exported.
+
+The opponent-hand head goes to a file of its own (`export_opp_hand`, docs/hand-belief.md): inputs HAND_INPUTS (the play
+inputs without the decision type and the candidates), output `opp_hand_logits` float32 [batch, deck] (the logit of "a
+copy of this deck token's card is in the opponent's hidden hand", meaningful on deck group 8), metadata kind=opp_hand.
+The play contract above is unchanged.
 """
 
 from __future__ import annotations
@@ -24,7 +29,7 @@ import numpy as np
 import torch
 
 from . import versions
-from .model import ExportWrapper, PlayNet, upgrade_state
+from .model import ExportWrapper, OppHandWrapper, PlayNet, upgrade_state
 from .shards import MODEL_INPUTS
 
 OUTPUTS = ("policy_logits", "value")
@@ -46,36 +51,54 @@ for _name in MODEL_INPUTS:
     DYNAMIC[_name] = _axes
 OUTPUT_AXES = {"policy_logits": {0: "batch", 1: "candidates"}, "value": {0: "batch"}, "match_value": {0: "batch"}}
 MATCH_OUTPUT = "match_value"
+HAND_INPUTS = tuple(k for k in MODEL_INPUTS if not k.startswith("cand_") and k != "decision_type")
+HAND_OUTPUT = "opp_hand_logits"
 
 
 def export_onnx(net: PlayNet, example: Mapping[str, np.ndarray], path: Path | str, model_name: str,
                 feature_names: Mapping[str, Sequence[str]] | None = None, opset: int = 18,
                 value_target: str = "mc") -> Path:
     """Writes `net` as ONNX to `path`, traced on `example` (a shards.training_batch(...)['inputs'])."""
-    import onnx
-
-    path = Path(path)
     match = bool(getattr(net.config, "aux_match", False))
     outputs = list(OUTPUTS) + ([MATCH_OUTPUT] if match else [])
     wrapper = ExportWrapper(net, match).eval()
+    return _export(wrapper, MODEL_INPUTS, outputs, example, path, opset, feature_names, {
+        "model_name": model_name, "match_head": str(match).lower(),
+        # F4 (2026-12-04): what the value head learned (magicdosa.value_target); the league compares and
+        # promotes only within one value_target
+        "value_target": value_target})
+
+
+def export_opp_hand(net: PlayNet, example: Mapping[str, np.ndarray], path: Path | str, model_name: str,
+                    feature_names: Mapping[str, Sequence[str]] | None = None, opset: int = 18) -> Path:
+    """Writes `net`'s observation encoder and opponent-hand head as their own ONNX file (docs/hand-belief.md)."""
+    if not getattr(net.config, "aux_opp_hand", False):
+        raise ValueError("the network has no opponent-hand head (aux_opp_hand)")
+    names = {g: v for g, v in (feature_names or {}).items() if g != "candidate"}
+    return _export(OppHandWrapper(net, HAND_INPUTS).eval(), HAND_INPUTS, [HAND_OUTPUT], example, path, opset, names,
+                   {"kind": "opp_hand", "model_name": model_name})
+
+
+def _export(wrapper: torch.nn.Module, inputs: Sequence[str], outputs: Sequence[str], example: Mapping[str, np.ndarray],
+            path: Path | str, opset: int, feature_names: Mapping[str, Sequence[str]] | None,
+            extra: Mapping[str, str]) -> Path:
+    import onnx
+
+    path = Path(path)
     example = _widen(example)
-    args = tuple(torch.from_numpy(example[k]) for k in MODEL_INPUTS)
+    args = tuple(torch.from_numpy(example[k]) for k in inputs)
     dims = {name: torch.export.Dim(name, min=1) for name in ("batch", "tokens", "attrs", "relations", "deck",
                                                               "candidates")}
-    shapes = tuple({axis: dims[name] for axis, name in DYNAMIC[k].items()} for k in MODEL_INPUTS)
+    shapes = tuple({axis: dims[name] for axis, name in DYNAMIC[k].items()} for k in inputs)
     with warnings.catch_warnings():
         # the exporter notes that each shared axis name is already taken by the same axis; harmless
         warnings.filterwarnings("ignore", message=".*will not be used, since it shares the same shape constraints")
-        program = torch.onnx.export(wrapper, args, input_names=list(MODEL_INPUTS), output_names=outputs,
+        program = torch.onnx.export(wrapper, args, input_names=list(inputs), output_names=list(outputs),
                                     dynamic_shapes=(shapes,), opset_version=opset, dynamo=True, verbose=False)
     model = program.model_proto
     meta = {"protocol_version": str(versions.PROTOCOL_VERSION), "encoder_version": str(versions.ENCODER_VERSION),
             "vocab_version": str(versions.VOCAB_VERSION), "model_version": str(versions.MODEL_VERSION),
-            "model_name": model_name, "match_head": str(match).lower(),
-            # F4 (2026-12-04): what the value head learned (magicdosa.value_target); the league compares and
-            # promotes only within one value_target
-            "value_target": value_target,
-            "inputs": ",".join(MODEL_INPUTS)}
+            **extra, "inputs": ",".join(inputs)}
     for group, names in (feature_names or {}).items():
         meta[group + "_features"] = ",".join(names)
     for k, v in meta.items():
@@ -105,7 +128,7 @@ def _widen(example: Mapping[str, np.ndarray]) -> Dict[str, np.ndarray]:
 
 def main(argv=None) -> None:
     """python -m magicdosa.export --checkpoint <checkpoint.pt> --shard <any shard of the same encoder> --out <x.onnx>
-    --name <model name>"""
+    --name <model name> [--opp-hand: the opponent-hand head's file instead]"""
     import argparse
     from . import shards
     from .model import ModelConfig
@@ -114,6 +137,7 @@ def main(argv=None) -> None:
     p.add_argument("--shard", required=True)
     p.add_argument("--out", required=True)
     p.add_argument("--name", required=True)
+    p.add_argument("--opp-hand", action="store_true")
     a = p.parse_args(argv)
     from .finetune import check_checkpoint
     ck = torch.load(a.checkpoint, map_location="cpu")
@@ -124,6 +148,9 @@ def main(argv=None) -> None:
     net = PlayNet(ModelConfig(**ck["config"]))
     net.load_state_dict(upgrade_state(ck["state"], net, ck["model_version"]))
     example = shards.training_batch(table, range(min(4, table.num_rows)))["inputs"]
+    if a.opp_hand:
+        print(export_opp_hand(net, example, a.out, a.name, names))
+        return
     from .value_target import from_checkpoint
     print(export_onnx(net, example, a.out, a.name, names, value_target=from_checkpoint(ck)))
 
