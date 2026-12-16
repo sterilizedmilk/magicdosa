@@ -157,6 +157,42 @@ public final class PlayoutCutCompare {
         }
     }
 
+    /** Plays the assembled loop on (LoopScript) and, on the same deals, a pass: values per lap, then under policy play. */
+    private static void loop(StringBuilder b, String head, magicdosa.agent.search.SearchGame g, DecisionRequest real, long seed,
+            int deals, int laps) {
+        int go = magicdosa.agent.tools.LoopScript.continues(real);
+        int pass = -1;
+        for (int i = 0; i < real.getCandidatesCount(); i++) {
+            pass = real.getCandidates(i).hasPass() ? i : pass;
+        }
+        for (int arm : new int[] {go, pass}) {
+            for (int i = 0; i < deals && arm >= 0; i++) {
+                ForgeSearchGame.Line l = new ForgeSearchGame.Line(2);
+                magicdosa.agent.tools.LoopScript script = new magicdosa.agent.tools.LoopScript(real.getSeat(), laps, l);
+                if (arm == go) {
+                    l.script = script;
+                }
+                b.append(head).append(arm == go ? "loop" : "pass").append('\t').append(i).append('\t');
+                try {
+                    var sim = g.determinize(new java.util.SplittableRandom(seed ^ 0x4C494E45L ^ i * 0x9E3779B97F4A7C15L));
+                    if (sim == null) {
+                        b.append("NODEAL\n");
+                        continue;
+                    }
+                    ForgeSearchGame.LINE.set(l);
+                    sim.play(new Forced(g.rootActions().get(arm)));
+                } catch (RuntimeException e) {
+                    b.append("FAILED ").append(String.valueOf(e).replace('\n', ' ').replace('\t', ' ')).append('\n');
+                    continue;
+                } finally {
+                    ForgeSearchGame.LINE.remove();
+                }
+                b.append(script.returns).append('\t').append(script.asked).append('\t').append(script.ended).append('\t')
+                    .append(l.result).append('\t').append(l.starts).append('\t').append(l.states).append('\n');
+            }
+        }
+    }
+
     private static void write(Path out, String lines) {
         try {
             Files.writeString(out, lines, StandardCharsets.UTF_8, StandardOpenOption.CREATE, StandardOpenOption.APPEND);
@@ -205,6 +241,12 @@ public final class PlayoutCutCompare {
                     magicdosa.agent.search.IsMcts.PROBE = (g, arms, seed) ->
                         line(extra, "@line\t" + head, g, arms, seed, Integer.parseInt(l[1]), Integer.parseInt(l[2]));
                 }
+                if (v.mode().startsWith("loop-")) {
+                    String[] l = v.mode().split("-");
+                    magicdosa.agent.search.IsMcts.PROBE = (g, arms, seed) ->
+                        loop(extra, "@loop\t" + head, g, real, seed, Integer.parseInt(l[1]), Integer.parseInt(l[2]));
+                }
+                Map<String, double[]> subs = new java.util.TreeMap<>();
                 Map<String, double[]> leaves = new java.util.TreeMap<>();
                 magicdosa.agent.search.IsMcts.SIM_TRACE = t -> {
                     ForgeSearchGame.LeafAt at = ForgeSearchGame.LAST_LEAF.get();
@@ -212,6 +254,11 @@ public final class PlayoutCutCompare {
                     double[] x = leaves.computeIfAbsent(t.actions().get(0) + "\t" + kind, k -> new double[2]);
                     x[0]++;
                     x[1] += t.value();
+                    if (t.actions().size() > 1) { // the first two tree steps: what a compound action's mean is made of
+                        double[] y = subs.computeIfAbsent(t.actions().get(0) + "\t" + t.actions().get(1), k -> new double[2]);
+                        y[0]++;
+                        y[1] += t.value();
+                    }
                 };
                 Map<String, Integer> before = new HashMap<>(shadow.stats().search);
                 ShadowGame.FOLLOW_OWN = null;
@@ -222,6 +269,8 @@ public final class PlayoutCutCompare {
                 magicdosa.agent.search.IsMcts.PROBE = null;
                 magicdosa.agent.search.IsMcts.SIM_TRACE = null;
                 leaves.forEach((k, x) -> extra.append("@leaf\t").append(head).append(k).append('\t').append((long) x[0])
+                    .append('\t').append(x[1] / x[0]).append('\n'));
+                subs.forEach((k, x) -> extra.append("@sub\t").append(head).append(k).append('\t').append((long) x[0])
                     .append('\t').append(x[1] / x[0]).append('\n'));
                 write(out, lines(game, real, v, own, before, shadow.stats().search, ms) + extra);
             }

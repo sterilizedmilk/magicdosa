@@ -343,6 +343,14 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
         /** The game's result for the root seat (1, 0.5, 0), NaN while it goes on. */
         public double result = Double.NaN;
         public int requests;
+        /**
+         * Answers the requests after the root in place of the policy head; null: the policy head answers that one. It sets
+         * {@link #scriptOver} when the policy head shall play everything from there on.
+         */
+        public java.util.function.Function<DecisionRequest, List<Integer>> script;
+        public boolean scriptOver;
+        /** With a script: "opponent's life:own life:value" at each own priority with an empty stack. */
+        public final List<String> states = new ArrayList<>();
 
         public Line(int turns) {
             this.turns = turns;
@@ -3431,6 +3439,19 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
                 count("asked " + r.getType().name().replace("DECISION_TYPE_", "")); // P3: no longer delegated here
             }
             SelectionConstraints c = r.getConstraints();
+            if (!isRoot && line != null && line.script != null && !line.scriptOver && c.getMax() > 0) {
+                if (r.getSeat() == rootSeat && r.getType() == DecisionType.DECISION_TYPE_PRIORITY && copyGame.getStack().isEmpty()) {
+                    line.states.add(r.getObservation().getPlayers(1 - rootSeat).getLife() + ":"
+                        + r.getObservation().getPlayers(rootSeat).getLife() + ":" + String.format(java.util.Locale.ROOT, "%.5f",
+                        seatValue(session, copyGame, rootSeat, rootSeat, null, "line state")));
+                }
+                List<Integer> scripted = line.script.apply(r);
+                if (line.scriptOver) {
+                    turnPlayout = true; // the policy head plays on
+                } else {
+                    return scripted != null ? out.addAllChosen(scripted).build() : fastAnswer(r, out, "policy");
+                }
+            }
             if (!isRoot && combatPlayout) {
                 combatRequests++;
                 return fastAnswer(r, out, combatLeaf);
