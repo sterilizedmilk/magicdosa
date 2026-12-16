@@ -51,6 +51,15 @@ def test_start_rows_and_play():
     assert p["kept"]["mulligan play"]["seat_games"] == 1
 
 
+def test_play_choice_and_on_play_share_are_reported():
+    # PLAY_OR_DRAW (type 11): candidate 0 is "play"; FakeGame chooses 0 when keep is true
+    g1 = FakeGame([(0, 1, 11, 7, True, True, True), (0, 2, 9, 7, True, True, True), (1, 1, 9, 7, False, True, False)])
+    g2 = FakeGame([(1, 1, 11, 7, False, False, True), (1, 2, 9, 7, False, True, True), (0, 1, 9, 7, True, True, False)])
+    p = pm.play_games([g1, g2])
+    assert p["play_choice"] == {"decisions": 2, "play": 1, "share": 0.5}
+    assert p["on_play_games"] == {"seat_games": 4, "on_play": 2, "share": 0.5}
+
+
 def test_an_exploration_mulligan_is_not_the_modules_choice():
     # 2026-12-08: seat 0's 7-card mulligan was explored (shard mull_explored): counted apart, not in the mulligan share;
     # the hand it then kept still counts as kept after a mulligan

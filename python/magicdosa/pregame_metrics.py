@@ -87,7 +87,9 @@ def start_rows(game, land: Optional[int] = None) -> List[Dict]:
         explored = getattr(game, "mull_explored", None)
         out.append({"row": r, "seat": key[0], "decision": key[1], "type": dt, "hand": hand, "lands": lands,
                     "on_play": game.gv(r, "on_the_play") > 0.5, "keep": keep, "result": int(game.result[r] > 0.5),
-                    "decider": int(game.decider[r]), "explored": bool(explored is not None and explored[r] == 1)})
+                    "decider": int(game.decider[r]), "explored": bool(explored is not None and explored[r] == 1),
+                    # PLAY_OR_DRAW: the chosen candidate plays first (candidate 0 is "play")
+                    "play_chosen": (int(game.chosen[r]) == 0) if dt == D_PLAY_OR_DRAW else None})
     return out
 
 
@@ -179,12 +181,17 @@ def play_games(games_in: Iterable, deciders: Optional[Sequence[int]] = None, lan
     dec: Dict[str, List[int]] = defaultdict(lambda: [0, 0])          # hand -> [decisions, mulligans]
     by_lands: Dict[str, List[int]] = defaultdict(lambda: [0, 0])     # 7-card hands: land group -> [decisions, mulligans]
     kept: Dict[str, List[int]] = defaultdict(lambda: [0, 0])         # "7" / "mulligan" (+ " play"/" draw") -> [n, wins]
+    seat_games = [0, 0]  # the deciders' seat-games [all, on the play]: how often they sit first, whoever chose
+    chose = [0, 0]  # PLAY_OR_DRAW decisions of the deciders: [decisions, chose to play first] (2026-12-17, per generation)
     explored = 0   # exploration mulligans (2026-12-08): not the module's choice, left out of the mulligan shares
     games = 0
     for g in games_in:
         games += 1
         final: Dict[int, Dict] = {}
         for s in start_rows(g, land):
+            if s["type"] == D_PLAY_OR_DRAW and s["play_chosen"] is not None and not (deciders and s["decider"] not in deciders):
+                chose[0] += 1
+                chose[1] += bool(s["play_chosen"])
             if s["type"] != D_MULLIGAN or s["keep"] is None or (deciders and s["decider"] not in deciders):
                 continue
             if s.get("explored"):
@@ -201,11 +208,16 @@ def play_games(games_in: Iterable, deciders: Optional[Sequence[int]] = None, lan
             if s["keep"]:
                 final[s["seat"]] = s
         for s in final.values():
+            seat_games[0] += 1
+            seat_games[1] += bool(s["on_play"])
             k = "7" if s["hand"] >= 7 else "mulligan"
             for key in (k, f"{k} {'play' if s['on_play'] else 'draw'}"):
                 kept[key][0] += 1
                 kept[key][1] += s["result"]
     return {"games": games, "explored_mulligans": explored,
+            "play_choice": {"decisions": chose[0], "play": chose[1], "share": chose[1] / chose[0] if chose[0] else None},
+            "on_play_games": {"seat_games": seat_games[0], "on_play": seat_games[1],
+                              "share": seat_games[1] / seat_games[0] if seat_games[0] else None},
             "by_hand": {h: {"decisions": dec[h][0], "mulligan": dec[h][1] / dec[h][0]} for h in HANDS if dec[h][0]},
             "seven_by_lands": {k: {"decisions": n, "mulligan": m / n} for k, (n, m) in by_lands.items() if n},
             "kept": {k: {"seat_games": n, "win_rate": w / n} for k, (n, w) in sorted(kept.items()) if n}}
@@ -250,16 +262,19 @@ def trend_rows(gens: Iterable[tuple]) -> List[str]:
         kp = pl.get("kept") or {}
         kept_s = " / ".join(f"{_p(kp[k]['win_rate'])} ({kp[k]['seat_games']})" if k in kp else "-"
                             for k in ("7", "mulligan"))
+        pc, og = pl.get("play_choice") or {}, pl.get("on_play_games") or {}
+        pd_s = f"{_p(pc.get('share'))} ({pc.get('decisions', 0)}) / {_p(og.get('share'))} ({og.get('seat_games', 0)})" \
+            if pc or og else "-"
         lines.append(f"| {g} | {_p(sv.get('ece'), False)} | {gaps} | {cal_s} | {_p(cal.get('agree'))} | {play_s} | "
-                     f"{lands_s} | {kept_s} |")
+                     f"{lands_s} | {kept_s} | {pd_s} |")
     return lines
 
 
 HEADER = ["| generation | start ECE | gap (mean v - win rate) play 7 / 6 / <=5, draw 7 / 6 / <=5 | mulligan share "
           "module vs Forge AI, hands 7 / 6 / <=5 | agreement | own games: mulligan share 7 / 6 / <=5 | own games: "
           "mulligan share of 7-card hands with 0-1 / 2-5 / 6-7 lands | own games: win rate after keeping 7 / after a "
-          "mulligan (seat-games) |",
-          "| --- | ---: | --- | --- | ---: | --- | --- | --- |"]
+          "mulligan (seat-games) | own games: chose to play first (choices) / seat-games on the play |",
+          "| --- | ---: | --- | --- | ---: | --- | --- | --- | --- |"]
 
 INTRO = ("Mulligan metrics per generation (user decision 2026-12-07: the value network decides mulligans, bottom cards "
          "and play or draw; observation only, no alarm reads this table). Start ECE and gaps: the generation's value "
