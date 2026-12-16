@@ -40,7 +40,7 @@ class MatchHeadTest {
 
     @Test
     void theHeadIsReadSingleAndBatched() throws Exception {
-        OnnxEvaluator net = load("magicdosa.test.matchModel", "E:/magicdosa-runs/encoder13-start/aux-last-e13-m5.onnx");
+        OnnxEvaluator net = load("magicdosa.test.matchModel", "E:/magicdosa-runs/encoder13-start/aux-last-e13-m6.onnx");
         assertTrue(net.hasMatchValue());
         List<Integer> c = List.of(0, 1, 2);
         Evaluator.Evaluation one = net.evaluate(request(3), c, List.of());
@@ -57,7 +57,7 @@ class MatchHeadTest {
 
     @Test
     void aModelWithoutTheHeadSaysSo() throws Exception {
-        OnnxEvaluator net = load("magicdosa.test.gen0Leaf", "E:/magicdosa-runs/perf/leaf/gen0-c305-e13-v8-m5.onnx");
+        OnnxEvaluator net = load("magicdosa.test.gen0Leaf", "E:/magicdosa-runs/perf/leaf/gen0-c305-e13-v8-m6.onnx");
         assertFalse(net.hasMatchValue());
         assertTrue(Double.isNaN(net.evaluate(request(2), List.of(0, 1), List.of()).matchValue()));
     }

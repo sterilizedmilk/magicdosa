@@ -61,8 +61,8 @@ def test_plan_has_promotion_and_twelve_cells_with_fixed_fresh_seeds(lg, tmp_path
     assert "-Dmagicdosa.agentPolicyA=random" in rnd and "-Dmagicdosa.sideB.magicdosa.network.temperature=1" in rnd
 
 
-def _alarms(lg, triggered=()):
-    (lg.gen_dir("gen4") / "alarms.json").write_text(json.dumps({"triggered": list(triggered)}), encoding="utf-8")
+def _alarms(lg, triggered=(), name="gen4"):
+    (lg.gen_dir(name) / "alarms.json").write_text(json.dumps({"triggered": list(triggered)}), encoding="utf-8")
 
 
 def test_the_holdout_seed_block_is_reserved(lg, tmp_path):
@@ -118,12 +118,16 @@ def test_a_promoted_generation_inherits_prior_health_only_after_a_clean_policy_c
     assert [e for e in lg.state["events"] if e["event"] == "prior-health-inherited"][0]["source"] == "gen3"
     # no inheritance: the policy check did not run (no holdout), or a policy alarm was accepted to promote anyway
     for i, (alarms, accept) in enumerate([({"triggered": []}, None),
-                                          ({"triggered": ["policy entropy type 6 flat"], "policy": {"x": 1}}, "ok")]):
+                                          ({"triggered": ["policy entropy, decision type 6: 1.09 > 0.95 x uniform 1.13 (flattened, 100 rows)"],
+                                            "policy": {"x": 1}}, "ok")]):
         n = f"gen{5 + i}"
         pt, onnx = _files(tmp_path, n)
         league.register(lg, n, pt, onnx, "x")
         (lg.gen_dir(n) / "alarms.json").write_text(json.dumps(alarms))
-        d = league.promote(lg, n, win, accept_alarms=accept)
+        if accept:
+            (lg.root / "alarm-waivers.json").write_text(json.dumps(
+                [{"alarm": "policy-flat:6", "reason": accept, "from": n, "to": n}]))
+        d = league.promote(lg, n, win)
         assert d["outcome"] == "promoted" and d["prior_health"]["inherited"] is False, d
         assert "alarms-policy" in d["prior_health"]["reason"]
         assert not (lg.gen_dir(n) / "prior-health.json").exists() and not league.prior_healthy(lg, n)[0]
@@ -158,11 +162,123 @@ def test_promote_waits_for_a_finished_run(lg):
 
 
 def test_alarm_holds_promotion_until_accepted(lg):
-    _alarms(lg, ["policy entropy, decision type 1: 0.1 < 0.5 x reference 0.9"])
+    _alarms(lg, ["policy fit, decision type 1: excess over the training target 0.4 vs reference 0.1 (up over 50% and 0.05 nats, 80 rows)"])
     d = league.promote(lg, "gen4", [(0, 2), (0, 2), (2, 1)] * 100)
     assert d["outcome"] == "held" and lg.state["champion"] == "gen3"
-    d = league.promote(lg, "gen4", [(0, 2), (0, 2), (2, 1)] * 100, accept_alarms="entropy drop is the pass bias fix")
-    assert d["outcome"] == "promoted" and d["alarms_accepted"]
+    (lg.root / "alarm-waivers.json").write_text(json.dumps([{"alarm": "policy-fit-change:1", "from": "gen4",
+                                                              "to": "gen4", "reason": "entropy drop is the pass bias fix"}]))
+    d = league.promote(lg, "gen4", [(0, 2), (0, 2), (2, 1)] * 100)
+    assert d["outcome"] == "promoted" and d["alarms_waived"][0]["reason"] == "entropy drop is the pass bias fix"
+
+
+def test_alarm_names():
+    assert league.alarm_name("policy entropy, decision type 6: 1.091 > 0.95 x uniform 1.127 (flattened, 1268 rows)") \
+        == "policy-flat:6"
+    assert league.alarm_name("policy fit, decision type 2: excess over the training target 0.9 is 0.95 of the uniform "
+                             "policy's 0.95 (> 0.9, target entropy 0.3, 90 rows)") == "policy-fit-share:2"
+    assert league.alarm_name("policy fit, decision type 1: excess over the training target 0.4 vs reference 0.1 "
+                             "(up over 50% and 0.05 nats, 80 rows)") == "policy-fit-change:1"
+    assert league.alarm_name("policy KL vs the champion: mean over 6 decision types 0.9 > 0.5") == "policy-kl"
+    assert league.alarm_name("holdout izzet: policy KL vs the champion: mean over 6 decision types 0.9 > 0.5") \
+        == "policy-kl@izzet"
+    assert league.alarm_name("run health, benchmark forge-ai/search recheck: 1 problem") == "health:forge-ai/search"
+    assert league.alarm_name("benchmark random/search: match score 60.0% vs champion 75.0% (down)") \
+        == "bench-score:random/search"
+    assert league.alarm_name("behaviour random/search ⑦ colour screw: 10.5 vs champion 9 (worse by 10%+)") \
+        == "behaviour:random/search:⑦ colour screw"
+    assert league.alarm_name("something new") == "other:something new"
+
+
+def test_alarm_waivers_per_named_alarm_and_generation_range(lg, tmp_path):
+    """P18 (user decision 12-03): waivers come only from the user's file, per named alarm (fnmatch patterns), with a
+    reason and a generation range; the rest still hold; no waive-all."""
+    two = ["policy fit, decision type 1: excess over the training target 0.9 is 0.95 of the uniform policy's 0.95 "
+           "(> 0.9, target entropy 0.3, 80 rows)",
+           "policy KL vs the champion: mean over 6 decision types 0.9 > 0.5"]
+    _alarms(lg, two)
+    win = [(0, 2), (0, 2), (2, 1)] * 100
+    f = lg.root / "alarm-waivers.json"
+    f.write_text(json.dumps([{"alarm": "policy-fit-share:*", "reason": "sharp prior expected", "from": "gen4", "to": "gen4"},
+                             {"alarm": "policy-kl", "reason": "later range", "from": "gen5"}]))
+    d = league.promote(lg, "gen4", win)
+    assert d["outcome"] == "held" and "[policy-kl]" in d["reason"] and "policy-fit-share" not in d["reason"]
+    assert [w["alarm"] for w in d["alarms_waived"]] == ["policy-fit-share:1"]
+    f.write_text(json.dumps([{"alarm": "policy-fit-share:*", "reason": "sharp prior expected", "from": "gen4", "to": "gen4"},
+                             {"alarm": "policy-kl", "reason": "imitation champion", "from": "gen3"}]))
+    d = league.promote(lg, "gen4", win)
+    assert d["outcome"] == "promoted" and sorted(w["alarm"] for w in d["alarms_waived"]) == ["policy-fit-share:1", "policy-kl"]
+    saved = json.loads((lg.gen_dir("gen4") / "promotion.json").read_text(encoding="utf-8"))
+    assert {w["reason"] for w in saved["alarms_waived"]} == {"sharp prior expected", "imitation champion"}
+    f.write_text(json.dumps([{"alarm": "policy-kl", "from": "gen3"}]))            # no reason: refused
+    pt, onnx = _files(tmp_path, "gen5")
+    league.register(lg, "gen5", pt, onnx, "b")
+    _alarms(lg, two, name="gen5")
+    with pytest.raises(SystemExit, match="needs alarm, reason and from"):
+        league.promote(lg, "gen5", win)
+    with pytest.raises(SystemExit, match="--accept-alarms was removed"):
+        league.main(["promote", str(lg.root), "gen5", "--accept-alarms", "all fine"])
+
+
+def test_carry_on_training_from_rejected_candidates(lg, tmp_path):
+    """User decision 12-03 item 4: the next generation trains from the latest candidate even if it was rejected;
+    after 3 rejections in a row training starts from the champion again; promotion.json records the start."""
+    assert league.train_start(lg) == "gen3"  # gen4 is a candidate, not decided: the champion
+    _alarms(lg)
+    lose = [(2, 0), (2, 0), (1, 2)] * 100
+    assert league.promote(lg, "gen4", lose)["outcome"] == "rejected"
+    assert league.train_start(lg) == "gen4"   # carry on from the rejected candidate
+    starts = ["gen4"]
+    for k in range(5, 10):
+        pt, onnx = _files(tmp_path, f"gen{k}")
+        league.register(lg, f"gen{k}", pt, onnx, "b", train_start_gen=league.train_start(lg))
+        _alarms(lg, name=f"gen{k}")
+        d = league.promote(lg, f"gen{k}", lose)
+        assert d["outcome"] == "rejected"
+        assert d["train_start"] == {"generation": starts[-1], "model": str(lg.model(starts[-1], "pt"))}
+        starts.append(league.train_start(lg))
+    # rejections in a row: gen4 1, gen5 2, gen6 3 (reset), gen7 4, gen8 5, gen9 6 (reset)
+    assert starts == ["gen4", "gen5", "gen3", "gen7", "gen8", "gen3"]
+    assert json.loads((lg.gen_dir("gen7") / "promotion.json").read_text())["train_start"]["generation"] == "gen3"
+    assert json.loads((lg.gen_dir("gen7") / "meta.json").read_text())["train_start"]["generation"] == "gen3"
+    pt, onnx = _files(tmp_path, "gen10")
+    league.register(lg, "gen10", pt, onnx, "b", train_start_gen="gen3")
+    _alarms(lg, name="gen10")
+    assert league.promote(lg, "gen10", [(0, 2), (0, 2), (2, 1)] * 100)["outcome"] == "promoted"
+    assert league.train_start(lg) == "gen10"   # the new champion
+    assert league.rollback(lg, "gen3", "test") == "gen3"
+    assert league.train_start(lg) == "gen3"    # a rollback resets the count and the start
+
+
+def test_carry_on_counts_only_promotion_rejections(lg, tmp_path):
+    """C2 (12-03): held results neither count nor become a start; a promotion or a rollback resets the count."""
+    lose, win = [(2, 0), (2, 0), (1, 2)] * 100, [(0, 2), (0, 2), (2, 1)] * 100
+    _alarms(lg)
+    league.promote(lg, "gen4", lose)                         # rejected 1
+    names = iter(f"gen{k}" for k in range(5, 20))
+
+    def new(outcome):
+        n = next(names)
+        pt, onnx = _files(tmp_path, n)
+        league.register(lg, n, pt, onnx, "b", train_start_gen=league.train_start(lg))
+        held = outcome == "held"
+        _alarms(lg, ["policy KL vs the champion: mean over 3 decision types 0.9 > 0.5"] if held else [], name=n)
+        assert league.promote(lg, n, lose if outcome == "rejected" else win)["outcome"] == outcome
+        return n
+
+    g5 = new("rejected")                                     # 2 in a row
+    assert league.train_start(lg) == g5
+    new("held")                                              # SPRT passed, held by an alarm: not counted, not a start
+    assert league.train_start(lg) == g5
+    new("rejected")                                          # 3 in a row (the held one in between does not break it)
+    assert league.train_start(lg) == "gen3"
+    g8 = new("rejected")                                     # 4: a new chain from the champion's line
+    assert league.train_start(lg) == g8
+    g9 = new("promoted")                                     # a promotion resets the count
+    assert lg.state["champion"] == g9 and league.train_start(lg) == g9
+    g10 = new("rejected")
+    assert league.train_start(lg) == g10
+    league.rollback(lg, "gen3", "test")                      # a rollback resets it too
+    assert league.train_start(lg) == "gen3"
 
 
 def test_missing_alarms_holds(lg):
@@ -280,8 +396,12 @@ def test_kl_alarm_is_the_mean_over_decision_types():
     assert "mean over 2 decision types 0.550" in league.check_alarms(CFG, two, None, None)[0]
 
 
-def _bench(score, matches=200, **behaviour):
-    return {"cells": {"random/search": {"matches": matches, "score": score, "behaviour": behaviour}}}
+def _bench(score, matches=200, n=2000, **behaviour):
+    """A benchmark with one cell; each behaviour value gets counts over n (P14): shares k/n, ⑥ a per-turn rate."""
+    counts = {col: [round(v * n) if col.startswith("⑥") else round(v / 100 * n), n,
+                    "rate" if col.startswith("⑥") else "share"] for col, v in behaviour.items()}
+    return {"cells": {"random/search": {"matches": matches, "score": score,
+                                        "behaviour": {**behaviour, "_counts": counts}}}}
 
 
 def test_win_rate_alarm_needs_drop_and_significance():
@@ -305,16 +425,16 @@ def test_behaviour_alarms_worse_direction_and_pass_share_either_way():
 
 def test_mana_waste_alarms_relative_and_worse_direction_only():
     old = {"⑥ mana burned / turn": 0.100, "⑦ colour screw": 4.0, "⑧ mana left (b)+(c)": 20.0}
-    same = league.check_alarms(CFG, None, _bench(0.7, **old), _bench(0.7, **old))
+    same = league.check_alarms(CFG, None, _bench(0.7, n=50000, **old), _bench(0.7, n=50000, **old))
     assert same == []
     worse = {"⑥ mana burned / turn": 0.110, "⑦ colour screw": 4.3, "⑧ mana left (b)+(c)": 22.5}
-    al = league.check_alarms(CFG, None, _bench(0.7, **worse), _bench(0.7, **old))
+    al = league.check_alarms(CFG, None, _bench(0.7, n=50000, **worse), _bench(0.7, n=50000, **old))
     assert len(al) == 2 and "⑥ mana burned / turn" in al[0] and "⑧ mana left (b)+(c)" in al[1]  # ⑦ +7.5%: no alarm
     better = {k: v / 2 for k, v in old.items()}
-    assert league.check_alarms(CFG, None, _bench(0.7, **better), _bench(0.7, **old)) == []
+    assert league.check_alarms(CFG, None, _bench(0.7, n=50000, **better), _bench(0.7, n=50000, **old)) == []
     zero = {**old, "⑦ colour screw": 0.0}
-    assert len(league.check_alarms(CFG, None, _bench(0.7, **old), _bench(0.7, **zero))) == 1  # a rise from 0
-    assert league.check_alarms(CFG, None, _bench(0.7, **zero), _bench(0.7, **zero)) == []
+    assert len(league.check_alarms(CFG, None, _bench(0.7, n=50000, **old), _bench(0.7, n=50000, **zero))) == 1  # a rise from 0
+    assert league.check_alarms(CFG, None, _bench(0.7, n=50000, **zero), _bench(0.7, n=50000, **zero)) == []
 
 
 def test_behaviour_rows_parse_mana_waste_cells():
@@ -323,7 +443,41 @@ def test_behaviour_rows_parse_mana_waste_cells():
           "| all | value-greedy | 478 | 0.071 (1.23/game; R 1.10 U 0.13) | n/a (protocol < 25) "
           "| 55.6% (b 11.1%, c 44.4%, a 0.0% of 9 turns; 0.89 lands) |\n")
     row = league.behaviour_rows(md)["all|value-greedy"]
+    counts = row.pop("_counts")
     assert row == {"games": 478, "⑥ mana burned / turn": 0.071, "⑧ mana left (b)+(c)": 55.6}
+    assert counts == {"⑧ mana left (b)+(c)": [5, 9, "share"]}   # ⑥ needs the ⑤ mean turns column
+
+
+def test_behaviour_counts_from_a_metrics_row():
+    md = ("| matchup | mode | games | win % | ③ land not played | ④ pass share | ⑤ mean turns | ⑥ mana burned / turn "
+          "| ⑦ colour screw | ⑧ mana left (b)+(c) |\n| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |\n"
+          "| all | search | 109 | 86.2 | 6.6% (30/457) | 30.6% (816/2669) | 12.0 | 0.042 (0.50/game; U 0.30 R 0.20) "
+          "| 9.1% (244/2688) | 14.2% (b 5.3%, c 8.9%, a 1.2% of 583 turns; 0.21 lands) |\n")
+    c = league.behaviour_rows(md)["all|search"]["_counts"]
+    assert c["③ land not played"] == [30, 457, "share"] and c["④ pass share"] == [816, 2669, "share"]
+    assert c["⑦ colour screw"] == [244, 2688, "share"] and c["⑧ mana left (b)+(c)"] == [83, 583, "share"]
+    assert c["⑥ mana burned / turn"] == [54, 1308, "rate"]   # 0.50/game x 109 games; 109 x 12.0 turns
+
+
+def test_behaviour_alarms_need_significance_and_enough_sample():
+    """P14 (user decision 12-03): the magnitude rule AND the 95% interval of the difference above 0; a denominator
+    under 100 in either cell is not judged ("표본 부족")."""
+    old = {"⑦ colour screw": 9.0}
+    worse = {"⑦ colour screw": 10.5}                                   # +16.7% relative
+    assert league.check_alarms(CFG, None, _bench(0.7, n=300, **worse), _bench(0.7, n=300, **old)) == []  # noise
+    al = league.check_alarms(CFG, None, _bench(0.7, n=20000, **worse), _bench(0.7, n=20000, **old))
+    assert len(al) == 1 and "95% interval of the difference above 0" in al[0]
+    low, notes = [], []
+    assert league.check_alarms(CFG, None, _bench(0.7, n=99, **{"⑦ colour screw": 30.0}), _bench(0.7, n=5000, **old),
+                               insufficient=notes) == []
+    assert len(notes) == 1 and "표본 부족" in notes[0] and "n 99 / 5000" in notes[0]
+    assert league.behaviour_worse_significant([60, 1000, "rate"], [30, 1000, "rate"])        # Poisson, 2x
+    assert not league.behaviour_worse_significant([33, 1000, "rate"], [30, 1000, "rate"])
+    assert league.behaviour_worse_significant([300, 1000, "share"], [400, 1000, "share"], either=True)
+    no_counts = {"cells": {"random/search": {"matches": 200, "score": 0.7, "behaviour": {"⑦ colour screw": 30.0}}}}
+    notes = []
+    assert league.check_alarms(CFG, None, no_counts, _bench(0.7, **old), insufficient=notes) == []
+    assert "표본 부족" in notes[0]                                    # an old benchmark.json without counts
 
 SAMPLE_SHARD = Path(__file__).parent / "data" / "sample-shard.arrow"
 
@@ -348,23 +502,105 @@ def test_holdout_from_split_and_added_runs(tmp_path):
     assert lg.state["holdout"][1]["definition"]["seed_range"] == "3,000,000-3,000,099"
 
 
-def test_buffer_slides_over_the_last_four_generations(lg, tmp_path):
+def test_buffer_slides_over_the_last_four_batches(lg, tmp_path):
     for k in range(5, 10):
         pt, onnx = _files(tmp_path, f"gen{k}")
         league.register(lg, f"gen{k}", pt, onnx, "b")
     for k in (3, 4, 5, 6, 7):
         league.add_selfplay(lg, f"gen{k}", [f"b{k}a", f"b{k}b"])
     assert league.buffer_runs(lg) == ["b4a", "b4b", "b5a", "b5b", "b6a", "b6b", "b7a", "b7b"]
-    league.add_selfplay(lg, "gen4", ["b4c"])  # gen4 plays again: it moves to the newest end
-    assert league.buffer_runs(lg)[:2] == ["b4a", "b4b"] and "b5a" in league.buffer_runs(lg)
-    league.add_selfplay(lg, "gen8", ["b8"])
-    assert "b5a" not in league.buffer_runs(lg) and "b8" in league.buffer_runs(lg)
+    league.add_selfplay(lg, "gen4", ["b4c"])  # gen4 plays again: a new batch at the newest end
+    assert league.buffer_runs(lg) == ["b5a", "b5b", "b6a", "b6b", "b7a", "b7b", "b4c"]
+
+
+def test_buffer_holds_four_batches_while_the_champion_keeps_playing(lg):
+    """P10: with the champion playing every batch (candidates rejected), the window still slides."""
+    for k in range(1, 10):
+        league.add_selfplay(lg, "gen3", [f"sp{k}"])
+    assert league.buffer_runs(lg) == ["sp6", "sp7", "sp8", "sp9"]
+
+
+def test_two_rounds_of_one_generation_are_two_batches(lg):
+    """e12: the old buffer (played under e12-gen0), round 1 and round 2 (both played by gen1a) are three batches, all
+    in a window of four; a discarded run that was never collected is not in it."""
+    league.add_selfplay(lg, "gen3", ["old-gen1-buffer"])
+    league.add_selfplay(lg, "gen3", ["round1"])
+    league.add_selfplay(lg, "gen4", ["round2"])
+    assert league.buffer_runs(lg) == ["old-gen1-buffer", "round1", "round2"]
+    league.add_selfplay(lg, "gen4", ["round3"])
+    league.add_selfplay(lg, "gen4", ["round4"])
+    assert league.buffer_runs(lg) == ["round1", "round2", "round3", "round4"]
+
+
+def test_behaviour_rows_parse_mana_waste_cells():
+    md = ("| matchup | mode | games | ⑥ mana burned / turn | ⑦ colour screw | ⑧ mana left (b)+(c) |\n"
+          "| --- | --- | ---: | ---: | ---: | ---: |\n"
+          "| all | value-greedy | 478 | 0.071 (1.23/game; R 1.10 U 0.13) | n/a (protocol < 25) "
+          "| 55.6% (b 11.1%, c 44.4%, a 0.0% of 9 turns; 0.89 lands) |\n")
+    row = league.behaviour_rows(md)["all|value-greedy"]
+    counts = row.pop("_counts")
+    assert row == {"games": 478, "⑥ mana burned / turn": 0.071, "⑧ mana left (b)+(c)": 55.6}
+    assert counts == {"⑧ mana left (b)+(c)": [5, 9, "share"]}   # ⑥ needs the ⑤ mean turns column
+
+
+def test_behaviour_counts_from_a_metrics_row():
+    md = ("| matchup | mode | games | win % | ③ land not played | ④ pass share | ⑤ mean turns | ⑥ mana burned / turn "
+          "| ⑦ colour screw | ⑧ mana left (b)+(c) |\n| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |\n"
+          "| all | search | 109 | 86.2 | 6.6% (30/457) | 30.6% (816/2669) | 12.0 | 0.042 (0.50/game; U 0.30 R 0.20) "
+          "| 9.1% (244/2688) | 14.2% (b 5.3%, c 8.9%, a 1.2% of 583 turns; 0.21 lands) |\n")
+    c = league.behaviour_rows(md)["all|search"]["_counts"]
+    assert c["③ land not played"] == [30, 457, "share"] and c["④ pass share"] == [816, 2669, "share"]
+    assert c["⑦ colour screw"] == [244, 2688, "share"] and c["⑧ mana left (b)+(c)"] == [83, 583, "share"]
+    assert c["⑥ mana burned / turn"] == [54, 1308, "rate"]   # 0.50/game x 109 games; 109 x 12.0 turns
+
+
+def test_behaviour_alarms_need_significance_and_enough_sample():
+    """P14 (user decision 12-03): the magnitude rule AND the 95% interval of the difference above 0; a denominator
+    under 100 in either cell is not judged ("표본 부족")."""
+    old = {"⑦ colour screw": 9.0}
+    worse = {"⑦ colour screw": 10.5}                                   # +16.7% relative
+    assert league.check_alarms(CFG, None, _bench(0.7, n=300, **worse), _bench(0.7, n=300, **old)) == []  # noise
+    al = league.check_alarms(CFG, None, _bench(0.7, n=20000, **worse), _bench(0.7, n=20000, **old))
+    assert len(al) == 1 and "95% interval of the difference above 0" in al[0]
+    low, notes = [], []
+    assert league.check_alarms(CFG, None, _bench(0.7, n=99, **{"⑦ colour screw": 30.0}), _bench(0.7, n=5000, **old),
+                               insufficient=notes) == []
+    assert len(notes) == 1 and "표본 부족" in notes[0] and "n 99 / 5000" in notes[0]
+    assert league.behaviour_worse_significant([60, 1000, "rate"], [30, 1000, "rate"])        # Poisson, 2x
+    assert not league.behaviour_worse_significant([33, 1000, "rate"], [30, 1000, "rate"])
+    assert league.behaviour_worse_significant([300, 1000, "share"], [400, 1000, "share"], either=True)
+    no_counts = {"cells": {"random/search": {"matches": 200, "score": 0.7, "behaviour": {"⑦ colour screw": 30.0}}}}
+    notes = []
+    assert league.check_alarms(CFG, None, no_counts, _bench(0.7, **old), insufficient=notes) == []
+    assert "표본 부족" in notes[0]                                    # an old benchmark.json without counts
+
+SAMPLE_SHARD = Path(__file__).parent / "data" / "sample-shard.arrow"
+
+
+def test_holdout_from_split_and_added_runs(tmp_path):
+    import shutil
+    split = tmp_path / "split.json"
+    names = [str(tmp_path / f"s{i}.arrow") for i in range(50, 0, -1)]
+    shutil.copy(SAMPLE_SHARD, tmp_path / "s1.arrow")  # the first shard is read (check_holdout)
+    split.write_text(json.dumps({"test": names}))
+    lg = league.init(tmp_path / "l", holdout_from=str(split))
+    paths = (lg.root / "holdout.txt").read_text().split()
+    assert len(paths) == 40 and paths[0] == str(tmp_path / "s1.arrow")
+    assert lg.state["holdout"][0]["definition"]["split"] == str(split)
+    run = tmp_path / "gen0-holdout"
+    (run / "w0").mkdir(parents=True)
+    for k in range(3):
+        shutil.copy(SAMPLE_SHARD, run / "w0" / f"m{k}.arrow")
+    assert league.holdout_add(lg, [str(run)], "3,000,000-3,000,099", "new deck Esper") == 3
+    assert league.holdout_add(lg, [str(run)], "3,000,000-3,000,099", "again") == 0
+    assert len((lg.root / "holdout.txt").read_text().split()) == 43
+    assert lg.state["holdout"][1]["definition"]["seed_range"] == "3,000,000-3,000,099"
 
 
 def test_behaviour_rows_parse_metrics_table():
     md = ("| matchup | mode | games | win % | ④ pass share | ⑤ mean turns |\n| --- | --- | ---: | ---: | ---: | ---: |\n"
           "| all | search | 956 | 50.0 | 46.1% (15824/34340) | 17.5 |\n")
-    assert league.behaviour_rows(md)["all|search"] == {"games": 956, "win %": 50.0, "④ pass share": 46.1,
+    assert {k: v for k, v in league.behaviour_rows(md)["all|search"].items() if k != "_counts"} == {"games": 956, "win %": 50.0, "④ pass share": 46.1,
                                                        "⑤ mean turns": 17.5}
 
 
@@ -419,7 +655,7 @@ def test_alarms_with_policy_fn_on_holdout(lg, tmp_path, table):
     out = league.alarms(lg, "gen4", **fns)
     assert calls == ["gen4", "gen3"]
     # gen4 puts 0.98 on the candidate the target gives 0.1: far from its target, worse than gen3, and KL
-    assert [t.split(":")[0] for t in out["triggered"]] == ["policy fit, decision type 1"] * 2 + ["policy KL vs reference"]
+    assert [t.split(":")[0] for t in out["triggered"]] == ["policy fit, decision type 1"] * 2 + ["policy KL vs the champion"]
     assert out["policy"]["1"]["excess_share"] > 0.9 and out["policy_targets"]["gen3"] == "completed-q"
 
 
@@ -434,7 +670,7 @@ def test_alarms_skip_the_fit_for_a_generation_not_trained_on_the_holdout_target(
     _, fns = _holdout_fakes(lg, {"gen4": "imitation", "gen3": "imitation"})
     fns["target_fn"] = lambda *a: pytest.fail("no target for an imitation generation")
     out = league.alarms(lg, "gen4", **fns)
-    assert [t.split(":")[0] for t in out["triggered"]] == ["policy KL vs reference"]
+    assert [t.split(":")[0] for t in out["triggered"]] == ["policy KL vs the champion"]
     assert any("fit to the training target not checked" in n for n in out["notes"])
 
 
@@ -488,7 +724,7 @@ def test_phase4_gates_need_a_policy_health_check(lg, tmp_path):
     f.write_text(json.dumps({"triggered": [], "policy": None}))
     with pytest.raises(SystemExit, match="no policy check"):
         league.gate_plan(lg, "gen4", tmp_path)
-    f.write_text(json.dumps({"triggered": ["policy KL vs reference: mean over 3 decision types 0.9 > 0.5"],
+    f.write_text(json.dumps({"triggered": ["policy KL vs the champion: mean over 3 decision types 0.9 > 0.5"],
                              "policy": {"1": {}}}))
     with pytest.raises(SystemExit, match="policy KL"):
         league.gate_plan(lg, "gen4", tmp_path)
@@ -578,7 +814,8 @@ def test_benchmark_cells_are_light_with_a_full_length_every_third_generation(lg,
 
 
 def _light_cell(score, matches, behaviour=None, recheck=None):
-    c = {"matches": matches, "score": score, "behaviour": behaviour or {}, "length": "light"}
+    b = _bench(score, matches, **(behaviour or {}))["cells"]["random/search"]["behaviour"]   # with counts (P14)
+    c = {"matches": matches, "score": score, "behaviour": b, "length": "light"}
     if recheck:
         c["recheck"] = recheck
     return {"cells": {"random/search": c}}
@@ -598,7 +835,8 @@ def test_a_light_cell_alarm_waits_for_its_recheck():
     fine = {"matches": 40, "score": 0.8, "behaviour": {"③ land not played": 22.0}, "finished": True}
     rechecks = []
     assert league.check_alarms(CFG, None, _light_cell(0.8, 12, worse, fine), champ, rechecks) == [] and not rechecks
-    bad = {"matches": 40, "score": 0.8, "behaviour": worse, "finished": True}
+    bad = {"matches": 40, "score": 0.8, "behaviour": _light_cell(0.8, 40, worse)["cells"]["random/search"]["behaviour"],
+           "finished": True}   # the recheck's behaviour with counts (P14)
     al = league.check_alarms(CFG, None, _light_cell(0.8, 12, worse, bad), champ, [])
     assert len(al) == 1 and al[0].endswith("(full-length recheck)")
     # a light cell has 30 matches: its win-rate alarm can fire, and also waits for the recheck
@@ -622,9 +860,9 @@ def test_bench_recheck_end_to_end(lg, tmp_path):
         bad = p.get("cell") == "random/search"
         _chunk(Path(p["dir"]), 0, [(2, 0)] * 30 if bad else [(0, 2)] * 30)  # a light cell: 30 matches
     (metrics / "league-gen4-bench-random-search.md").write_text(
-        "| matchup | mode | ③ land not played |\n| --- | --- | ---: |\n| all | search | 40.0% |\n", encoding="utf-8")
+        "| matchup | mode | ③ land not played |\n| --- | --- | ---: |\n| all | search | 40.0% (400/1000) |\n", encoding="utf-8")
     (metrics / "league-gen3-bench-random-search.md").write_text(
-        "| matchup | mode | ③ land not played |\n| --- | --- | ---: |\n| all | search | 20.0% |\n", encoding="utf-8")
+        "| matchup | mode | ③ land not played |\n| --- | --- | ---: |\n| all | search | 20.0% (200/1000) |\n", encoding="utf-8")
     league.bench_summary(lg, "gen3", runs, metrics)
     b = league.bench_summary(lg, "gen4", runs, metrics)
     assert b["cells"]["random/search"]["length"] == "light" and b["cells"]["random/search"]["finished"]
@@ -1293,3 +1531,15 @@ def test_behaviour_rows_carry_the_deck_metrics():
     assert y["⑪ combo assembled, not finished"] == 100.0 and "⑫ Blood Moon self-harm" not in y
     assert r["⑫ Blood Moon self-harm"] == 30.8 and r["⑬ life paid when low"] == 91
     assert "⑪ combo assembled, not finished" not in r
+
+
+def test_kl_reference_is_the_current_champion_not_the_parent(lg, tmp_path, table):
+    """C1 (12-03): gen4 was registered with parent gen3; once gen5 is champion the KL and excess reference is gen5."""
+    pt, onnx = _files(tmp_path, "gen5")
+    league.register(lg, "gen5", pt, onnx, "g5")
+    lg.state["generations"]["gen3"]["status"] = "retired"
+    lg.state["champion"] = "gen5"
+    calls, fns = _holdout_fakes(lg, {"gen4": "completed-q", "gen5": "completed-q", "gen3": "completed-q"})
+    out = league.alarms(lg, "gen4", **fns)
+    assert calls == ["gen4", "gen5"] and out["reference"] == "gen5" and out["kl_reference"] == "gen5"
+    assert out["parent"] == "gen3"

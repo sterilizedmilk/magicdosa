@@ -492,7 +492,7 @@ Everything here exists only to make the pipeline run. None of it is a design dec
 | `vocab_headroom` 64 spare embedding rows per kind | `ModelConfig.rows` |
 | Global vector as a token; its output is the pooled observation | `Encoder` |
 | Segment embeddings (global / entity) | `Encoder` |
-| Deck tokens mean-pooled into the global token, not attended over | `Encoder.deck_mix` |
+| Deck tokens pooled into the global token, not attended over: one mean over all groups (`deck_mix`) plus, since model 6, a copy-weighted sum per group (`deck_sum_mix`, see "Model 6") | `Encoder.deck_mix`, `Encoder.deck_sum_mix` |
 | Relations as a learned per-head attention bias per relation kind | `Encoder.rel_bias` |
 | Deck count as one raw scalar into a linear layer | `Encoder.deck_count` |
 | Candidate = sum of embeddings + linear projections of the referenced tokens | `PlayNet.candidates` |
@@ -504,6 +504,22 @@ Everything here exists only to make the pipeline run. None of it is a design dec
 | Draws left out of value targets; rows of every decider kept as value samples | `shards.value_target_rows` |
 | Adam, lr 1e-3 (test only) | `tests/test_train.py` |
 | Opset 18; padded logit -1e9 | `export.py`, `model.NEG` |
+
+## Model 6: deck tokens per group (2026-12-16)
+
+Up to model 5 every deck token (card + group + count embeddings) went into one mean. A sum of sums cannot say which
+group or count belongs to which card, so the network could not tell my deck from the opponent's, main from sideboard
+or one copy from four: permuting `deck_group` and `deck_count` over the cards of 300 real states moved no output of
+e12-gen0 or e12-gen1a by more than 5e-7 (float noise). Sideboard plans and "one Lightning Bolt left in the library"
+(group 6) were therefore not learnable from the deck tokens at any amount of data.
+
+`Encoder.deck_sum_mix` adds, next to the old mean, the sum of copies x card embedding of each group 1..7 (scaled by
+1/8), concatenated and mapped through a two-layer MLP into the global token (131,328 weights at d = 128; the hand
+prior, group 8, keeps its own path). Its output layer starts at zero, and `model.upgrade_state` adds the part to
+checkpoints of models 4 and 5 on load, so they compute exactly what they did (590 rows, difference 0). Inference time
+in PyTorch rose by 2-6% on those rows. ONNX inputs and outputs and the shards are unchanged.
+
+Tests: `python/tests/test_deck_groups.py`. Not shown yet: that training uses the new part, and that it helps play.
 
 ## Not built
 

@@ -56,8 +56,23 @@ layered over the `promote` gate kind in `sprt.py`. `plan` writes them to `<root>
 the gate kind the run stops by (`sprt_status.py` accepts a `.json` kind) and the one `promote` decides with, so the
 stop and the decision always agree.
 
-A promotion is held, not applied, when an alarm is triggered or `alarms.json` is missing. A person checks the report
-and then either runs `promote --accept-alarms "<reason>"` (the reason is logged) or leaves the generation held.
+A promotion is held, not applied, when an alarm is triggered or `alarms.json` is missing.
+
+Waivers (P18, user decision 12-03 "경보 면제"):
+- Only the user waives an alarm, one named alarm at a time, in `<root>/alarm-waivers.json`, written ahead of time.
+- The file is a list of `{"alarm": <name or fnmatch pattern>, "reason": ..., "from": "<generation>", "to": "<generation>"}`.
+  - The range follows registration order and includes both ends; `to` may be left out for no end.
+  - A generation name not registered yet is fine: an unregistered `from` covers nothing yet, an unregistered `to` leaves the end open.
+  - An entry without an alarm, a reason or `from` is refused.
+- `promote` (and the loop's promote step) applies only the waivers that cover a triggered alarm's name for that
+  generation. Each applied waiver goes into `promotion.json` under `alarms_waived`, with its reason. Any other alarm
+  still holds, and the held reason lists each alarm with its `[name]`.
+- Alarm names (`league.alarm_name`):
+  - policy alarms: `policy-flat:<type>`, `policy-fit-share:<type>`, `policy-fit-change:<type>`, `policy-kl`
+    (an alarm raised on one holdout part gets `@<label>` appended);
+  - benchmark alarms: `health:<cell>`, `bench-score:<cell>`, `behaviour:<cell>:<column>`.
+- A missing `alarms.json` and pending benchmark rechecks are never waived.
+- `--accept-alarms` (waive all) is removed and refuses.
 The old fixed-length kind `promote45` (Wilson lower bound ≥ 45%) is removed.
 
 ## Run acceptance
@@ -134,13 +149,28 @@ thresholds are in `league.json` under `alarms`.
 | Flattened policy | Mean policy entropy of a decision type on the holdout is above `entropy_flat_ratio` (0.95) × its uniform entropy. |
 | Policy fit to the training target (2026-12-08) | A decision type's excess share is above `excess_share_max` (0.9): the policy's cross-entropy to its own training target is nearly as far above the target's entropy as the uniform policy's is (below). |
 | Policy fit against the reference (2026-12-08) | A decision type's excess rose over the reference generation's by more than `excess_change_ratio` (50%) of the reference's excess and by more than `excess_change_min` (0.05 nats). A fall is no alarm. Only when both generations trained on the same kind of policy target. |
-| KL | KL(reference ‖ new) on the holdout, as the unweighted mean over decision types, exceeds `kl_max` (0.5 nats). |
+| KL | KL(current champion ‖ new) on the holdout (C1, 12-03: always the current champion, never the parent recorded at registration nor the generation training started from), as the unweighted mean over decision types, exceeds `kl_max` (0.5 nats). |
 | Behaviour, worse direction only | `① kill not closed`, `② free damage missed` or `③ land not played` rises by `behaviour_worse` (10 points) or more against the champion's same benchmark cell. |
 | Behaviour, either direction | `④ pass share` moves by `behaviour_either` (10 points) or more. |
 | Mana waste, worse direction only (2026-11-30) | `⑥ mana burned / turn`, `⑦ colour screw` or `⑧ mana left (b)+(c)` is higher than the champion's same benchmark cell by `behaviour_worse_ratio` (10% of the champion's value) or more; a rise from 0 counts. Definitions in `docs/behavior-metrics.md`; observation only. |
 | Benchmark win rate | A cell's match score is `matchup_drop_points` (10) or more below the champion's same cell AND significant: the 95% interval of the drop (Wald, two independent proportions) lies wholly above zero. Both cells need at least `matchup_min_matches` (30) matches. |
 
 Decision types with fewer than `min_rows` (50) holdout rows are reported but neither alarmed nor averaged into the KL.
+
+Behaviour alarms (P14, user decision 12-03 "행동 비율 경보"): each behaviour row above fires only if both of these hold:
+- its magnitude rule holds: points for ①–④, 10% relative for ⑥–⑧;
+- the 95% interval of the difference between the two rates lies wholly on the worse side (either side for ④). The
+  interval is Wald for two independent proportions, and Poisson for ⑥'s per-turn rate.
+
+The counts behind the rates come from the BehaviorMetrics cells:
+- `k/n` in the share cells;
+- ⑧'s "of N turns";
+- for ⑥, burned per game × games over games × mean turns.
+
+If either cell's denominator is under `behaviour_min_denominator` (100), or the counts are missing (an older
+`benchmark.json`), the row is not judged. It is listed as "표본 부족" (insufficient sample) under
+`insufficient_sample` in `alarms.json`.
+
 Only decision types the play policy learns count: mulligan, bottom cards, play/draw and sideboard get no policy loss
 (`shards.NOT_PLAY_POLICY`), so their output is left out. Only rows the policy trains on count: model-decided rows
 with a completed search (`league.policy_trained_rows`).
@@ -184,8 +214,8 @@ differs by under 10% per type (largest rise .003 nats, type 2), far under the 50
 `excess_change_ratio` and `excess_change_min` need. The absolute floor keeps a tiny excess that doubles
 (say .02 → .06) from firing.
 
-How entropy and KL are computed: the PyTorch checkpoints of the new generation and of the reference (its parent,
-the champion when it was registered) run over the same fixed holdout. This is cheaper than reading logged outputs,
+How entropy and KL are computed: the PyTorch checkpoints of the new generation and of the reference (the current
+champion, C1) run over the same fixed holdout. This is cheaper than reading logged outputs,
 needs no game runs, and lets both models answer the same decisions. Logged search outputs would hold the search's
 choices, not the network's, and only for the states each generation reached.
 
@@ -227,7 +257,7 @@ User directive 2026-11-29, item 4 (planning issue 2). These starting values live
 | setting | value | read by |
 | --- | --- | --- |
 | `games` | 500 self-play games per generation | Nothing yet: the loop runner that plays self-play is not written. chain.sh has its own batch sizes. |
-| `buffer_generations` | 4, a sliding window | `league add-selfplay <root> <generation> <runs...>` records which generation played which runs. `league buffer <root>` prints the runs of the last 4 generations that played, rejected ones included, to pass as `finetune --runs`. |
+| `buffer_generations` | 4, a sliding window | `league add-selfplay <root> <generation> <runs...>` records which generation played which runs (one entry = one self-play batch = one loop round). `league buffer <root>` prints the runs of the last 4 batches, whoever played them and rejected ones included, to pass as `finetune --runs`. |
 | `balance_matchups` | true | finetune `--balance-matchups`. Each epoch draws train rows evenly per matchup (shard metadata `our_deck vs opponent_deck`), without replacement where a matchup has enough rows and with replacement where it has fewer. |
 | `passes_per_sample` | 2 (was 4; directive 2026-11-29 "망 크기·과적합") | finetune `epochs = passes_per_sample / buffer_generations` = 0.5, fractional: each generation passes over half of its buffer, so each sample is seen about twice over its 4 generations. The value head overfits after about one pass (gen1-gen3: best epoch 1 every time). finetune evaluates such a run at 4 points and keeps the one with the lowest validation value loss. |
 | `value_positions_per_game` | 32 | finetune `--value-positions-per-game`: the value loss on at most N positions per game (about 87 on average), drawn anew each pass; the policy keeps every position. Chosen on 2026-11-29 (docs/python-training.md "Value overfitting"). |
@@ -671,22 +701,79 @@ archive that lacks a file the run reads (`sprt_status.py` among them, which `lea
 
 The steps run in this order:
 
+Before any step (and before `loop holdout`) the loop checks that this Python package and the frozen build speak the same protocol: `versions.PROTOCOL_VERSION` against the build's `Versions.PROTOCOL`, read from `<chain_dir>/builds/<build>/protocol/target/classes/magicdosa/protocol/Versions.class` without a JVM. It refuses on a mismatch or a missing build (audit-python N1).
+
 1. `selfplay`: the champion against itself in HeadToHead, search 1× on both sides with the champion's model
    (the mirror of `loop.deck`, or every matchup with `selfplay_matchups.mode` `all`: "Multi-deck self-play").
    It uses `selfplay.props` (Gumbel noise on). The search horizon and the combat leaf are agent-core defaults
    (direction A1), not self-play properties: self-play, promotion, benchmark and gates must search alike. The run is
    `generation.games` games, sized as ceil(games / `loop.games_per_match`) matches, on a fresh league seed block.
    If the games fall short of the target, one more unit is added.
+1a. `search-health` (user decision 12-03 item 5): `magicdosa/search_health.py` reads the self-play shards.
+   - Metrics, over the model's decisions:
+     - depth-1 share and mean depth, from the shard schema 9 columns `search_depth_max` and `search_depth_mean`;
+       before schema 9 (the depth columns come with the gumbel-node-key fix) they are reported as "not measured"
+       in the table, the loop log and the loop state (`not_measured`), never a silent pass;
+     - nodes per searched decision, and nodes per depth level;
+     - the rates of search failed, shadow stopped and recovery failed, over search attempts;
+     - skips by reason, over the model's decisions.
+   - Each generation's measurement goes into league state `search_health`, and the progress report has a "Search
+     health" table.
+   - The first measurement, on the fixed build, becomes `search_health_baseline`.
+   - Baseline alarms (`league.json` `search_health`): the depth-1 share is more than 10 points above the baseline,
+     or the search-failed or recovery-failed rate is above 2× its baseline value and above `rate_floor` (0.1%). The
+     `rate_floor` keeps a baseline of 0 from turning one occurrence into an alarm.
+   - Shadow stops (user decision 12-04; this rule overrides C6's 2× baseline rule for shadow stops and errors):
+     - Every stop is listed one by one in the report ("Shadow stops" under "Search health") and in league state:
+       game, seat, first decision, decisions skipped, and the shard's `shadow_error` line from agent-core's full
+       shadow-error logging. The full stack is in the unit's agent-core log (`shadow error game=<game>`).
+     - Each stop stays an open defect until its cause is on the known-cause list, `<league root>/shadow-stop-causes.tsv`.
+       - The list sits next to the league state and the shadow fix session keeps it.
+       - Format: one `match<TAB>cause` per line, with `#` for comments.
+       - `league shadow-cause <root> --match <part of the error line> --cause <text>` appends a line.
+       - A stop whose line contains a listed `match` counts as known from the next measurement on. Any other stop
+         is unknown.
+     - The report also counts the games stopped per cause.
+     - The loop stops only if the open (unknown-cause) stops exceed `shadow_unknown_share` (1%) of the generation's
+       games, or if one cause repeats in `shadow_same_cause_games` (3) or more games, known or not. A cause is the
+       error line with numbers blanked; stops without a line (older builds) share no cause.
+     - This rule needs no baseline, so it applies to the baseline generation too.
+     - The rows after a stop stay skipped searches (SHADOW_STOPPED) and are left out of the policy targets, as
+       before.
+   - An alarm stops the loop until a person reruns it with `--accept-search-health <cause>`; the cause is recorded
+     in the loop state.
+   - These alarms are the phase-4 per-stage limit on skipped searches (the 폴백 검증 rule), measured against the
+     first fixed-build measurement. They are not league alarms that hold a promotion: they stop the loop (C6,
+     12-03). Skipped searches are still not a reason to void an evaluation.
+   - The stopped generation's self-play stays out of the buffer until the cause is known (C6). It is not collected
+     and is listed in league state `held_selfplay`. `--accept-search-health <cause>` moves it to
+     `released_selfplay` with the cause, and the loop collects it.
+   - The baseline is measured again only after a user-approved merge that changes the search, the shadow, entity
+     IDs or the protocol (C6). `league search-health-rebaseline <root> --reason "<merge>"` moves the current
+     baseline to `search_health_baselines` (history), and the first self-play measurement after it becomes the
+     baseline.
 2. `collect`: `add-selfplay` under the champion.
 2a. `input-coverage` (since 2026-11-29): agent-core's `InputCoverage` on the self-play logs, written to
    `<train dir>/input-coverage.txt`; the state records how many request fields reach no network input without an
    expected reason (`unread_unexpected`, a review item, not a stop; docs/encoder.md "Input coverage").
 3. `train`: finetune `--league-config` (it reads the `generation` keys, e.g. `passes_per_sample`) with
-   `--exclude holdout.txt`, over `league buffer` (the last 4 generations), starting from the champion's `model.pt`.
+   `--exclude holdout.txt`, over `league buffer` (the last 4 self-play batches), starting from `league.train_start`
+   (user decision 12-03 item 4, carry-on training).
+   - Training starts from the latest candidate rejected by its promotion SPRT (H0 accepted or the cap decision),
+     so a rejected candidate's training is carried on. Otherwise it starts from the champion's `model.pt`.
+   - After 3 rejections in a row (3, 6, ...) training resets to the champion (C2, 12-03).
+     - Only promotion SPRT rejections count, read from the league events.
+     - A `held` generation (an alarm or an unhealthy run, waiting for a person) neither counts nor becomes a
+       start.
+     - A promotion or a rollback resets the count to 0 and the start to the new champion.
+   - Self-play uses the champion (or `selfplay.model_gen` when set).
+   - The start is fixed in the loop state at `train` and passed to `register --train-start`. It is recorded in
+     `meta.json` and in the generation's state entry, and `promotion.json` records it as `train_start`
+     (`{"generation", "model"}`).
 4. `export`: ONNX of `best.pt`.
 5. `register`.
 6. `alarms-policy`: entropy, fit to the training target and KL on the holdout.
-7. `promotion-run`: `league-at.sh promote` with `NO_DECIDE=1`.
+7. `promotion-run`: `league-at.sh promote` with `NO_DECIDE=1`. `league-at.sh` runs under Git Bash: `loop.bash` when set (a path, or a name on PATH), else Git for Windows' `bash.exe` (its usual install paths, then next to `git`). WSL's System32 bash is refused because it cannot read the Windows paths (12-03 gen1: exit 127; audit-python P17). With no usable bash the step stops with an error that names what was tried.
 8. `benchmark-runs`: `league-at.sh bench`.
 9. `bench-summary`.
 10. `alarms`: now with behaviour and win rate against the champion's benchmark.
@@ -726,7 +813,7 @@ Still manual:
 - Bootstrap the first champion (the new gen0, from imitation data, `pretrain` at the default 128x3: d_model 128,
   3 layers, FF 256; user decision 2026-11-29), with `register --bootstrap`.
 - Play the holdout once after the bootstrap: `python -m magicdosa.loop holdout <root>`.
-- Review held generations (`promote --accept-alarms`) and roll back (`rollback`).
+- Review held generations (the user's per-alarm waivers in `alarm-waivers.json`, then `promote` again) and roll back (`rollback`).
 - Run the phase-4 gates (`gate-plan`, played by hand or by a script).
 - Repeat the loop for each generation: one `run` call is one generation, so a scheduler or the chain calls it again.
 
@@ -740,3 +827,17 @@ Still manual:
   per side.
 - BehaviorMetrics reports a `value-greedy` seat as its own mode since 2026-11-30 (before, it counted as `search`), so
   a `value-greedy` cell reads the `all|value-greedy` row (`MODE_ROW`) and no longer mixes with a search side.
+
+## Comparing training arms (gen1 comparison, 2026-12-16)
+
+`python -m magicdosa.arm_compare` scores trained arms on one test split by a rule fixed before any result
+(`league-e12-train/gen1-compare/PLAN.md`):
+
+- Number: per matchup (our deck vs opponent deck) the mean policy cross-entropy against the completed-Q search target
+  plus the mean value BCE against the real results, then the equal-weight mean over matchups. Lower is better.
+- Noise: bootstrap over matches (2,000 draws, paired between arms). An arm replaces the reference only if the 95%
+  interval of its difference from the reference is wholly below zero; of several, the lowest; none: the reference.
+  Arms outside `--choose` (like A5) are scored, never chosen.
+- Guard: if the chosen arm has a deck whose own average is worse than the reference's with the interval wholly above
+  zero, the verdict is "ask the user".
+- Output: `arm-compare.md` and `.json` (per arm and per deck differences with intervals). Run it with 2 threads.

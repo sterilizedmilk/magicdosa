@@ -154,7 +154,9 @@ def load(paths: Sequence[Path], protocols: Sequence[int], mix: Dict[str, int] | 
     lost = sorted({c for t in tables for c in t.column_names if c.startswith("lbl_")} - set(common))
     if lost:   # shards.read_shard must fill a new label column for older shards, or the buffer loses it unnoticed
         raise shards.VersionMismatch(f"label columns only some shards carry would be dropped: {lost}")
-    return imitation.concat([t.select(common) for t in tables])
+    selected = [t.select(common) for t in tables]
+    tables.clear()   # the selection shares its buffers; concat(consume=True) lets each column go once combined
+    return imitation.concat(selected, consume=True)
 
 
 VISITS = {"kind": "visits"}
@@ -591,11 +593,11 @@ def check_checkpoint(ck: Dict, path, features: Dict[str, Sequence[str]] | None =
 
 def load_net(path: str | Path, features: Dict[str, Sequence[str]] | None = None):
     import torch
-    from .model import ModelConfig, PlayNet
+    from .model import ModelConfig, PlayNet, upgrade_state
     ck = torch.load(str(path), map_location="cpu")
     check_checkpoint(ck, path, features)
     net = PlayNet(ModelConfig(**ck["config"]))
-    net.load_state_dict(ck["state"])
+    net.load_state_dict(upgrade_state(ck["state"], net, ck["model_version"]))
     return net, ck
 
 

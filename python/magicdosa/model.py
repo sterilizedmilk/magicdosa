@@ -29,6 +29,8 @@ N_TOKEN_KINDS = 8            # 0 padding, 1 player, 2 object, 3 stack item, 4 ef
 N_REL_KINDS = 7              # 0 padding, 1..6 attached, attacks, blocks, targets, source, affects
 N_DECK_GROUPS = 9            # 0 padding, 1..7 (Encoder MY_CURRENT .. OPP_REMAINING), 8 OPP_HAND_PRIOR (encoder 12)
 DECK_HAND_PRIOR = 8          # deck group of the opponent's hand prior per card name (encoder 12 item 3, placement B)
+DECK_SUM_GROUPS = 7          # deck groups 1..7 each get their own copy-weighted sum (model 6)
+DECK_SUM_SCALE = 8.0         # about sqrt(60): a whole deck's sum stays of the size of a few embeddings
 HAND_PRIOR_EXP = 2           # deck_feat column e12_prior_exp (expected copies in hand, clipped at 2, /2)
 N_CAND_KINDS = 32            # Candidate field numbers; 31 = "done"
 NEG = -1.0e9                 # logit of a padded candidate (finite, so ONNX Runtime and softmax stay NaN-free)
@@ -159,6 +161,13 @@ class Encoder(nn.Module):
         self.deck_count = nn.Linear(1, d)                              # PLACEHOLDER: raw count as one input
         self.segment = nn.Embedding(2, d)                              # global / entity
         self.deck_mix = nn.Sequential(nn.Linear(d, d), nn.GELU(), nn.Linear(d, d))
+        # model 6 (2026-12-16): the mean above adds the group and the count to the card and then averages every group
+        # together, so whose card it is (my deck, my sideboard, the opponent's) and how many copies cannot be read from
+        # it: permuting the groups or counts over the cards leaves it unchanged. Here each group is summed on its own,
+        # weighted by the copies. The output layer starts at zero, so an upgraded net computes what it did before.
+        self.deck_sum_mix = nn.Sequential(nn.Linear(DECK_SUM_GROUPS * d, d), nn.GELU(), nn.Linear(d, d))
+        nn.init.zeros_(self.deck_sum_mix[2].weight)
+        nn.init.zeros_(self.deck_sum_mix[2].bias)
         # encoder 12 item 3, placement B: the hand prior's features enter its deck tokens (no bias: tokens of the other
         # groups carry zeros and stay as they were), and the prior tokens weighted by the expected copies in hand make
         # an "expected opponent hand" vector into the global slot. The prior tokens stay out of the deck mean.
@@ -176,6 +185,13 @@ class Encoder(nn.Module):
         if self.ablate_global:
             self.register_buffer("global_keep", _keep(c.global_width, c.zero_global_cols), persistent=False)
         self.drop_kinds = list(c.drop_token_kinds)
+
+    def deck_sums(self, x: Mapping[str, Tensor]) -> Tensor:
+        """[B, DECK_SUM_GROUPS * D]: per deck group 1..7 the sum of copies * card embedding, / DECK_SUM_SCALE."""
+        g = torch.arange(1, DECK_SUM_GROUPS + 1, device=x["deck_group"].device)
+        w = ((x["deck_group"].unsqueeze(1) == g.view(1, -1, 1)) & x["deck_mask"].unsqueeze(1)).float()
+        w = w * x["deck_count"].float().unsqueeze(1) / DECK_SUM_SCALE
+        return torch.matmul(w, self.card(x["deck_card"])).flatten(1)
 
     def visible(self, x: Mapping[str, Tensor]) -> Tensor:
         """The token mask with the ablated token kinds hidden."""
@@ -196,6 +212,7 @@ class Encoder(nn.Module):
         prior = x["deck_group"] == DECK_HAND_PRIOR
         dm = (x["deck_mask"] & ~prior).unsqueeze(-1).float()
         pooled_deck = self.deck_mix((deck * dm).sum(1) / dm.sum(1).clamp(min=1.0))
+        pooled_deck = pooled_deck + self.deck_sum_mix(self.deck_sums(x))
         # expected copies in hand per name (e12_prior_exp * 2), summed over names / 7: the expected hand
         w = (x["deck_feat"][..., HAND_PRIOR_EXP] * 2.0 * (x["deck_mask"] & prior).float()).unsqueeze(-1)
         hand = self.hand_mix((deck * w).sum(1) / 7.0)
@@ -337,6 +354,21 @@ class PlayNet(nn.Module):
         logits = self.head(cand, ctx, x["decision_type"]).masked_fill(~x["cand_mask"], NEG)
         value = torch.sigmoid(self.value(pooled)).squeeze(-1)          # P(win) of the deciding seat
         return logits, value, pooled
+
+
+def upgrade_state(state: Mapping[str, Tensor], net: PlayNet, model_version) -> Dict[str, Tensor]:
+    """A checkpoint's state for `net`: a checkpoint before model 6 gets the per-group deck sums (deck_sum_mix) with the
+    fresh net's first layer and a zero output layer, so the net computes exactly what the checkpoint did. Any other
+    missing weight stays missing (load_state_dict refuses it), and so does a model-6 checkpoint's."""
+    out = dict(state)
+    if model_version is not None and model_version < 6:
+        # the fresh first layer depends on the caller's random state; a fixed seed makes every load the same net
+        gen = torch.Generator().manual_seed(6)
+        for k, v in net.state_dict().items():
+            if ".deck_sum_mix." in k and k not in out:
+                out[k] = (torch.randn(v.shape, generator=gen) / v.shape[-1] ** 0.5 if k.endswith("0.weight")
+                          else torch.zeros_like(v))
+    return out
 
 
 # The policy head: everything that turns (pooled observation, tokens) into candidate scores. The encoder (which also

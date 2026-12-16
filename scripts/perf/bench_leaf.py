@@ -17,7 +17,7 @@ import torch
 
 sys.path.insert(0, str(Path.cwd()))
 from magicdosa import export, shards, versions  # noqa: E402
-from magicdosa.model import ModelConfig, PlayNet  # noqa: E402
+from magicdosa.model import ModelConfig, PlayNet, upgrade_state  # noqa: E402
 
 GROWN = {"encoder.card.weight": "card", "encoder.key.weight": "ability", "encoder.attr.weight": "string"}
 
@@ -104,14 +104,14 @@ def main(argv):
         names["deck"] = deck
     net = PlayNet(ModelConfig(**ck["config"]))
     state = {k: v for k, v in ck["state"].items() if not k.startswith("outcome.")}
-    if any(k not in state for k in net.state_dict()):
+    if any(k not in state and ".deck_sum_mix." not in k for k in net.state_dict()):
         # a model-3 checkpoint on a model-4 net (encoder 12 placement B): deck group 8 and deck_feat start at zero and
         # hand_mix's output layer is zero, so the network computes what the checkpoint did (magicdosa.widen)
         from magicdosa.widen import widen_state
         same = {g: names[g] for g in ("global", "token", "candidate")}
         state = widen_state(state, same, same, net)
         print("model-4 parts added with zero output weights (magicdosa.widen)")
-    net.load_state_dict(state)
+    net.load_state_dict(upgrade_state(state, net, 5))  # model 6's per-group deck sums at zero output
     example = shards.training_batch(table, range(min(4, table.num_rows)))["inputs"]
     print(export.export_onnx(net, example, out, name, names))
     print(f"vocab {versions.VOCAB_VERSION}: {vocab}")

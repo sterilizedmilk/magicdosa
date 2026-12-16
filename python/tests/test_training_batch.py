@@ -51,6 +51,30 @@ def test_read_shards_concatenates(table):
     assert shards.metadata(both)["encoder_version"] == str(versions.ENCODER_VERSION)
 
 
+def test_concat_uses_64_bit_list_offsets_and_batches_alike(table):
+    from magicdosa import imitation
+    both = imitation.concat([table, table])
+    lists = [f for f in table.schema if pa.types.is_list(f.type)]
+    assert lists and all(pa.types.is_large_list(both.schema.field(f.name).type) for f in lists)
+    eaten = [table, table]
+    eaten_table = imitation.concat(eaten, consume=True)   # float NaNs make Table.equals false, so compare batches
+    assert not eaten and eaten_table.schema.equals(both.schema) and eaten_table.num_rows == both.num_rows
+    for k, v in shards.make_batch(eaten_table).items():
+        assert np.array_equal(v, shards.make_batch(both)[k], equal_nan=v.dtype.kind == 'f'), k
+    one, two = shards.make_batch(table), shards.make_batch(both)
+    for k, v in one.items():
+        assert np.array_equal(two[k][:len(v)], v), k
+
+
+def test_a_single_chunk_column_is_not_copied(table):
+    from magicdosa import imitation
+    both = imitation.concat([table, table])
+    for f in both.schema:
+        col = both.column(f.name)
+        assert col.num_chunks == 1
+        assert shards.one_chunk(col).buffers()[-1].address == col.chunk(0).buffers()[-1].address, f.name
+
+
 def test_vocab_sizes(table, tmp_path):
     sizes = shards.vocab_sizes(VOCAB)
     b = shards.make_batch(table)

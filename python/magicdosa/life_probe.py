@@ -40,7 +40,7 @@ def load_any(path: str):
     """The checkpoint's PlayNet. A head the package does not know (an auxiliary head of an experiment branch) is
     dropped with a note; a missing PlayNet weight is an error."""
     import torch
-    from magicdosa.model import ModelConfig, PlayNet
+    from magicdosa.model import ModelConfig, PlayNet, upgrade_state
     from magicdosa import versions
     ck = torch.load(path, map_location="cpu", weights_only=False)
     if ck.get("encoder_version") != versions.ENCODER_VERSION:
@@ -49,7 +49,7 @@ def load_any(path: str):
     known = {f.name for f in dataclasses.fields(ModelConfig)}
     config = {k: v for k, v in ck["config"].items() if k in known}
     net = PlayNet(ModelConfig(**config))
-    missing, unexpected = net.load_state_dict(ck["state"], strict=False)
+    missing, unexpected = net.load_state_dict(upgrade_state(ck["state"], net, ck.get("model_version")), strict=False)
     if missing:
         raise SystemExit(f"{path}: missing weights {missing[:5]}")
     net.eval()
