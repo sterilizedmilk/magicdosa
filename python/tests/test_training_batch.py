@@ -66,6 +66,16 @@ def test_concat_uses_64_bit_list_offsets_and_batches_alike(table):
         assert np.array_equal(two[k][:len(v)], v), k
 
 
+def test_consume_copies_sliced_chunks_chunk_by_chunk(table):
+    from magicdosa import imitation
+    mk = lambda: [table.slice(2, 10), table.slice(0, 5), table.slice(4)]    # chunks that start inside their buffers
+    want = imitation.concat(mk())
+    got = imitation.concat(mk(), consume=True)
+    assert got.num_rows == want.num_rows and got.schema.equals(want.schema)
+    for k, v in shards.make_batch(got).items():
+        assert np.array_equal(v, shards.make_batch(want)[k], equal_nan=v.dtype.kind == 'f'), k
+
+
 def test_a_single_chunk_column_is_not_copied(table):
     from magicdosa import imitation
     both = imitation.concat([table, table])
