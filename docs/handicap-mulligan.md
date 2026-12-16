@@ -32,3 +32,7 @@ the holdout); without it they stay out of every split. Their forced mulligan row
 value or policy target is learned from them; the rest of such a game trains. The `start` event of the training log carries
 `handicap`: games, rows, share of the train rows, and the mulligan rows left out. The share cap of a schedule is the setting
 `selfplay.handicap_share_max` (0.50 for the 특훈 round, 0.15 for a second generation: set in that run's league.json).
+
+Direction (user, 2026-12-17): the curse is on the OPPONENT of Azorius, never on Azorius. Azorius sits at N=0 and the other
+deck's seat gets N (for example `0 Yawgmoth.dck AzoriousControl.dck 4 0`: seat 0, Yawgmoth, takes four mulligans). The
+special round's schedule generator refuses any Azorius match whose Azorius seat has N above 0 or whose opponent has 0.
