@@ -85,6 +85,12 @@ DEFAULT_CONFIG: Dict = {
         "min_rows": 50,  # decision types with fewer holdout rows are reported, not alarmed nor averaged
         # BehaviorMetrics columns, percentage points against the champion's same cell: these only when worse (up)...
         "behaviour_worse": {"① kill not closed": 10.0, "② free damage missed": 10.0, "③ land not played": 10.0},
+        # ...or (user decision 2026-12-17, after e12-gen1's land not played rose 6.0% to 10.9%, +80%) a smaller rise that is
+        # also large against the champion's rate: at least behaviour_worse_small points AND at least
+        # behaviour_worse_ratio_small times the champion's rate (a champion rate of 0 needs the points only); same
+        # interval and denominator conditions as the magnitude rule. Columns of behaviour_worse only.
+        "behaviour_worse_small": 3.0,
+        "behaviour_worse_ratio_small": 1.5,
         # ...and these either way
         "behaviour_either": {"④ pass share": 10.0},
         # mana waste (user directive 2026-11-30), relative to the champion's same cell: alarm if worse (up) by this
@@ -2132,9 +2138,16 @@ def cell_alarms(a: Dict, cell: str, c: Dict, o: Dict, insufficient: Optional[Lis
         if behaviour_worse_significant(nc[col], oc[col], either):
             out.append(f"{line}, 95% interval of the difference above 0")
 
+    small, small_ratio = a.get("behaviour_worse_small"), a.get("behaviour_worse_ratio_small", 1.5)
     for col, lim in a["behaviour_worse"].items():
-        if col in nb and col in ob and nb[col] - ob[col] >= lim:
+        if col not in nb or col not in ob:
+            continue
+        rise = nb[col] - ob[col]
+        if rise >= lim:
             judged(col, f"behaviour {cell} {col}: {nb[col]:g} vs champion {ob[col]:g} (worse by {lim:g}+ points)")
+        elif small is not None and rise >= small and (ob[col] <= 0 or nb[col] >= small_ratio * ob[col] - 1e-9):
+            judged(col, f"behaviour {cell} {col}: {nb[col]:g} vs champion {ob[col]:g} (worse by {small:g}+ points and "
+                        f"{small_ratio:g}x or more of the champion's rate)")
     for col, lim in a["behaviour_either"].items():
         if col in nb and col in ob and abs(nb[col] - ob[col]) >= lim:
             judged(col, f"behaviour {cell} {col}: {nb[col]:g} vs champion {ob[col]:g} (changed by {lim:g}+ points)",

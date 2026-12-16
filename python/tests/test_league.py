@@ -1588,3 +1588,26 @@ def test_kl_reference_is_the_current_champion_not_the_parent(lg, tmp_path, table
     out = league.alarms(lg, "gen4", **fns)
     assert calls == ["gen4", "gen5"] and out["reference"] == "gen5" and out["kl_reference"] == "gen5"
     assert out["parent"] == "gen3"
+
+
+def test_small_but_large_relative_behaviour_rises_alarm_too():
+    """2026-12-17 user decision: ①②③ also alarm for a rise of at least behaviour_worse_small points that is at least
+    behaviour_worse_ratio_small times the champion's rate (same interval and sample conditions); a champion rate of 0
+    needs the points only."""
+    a = CFG["alarms"]
+    assert a["behaviour_worse_small"] == 3.0 and a["behaviour_worse_ratio_small"] == 1.5
+    old = {"③ land not played": 6.0, "① kill not closed": 10.0, "② free damage missed": 2.0}
+    # land 6.0 -> 10.9 (+4.9 points, x1.8): the old 10-point rule is silent, the new one speaks
+    new = {**old, "③ land not played": 10.9}
+    al = league.check_alarms(CFG, None, _bench(0.7, n=1300, **new), _bench(0.7, n=1300, **old))
+    assert len(al) == 1 and "③ land not played" in al[0] and "1.5x or more" in al[0], al
+    # +3 points but only x1.3 of a 10% rate: no alarm; +2.9 points at x1.9: no alarm (below 3 points)
+    assert league.check_alarms(CFG, None, _bench(0.7, n=1300, **{**old, "① kill not closed": 13.0}), _bench(0.7, n=1300, **old)) == []
+    assert league.check_alarms(CFG, None, _bench(0.7, n=1300, **{**old, "② free damage missed": 4.9}), _bench(0.7, n=1300, **old)) == []
+    # a champion rate of 0: three points are enough
+    zero = {**old, "③ land not played": 0.0}
+    assert len(league.check_alarms(CFG, None, _bench(0.7, n=1300, **{**zero, "③ land not played": 3.0}), _bench(0.7, n=1300, **zero))) == 1
+    # an interval that reaches 0 (few games) is no alarm, and neither is a sample under the floor
+    assert league.check_alarms(CFG, None, _bench(0.7, n=150, **new), _bench(0.7, n=150, **old)) == []
+    # the pass share (④) and the mana-waste rules are unchanged: +4 points on ④ does not alarm
+    assert league.check_alarms(CFG, None, _bench(0.7, n=1300, **{**old, "④ pass share": 54.0}), _bench(0.7, n=1300, **{**old, "④ pass share": 50.0})) == []
