@@ -76,6 +76,17 @@ def test_consume_copies_sliced_chunks_chunk_by_chunk(table):
         assert np.array_equal(v, shards.make_batch(want)[k], equal_nan=v.dtype.kind == 'f'), k
 
 
+def test_consume_can_copy_a_large_column_into_a_scratch_file(table, tmp_path, monkeypatch):
+    from magicdosa import imitation
+    want = imitation.concat([table, table])
+    monkeypatch.setenv("MAGICDOSA_CONCAT_SCRATCH", str(tmp_path / "scratch"))
+    monkeypatch.setenv("MAGICDOSA_CONCAT_MMAP_MIN", "0")
+    got = imitation.concat([table, table], consume=True)
+    assert list((tmp_path / "scratch").glob("concat-*.bin"))
+    for k, v in shards.make_batch(got).items():
+        assert np.array_equal(v, shards.make_batch(want)[k], equal_nan=v.dtype.kind == 'f'), k
+
+
 def test_a_single_chunk_column_is_not_copied(table):
     from magicdosa import imitation
     both = imitation.concat([table, table])

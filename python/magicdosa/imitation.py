@@ -11,6 +11,8 @@ match, never by decision step.
 
 from __future__ import annotations
 
+import itertools
+import os
 import zlib
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -121,6 +123,22 @@ def concat(tables: Sequence[pa.Table], consume: bool = False) -> pa.Table:
     return pa.Table.from_arrays(columns, schema=pa.schema(fields, metadata=meta))
 
 
+def _values_buffer(n: int, dtype) -> np.ndarray:
+    """The array a combined column's values are copied into. A column of more than MAGICDOSA_CONCAT_MMAP_MIN bytes
+    (default 1 GiB) goes to a file under MAGICDOSA_CONCAT_SCRATCH when that is set: a mapped file is not charged to the
+    system commit limit the way an allocation is, which a three-batch buffer's 10 GB column needs beside its inputs (12-17,
+    ArrowMemoryError with other jobs running). The files stay for the caller to delete; without the variable it is np.empty."""
+    scratch = os.environ.get("MAGICDOSA_CONCAT_SCRATCH")
+    if scratch and n * np.dtype(dtype).itemsize > int(os.environ.get("MAGICDOSA_CONCAT_MMAP_MIN", 1 << 30)):
+        Path(scratch).mkdir(parents=True, exist_ok=True)
+        f = Path(scratch) / f"concat-{os.getpid()}-{next(_SCRATCH_COUNT)}.bin"
+        return np.memmap(f, dtype=dtype, mode="w+", shape=(n,))
+    return np.empty(n, dtype=dtype)
+
+
+_SCRATCH_COUNT = itertools.count()
+
+
 def _combine(parts: Sequence[pa.ChunkedArray], free: bool = False) -> pa.Array:
     """The parts as one array; a list column becomes a large_list (64-bit offsets). A buffer of three self-play
     batches holds more than 2^31 feature values in one column, which a plain list's 32-bit offsets cannot combine into
@@ -143,7 +161,7 @@ def _combine(parts: Sequence[pa.ChunkedArray], free: bool = False) -> pa.Array:
     if free and (pa.types.is_integer(vt) or pa.types.is_floating(vt)):
         # copy chunk by chunk into one buffer and release each chunk once copied: the peak is the inputs plus one chunk,
         # not the inputs plus the whole output (a three-batch buffer's largest column is over 10 GB)
-        flat = np.empty(int(offsets[-1]), dtype=vt.to_pandas_dtype())
+        flat = _values_buffer(int(offsets[-1]), vt.to_pandas_dtype())
         pos = 0
         chunks.reverse()
         while chunks:
