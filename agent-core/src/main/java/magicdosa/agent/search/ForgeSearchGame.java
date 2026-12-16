@@ -317,6 +317,40 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
      */
     public static volatile String TURN_PLAYOUT_RESOLVE = System.getProperty("magicdosa.search.turnPlayoutResolve", "");
 
+    /**
+     * Measurement only (2026-12-16, short-term mistakes): how the last simulation of this thread was valued. {@code kind}:
+     * "mid" a request inside the root's turn, "late" a request after it, "boundary" a turn start, "over" a finished game.
+     */
+    public record LeafAt(String kind, String phase, int turns, int playoutRequests, boolean landPlayed) {}
+
+    public static final ThreadLocal<LeafAt> LAST_LEAF = new ThreadLocal<>();
+
+    /**
+     * Measurement only: one walk played on past its leaf by the policy head of both seats. With {@link #LINE} set on the
+     * thread, the cut of the turn playout (cap 1, at any request and at a quiet one) and every turn start are valued for
+     * the root seat without ending the walk, which ends after {@code turns} turn starts or with the game.
+     */
+    public static final class Line {
+        public final int turns;
+        public double cutAny = Double.NaN;
+        public double cutQuiet = Double.NaN;
+        public String cutAnyAt = "-";
+        public String cutQuietAt = "-";
+        /** The root seat's value at each turn start after the root, in order. */
+        public final List<Double> starts = new ArrayList<>();
+        /** Whether the root seat played a land between the root and the end of the root's turn. */
+        public boolean landPlayed;
+        /** The game's result for the root seat (1, 0.5, 0), NaN while it goes on. */
+        public double result = Double.NaN;
+        public int requests;
+
+        public Line(int turns) {
+            this.turns = turns;
+        }
+    }
+
+    public static final ThreadLocal<Line> LINE = new ThreadLocal<>();
+
     /** Nothing waits to resolve and no action is under way: a priority or combat declaration with an empty stack. */
     static boolean quiet(DecisionType type, Game g) {
         return (type == DecisionType.DECISION_TYPE_PRIORITY || type == DecisionType.DECISION_TYPE_DECLARE_ATTACKERS
@@ -1749,6 +1783,8 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
             int steps = 0;
             boolean plain = false;
             boolean opponentTurnBegan = false;
+            Line line = LINE.get();
+            int lineTurn = rootTurn;
             while (!copy.isGameOver() && client.leafValue == null) {
                 if (!plain && !playout() && !client.combatPlayout && !client.turnPlayout
                         && rollout == magicdosa.protocol.v1.RolloutPolicy.ROLLOUT_POLICY_PLAIN_FORGE_AI && chooser.outOfTree()) {
@@ -1766,6 +1802,26 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
                 }
                 if (client.leafValue != null) {
                     break; // Forge's own code caught the exception
+                }
+                if (line != null) {
+                    if (ph.getTurn() > lineTurn) {
+                        lineTurn = ph.getTurn();
+                        double vb = boundaryValue(s, copy);
+                        line.starts.add(vb);
+                        if (line.starts.size() >= line.turns) {
+                            client.leafValue = vb;
+                            break;
+                        }
+                    } else if (ph.getTurn() == rootTurn && client.askedRoot) {
+                        line.landPlayed |= me.getLandsPlayedThisTurn() > client.landsAtRoot;
+                    }
+                    if (++steps > MAX_LOOP_STEPS) {
+                        throw new IllegalStateException("line: no end after " + MAX_LOOP_STEPS + " loop steps");
+                    }
+                    continue;
+                }
+                if (client.askedRoot && ph.getTurn() == rootTurn) {
+                    client.landPlayed |= me.getLandsPlayedThisTurn() > client.landsAtRoot;
                 }
                 if (playout()) {
                     opponentTurnBegan |= ph.getTurn() > rootTurn && ph.getPlayerTurn() != me;
@@ -1805,6 +1861,16 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
                     throw new IllegalStateException("no horizon after " + MAX_LOOP_STEPS + " loop steps");
                 }
             }
+            if (line != null) {
+                line.requests = client.turnPlayoutRequests;
+                if (copy.isGameOver()) {
+                    line.result = value(copy, me);
+                }
+            }
+            LAST_LEAF.set(new LeafAt(client.leafValue == null ? "over" : client.leafAtRequest
+                ? ph.getTurn() == rootTurn ? "mid" : "late" : "boundary", String.valueOf(ph.getPhase()), ph.getTurn() - rootTurn,
+                client.turnPlayoutRequests, client.landPlayed || ph.getTurn() == rootTurn && client.askedRoot
+                    && me.getLandsPlayedThisTurn() > client.landsAtRoot));
             if (client.askedRoot) {
                 SearchDepth.add(client.treeSteps, ph.getTurn() - client.rootTurnAt); // measurement only
             }
@@ -1946,6 +2012,11 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
         int requests;
         int rootTurnAt;
         int rootPhaseAt;
+        /** Measurement ({@link #LAST_LEAF}): lands the root seat had played this turn at the root, whether it played one since. */
+        int landsAtRoot;
+        boolean landPlayed;
+        /** Measurement ({@link #LAST_LEAF}): the leaf was valued at a request, not at a turn start. */
+        boolean leafAtRequest;
         Game copyGame;
         /** {@link LazyHand}: the other seat's hand ledger of this simulation. */
         final LazyHand.Ledger ledger = new LazyHand.Ledger();
@@ -3247,11 +3318,29 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
             if (combatPlayout && !valueNext && !inCombat(copyGame.getPhaseHandler())) {
                 valueNext = true; // combat damage is over: the network values this request
             }
-            if (turnPlayout && !valueNext && !TURN_PLAYOUT_RESOLVE.isEmpty()
+            Line line = LINE.get();
+            if (line != null && turnPlayout && turnPlayoutRequests >= 1 && r.getCandidatesCount() > 0
+                    && copyGame.getPhaseHandler().getTurn() == rootTurnAt) {
+                // measurement: the leaf cap 1 would value here, then the walk goes on
+                boolean quiet = quiet(r.getType(), copyGame);
+                if (Double.isNaN(line.cutAny) || quiet && Double.isNaN(line.cutQuiet)) {
+                    double v = seatValue(session, copyGame, rootSeat, r.getSeat(), null, "line cut");
+                    String at = copyGame.getPhaseHandler().getPhase() + (r.getSeat() == rootSeat ? "/own" : "/other");
+                    if (Double.isNaN(line.cutAny)) {
+                        line.cutAny = v;
+                        line.cutAnyAt = at + (quiet ? "/quiet" : "/busy");
+                    }
+                    if (quiet && Double.isNaN(line.cutQuiet)) {
+                        line.cutQuiet = v;
+                        line.cutQuietAt = at;
+                    }
+                }
+            }
+            if (line == null && turnPlayout && !valueNext && !TURN_PLAYOUT_RESOLVE.isEmpty()
                     && (turnPlayoutRequests >= QUIET_WAIT_MAX || quiet(r.getType(), copyGame))) {
                 valueNext = true; // D1, D2: the stack has resolved
             }
-            if (turnPlayout && !valueNext && TURN_PLAYOUT_RESOLVE.isEmpty() && TURN_PLAYOUT_MAX_REQUESTS > 0 && turnPlayoutRequests >= TURN_PLAYOUT_MAX_REQUESTS
+            if (line == null && turnPlayout && !valueNext && TURN_PLAYOUT_RESOLVE.isEmpty() && TURN_PLAYOUT_MAX_REQUESTS > 0 && turnPlayoutRequests >= TURN_PLAYOUT_MAX_REQUESTS
                     && (!TURN_PLAYOUT_CUT_QUIET || turnPlayoutRequests >= QUIET_WAIT_MAX || quiet(r.getType(), copyGame))) {
                 if (TURN_PLAYOUT_CUT_QUIET && !quiet(r.getType(), copyGame)) {
                     count("turn playout: quiet wait over");
@@ -3281,6 +3370,7 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
                     leafValue = leafFor(r, session, copyGame, v, combatPlayout ? "combat" : playout() ? "playout"
                         : turnPlayout ? "turn-playout-cut" : "horizon");
                     magicdosa.agent.Timing.addHistogram("search.leafNetwork", tn);
+                    leafAtRequest = true;
                     throw new LeafReached();
                 }
             }
@@ -3326,6 +3416,7 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
                 PhaseHandler at = copyGame.getPhaseHandler();
                 rootTurnAt = at.getTurn();
                 rootPhaseAt = at.getPhase() == null ? 0 : at.getPhase().ordinal();
+                landsAtRoot = copyGame.getRegisteredPlayers().get(rootSeat).getLandsPlayedThisTurn();
             } else if (!isRoot) {
                 requests++;
             }
@@ -3543,7 +3634,8 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
                         handLogExit = true;
                         logHandAtExit();
                     }
-                    if (turnPlayoutOn() && chooser.outOfTree() && copyGame.getPhaseHandler().getTurn() == rootTurnAt) {
+                    if (turnPlayoutOn() && chooser.outOfTree()
+                            && (copyGame.getPhaseHandler().getTurn() == rootTurnAt || LINE.get() != null)) {
                         // the walk left the tree inside the root seat's turn: the policy head plays on to the turn
                         // boundary, valued there as the horizon is (TURN_PLAYOUT)
                         turnPlayout = true;
@@ -3591,6 +3683,7 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
                             }
                         }
                         leafValue = leafFor(r, session, copyGame, v, "exit");
+                        leafAtRequest = true;
                         magicdosa.agent.Timing.addHistogram("search.leafNetwork", tn);
                         if (DEPTH_STATS) {
                             count("depth network: leaf seat " + (r.getSeat() == rootSeat ? "root's" : "other's") + " "

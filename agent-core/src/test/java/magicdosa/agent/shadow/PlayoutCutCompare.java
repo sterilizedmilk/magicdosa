@@ -29,7 +29,10 @@ import java.util.TreeSet;
  * {@code PlayoutCutCompare <perCandidate> <multiplier> <variants> <roots file> <out.tsv>}: a roots line is
  * {@code <log.pb.gz> <seat> <decision id>,<decision id>,...}; a variant is {@code <name>:<cap>:<mode>:<seed salt>}
  * (mode any, quiet, resolve-policy (D1), resolve-pass (D2), quiet+pass (P), quiet+floor (S)),
- * comma separated. One output line per root, variant and root candidate, and one {@code #} line per search with its
+ * comma separated. The mode may carry {@code *<n>} (budget times n) and {@code ~<x>} (root qFloor times x), and
+ * {@code line-<deals>-<turns>} plays every root arm on the same deals with the policy head for both seats, valuing each
+ * walk at the cap 1 cut and at every turn start ({@code @line} lines; {@code @leaf} lines give a search's leaves per arm
+ * and kind). One output line per root, variant and root candidate, and one {@code #} line per search with its
  * cost and counts. Run with forge-gui as the working directory and the search's properties, carry off.
  */
 public final class PlayoutCutCompare {
@@ -80,6 +83,80 @@ public final class PlayoutCutCompare {
         System.exit(code);
     }
 
+    /** The number after {@code mark} in a mode, 1 when absent. */
+    private static double number(String mode, char mark) {
+        java.util.regex.Matcher m = java.util.regex.Pattern.compile(java.util.regex.Pattern.quote(String.valueOf(mark))
+            + "([0-9.]+)").matcher(mode);
+        return m.find() ? Double.parseDouble(m.group(1)) : 1;
+    }
+
+    /** Answers the root's first step with one arm, then leaves the tree. */
+    private static final class Forced implements magicdosa.agent.search.SearchGame.Chooser {
+        private final String arm;
+        private boolean started;
+        private boolean out;
+
+        Forced(String arm) {
+            this.arm = arm;
+        }
+
+        @Override
+        public int choose(magicdosa.agent.search.SearchGame.Decision d) {
+            if (!started) {
+                started = true;
+                int i = d.actions().indexOf(arm);
+                if (i < 0) {
+                    throw new IllegalStateException("the copy's root does not offer " + arm);
+                }
+                return i;
+            }
+            out = true;
+            return ROLLOUT;
+        }
+
+        @Override
+        public boolean outOfTree() {
+            return out;
+        }
+    }
+
+    private static void line(StringBuilder b, String head, magicdosa.agent.search.SearchGame g, List<String> arms, long seed,
+            int deals, int turns) {
+        for (int i = 0; i < g.rootActions().size(); i++) { // the keys of the candidate lines' rows
+            String k = g.rootActions().get(i);
+            b.append(head.replace("@line", "@arm")).append(i).append('\t').append(k).append('\t')
+                .append(g.rootArms().getOrDefault(k, k)).append('\n');
+        }
+        for (String arm : arms) {
+            for (int i = 0; i < deals; i++) {
+                ForgeSearchGame.Line l = new ForgeSearchGame.Line(turns);
+                b.append(head).append(arm).append('\t').append(i).append('\t');
+                long t = System.nanoTime();
+                try {
+                    var sim = g.determinize(new java.util.SplittableRandom(seed ^ 0x4C494E45L ^ i * 0x9E3779B97F4A7C15L));
+                    if (sim == null) {
+                        b.append("NODEAL\n");
+                        continue;
+                    }
+                    ForgeSearchGame.LINE.set(l);
+                    sim.play(new Forced(arm));
+                } catch (RuntimeException e) {
+                    b.append("FAILED ").append(String.valueOf(e).replace('\n', ' ').replace('\t', ' ')).append('\n');
+                    continue;
+                } finally {
+                    ForgeSearchGame.LINE.remove();
+                }
+                b.append(l.cutAny).append('\t').append(l.cutAnyAt).append('\t').append(l.cutQuiet).append('\t').append(l.cutQuietAt)
+                    .append('\t').append(l.landPlayed ? 1 : 0).append('\t').append(l.result).append('\t').append(l.requests)
+                    .append('\t').append((System.nanoTime() - t) / 1_000_000).append('\t');
+                for (double x : l.starts) {
+                    b.append(String.format(java.util.Locale.ROOT, "%.5f,", x));
+                }
+                b.append('\n');
+            }
+        }
+    }
+
     private static void write(Path out, String lines) {
         try {
             Files.writeString(out, lines, StandardCharsets.UTF_8, StandardOpenOption.CREATE, StandardOpenOption.APPEND);
@@ -114,13 +191,34 @@ public final class PlayoutCutCompare {
                 ForgeSearchGame.TURN_PLAYOUT_RESOLVE = v.mode().startsWith("resolve-") ? v.mode().substring(8) : "";
                 magicdosa.agent.search.IsMcts.KEEP_PASS = v.mode().endsWith("+pass");
                 magicdosa.agent.search.IsMcts.FLOOR_BY_VALUE = v.mode().endsWith("+floor");
+                magicdosa.agent.search.IsMcts.BUDGET_TIMES = (int) number(v.mode(), '*');
+                magicdosa.agent.search.IsMcts.FLOOR_TIMES = number(v.mode(), '~');
+                StringBuilder extra = new StringBuilder();
+                String head = game + "\t" + real.getDecisionId() + "\t" + v.name() + "\t";
+                if (v.mode().startsWith("line-")) {
+                    String[] l = v.mode().split("-");
+                    magicdosa.agent.search.IsMcts.PROBE = (g, arms, seed) ->
+                        line(extra, "@line\t" + head, g, arms, seed, Integer.parseInt(l[1]), Integer.parseInt(l[2]));
+                }
+                Map<String, double[]> leaves = new java.util.TreeMap<>();
+                magicdosa.agent.search.IsMcts.SIM_TRACE = t -> {
+                    ForgeSearchGame.LeafAt at = ForgeSearchGame.LAST_LEAF.get();
+                    String kind = at.kind() + "\t" + (at.kind().equals("mid") ? at.phase() : "-") + "\t" + (at.landPlayed() ? 1 : 0);
+                    double[] x = leaves.computeIfAbsent(t.actions().get(0) + "\t" + kind, k -> new double[2]);
+                    x[0]++;
+                    x[1] += t.value();
+                };
                 Map<String, Integer> before = new HashMap<>(shadow.stats().search);
                 ShadowGame.FOLLOW_OWN = null;
                 long c0 = cpu();
                 played = search.apply(v.salt() == 0 ? real : real.toBuilder().setSeed(real.getSeed() ^ v.salt()).build());
                 long ms = (cpu() - c0) / 1_000_000;
                 DecisionResponse own = ShadowGame.FOLLOW_OWN;
-                write(out, lines(game, real, v, own, before, shadow.stats().search, ms));
+                magicdosa.agent.search.IsMcts.PROBE = null;
+                magicdosa.agent.search.IsMcts.SIM_TRACE = null;
+                leaves.forEach((k, x) -> extra.append("@leaf\t").append(head).append(k).append('\t').append((long) x[0])
+                    .append('\t').append(x[1] / x[0]).append('\n'));
+                write(out, lines(game, real, v, own, before, shadow.stats().search, ms) + extra);
             }
             return played;
         };

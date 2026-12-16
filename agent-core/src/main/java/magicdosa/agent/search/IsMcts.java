@@ -166,7 +166,11 @@ public final class IsMcts {
                 representatives.add(a);
             }
         }
-        long fullBudget = config.budgetFor(representatives.size());
+        long fullBudget = config.budgetFor(representatives.size()) * BUDGET_TIMES;
+        Probe probe = PROBE;
+        if (probe != null) {
+            probe.accept(game, List.copyOf(representatives), seed);
+        }
         if (config.gumbel() != null && budgetMultiplier != 1.0) {
             fullBudget = Math.max(1, Math.round(fullBudget * budgetMultiplier));
         }
@@ -550,7 +554,22 @@ public final class IsMcts {
      */
     public static volatile boolean FLOOR_BY_VALUE = Boolean.getBoolean("magicdosa.search.floorByValue");
 
+    /** Measurement only: the root's normalizer floor times this (qFloor variants), and the budget times that. */
+    public static volatile double FLOOR_TIMES = 1;
+    public static volatile int BUDGET_TIMES = 1;
+
+    /** Measurement only: called with the game, its root arms (representatives) and the seed before each search. */
+    public interface Probe {
+        void accept(SearchGame game, List<String> arms, long seed);
+    }
+
+    public static volatile Probe PROBE;
+
     static double floorByValue(double v) {
+        return FLOOR_TIMES * floorByValue0(v);
+    }
+
+    private static double floorByValue0(double v) {
         return FLOOR_BY_VALUE && !Double.isNaN(v) ? Math.max(0.1, 4 * v * (1 - v)) : 1;
     }
 
@@ -853,7 +872,7 @@ public final class IsMcts {
             q[j] = visits[j] > 0 ? mean[j] : Double.NaN;
         }
         double[] s = GumbelMath.sigmas(logits, visits, q, netValue, null, gm.cVisit(), gm.cScale(), gm.normalize(),
-            gm.qFloor() * valueScale);
+            gm.qFloor() * valueScale * FLOOR_TIMES);
         if (logits != null) {
             for (int j = 0; j < s.length; j++) {
                 s[j] += Double.isNaN(logits[j]) ? 0 : logits[j];
