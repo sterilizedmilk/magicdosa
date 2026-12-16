@@ -285,16 +285,22 @@ def policy_rows(table: pa.Table) -> np.ndarray:
             & ~boundary_rows(table))
 
 
+def _one_chunk(column: pa.ChunkedArray) -> pa.Array:
+    """The column as one array. A single-chunk column is returned as it is: combine_chunks copies a large_list column
+    even then (a 10 GB copy per batch on the three-batch buffer, 12-16 gen1 arm training)."""
+    return column.chunk(0) if column.num_chunks == 1 else column.combine_chunks()
+
+
 def list_lengths(table: pa.Table, name: str) -> np.ndarray:
     """Number of values of a list column in every row."""
-    offsets = table.column(name).combine_chunks().offsets.to_numpy()
+    offsets = _one_chunk(table.column(name)).offsets.to_numpy()
     return np.diff(offsets)
 
 
 def _padded(table: pa.Table, name: str, rows: np.ndarray, width: int, fill, dtype) -> tuple:
     """[B, N] (width 1) or [B, N, width] padded array of a list column and its [B, N] mask, N >= 1. Vectorized over
     the column's offsets (no per-row Python loop)."""
-    column = table.column(name).combine_chunks()
+    column = _one_chunk(table.column(name))
     offsets = column.offsets.to_numpy()
     values = column.values.to_numpy(zero_copy_only=False)
     starts = offsets[rows]
