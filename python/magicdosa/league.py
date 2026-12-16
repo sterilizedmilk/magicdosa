@@ -40,6 +40,11 @@ from . import sprt
 REPO = Path(__file__).resolve().parents[2]
 
 DEFAULT_CONFIG: Dict = {
+    # HeadToHead's shared match queue takes the matches of the longest expected matchups first (-Dmagicdosa.h2hCosts, lines
+    # "<deck0> <deck1> <minutes per match>", python tools h2h_costs.py of the league's tools folder measures them from
+    # finished runs). Set to the file's path to pass it to the mixed self-play units, promotion runs and benchmark cells
+    # (builds without the queue ignore the property); None: the queue takes matches in match-number order.
+    "h2h_costs": None,
     # Promotion (user decision 2026-11-29): new generation (side B) vs champion (side A), both in search mode, Bo3 match
     # SPRT of B's match score, H0 p0 vs H1 p1: H1 promotes (alarms permitting), H0 rejects. At cap_games, promote if the
     # match score is >= cap_score (equal strength passes): a cap decision. The values over sprt.GATE_KINDS[base] go to
@@ -1014,6 +1019,12 @@ def write_schedule(path: str | Path, schedule: Sequence[tuple], first: int = 0) 
     return str(f)
 
 
+def h2h_costs_props(lg: League) -> List[str]:
+    """-Dmagicdosa.h2hCosts for the runs that play a schedule on HeadToHead lanes (league.json h2h_costs), or nothing."""
+    f = lg.config.get("h2h_costs")
+    return [f"-Dmagicdosa.h2hCosts={Path(f).as_posix()}"] if f else []
+
+
 def mix_props(lg: League, run: str, seed: int, grid: bool = False) -> List[str]:
     """The schedule property of a mixed run (promotion, champion cell, cycle check): its schedule file under
     <root>/schedules/<run>.txt (written once), a seed block's worth of matches (no run reaches more). grid: the full 4x4 of the
@@ -1025,7 +1036,8 @@ def mix_props(lg: League, run: str, seed: int, grid: bool = False) -> List[str]:
     f = lg.root / "schedules" / f"{run}.txt"
     if not f.exists():  # frozen once written: a run keeps its schedule while it resumes, whatever the config does
         write_schedule(f, mix_schedule(list(mu["decks"]), weights, n, seed, cross_weight=2.0 if grid else 1.0))
-    return [f"-Dmagicdosa.h2hSchedule={f.as_posix()}"]  # forward slashes: the props pass through bash (league-at.sh)
+    # forward slashes: the props pass through bash (league-at.sh)
+    return [f"-Dmagicdosa.h2hSchedule={f.as_posix()}"] + h2h_costs_props(lg)
 
 
 _MATCH_LINE = re.compile(r"^match \S*?(\d+): (\S+) in seat 0 \((\S+) vs (\S+)\); games won (\S+) (\d+), (\S+) (\d+)\s*$",
