@@ -51,6 +51,16 @@ def test_read_shards_concatenates(table):
     assert shards.metadata(both)["encoder_version"] == str(versions.ENCODER_VERSION)
 
 
+def test_concat_uses_64_bit_list_offsets_and_batches_alike(table):
+    from magicdosa import imitation
+    both = imitation.concat([table, table])
+    lists = [f for f in table.schema if pa.types.is_list(f.type)]
+    assert lists and all(pa.types.is_large_list(both.schema.field(f.name).type) for f in lists)
+    one, two = shards.make_batch(table), shards.make_batch(both)
+    for k, v in one.items():
+        assert np.array_equal(two[k][:len(v)], v), k
+
+
 def test_vocab_sizes(table, tmp_path):
     sizes = shards.vocab_sizes(VOCAB)
     b = shards.make_batch(table)

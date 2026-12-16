@@ -101,8 +101,17 @@ def concat(tables: Sequence[pa.Table]) -> pa.Table:
     for t in tables[1:]:
         if [shards.feature_names(t, g) for g in ("global", "token", "candidate")] != names:
             raise shards.VersionMismatch("feature names differ between imitation shards")
-    plain = [t.replace_schema_metadata(None) for t in tables]
+    plain = [_large_lists(t.replace_schema_metadata(None)) for t in tables]
     return pa.concat_tables(plain).combine_chunks().replace_schema_metadata(meta)
+
+
+def _large_lists(table: pa.Table) -> pa.Table:
+    """The table with every list column as a large_list (64-bit offsets). A buffer of three self-play batches holds more
+    than 2^31 feature values in one column, which a plain list's 32-bit offsets cannot combine into one chunk
+    (ArrowInvalid: offset overflow while concatenating arrays, 12-16 gen1 arm training)."""
+    fields = [pa.field(f.name, pa.large_list(f.type.value_field), f.nullable) if pa.types.is_list(f.type) else f
+              for f in table.schema]
+    return table.cast(pa.schema(fields)) if any(pa.types.is_list(f.type) for f in table.schema) else table
 
 
 # Column marking rows whose recorded answer is not the teacher's own choice (audit S4: the shadow Forge AI's chosen
