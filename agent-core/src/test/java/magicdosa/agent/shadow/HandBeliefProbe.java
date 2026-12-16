@@ -1,0 +1,255 @@
+package magicdosa.agent.shadow;
+
+import magicdosa.agent.policy.RandomPolicy;
+import magicdosa.agent.search.ForgeSearchGame;
+import magicdosa.agent.search.HandBelief;
+import magicdosa.agent.search.SearchConfig;
+import magicdosa.protocol.v1.CandidateStats;
+import magicdosa.protocol.v1.DecisionRequest;
+import magicdosa.protocol.v1.DecisionResponse;
+import magicdosa.protocol.v1.DecisionStep;
+import magicdosa.protocol.v1.Hello;
+import magicdosa.protocol.v1.LogHeader;
+import magicdosa.protocol.v1.LogRecord;
+
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.List;
+import java.util.TreeSet;
+
+/**
+ * Measurement only (docs/hand-belief.md): searches recorded roots from the same shadow state with uniform deals and with
+ * the hand belief, each under two seeds, while the shadow follows the log.
+ * <p>
+ * {@code HandBeliefProbe <perCandidate> <multiplier> <hand.onnx> <roots file> <out.tsv>}: a roots line is
+ * {@code <log.pb.gz> <seat> <decision id>,...}. Lines: {@code #} one per search (CPU ms, ms of the head and of the fit,
+ * shift, deals, the decks), {@code C} one per root candidate. Run with forge-gui as the working directory, carry off.
+ */
+public final class HandBeliefProbe {
+    record Variant(String name, boolean belief, long salt) {
+    }
+
+    private static final List<Variant> VARIANTS = List.of(new Variant("off", false, 0), new Variant("on", true, 0),
+        new Variant("off2", false, 0x5bd1e995L), new Variant("on2", true, 0x5bd1e995L));
+
+    /** The head, timed; keeps its last answer. */
+    private static final class Timed implements magicdosa.agent.model.HandModel {
+        final magicdosa.agent.model.HandModel model;
+        Answer last;
+        double ms;
+
+        Timed(magicdosa.agent.model.HandModel model) {
+            this.model = model;
+        }
+
+        @Override
+        public Answer hand(DecisionRequest request, List<Integer> candidates) {
+            long t0 = System.nanoTime();
+            last = model.hand(request, candidates);
+            ms = (System.nanoTime() - t0) / 1e6;
+            return last;
+        }
+
+        @Override
+        public void close() {
+            model.close();
+        }
+    }
+
+    public static void main(String[] args) throws Exception {
+        System.setProperty("java.awt.headless", "true");
+        System.setProperty("java.util.Arrays.useLegacyMergeSort", "true");
+        int code = 0;
+        try {
+            forge.gui.GuiBase.setInterface(new forge.GuiDesktop());
+            forge.model.FModel.initialize(null, null);
+            magicdosa.adapter.forge.CardKeys keys = magicdosa.adapter.forge.CardKeys.load();
+            SearchConfig config = SearchConfig.fromSystemProperties(1)
+                .perCandidate(Integer.parseInt(args[0]), Integer.parseInt(args[1]));
+            Timed head = new Timed(new magicdosa.agent.model.HandHead(Path.of(args[2]),
+                new magicdosa.agent.encoder.Encoder(magicdosa.agent.encoder.Vocab.load())));
+            Path out = Path.of(args[4]);
+            for (String line : Files.readAllLines(Path.of(args[3]))) {
+                if (line.isBlank()) {
+                    continue;
+                }
+                String pause = pause();
+                if (pause != null) {
+                    System.out.println("paused: " + pause);
+                    System.exit(3);
+                }
+                String[] p = line.trim().split("\\s+");
+                TreeSet<Long> roots = new TreeSet<>();
+                for (String d : p[2].split(",")) {
+                    roots.add(Long.parseLong(d));
+                }
+                long t0 = System.nanoTime();
+                try {
+                    game(Path.of(p[0]), Integer.parseInt(p[1]), roots, keys, config, head, out);
+                } catch (Exception e) {
+                    System.out.println("FAILED " + line + ": " + e);
+                    e.printStackTrace(System.out);
+                }
+                System.out.printf("done %s %s %.1f s%n", Path.of(p[0]).getFileName(), roots, (System.nanoTime() - t0) / 1e9);
+            }
+        } catch (Throwable t) {
+            t.printStackTrace();
+            code = 1;
+        }
+        System.exit(code);
+    }
+
+    /** Between games: why the run should stop for now (commit below {@code -DminFreeMb}, or an entry in a {@code -DyieldTo} folder), or null. */
+    private static String pause() throws java.io.IOException {
+        long free = ((com.sun.management.OperatingSystemMXBean) java.lang.management.ManagementFactory.getOperatingSystemMXBean())
+            .getFreeSwapSpaceSize() >> 20; // on Windows the commit still available
+        if (free < Long.getLong("minFreeMb", 0)) {
+            return free + " MB commit free";
+        }
+        for (String dir : System.getProperty("yieldTo", "").split(";")) {
+            if (!dir.isEmpty() && Files.isDirectory(Path.of(dir))) {
+                try (var entries = Files.list(Path.of(dir))) {
+                    if (entries.findAny().isPresent()) {
+                        return dir + " has an entry";
+                    }
+                }
+            }
+        }
+        return null;
+    }
+
+    private static String deck(LogHeader h, int seat) {
+        return h.getPlayersList().stream().filter(p -> p.getSeat() == seat).map(p -> p.getDeckName()).findFirst().orElse("?");
+    }
+
+    private static void write(Path out, String lines) {
+        try {
+            Files.writeString(out, lines, StandardCharsets.UTF_8, StandardOpenOption.CREATE, StandardOpenOption.APPEND);
+        } catch (java.io.IOException e) {
+            throw new java.io.UncheckedIOException(e);
+        }
+    }
+
+    private static long cpu() {
+        return ((com.sun.management.OperatingSystemMXBean) java.lang.management.ManagementFactory.getOperatingSystemMXBean())
+            .getProcessCpuTime();
+    }
+
+    private static void game(Path file, int seat, TreeSet<Long> roots, magicdosa.adapter.forge.CardKeys keys,
+            SearchConfig config, Timed head, Path out) throws Exception {
+        List<LogRecord> records = GameRecord.read(file);
+        LogHeader h = records.get(0).getHeader();
+        Hello hello = Hello.newBuilder().setGameId(h.getGameId()).setMatchId(h.getMatchId())
+            .setGameNumber(h.getGameNumber()).setMode(h.getMode()).addAgentSeats(seat)
+            .setProtocolVersion(Fingerprint.recordProtocol(h)).build();
+        LiveShadow shadow = new LiveShadow(hello, seat, keys, new RandomPolicy(), config);
+        String game = file.getFileName().toString().replace(".pb.gz", "");
+        ShadowGame.SEARCH_ONLY = roots;
+        ShadowGame.SEARCHES = (real, search) -> {
+            if (!roots.contains(real.getDecisionId())) {
+                return search.apply(real);
+            }
+            DecisionResponse played = null;
+            List<Variant> order = new ArrayList<>(VARIANTS); // rotated per root, so no setting always runs first
+            java.util.Collections.rotate(order, (int) Long.remainderUnsigned(real.getSeed(), VARIANTS.size()));
+            for (Variant v : order) {
+                magicdosa.agent.model.HandHead.use(v.belief() ? head : null, "probe", "");
+                head.last = null;
+                head.ms = 0;
+                long[] deals = new long[1];
+                ForgeSearchGame.dealTrace(d -> deals[0]++);
+                ShadowGame.FOLLOW_OWN = null;
+                long c0 = cpu();
+                played = search.apply(v.salt() == 0 ? real : real.toBuilder().setSeed(real.getSeed() ^ v.salt()).build());
+                long ms = (cpu() - c0) / 1_000_000;
+                ForgeSearchGame.dealTrace(null);
+                write(out, lines(game, real, v, ShadowGame.FOLLOW_OWN, ms, deals[0], head, h, seat));
+            }
+            magicdosa.agent.model.HandHead.use(null, "", "");
+            return played;
+        };
+        List<Object[]> stream = new ArrayList<>();
+        for (LogRecord r : records) {
+            switch (r.getRecordCase()) {
+                case EVENT -> {
+                    if (r.getEvent().getViewerSeat() == seat) {
+                        stream.add(new Object[] {r.getEvent().getSeq(), 0, 0L, r});
+                    }
+                }
+                case SNAPSHOT -> {
+                    if (r.getSnapshot().getSeat() == seat) {
+                        stream.add(new Object[] {r.getSnapshot().getSeq(), 1, 0L, r});
+                    }
+                }
+                case DECISION -> {
+                    if (r.getDecision().hasRequest() && r.getDecision().hasResponse()
+                            && r.getDecision().getRequest().getSeat() == seat) {
+                        stream.add(new Object[] {r.getDecision().getRequest().getAppliedSeq(), 2,
+                            r.getDecision().getRequest().getDecisionId(), r});
+                    }
+                }
+                default -> { }
+            }
+        }
+        stream.sort(Comparator.<Object[]>comparingLong(o -> (Long) o[0]).thenComparingInt(o -> (Integer) o[1])
+            .thenComparingLong(o -> (Long) o[2]));
+        for (Object[] o : stream) {
+            LogRecord r = (LogRecord) o[3];
+            switch (r.getRecordCase()) {
+                case EVENT -> shadow.event(r.getEvent());
+                case SNAPSHOT -> shadow.snapshot(r.getSnapshot());
+                default -> {
+                    ShadowGame.FOLLOW = r.getDecision().getResponse();
+                    shadow.decide(r.getDecision().getRequest());
+                }
+            }
+            if (r.getRecordCase() == LogRecord.RecordCase.DECISION
+                    && r.getDecision().getRequest().getDecisionId() >= roots.last()) {
+                break;
+            }
+        }
+        var result = shadow.stopAndResult();
+        if (result != null && (result.searchSkipped > 0 || result.decisionsMatchedAfterRecovery != result.decisions)) {
+            System.out.println("shadow " + game + " decisions " + result.decisions + " after recovery "
+                + result.decisionsMatchedAfterRecovery + " skipped " + result.searchSkipped);
+        }
+    }
+
+    private static String lines(String game, DecisionRequest real, Variant v, DecisionResponse own, long ms, long deals,
+            Timed head, LogHeader h, int seat) {
+        String at = game + "\t" + real.getDecisionId() + "\t" + v.name() + "\t";
+        double fitMs = 0;
+        double shift = 0;
+        int hidden = -1;
+        if (head.last != null) {
+            hidden = head.last.prior().hidden();
+            List<HandBelief.Target> targets = new ArrayList<>();
+            for (int i = 0; i < head.last.p().length; i++) {
+                var n = head.last.prior().names().get(i);
+                targets.add(new HandBelief.Target(n.oracleId(), n.copies(), head.last.p()[i]));
+            }
+            long t0 = System.nanoTime();
+            shift = HandBelief.fit(targets, targets.isEmpty() ? 0 : hidden, HandBelief.UNIFORM).shift();
+            fitMs = (System.nanoTime() - t0) / 1e6;
+        }
+        StringBuilder b = new StringBuilder("#" + at + String.format(java.util.Locale.ROOT, "%d\t%.2f\t%.2f\t%.4f\t%d\t%d\t%s\t%s\t%d\n",
+            ms, head.ms, fitMs, shift, hidden, deals, deck(h, seat), deck(h, 1 - seat), real.getObservation().getGame().getTurn()));
+        String head0 = "C" + at;
+        if (own == null || own.getStepsCount() == 0) {
+            return b.append(head0).append("NONE\n").toString();
+        }
+        DecisionStep s = own.getSteps(0);
+        for (int i = 0; i < s.getCandidatesCount(); i++) {
+            CandidateStats c = i < s.getCandidateStatsCount() ? s.getCandidateStats(i) : CandidateStats.getDefaultInstance();
+            b.append(head0).append(s.getCandidates(i).getDone() ? -1 : s.getCandidates(i).getIndex()).append('\t')
+                .append(i == s.getChosen() ? 1 : 0).append('\t').append(c.getVisits()).append('\t')
+                .append(c.hasMeanValue() ? c.getMeanValue() : Float.NaN).append('\t')
+                .append(c.hasPrior() ? c.getPrior() : Float.NaN).append('\n');
+        }
+        return b.toString();
+    }
+}
