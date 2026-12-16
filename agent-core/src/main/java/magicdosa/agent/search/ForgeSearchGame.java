@@ -3216,7 +3216,15 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
                     || r.getType() == DecisionType.DECISION_TYPE_DECLARE_BLOCKERS)) {
                 pass = fit.size();
             }
-            return new SearchGame.Level(r.getType().name().replace("DECISION_TYPE_", ""), String.valueOf(ph.getPhase()),
+            // the root seat's draws this turn and its hand: what a draw adds to the node key (draw study 12-17)
+            Player me = copyGame.getRegisteredPlayers().get(rootSeat);
+            List<String> held = new ArrayList<>();
+            for (Card c : me.getCardsIn(ZoneType.Hand)) {
+                held.add(c.getName());
+            }
+            java.util.Collections.sort(held);
+            return new SearchGame.Level(r.getType().name().replace("DECISION_TYPE_", ""), ph.getPhase() + "~"
+                + me.getNumDrawnThisTurn() + "~" + Integer.toHexString(held.hashCode()),
                 ph.getTurn(), ph.getPlayerTurn() == copyGame.getRegisteredPlayers().get(rootSeat), copyGame.getStack().size(), pass);
         }
 
