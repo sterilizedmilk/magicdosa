@@ -212,19 +212,23 @@ def test_unmix_prior_option_changes_only_the_prior_the_target_reads(table):
     prior = pa.array([list(rng.normal(size=k).astype(np.float32)) for k in n_cand], type=pa.list_(pa.float32()))
     t = t.set_column(t.column_names.index("cand_prior"), "cand_prior", prior)
     rows = np.arange(t.num_rows)
-    base = finetune.batch(t, rows, target=finetune.completed_q_target())["targets"]["policy_target"]
-    assert "unmix_prior" not in finetune.completed_q_target()                  # default target dict unchanged
-    on = finetune.completed_q_target(unmix_prior=True)
-    assert on["unmix_prior"] and finetune.completed_q_target(unmix_prior=False) == finetune.completed_q_target()
+    keep = finetune.completed_q_target(unmix_prior=False)                       # the target before 12-17 (--keep-prior-mix)
+    base = finetune.batch(t, rows, target=keep)["targets"]["policy_target"]
+    on = finetune.completed_q_target()
+    assert on["unmix_prior"] is True and keep["unmix_prior"] is False          # unmixed is the default since 12-17
     for mix in (0.0, float("nan")):                                             # no mix recorded: the same target
         tm = t.set_column(t.column_names.index("search_prior_mix"), "search_prior_mix",
                           pa.array(np.full(t.num_rows, mix, np.float32)))
         assert np.array_equal(finetune.batch(tm, rows, target=on)["targets"]["policy_target"],
-                              finetune.batch(tm, rows, target=finetune.completed_q_target())["targets"]["policy_target"])
+                              finetune.batch(tm, rows, target=keep)["targets"]["policy_target"])
     t2 = t.set_column(t.column_names.index("search_prior_mix"), "search_prior_mix", pa.array(np.full(t.num_rows, 0.2, np.float32)))
-    off = finetune.batch(t2, rows, target=finetune.completed_q_target())["targets"]["policy_target"]
-    assert np.array_equal(off, base)                                            # the option off: today's target
-    assert not np.allclose(finetune.batch(t2, rows, target=on)["targets"]["policy_target"], base)
+    off = finetune.batch(t2, rows, target=keep)["targets"]["policy_target"]
+    assert not np.allclose(finetune.batch(t2, rows, target=on)["targets"]["policy_target"], off)
+    both = finetune.batch(t2, rows, target=on, both_priors=True)["targets"]      # the log's two variants, whichever trains
+    assert np.array_equal(both["policy_target_unmixed"], both["policy_target"])
+    assert np.array_equal(both["policy_target_mixed"], off)
+    assert np.array_equal(finetune.batch(t2, rows, target=keep, both_priors=True)["targets"]["policy_target_unmixed"],
+                          both["policy_target_unmixed"])
 
 
 def test_completed_q_leaves_shards_without_stats_value_only(table):
@@ -407,3 +411,26 @@ def test_reduced_budget_rows_add_nothing_to_the_policy_loss(table, config):
     # the value loss keeps every row
     assert mixed["n_value"] == everything["n_value"]
     assert torch.isclose(mixed["value"], everything["value"], atol=1e-5)
+
+
+def test_evaluate_logs_policy_and_both_target_entropies_per_decision_type(table, config):
+    """2026-12-17: every evaluation records, per decision type, the net's policy entropy and the completed-Q target's
+    entropy with the search's uniform prior mix removed and kept (the training log's way to see a target flatten)."""
+    torch = pytest.importorskip("torch")
+    from magicdosa.model import PlayNet
+    t, _, _ = _searched(table, np.full(table.num_rows, shards.STATUS_COMPLETED))
+    rng = np.random.default_rng(2)
+    prior = pa.array([list(rng.normal(size=k).astype(np.float32)) for k in shards.list_lengths(t, "cand_kind")],
+                     type=pa.list_(pa.float32()))
+    t = t.set_column(t.column_names.index("cand_prior"), "cand_prior", prior)
+    t = t.set_column(t.column_names.index("search_prior_mix"), "search_prior_mix", pa.array(np.full(t.num_rows, 0.2, np.float32)))
+    torch.manual_seed(0)
+    res = finetune.evaluate(PlayNet(config), t, np.arange(t.num_rows), finetune.completed_q_target())
+    per = res["entropy_per_type"]
+    assert per and all(v["rows"] >= 1 for v in per.values())
+    for v in per.values():
+        for k in ("policy_entropy", "target_entropy_unmixed", "target_entropy_mixed", "uniform_entropy"):
+            assert 0 <= v[k] <= v["uniform_entropy"] + 1e-6, (k, v)
+    assert any(abs(v["target_entropy_unmixed"] - v["target_entropy_mixed"]) > 1e-6 for v in per.values())
+    import json
+    json.dumps(res["entropy_per_type"])   # logged as JSON
