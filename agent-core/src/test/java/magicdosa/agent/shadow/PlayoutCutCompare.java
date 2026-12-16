@@ -234,6 +234,9 @@ public final class PlayoutCutCompare {
                 magicdosa.agent.search.IsMcts.FLOOR_BY_VALUE = v.mode().endsWith("+floor");
                 magicdosa.agent.search.IsMcts.BUDGET_TIMES = (int) number(v.mode(), '*');
                 magicdosa.agent.search.IsMcts.TREE_DEPTH = v.mode().contains("@") ? (int) number(v.mode(), '@') : 0;
+                magicdosa.agent.search.IsMcts.LOGIT_ROOT = v.mode().contains("+logit");
+                magicdosa.agent.search.IsMcts.LOGIT_TREE = v.mode().contains("+logittree");
+                magicdosa.agent.search.IsMcts.LOGIT_CLIP = v.mode().contains("%") ? number(v.mode(), '%') : 0.002;
                 magicdosa.agent.search.IsMcts.FLOOR_TIMES = number(v.mode(), '~');
                 magicdosa.agent.search.IsMcts.subChoiceQ(v.mode().contains("+sub"));
                 magicdosa.agent.search.IsMcts.NEAR_TIE = v.mode().contains("+ext") ? 2 : 0; // always goes on: cut later

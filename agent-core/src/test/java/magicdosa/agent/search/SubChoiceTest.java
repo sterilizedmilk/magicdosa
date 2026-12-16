@@ -94,6 +94,17 @@ class SubChoiceTest {
     }
 
     @Test
+    void theLogitScaleWidensGapsNearTheEndsOnly() {
+        IsMcts.LOGIT_CLIP = 0.002;
+        double mid = IsMcts.scale(0.505, true) - IsMcts.scale(0.495, true);
+        assertEquals(0.01 * 4, mid, 1e-4, "the floor's factor: the same share of it at one half");
+        assertTrue(IsMcts.scale(0.9975, true) - IsMcts.scale(0.9875, true) > 30 * mid);
+        assertEquals(IsMcts.scale(1, true), IsMcts.scale(0.999, true), "cut");
+        assertEquals(0.3, IsMcts.scale(0.3, false));
+        assertTrue(Double.isNaN(IsMcts.scale(Double.NaN, true)));
+    }
+
+    @Test
     void offIsTheSameSearch() {
         SearchGame g = new Compound(new double[] {0.3, 0.6, 0.5}, 0.1);
         String a = run(g, 9).toString();

@@ -600,6 +600,29 @@ public final class IsMcts {
      */
     public static volatile int TREE_DEPTH = Integer.getInteger("magicdosa.search.treeDepth", 0);
 
+    /**
+     * Prototype (2026-12-17 user question, default off): Q enters the scores as log(q / (1 - q)), at the root or in the
+     * tree below, so a small difference counts for more near 0 and 1. The floor is on the same scale, four times the
+     * plain one: the same width at q = 0.5 (d logit = d q / (q (1 - q))). q is cut to [{@link #LOGIT_CLIP}, 1 - clip]
+     * first: a cut and not a shrinkage by visits, which would move arms with few visits towards the middle and so set
+     * apart equal arms of unequal visits. Not recorded in SearchRun.
+     */
+    public static volatile boolean LOGIT_ROOT = Boolean.getBoolean("magicdosa.search.logitRoot");
+    public static volatile boolean LOGIT_TREE = Boolean.getBoolean("magicdosa.search.logitTree");
+    public static volatile double LOGIT_CLIP = Double.parseDouble(System.getProperty("magicdosa.search.logitClip", "0.002"));
+
+    static double scale(double q, boolean logit) {
+        if (!logit || Double.isNaN(q)) {
+            return q;
+        }
+        double x = Math.min(1 - LOGIT_CLIP, Math.max(LOGIT_CLIP, q));
+        return Math.log(x / (1 - x));
+    }
+
+    static double[] scale(double[] q, boolean logit) {
+        return logit ? java.util.Arrays.stream(q).map(x -> scale(x, true)).toArray() : q;
+    }
+
     /** Measurement only: after a search, every visited root action with {visits, mean, {@link SubChoice} value}. */
     public static volatile java.util.function.BiConsumer<String, double[]> SUB_TRACE;
 
@@ -755,8 +778,8 @@ public final class IsMcts {
                     lg[i] = x == null ? Double.NaN : x;
                 }
             }
-            double[] s = GumbelMath.sigmas(lg, n, q, rootValue, null, gumbel.cVisit(), gumbel.cScale(), gumbel.normalize(),
-                gumbel.qFloor() * floorScale);
+            double[] s = GumbelMath.sigmas(lg, n, scale(q, LOGIT_ROOT), scale(rootValue, LOGIT_ROOT), null, gumbel.cVisit(), gumbel.cScale(), gumbel.normalize(),
+                gumbel.qFloor() * floorScale * (LOGIT_ROOT ? 4 : 1));
             java.util.Map<String, Double> out = new java.util.HashMap<>();
             for (int i = 0; i < n.length; i++) {
                 out.put(edges.get(i).action, s[i]);
@@ -939,8 +962,8 @@ public final class IsMcts {
         for (int j = 0; j < visits.length; j++) {
             q[j] = visits[j] > 0 ? mean[j] : Double.NaN;
         }
-        double[] s = GumbelMath.sigmas(logits, visits, q, netValue, null, gm.cVisit(), gm.cScale(), gm.normalize(),
-            gm.qFloor() * valueScale * FLOOR_TIMES);
+        double[] s = GumbelMath.sigmas(logits, visits, scale(q, LOGIT_ROOT), scale(netValue, LOGIT_ROOT), null, gm.cVisit(), gm.cScale(), gm.normalize(),
+            gm.qFloor() * valueScale * FLOOR_TIMES * (LOGIT_ROOT ? 4 : 1));
         if (logits != null) {
             for (int j = 0; j < s.length; j++) {
                 s[j] += Double.isNaN(logits[j]) ? 0 : logits[j];
@@ -1214,8 +1237,8 @@ public final class IsMcts {
                 lg = logitsOf(node, keys); // null: the game gives no policy for this decision, uniform here
             }
             // v_mix from the node's network value (its visit-weighted mean without one), q_tilde over the sample's actions
-            double[] pi = GumbelMath.improvedPolicy(lg, n, q, node.netValue, null, gm.cVisit(), gm.cScale(),
-                gm.normalize(), gm.qFloorTree() * valueScale);
+            double[] pi = GumbelMath.improvedPolicy(lg, n, scale(q, LOGIT_TREE), scale(node.netValue, LOGIT_TREE), null, gm.cVisit(), gm.cScale(),
+                gm.normalize(), gm.qFloorTree() * valueScale * (LOGIT_TREE ? 4 : 1));
             List<Integer> top = new ArrayList<>();
             double best = Double.NEGATIVE_INFINITY;
             for (int j = 0; j < m; j++) {
