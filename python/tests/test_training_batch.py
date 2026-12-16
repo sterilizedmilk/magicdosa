@@ -66,6 +66,15 @@ def test_concat_uses_64_bit_list_offsets_and_batches_alike(table):
         assert np.array_equal(two[k][:len(v)], v), k
 
 
+def test_a_single_chunk_column_is_not_copied(table):
+    from magicdosa import imitation
+    both = imitation.concat([table, table])
+    for f in both.schema:
+        col = both.column(f.name)
+        assert col.num_chunks == 1
+        assert shards.one_chunk(col).buffers()[-1].address == col.chunk(0).buffers()[-1].address, f.name
+
+
 def test_vocab_sizes(table, tmp_path):
     sizes = shards.vocab_sizes(VOCAB)
     b = shards.make_batch(table)
