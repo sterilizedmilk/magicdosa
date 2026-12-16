@@ -24,3 +24,11 @@ lopsided matchup. A measurement only: never training, promotion, benchmark, hold
 - `league.write_schedule` refuses a schedule with a larger share of handicap matches than `selfplay.handicap_share_max`
   of league.json (default 0.0; the coordinator proposes 15% to the user). Schedule entries `(deck0, deck1, n0, n1)`
   carry the handicap; the hand-written measurement schedules pass their own cap.
+
+## Training on handicap games (2026-12-17, 특훈 round)
+
+`finetune --handicap-train` lets the handicap games into the TRAIN split only (every one of them; none in val, test or
+the holdout); without it they stay out of every split. Their forced mulligan rows keep their `mull_explored` mark, so no
+value or policy target is learned from them; the rest of such a game trains. The `start` event of the training log carries
+`handicap`: games, rows, share of the train rows, and the mulligan rows left out. The share cap of a schedule is the setting
+`selfplay.handicap_share_max` (0.50 for the 특훈 round, 0.15 for a second generation: set in that run's league.json).
