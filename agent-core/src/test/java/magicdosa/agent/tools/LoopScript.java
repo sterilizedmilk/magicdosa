@@ -30,6 +30,8 @@ public final class LoopScript implements Function<DecisionRequest, List<Integer>
     public int returns;
     public int asked;
     public String ended = "-";
+    /** After the laps the seat passes every priority (its value at the next turn start), not the policy head's play. */
+    public boolean thenPass;
 
     public LoopScript(int seat, int laps, ForgeSearchGame.Line line) {
         this.seat = seat;
@@ -90,6 +92,9 @@ public final class LoopScript implements Function<DecisionRequest, List<Integer>
             int go = continues(r);
             if (go < 0 || returns >= laps) {
                 ended = go < 0 ? "no loop arm" : "laps";
+                if (thenPass) {
+                    return pass(r);
+                }
                 line.scriptOver = true;
                 return null;
             }

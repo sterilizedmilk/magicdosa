@@ -159,7 +159,7 @@ public final class PlayoutCutCompare {
 
     /** Plays the assembled loop on (LoopScript) and, on the same deals, a pass: values per lap, then under policy play. */
     private static void loop(StringBuilder b, String head, magicdosa.agent.search.SearchGame g, DecisionRequest real, long seed,
-            int deals, int laps) {
+            int deals, int laps, boolean thenPass) {
         int go = magicdosa.agent.tools.LoopScript.continues(real);
         int pass = -1;
         for (int i = 0; i < real.getCandidatesCount(); i++) {
@@ -168,8 +168,9 @@ public final class PlayoutCutCompare {
         for (int arm : new int[] {go, pass}) {
             for (int i = 0; i < deals && arm >= 0; i++) {
                 ForgeSearchGame.Line l = new ForgeSearchGame.Line(2);
-                magicdosa.agent.tools.LoopScript script = new magicdosa.agent.tools.LoopScript(real.getSeat(), laps, l);
-                if (arm == go) {
+                magicdosa.agent.tools.LoopScript script = new magicdosa.agent.tools.LoopScript(real.getSeat(), arm == pass ? 0 : laps, l);
+                script.thenPass = thenPass;
+                if (arm == go || thenPass) {
                     l.script = script;
                 }
                 b.append(head).append(arm == go ? "loop" : "pass").append('\t').append(i).append('\t');
@@ -263,7 +264,7 @@ public final class PlayoutCutCompare {
                 if (v.mode().startsWith("loop-")) {
                     String[] l = v.mode().split("-");
                     magicdosa.agent.search.IsMcts.PROBE = (g, arms, seed) ->
-                        loop(extra, "@loop\t" + head, g, real, seed, Integer.parseInt(l[1]), Integer.parseInt(l[2]));
+                        loop(extra, "@loop\t" + head, g, real, seed, Integer.parseInt(l[1]), Integer.parseInt(l[2]), l.length > 3);
                 }
                 Map<String, double[]> subs = new java.util.TreeMap<>();
                 magicdosa.agent.search.IsMcts.SUB_TRACE = (a, x) -> extra.append("@q\t").append(head).append(a).append('\t')
