@@ -492,7 +492,7 @@ public final class BehaviorMetrics {
         return searched ? "search" : learnedPrior ? "network" : uniformPrior ? "random" : "delegated";
     }
 
-    private static String deck(LogHeader h, int seat) {
+    static String deck(LogHeader h, int seat) {
         return h.getPlayersList().stream().filter(p -> p.getSeat() == seat).map(p -> p.getDeckName()).findFirst().orElse("?");
     }
 
