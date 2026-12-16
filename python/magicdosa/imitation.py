@@ -103,30 +103,29 @@ def concat(tables: Sequence[pa.Table], consume: bool = False) -> pa.Table:
     for t in tables[1:]:
         if [shards.feature_names(t, g) for g in ("global", "token", "candidate")] != names:
             raise shards.VersionMismatch("feature names differ between imitation shards")
-    work = [t.replace_schema_metadata(None) for t in tables]
+    schema = tables[0].schema
+    # the chunks of every column, so that dropping a column's list frees its buffers (a table per input would keep them)
+    chunks = {f.name: [c for t in tables for c in t.column(f.name).chunks] for f in schema}
     if consume:
         tables.clear()
     fields, columns = [], []
-    for f in work[0].schema:
-        parts = [_large_list(t.column(f.name)) for t in work]
+    for f in schema:
+        parts = [_large_list(c) for c in chunks.pop(f.name)]
         if any(p.type != parts[0].type for p in parts):
             raise pa.ArrowInvalid(f"column {f.name} has different types between shards")
-        col = pa.chunked_array(parts, type=parts[0].type).combine_chunks()
+        col = pa.concat_arrays(parts)
         del parts
         fields.append(pa.field(f.name, col.type, f.nullable))
         columns.append(pa.chunked_array([col]))
-        if consume:
-            work = [t.drop_columns([f.name]) for t in work]
-        del col
     return pa.Table.from_arrays(columns, schema=pa.schema(fields, metadata=meta))
 
 
-def _large_list(column: pa.ChunkedArray) -> pa.ChunkedArray:
-    """The column as a large_list (64-bit offsets) when it is a list. A buffer of three self-play batches holds more
+def _large_list(array: pa.Array) -> pa.Array:
+    """The array as a large_list (64-bit offsets) when it is a list. A buffer of three self-play batches holds more
     than 2^31 feature values in one column, which a plain list's 32-bit offsets cannot combine into one chunk
     (ArrowInvalid: offset overflow while concatenating arrays, 12-16 gen1 arm training)."""
-    t = column.type
-    return column.cast(pa.large_list(t.value_field)) if pa.types.is_list(t) else column
+    t = array.type
+    return array.cast(pa.large_list(t.value_field)) if pa.types.is_list(t) else array
 
 
 # Column marking rows whose recorded answer is not the teacher's own choice (audit S4: the shadow Forge AI's chosen
