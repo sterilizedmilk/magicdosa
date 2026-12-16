@@ -94,10 +94,20 @@ public final class HeadToHead {
                 continue;
             }
             String[] f = t.split("\\s+");
-            if (f.length != 3) {
-                throw new IllegalArgumentException("h2hSchedule " + file + ": expected '<match> <deck0> <deck1>', got: " + line);
+            if (f.length != 3 && f.length != 5) {
+                throw new IllegalArgumentException("h2hSchedule " + file
+                    + ": expected '<match> <deck0> <deck1> [<forced mulligans seat 0> <forced mulligans seat 1>]', got: " + line);
             }
-            if (out.put(Integer.parseInt(f[0]), new String[] {f[1], f[2]}) != null) {
+            if (f.length == 5) {
+                for (int i = 3; i < 5; i++) {
+                    int n = Integer.parseInt(f[i]);
+                    if (n < 0 || n > 4) {
+                        throw new IllegalArgumentException("h2hSchedule " + file + ": forced mulligans " + n + " not in 0..4: " + line);
+                    }
+                }
+            }
+            // decks in [0], [1]; the optional handicap columns (forced mulligans of seat 0 and seat 1) in [2], [3]
+            if (out.put(Integer.parseInt(f[0]), f.length == 3 ? new String[] {f[1], f[2]} : new String[] {f[1], f[2], f[3], f[4]}) != null) {
                 throw new IllegalArgumentException("h2hSchedule " + file + ": match " + f[0] + " twice");
             }
         }
@@ -264,6 +274,12 @@ public final class HeadToHead {
                 @Override
                 public String[] decks(int match) {
                     return schedule == null ? null : schedule.get(match);
+                }
+
+                @Override
+                public int[] forcedMulligans(int match) {
+                    String[] d = schedule == null ? null : schedule.get(match);
+                    return d == null || d.length < 4 ? null : new int[] {Integer.parseInt(d[2]), Integer.parseInt(d[3])};
                 }
 
                 @Override

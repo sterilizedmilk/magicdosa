@@ -34,7 +34,11 @@ def metadata(table: pa.Table) -> Dict[str, str]:
     return {k.decode(): v.decode() for k, v in raw.items()}
 
 
-def read_shard(path: Path | str, protocols: Optional[Sequence[int]] = None) -> pa.Table:
+class HandicapShard(ValueError):
+    """A shard of a handicap mulligan measurement (meta forced_mulligans, 2026-12-17) given to a training or gate reader."""
+
+
+def read_shard(path: Path | str, protocols: Optional[Sequence[int]] = None, handicap_ok: bool = False) -> pa.Table:
     """One game's samples; refuses a shard whose versions differ from versions.py (design: 버전 검증).
     `protocols` lists further accepted protocol versions, for training on older shards whose tensors are the same
     (versions.COMPATIBLE_PROTOCOLS are always accepted): the encoder version must be versions.ENCODER_VERSION or one of
@@ -44,6 +48,9 @@ def read_shard(path: Path | str, protocols: Optional[Sequence[int]] = None) -> p
     with open(str(path), "rb") as f:          # read fully: a memory map keeps the file locked on Windows
         table = ipc.open_file(pa.BufferReader(f.read())).read_all()
     meta = metadata(table)
+    if not handicap_ok and any(n not in ("", "0") for n in meta.get("forced_mulligans", "").split(",")):
+        raise HandicapShard(f"{path}: a handicap mulligan game (forced_mulligans {meta['forced_mulligans']}): a measurement, "
+                            "never training, gate, promotion, benchmark or holdout data")
     accepted = ({str(versions.PROTOCOL_VERSION)} | {str(p) for p in versions.COMPATIBLE_PROTOCOLS}
                 | {str(p) for p in (protocols or ())})
     if meta.get("protocol_version") not in accepted:

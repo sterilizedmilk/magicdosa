@@ -1140,6 +1140,8 @@ def test_budget_randomization_is_refused_outside_self_play(lg, tmp_path, monkeyp
         with pytest.raises(SystemExit, match="self-play only"):
             league.check_full_budget([{"run": "x", "props": [p]}], "gate")
     league.check_full_budget([{"run": "x", "props": ["-Dmagicdosa.search.gumbelNoise=true"]}], "gate")
+    with pytest.raises(SystemExit, match="handicap"):
+        league.check_full_budget([{"run": "x", "props": ["-Dmagicdosa.agentJvmArgs=-Dmagicdosa.handicapMulligan=true"]}], "promotion")
     assert all(not league.budget_random_props(p["props"]) for p in league.plan(lg, "gen4", tmp_path / "runs"))
     monkeypatch.setattr(league, "COMMON", league.COMMON + [on[0]])
     with pytest.raises(SystemExit, match="promotion and benchmark run .*self-play only"):

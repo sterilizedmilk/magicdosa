@@ -486,6 +486,11 @@ public final class LiveShadow implements ShadowGame.Live {
     }
 
     @Override
+    public int forcedMulligans(int seat) {
+        return seat >= 0 && seat < hello.getForcedMulligansCount() ? hello.getForcedMulligans(seat) : 0;
+    }
+
+    @Override
     public magicdosa.agent.search.SearchConfig search() {
         return searchConfig;
     }

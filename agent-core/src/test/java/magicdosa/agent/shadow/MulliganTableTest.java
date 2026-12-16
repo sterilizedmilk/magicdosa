@@ -212,6 +212,25 @@ class MulliganTableTest {
         }
     }
 
+    /** Handicap mulligans (2026-12-17): the seat takes the owed mulligans, also at four cards, recorded as explored. */
+    @Test
+    void aForcedMulliganIsTakenWhateverTheValuesAndRecordedAsExplored() {
+        Evaluator net = new Lands();
+        for (int forced = 0; forced <= 4; forced++) {
+            for (int taken = 0; taken <= 3; taken++) {
+                DecisionRequest r = request(3, taken, 5, "x", 0);
+                PregameValue pv = new PregameValue(net);
+                pv.forcedMulligans(forced);
+                var resp = pv.decide(r);
+                boolean keep = r.getCandidates(resp.getChosen(0)).getKeep();
+                var mv = resp.getSteps(0).getDiagnostics().getMulligan();
+                assertEquals(taken >= forced, keep, "forced " + forced + ", taken " + taken);
+                assertEquals(taken < forced, mv.getExplored(), "a forced mulligan is recorded as explored");
+                assertFalse(Double.isNaN(resp.getSteps(0).getDiagnostics().getValue()), "forced " + forced + ", taken " + taken);
+            }
+        }
+    }
+
     /** The two cards' characteristics, as the shadow game's cards give them (PregameValue.cardsOf). */
     static final java.util.Map<String, magicdosa.protocol.v1.Characteristics> CARDS = java.util.Map.of(
         "land", magicdosa.protocol.v1.Characteristics.newBuilder().setName("Land").addTypes("Land").build(),

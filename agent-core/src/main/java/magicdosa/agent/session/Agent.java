@@ -73,6 +73,9 @@ public final class Agent {
         (ok ? shardsWritten : shardErrors).incrementAndGet();
     }
 
+    /** Switch of the handicap mulligan measurement (2026-12-17): without it a Hello with forced mulligans is refused. */
+    static final boolean HANDICAP_MULLIGAN = Boolean.getBoolean("magicdosa.handicapMulligan");
+
     /** Accepts the game only when every version matches and the hello is complete; never plays on otherwise. */
     public HelloReply hello(Hello hello) {
         String reason = check(hello);
@@ -108,6 +111,20 @@ public final class Agent {
         }
         if (h.getAgentSeatsCount() == 0) {
             return "no agent seats";
+        }
+        if (h.getForcedMulligansList().stream().anyMatch(n -> n != 0)) {
+            // handicap mulligans (2026-12-17) are a measurement: only an agent-core started for one takes the game, so
+            // the league's promotion, benchmark, holdout and gates (which never set the switch) refuse it
+            if (!HANDICAP_MULLIGAN) {
+                return "forced mulligans " + h.getForcedMulligansList() + " need -Dmagicdosa.handicapMulligan=true (a measurement, never "
+                    + "a gate, promotion, benchmark, holdout or training game)";
+            }
+            if (h.getForcedMulligansCount() != 2 || h.getForcedMulligansList().stream().anyMatch(n -> n > 4)) {
+                return "forced mulligans " + h.getForcedMulligansList() + ": two seats, each 0..4";
+            }
+            if (!magicdosa.agent.shadow.PregameValue.on()) {
+                return "forced mulligans are taken by the mulligan decision of -Dmagicdosa.pregame.valueNetwork=true";
+            }
         }
         return null;
     }

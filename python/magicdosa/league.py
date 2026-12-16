@@ -1541,6 +1541,9 @@ def check_full_budget(runs: Sequence[Dict], what: str) -> None:
         if bad:
             raise SystemExit(f"{what} run {r.get('run')}: exploration mulligans are for self-play only, refused: "
                              + " ".join(bad))
+        bad = [p for p in r.get("props", []) if "handicapMulligan" in p or "forcedMulligans" in p]
+        if bad:
+            raise SystemExit(f"{what} run {r.get('run')}: handicap mulligans are a measurement, refused: " + " ".join(bad))
         bad = sideboard_props(r.get("props", []))
         if bad:
             raise SystemExit(f"{what} run {r.get('run')}: random sideboarding is for self-play only, refused: "

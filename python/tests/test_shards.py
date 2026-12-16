@@ -203,3 +203,22 @@ def test_an_exploration_mulligans_row_is_not_a_value_target():
     assert not rows[i] and not shards.policy_target_rows(t)[i]
     others = np.arange(n) != i
     assert (rows[others] == before[others]).all()
+
+
+def test_handicap_mulligan_shards_are_never_read_as_training_data(tmp_path):
+    """Shards of a handicap mulligan measurement (meta forced_mulligans, 2026-12-17) are refused by every reader that does not
+    ask for them; an empty or all-zero handicap is no handicap."""
+    table = shards.read_shard(SAMPLE)
+    for value, refused in (("", False), ("0,0", False), ("0,3", True), ("2,0", True)):
+        meta = dict(table.schema.metadata)
+        meta[b"forced_mulligans"] = value.encode()
+        path = tmp_path / f"h{value or 'none'}.arrow".replace(",", "_")
+        with pa.OSFile(str(path), "wb") as sink:
+            with ipc.new_file(sink, table.schema.with_metadata(meta)) as writer:
+                writer.write_table(table)
+        if refused:
+            with pytest.raises(shards.HandicapShard):
+                shards.read_shard(path)
+            assert shards.read_shard(path, handicap_ok=True).num_rows == table.num_rows
+        else:
+            assert shards.read_shard(path).num_rows == table.num_rows
