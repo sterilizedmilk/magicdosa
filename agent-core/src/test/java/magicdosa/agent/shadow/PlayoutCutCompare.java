@@ -185,6 +185,11 @@ public final class PlayoutCutCompare {
                 return search.apply(real);
             }
             DecisionResponse played = null;
+            StringBuilder state = new StringBuilder("@state\t" + game + "\t" + real.getDecisionId() + "\t" + seat);
+            for (var p : real.getObservation().getPlayersList()) { // seat:cards in hand:life
+                state.append('\t').append(p.getSeat()).append(':').append(p.getHandSize()).append(':').append(p.getLife());
+            }
+            write(out, state.append('\n').toString());
             for (Variant v : variants) {
                 ForgeSearchGame.TURN_PLAYOUT_MAX_REQUESTS = v.cap();
                 ForgeSearchGame.TURN_PLAYOUT_CUT_QUIET = v.mode().startsWith("quiet");
