@@ -1386,6 +1386,16 @@ def test_mix_schedule_pairs_matches_and_follows_the_weights_in_every_prefix():
         league.mix_schedule(DECKS, {league.matchup_key(x, y): 0 for x, y in league.all_matchups(DECKS)}, 10, 1)
 
 
+def test_h2h_costs_file_goes_to_mixed_runs_only_when_set(lg, tmp_path):
+    _mode_all(lg)
+    promo = [x for x in league.plan(lg, "gen4", tmp_path / "runs") if league.is_promotion_run(x)][0]
+    assert not [x for x in promo["props"] if x.startswith("-Dmagicdosa.h2hCosts=")]   # unset: queue in number order
+    costs = tmp_path / "costs.txt"
+    lg.config["h2h_costs"] = str(costs)
+    promo = [x for x in league.plan(lg, "gen4", tmp_path / "runs") if league.is_promotion_run(x)][0]
+    assert f"-Dmagicdosa.h2hCosts={costs.as_posix()}" in promo["props"]
+
+
 def test_single_mode_plans_stay_the_izzet_mirror(lg, tmp_path):
     p = league.plan(lg, "gen4", tmp_path / "runs")
     assert all(_schedule(x) is None and not x.get("mix") for x in p)

@@ -480,7 +480,7 @@ class Loop:
             decks_of[name] = groups[0][:2]
             unit_props[name] = list(budget) + [
                 f"-Dmagicdosa.h2hThreads={max(1, min(self.cfg['parallel']['threads'], len(piece)))}",
-                f"-Dmagicdosa.h2hSchedule={f}"]
+                f"-Dmagicdosa.h2hSchedule={f}"] + league.h2h_costs_props(self.lg)
             first += len(piece)
         return first
 

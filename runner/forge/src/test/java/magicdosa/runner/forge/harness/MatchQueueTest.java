@@ -26,7 +26,7 @@ class MatchQueueTest {
     @Test
     void longestMatchupsComeFirstAndEqualCostsKeepTheirNumbers(@TempDir Path dir) throws Exception {
         Path costs = dir.resolve("costs.txt");
-        Files.writeString(costs, "# deck0 deck1 minutes\nA.dck A.dck 37\nA.dck B.dck 12\nB.dck B.dck 5\n");
+        Files.writeString(costs, "# deck0 deck1 minutes\nA.dck A.dck 37.0  # n=87\nA.dck B.dck 12\nB.dck B.dck 5 # n=2\n");
         Map<Integer, String[]> schedule = Map.of(0, new String[] {"B.dck", "B.dck"}, 1, new String[] {"B.dck", "A.dck"},
             2, new String[] {"A.dck", "A.dck"}, 3, new String[] {"B.dck", "B.dck"}, 4, new String[] {"A.dck", "B.dck"});
         // 2 (37), then 1 and 4 (12, either seat order, number order), then 0 and 3 (5)

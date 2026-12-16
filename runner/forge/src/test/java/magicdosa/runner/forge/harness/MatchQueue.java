@@ -38,8 +38,9 @@ final class MatchQueue {
         if (costFile != null && !costFile.isBlank()) {
             try {
                 for (String line : Files.readAllLines(Path.of(costFile))) {
-                    String t = line.strip();
-                    if (t.isEmpty() || t.startsWith("#")) {
+                    int hash = line.indexOf('#');   // "# n=87" after a line's numbers is a note
+                    String t = (hash < 0 ? line : line.substring(0, hash)).strip();
+                    if (t.isEmpty()) {
                         continue;
                     }
                     String[] f = t.split("\\s+");
