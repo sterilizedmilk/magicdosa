@@ -594,6 +594,12 @@ public final class IsMcts {
     public static volatile double NEAR_TIE = Double.parseDouble(System.getProperty("magicdosa.search.nearTie", "0"));
     public static volatile int EXTEND_TIMES = Integer.getInteger("magicdosa.search.nearTieBudget", 4);
 
+    /**
+     * Prototype (2026-12-17 user request, default 0 off): a walk adds nodes until it is this many tree decisions long
+     * (the root included) in place of one node per walk. Not recorded in SearchRun.
+     */
+    public static volatile int TREE_DEPTH = Integer.getInteger("magicdosa.search.treeDepth", 0);
+
     /** Measurement only: after a search, every visited root action with {visits, mean, {@link SubChoice} value}. */
     public static volatile java.util.function.BiConsumer<String, double[]> SUB_TRACE;
 
@@ -1083,6 +1089,18 @@ public final class IsMcts {
                 Edge last = path.get(path.size() - 1);
                 String key = d.seat() + "|" + d.infoKey();
                 node = last.next.get(key);
+                boolean fresh = node == null && path.size() < TREE_DEPTH && config.gumbel() != null && !LazyHand.ON;
+                if (fresh) {
+                    // prototype: the walk goes on through new nodes until it is TREE_DEPTH decisions long
+                    node = new Node(d.seat(), d.continuation());
+                    node.completes = d.completes();
+                    last.next.put(key, node);
+                    nodes[0]++;
+                    added++;
+                    if (d.seat() == root.seat) {
+                        return take(node, d, sampleNew(node, d));
+                    }
+                }
                 if (node == null && added > 0) {
                     // a walk adds one node: after a new pass-only node the next missing node ends the walk unexpanded
                     outOfTree = true;
@@ -1109,6 +1127,34 @@ public final class IsMcts {
             }
             int pick = node == root && forcedRoot != null ? forced(node, d.actions())
                 : config.gumbel() != null ? gumbelSelect(node, d) : select(node, d.actions());
+            return take(node, d, pick);
+        }
+
+        /**
+         * {@link #TREE_DEPTH}: an own decision met for the first time is drawn from the policy with the root's uniform mix,
+         * not its most probable action: a walk along the policy's habit would be a policy playout, not a deeper tree.
+         */
+        private int sampleNew(Node node, SearchGame.Decision d) {
+            List<String> actions = d.actions();
+            for (String a : actions) {
+                node.edges.computeIfAbsent(a, x -> new Edge(x, rng.nextLong())).available++;
+            }
+            float[] p = d.priors() == null ? null : d.priors().get();
+            if (p != null) {
+                mergeLogits(node, actions, p);
+            }
+            double mix = p == null ? 1 : config.gumbel().priorMix();
+            double at = rng.nextDouble();
+            for (int i = 0; i < actions.size(); i++) {
+                at -= mix / actions.size() + (p == null ? 0 : (1 - mix) * p[i]);
+                if (at < 0) {
+                    return i;
+                }
+            }
+            return actions.size() - 1;
+        }
+
+        private int take(Node node, SearchGame.Decision d, int pick) {
             path.add(node.edges.get(d.actions().get(pick)));
             pathNodes.add(node);
             if (SIM_TRACE != null) {

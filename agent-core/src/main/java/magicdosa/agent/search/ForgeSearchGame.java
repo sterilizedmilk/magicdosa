@@ -352,6 +352,19 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
         /** With a script: "opponent's life:own life:value" at each own priority with an empty stack. */
         public final List<String> states = new ArrayList<>();
 
+        /**
+         * Answers every request of the copy, the root's included, with the copy and its session at hand (PlayOn); null: the
+         * policy head answers. {@link #stop} ends the walk at the next request.
+         */
+        public Player player;
+        public boolean stop;
+        /** The copy's log records (its requests, answers and events), for {@link #player}. */
+        public LogSink sink;
+
+        public interface Player {
+            List<Integer> answer(DecisionRequest r, Game copy, ForgeGameSession session);
+        }
+
         public Line(int turns) {
             this.turns = turns;
         }
@@ -1761,7 +1774,7 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
     private double play(Game copy, Chooser chooser, SplittableRandom rng) {
         Client client = new Client(chooser, rng.split());
         ForgeGameSession s = new ForgeGameSession(copy, matchId, gameNumber, decks, gamesWon.clone(), Set.of(0, 1), client,
-            keys, LogSink.DISCARD, Mode.MODE_TRAINING, copySessionSeed(rng.nextLong()));
+            keys, LINE.get() != null && LINE.get().sink != null ? LINE.get().sink : LogSink.DISCARD, Mode.MODE_TRAINING, copySessionSeed(rng.nextLong()));
         client.session = s;
         client.copyGame = copy;
         // a copy answers as the shadow's record does (an older record never asked payUnlessCost), so the steps from the
@@ -3439,6 +3452,14 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
                 count("asked " + r.getType().name().replace("DECISION_TYPE_", "")); // P3: no longer delegated here
             }
             SelectionConstraints c = r.getConstraints();
+            if (line != null && line.player != null) {
+                if (line.stop) {
+                    leafValue = 0.5;
+                    throw new LeafReached();
+                }
+                List<Integer> played = c.getMax() > 0 ? line.player.answer(r, copyGame, session) : List.of();
+                return played != null ? out.addAllChosen(played).build() : fastAnswer(r, out, "policy");
+            }
             if (!isRoot && line != null && line.script != null && !line.scriptOver && c.getMax() > 0) {
                 if (r.getSeat() == rootSeat && r.getType() == DecisionType.DECISION_TYPE_PRIORITY && copyGame.getStack().isEmpty()) {
                     line.states.add(r.getObservation().getPlayers(1 - rootSeat).getLife() + ":"
