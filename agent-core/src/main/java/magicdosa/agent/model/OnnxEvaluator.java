@@ -43,7 +43,6 @@ public final class OnnxEvaluator implements Evaluator {
     private final Map<String, String> metadata;
     /** Whether the model exports {@code match_value} (model 5, a network trained with the match-result head). */
     private final boolean matchOutput;
-    private final boolean stateOutput;
 
     public OnnxEvaluator(Path model, Encoder encoder) {
         this.encoder = encoder;
@@ -67,7 +66,6 @@ public final class OnnxEvaluator implements Evaluator {
                 throw new ModelMismatch("model outputs " + session.getOutputNames() + ", expected policy_logits, value");
             }
             matchOutput = session.getOutputNames().contains(MATCH_OUTPUT);
-            stateOutput = session.getOutputNames().contains(STATE_OUTPUT);
         } catch (RuntimeException e) {
             close();
             throw e;
@@ -142,7 +140,6 @@ public final class OnnxEvaluator implements Evaluator {
         float[] logits;
         float value;
         double match = Double.NaN;
-        float[] state = null;
         Map<String, OnnxTensor> in = new HashMap<>();
         try {
             int tw = Encoder.TOKEN.size(), cw = Encoder.CANDIDATE.size();
@@ -182,9 +179,6 @@ public final class OnnxEvaluator implements Evaluator {
                 if (matchOutput) {
                     match = ((float[]) value(r, MATCH_OUTPUT))[0];
                 }
-                if (stateOutput) {
-                    state = ((float[][]) value(r, STATE_OUTPUT))[0];
-                }
             }
         } catch (OrtException ex) {
             throw new IllegalStateException("inference failed: " + ex.getMessage(), ex);
@@ -194,13 +188,11 @@ public final class OnnxEvaluator implements Evaluator {
         if (logits.length != x.candidates) {
             throw new IllegalStateException("policy over " + logits.length + " candidates, the step has " + x.candidates);
         }
-        return new Evaluation(softmax(logits), Math.min(1, Math.max(0, value)), clamp(match), state);
+        return new Evaluation(softmax(logits), Math.min(1, Math.max(0, value)), clamp(match));
     }
 
     /** The {@code match_value} output's name (model 5, docs/match-value.md). */
     public static final String MATCH_OUTPUT = "match_value";
-    /** The optional {@code state} output's name: the pooled observation, which the stop net reads (docs/stop-net.md). */
-    public static final String STATE_OUTPUT = "state";
 
     @Override
     public boolean hasMatchValue() {

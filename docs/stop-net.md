@@ -41,7 +41,8 @@ deeper line as a reason to end. Before building it, the traced combo positions h
 - `-Dmagicdosa.search.stopNetThreshold`: a simulation is valued where the predicted change is below it (default: the file's).
 - `-Dmagicdosa.search.stopNetMaxRequests`: request guard (200), counted apart from the net's own stops.
 - It needs the policy turn playout without a request cap; agent-core refuses to start otherwise.
-- The net may read the play network's summary of the state, the optional output `state` of the play model file.
+- It reads only its own 54 inputs. The play network's summary of the state was tried as 128 more (12-17) and did not help
+  (held-out AUC .771 without, .762 with), so the play model file is unchanged.
 
 Recorded in `SearchRun` (protocol 55): the model and its hash, threshold, guard, and how many playouts ended at the net's
 word, at the guard and by themselves. Counts by kind of position are under `stop net:` in the search statistics.

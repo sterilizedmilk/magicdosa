@@ -16,16 +16,10 @@ public interface Evaluator extends AutoCloseable {
      * @param value      P(win) of the request's deciding seat, in [0, 1]
      * @param matchValue P(the deciding seat wins the Bo3 match) of the match-result head (model 5,
      *                   docs/match-value.md), in [0, 1]; NaN when the model has no such head
-     * @param state      the network's summary of the observation, for the stop net (docs/stop-net.md); null unless the
-     *                   model file has the optional output {@code state}
      */
-    record Evaluation(float[] priors, double value, double matchValue, float[] state) {
+    record Evaluation(float[] priors, double value, double matchValue) {
         public Evaluation(float[] priors, double value) {
-            this(priors, value, Double.NaN, null);
-        }
-
-        public Evaluation(float[] priors, double value, double matchValue) {
-            this(priors, value, matchValue, null);
+            this(priors, value, Double.NaN);
         }
     }
 
