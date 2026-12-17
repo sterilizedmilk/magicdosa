@@ -128,6 +128,10 @@ class ShadowStateCensusTest {
         // ones that hold the old game (ShadowSearchBridge.rebuilt: the anchor copy, the previous search's tree and copy)
         rows(On.KEPT, Rebuilt.KEPT, "ShadowSearchBridge.anchorAt", "ShadowSearchBridge.anchorRecoveries", "ShadowSearchBridge.anchorSeq",
             "ShadowSearchBridge.reusePrevTurn", "ShadowSearchBridge.reusePrevRecoveries");
+        // the anchor's turn, step and kind: set with anchorGame (anchored) and read only while it is valid, which the
+        // recovery counter (recovery 1) and the rebuild (anchorGame let go) already end
+        rows(On.KEPT, Rebuilt.KEPT, "ShadowSearchBridge.anchorTurn", "ShadowSearchBridge.anchorPhase",
+            "ShadowSearchBridge.anchorUnasked");
         rows(On.KEPT, Rebuilt.SET, "ShadowSearchBridge.anchorGame", "ShadowSearchBridge.reusePrev", "ShadowSearchBridge.justSearched",
             "ShadowSearchBridge.justSearchedGame");
         // subtree carry-over: the previous search, invalidated by the turn and the recovery counters it is compared
