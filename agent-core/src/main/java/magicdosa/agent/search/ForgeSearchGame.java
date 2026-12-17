@@ -1699,6 +1699,13 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
         };
     }
 
+    /**
+     * Draw study 2026-12-17, measurement only, off in production: each simulation notes the root seat's draws and the
+     * network's value before and after the first one ({@link #drawNote}; one search thread). Costs extra evaluations.
+     */
+    public static volatile boolean DRAW_NOTES;
+    public static volatile String drawNote = "";
+
     private double play(Game copy, Chooser chooser, SplittableRandom rng) {
         Client client = new Client(chooser, rng.split());
         ForgeGameSession s = new ForgeGameSession(copy, matchId, gameNumber, decks, gamesWon.clone(), Set.of(0, 1), client,
@@ -1807,6 +1814,9 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
                     + root.getObservation().getGame().getStep() + (copy.isGameOver() ? " (game over)" : " (horizon)")
                     + (root.getObservation().getStackCount() > 0 ? " stack" : ""));
                 return 0.5; // the walk reports it: the root decision was never asked
+            }
+            if (DRAW_NOTES) {
+                drawNote = client.drawNote();
             }
             if (client.combatPlayout) {
                 count("combat leaf: " + (client.leafValue != null ? "valued after combat" : copy.isGameOver() ? "game over"
@@ -3202,6 +3212,49 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
             }
         }
 
+        /** {@link #DRAW_NOTES}: the root seat's library at the root, its draws so far, and the network's value around the first. */
+        private Set<Integer> rootLibrary;
+        private int drawn;
+        private int drawnAt;
+        private double beforeDraw = Double.NaN;
+        private double afterDraw = Double.NaN;
+
+        private void noteDraws(int askedSeat) {
+            Player me = copyGame.getRegisteredPlayers().get(rootSeat);
+            if (rootLibrary == null) {
+                rootLibrary = new java.util.HashSet<>();
+                for (Card c : me.getCardsIn(ZoneType.Library)) {
+                    rootLibrary.add(c.getId());
+                }
+                drawnAt = me.getNumDrawnThisTurn();
+            }
+            int now = me.getNumDrawnThisTurn();
+            drawn += now >= drawnAt ? now - drawnAt : now; // the count starts again each turn
+            drawnAt = now;
+            if (askedSeat < 0) {
+                return; // the end of the simulation
+            }
+            if (drawn == 0 && !copyGame.getStack().isEmpty()) {
+                beforeDraw = seatValue(session, copyGame, rootSeat, askedSeat, null, "draw note");
+            } else if (drawn > 0 && Double.isNaN(afterDraw)) {
+                afterDraw = seatValue(session, copyGame, rootSeat, askedSeat, null, "draw note");
+            }
+        }
+
+        /** draws / value before the first draw / after it / the cards that left the library for the hand or play. */
+        private String drawNote() {
+            noteDraws(-1);
+            List<String> left = new ArrayList<>();
+            for (Card c : copyGame.getCardsInGame()) {
+                if (c.getOwner() == copyGame.getRegisteredPlayers().get(rootSeat) && rootLibrary.contains(c.getId())
+                        && !c.isInZone(ZoneType.Library)) {
+                    left.add(c.getName() + "@" + (c.getZone() == null ? "?" : c.getZone().getZoneType().name().charAt(0)));
+                }
+            }
+            java.util.Collections.sort(left);
+            return String.format(java.util.Locale.ROOT, "%d/%.5f/%.5f/%s", drawn, beforeDraw, afterDraw, String.join("|", left));
+        }
+
         /** Measurement only ({@link IsMcts#LEVELS}): what this tree decision is. */
         private SearchGame.Level level(DecisionRequest r, List<Integer> fit, List<Integer> chosen, boolean doneAllowed) {
             PhaseHandler ph = copyGame.getPhaseHandler();
@@ -3237,6 +3290,9 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
             }
             if (leafValue != null) {
                 throw new LeafReached(); // asked again after Forge caught it: keep stopping
+            }
+            if (DRAW_NOTES && askedRoot) {
+                noteDraws(r.getSeat());
             }
             DecisionResponse.Builder out = DecisionResponse.newBuilder().setGameId(r.getGameId()).setDecisionId(r.getDecisionId());
             if (combatPlayout && !valueNext && !inCombat(copyGame.getPhaseHandler())) {
@@ -3310,6 +3366,9 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
             }
             boolean isRoot = !askedRoot;
             askedRoot = true;
+            if (DRAW_NOTES) {
+                noteDraws(-1); // the library at the root
+            }
             if (isRoot && CHECK_ROOT_OBSERVATION) {
                 checkRootObservation(r);
             }

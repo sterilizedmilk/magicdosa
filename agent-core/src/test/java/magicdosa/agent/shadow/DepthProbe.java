@@ -138,7 +138,16 @@ public final class DepthProbe {
             DecisionResponse played = null;
             List<Variant> order = new ArrayList<>(variants); // rotated per root, so no setting always runs first
             java.util.Collections.rotate(order, (int) Long.remainderUnsigned(real.getSeed(), variants.size()));
+            int gate = Integer.getInteger("drawGate", 0); // > 0: go on past the first setting only with this many drawing simulations
+            if (gate > 0) {
+                order = variants;
+            }
+            ForgeSearchGame.DRAW_NOTES = gate > 0;
+            int[] drawing = new int[1];
             for (Variant v : order) {
+                if (gate > 0 && v != variants.get(0) && drawing[0] < gate) {
+                    break;
+                }
                 IsMcts.LEVELS = true;
                 IsMcts.THROUGH_PASS = v.pass();
                 IsMcts.THROUGH_SUB = v.sub();
@@ -147,7 +156,14 @@ public final class DepthProbe {
                 ForgeSearchGame.HORIZON_PROBE = v.horizon();
                 StringBuilder sims = new StringBuilder();
                 String head = "S" + game + "\t" + real.getDecisionId() + "\t" + v.name() + "\t";
-                IsMcts.LEVEL_TRACE = t -> sims.append(head).append(sim(t)).append('\n');
+                IsMcts.LEVEL_TRACE = t -> {
+                    sims.append(head).append(sim(t));
+                    if (gate > 0) {
+                        sims.append("\t=").append(ForgeSearchGame.drawNote);
+                        drawing[0] += ForgeSearchGame.drawNote.startsWith("0/") ? 0 : 1;
+                    }
+                    sims.append('\n');
+                };
                 Map<String, Integer> before = new HashMap<>(shadow.stats().search);
                 ShadowGame.FOLLOW_OWN = null;
                 long c0 = cpu();
