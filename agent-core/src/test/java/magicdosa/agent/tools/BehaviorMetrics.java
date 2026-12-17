@@ -84,6 +84,9 @@ public final class BehaviorMetrics {
     public static final class Tally {
         public int games;
         public int wins;
+        public int timeLimit;           // games ended by the match clock (TIME), no winner (2026-12-17)
+        public int timeLimitAhead;      // ... where the seat was ahead / behind by the seats' last values (MatchMetrics.lead)
+        public int timeLimitBehind;
         public int killKnownGames;      // games whose log carries kill_check (protocol 17+)
         public int killTurns;
         public int killTurnsApproximate;
@@ -118,6 +121,9 @@ public final class BehaviorMetrics {
         void add(Tally o) {
             games += o.games;
             wins += o.wins;
+            timeLimit += o.timeLimit;
+            timeLimitAhead += o.timeLimitAhead;
+            timeLimitBehind += o.timeLimitBehind;
             killKnownGames += o.killKnownGames;
             killTurns += o.killTurns;
             killTurnsApproximate += o.killTurnsApproximate;
@@ -199,6 +205,12 @@ public final class BehaviorMetrics {
             t.games = 1;
             boolean won = over.hasWinnerSeat() && over.getWinnerSeat() == seat;
             t.wins = won ? 1 : 0;
+            if (MatchMetrics.timeLimit(over.getReason())) {
+                String lead = MatchMetrics.lead(MatchMetrics.lastValues(records), seat);
+                t.timeLimit = 1;
+                t.timeLimitAhead = lead.equals("ahead") ? 1 : 0;
+                t.timeLimitBehind = lead.equals("behind") ? 1 : 0;
+            }
             t.turns = over.getTurns();
             t.killKnownGames = h.getProtocolVersion() >= 17 ? 1 : 0;
             boolean searched = false;
@@ -517,7 +529,9 @@ public final class BehaviorMetrics {
         String confident = t.confidentGames == 0 ? "-" : String.format(Locale.ROOT, "%.1f (%d, %.0f%%)",
             (double) t.confidentTurnsToEnd / t.confidentGames, t.confidentGames, 100.0 * t.confidentWins / t.confidentGames);
         return "| " + matchup + " | " + mode + " | " + t.games + " | "
-            + String.format(Locale.ROOT, "%.1f", 100.0 * t.wins / Math.max(1, t.games)) + " | " + kill + " | "
+            + String.format(Locale.ROOT, "%.1f", 100.0 * t.wins / Math.max(1, t.games))
+            + (t.timeLimit == 0 ? "" : String.format(Locale.ROOT, " (time limit %d: ahead %d, behind %d)", t.timeLimit,
+                t.timeLimitAhead, t.timeLimitBehind)) + " | " + kill + " | "
             + share(t.freeMissed, t.freeCombats) + (t.freeLostCombats == 0 ? "" : "; lost or crack-back "
                 + share(t.freeLostMissed, t.freeLostCombats)) + " | " + share(t.landMissed, t.landTurns) + " | "
             + share(t.passed, t.priorityChoices) + " | "
