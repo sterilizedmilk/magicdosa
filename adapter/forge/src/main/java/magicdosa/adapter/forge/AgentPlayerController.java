@@ -324,6 +324,7 @@ public class AgentPlayerController extends ObservedAiController {
         if (actions.isEmpty() && !askWhenOnlyPass()) {
             priorityWindow.clearPriorityRefusals();
             session.stats().autoPass();
+            session.autoPassed(player);
             session.action(player, true, b -> b.setPassPriority(PassPriority.newBuilder().setSeat(session.seat(player))));
             return null;
         }
@@ -1636,6 +1637,7 @@ public class AgentPlayerController extends ObservedAiController {
         }
         ForgeGameSession.Asked asked;
         SpellAbility wasTargeting = session.targeting(s); // what the request's targets are for (encoder 10 item 1)
+        session.askingMethod = "chooseNewTargetsFor"; // as Asking.decide sets it (the shadow's per-method switches)
         try {
             asked = session.resolveDelegation(
                 session.ask(decider, player, DecisionType.DECISION_TYPE_TARGET, candidates, c, ctx.build(), List.of()),
@@ -1651,6 +1653,7 @@ public class AgentPlayerController extends ObservedAiController {
                 }, "chooseNewTargetsFor");
         } finally {
             session.targeting(wasTargeting);
+            session.askingMethod = "";
         }
         if (!asked.ok()) {
             session.record(asked, List.of(), "chooseNewTargetsFor", true, asked.failure());

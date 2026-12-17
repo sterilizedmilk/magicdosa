@@ -123,6 +123,7 @@ final class TargetRequests {
         DecisionContext ctx = DecisionContext.newBuilder().setSourceId(owner.session.ids().idOf(s.getHostCard())).build();
         ForgeGameSession.Asked asked;
         SpellAbility wasTargeting = owner.session.targeting(s); // what the request's targets are for (encoder 10 item 1)
+        owner.session.askingMethod = "chooseTargetsFor"; // as Asking.decide sets it (the shadow's per-method switches)
         try {
             asked = owner.session.resolveDelegation(
                 owner.session.ask(owner.decider, owner.getPlayer(), DecisionType.DECISION_TYPE_TARGET, candidates, c, ctx, List.of()),
@@ -139,6 +140,7 @@ final class TargetRequests {
                 }, "chooseTargetsFor");
         } finally {
             owner.session.targeting(wasTargeting);
+            owner.session.askingMethod = "";
         }
         if (!asked.ok()) {
             owner.session.record(asked, List.of(), "chooseTargetsFor", true, asked.failure());

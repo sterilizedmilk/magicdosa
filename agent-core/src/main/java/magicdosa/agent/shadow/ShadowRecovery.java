@@ -405,6 +405,7 @@ final class ShadowRecovery {
         shadowGame.session.recordProtocol(Fingerprint.recordProtocol(shadowGame.rec.header));
         shadowGame.session.recordedTriggerTargets(shadowGame::recordedTriggerTargets);
         shadowGame.session.recordedShuffle(shadowGame.shadowLibrary::recordedShuffle);
+        shadowGame.session.onAutoPass(p -> shadowGame.unaskedPriority(p));
         for (Player p : shadowGame.game.getRegisteredPlayers()) {
             if (p.getLobbyPlayer() instanceof magicdosa.adapter.forge.AgentLobbyPlayer lobby) {
                 lobby.session(shadowGame.session); // the viewer controlling the other seat decides its choices, as in the real game

@@ -1058,6 +1058,54 @@ class SearchScenarioTest {
         assertEquals(r.decisions, r.decisionsMatched, why);
     }
 
+    /**
+     * 12-14 delegation removal, kind 1: the other seat's Geier Reach Sanitarium makes seat 0 discard while seat 0 has
+     * nothing to do (no mana, so it is never asked a priority decision in that step and has no anchor; the Azorius
+     * mirror's case). Off: the shadow's Forge AI chooses the discard (an intended delegation); on
+     * ({@code -Dmagicdosa.search.unaskedAnchor.chooseCardsToDiscardFrom}): the search anchors at seat 0's unasked
+     * priority with the ability on the stack and searches the discard.
+     */
+    @Test
+    void aDiscardInsideTheOtherSeatsSpellIsSearchedFromAnUnaskedPriority() throws Exception {
+        String key = "magicdosa.search.unaskedAnchor.chooseCardsToDiscardFrom";
+        // a model answers the other seat's own discard before the root (its drawn card is hidden: not in the record)
+        magicdosa.agent.model.LeafNetwork.use(lifeValue(), "unasked-discard");
+        try {
+            for (boolean on : new boolean[] {false, true}) {
+                System.setProperty(key, Boolean.toString(on));
+                Scenario s = new Scenario("search-unasked-discard-" + on, 6, 1);
+                s.seat(0).deck("Mountain", 30).deck("Lightning Bolt", 15).deck("Monastery Swiftspear", 15)
+                    .library("Mountain", "Mountain", "Mountain", "Mountain")
+                    .hand("Lightning Bolt", "Monastery Swiftspear", "Mountain", "Lightning Bolt");
+                s.seat(1).deck("Island", 56).deck("Geier Reach Sanitarium", 4)
+                    .library("Island", "Island", "Island", "Island", "Island", "Island")
+                    .hand("Island", "Island")
+                    .battlefield("Geier Reach Sanitarium", "Island", "Island", "Island");
+                s.search = SearchConfig.of(12);
+                ShadowGame.Result r = s.play(2);
+                String why = s.stats.line() + " samples: " + r.samples;
+                System.out.println("unasked anchor scenario " + on + ": " + why);
+                assertEquals(r.decisions, r.decisionsMatched, why);
+                assertEquals(0, s.stats.shadowErrors, why);
+                int delegated = s.stats.search.getOrDefault("delegated: no anchor in this step: CHOOSE_CARDS", 0);
+                int root = s.stats.search.getOrDefault("root CHOOSE_CARDS", 0);
+                if (on) {
+                    assertEquals(0, delegated, why);
+                    assertTrue(root > 0 && s.stats.search.getOrDefault("anchor: unasked priority", 0) > 0, why);
+                    assertEquals(s.stats.simulations, s.stats.backedUp, why);
+                    assertEquals(0, s.stats.withoutShadow.values().stream().mapToInt(Integer::intValue).sum()
+                        - s.stats.withoutShadow.getOrDefault("scenario over", 0), why);
+                } else {
+                    assertTrue(delegated > 0, why);
+                    assertEquals(0, root, why);
+                }
+            }
+        } finally {
+            System.clearProperty(key);
+            magicdosa.agent.model.LeafNetwork.use(null, "");
+        }
+    }
+
     /** The confirmed-kill checker sees an available kill: three attackers, one blocker, the other seat at 2 life. */
     @Test
     void theKillCheckerSeesAnAvailableKill() throws Exception {

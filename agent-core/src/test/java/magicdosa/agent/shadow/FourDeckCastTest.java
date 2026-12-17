@@ -98,6 +98,76 @@ class FourDeckCastTest {
             "evidence choice not recorded as an intended delegation: " + s.sessionStats.delegated());
     }
 
+    /**
+     * 12-14 delegation removal, kind 2 (switch {@code -Dmagicdosa.delegation.cost.CostCollectEvidence}): the agent
+     * chooses the evidence, one card at a time until the total mana value reaches 6; no intended delegation.
+     */
+    @Test
+    void phoenixEvidenceIsTheAgentsChoiceWithTheSwitchOn() throws Exception {
+        String key = "magicdosa.delegation.cost.CostCollectEvidence";
+        System.setProperty(key, "true");
+        try {
+            Scenario s = phoenix("fourdeck-phoenix-agent-0", "Detective's Phoenix", "Lightning Bolt", "Lightning Bolt",
+                "Lightning Bolt", "Lightning Bolt", "Lightning Bolt", "Lightning Bolt", "Young Wolf");
+            assertTrue(castPhoenix(s), "not offered with 6 evidence besides itself");
+            assertEquals(0, s.sessionStats.delegated().getOrDefault("cost:CostCollectEvidence", 0),
+                "evidence still delegated: " + s.sessionStats.delegated());
+            assertEquals(0, s.stats.shadowErrors, s.stats.line());
+            long exiled = s.events.stream().filter(e -> e.hasZoneMove() && e.getViewerSeat() == 0
+                && e.getZoneMove().getFrom() == magicdosa.protocol.v1.Zone.ZONE_GRAVEYARD
+                && e.getZoneMove().getTo() == magicdosa.protocol.v1.Zone.ZONE_EXILE).count();
+            assertTrue(exiled >= 3 && exiled <= 6, "cards exiled as evidence: " + exiled);
+        } finally {
+            System.clearProperty(key);
+        }
+    }
+
+    /**
+     * The same switch on a seat whose policy is Forge AI (seat 1, every request but the cast delegated): each one-card
+     * request takes Forge AI's next card of its whole answer, so the delegated answer maps (an unmapped answer throws).
+     */
+    @Test
+    void phoenixEvidenceOfAForgeAiSeatMapsWithTheSwitchOn() throws Exception {
+        String key = "magicdosa.delegation.cost.CostCollectEvidence";
+        System.setProperty(key, "true");
+        try {
+            Scenario s = new Scenario("fourdeck-phoenix-forgeai-1", 5, 1);
+            s.seat(1).deck("Mountain", 40).deck("Detective's Phoenix", 4).deck("Lightning Bolt", 8).deck("Young Wolf", 8)
+                .library("Mountain", "Mountain", "Mountain")
+                .hand("Mountain")
+                .battlefield("Mountain", "Mountain", "Young Wolf")
+                .graveyard("Detective's Phoenix", "Lightning Bolt", "Lightning Bolt", "Lightning Bolt", "Lightning Bolt",
+                    "Lightning Bolt", "Lightning Bolt", "Young Wolf");
+            s.seat(0).deck("Swamp", 60).library("Swamp", "Swamp", "Swamp").hand("Swamp");
+            boolean[] offered = {false};
+            int[] evidenceAsks = {0};
+            s.seat1Script = r -> {
+                if (r.getType() == DecisionType.DECISION_TYPE_PRIORITY && !offered[0]
+                    && r.getObservation().getGame().getStep() == Step.STEP_MAIN1) {
+                    int c = find(r, x -> x.hasCastSpell() && isCard(r, x.getCastSpell().getCardId(), "Detective's Phoenix")
+                        && x.getCastSpell().getSpell().hasCastMethod());
+                    if (c >= 0) {
+                        offered[0] = true;
+                        return pick(r, c);
+                    }
+                }
+                if (r.getType() == DecisionType.DECISION_TYPE_CHOOSE_CARDS && r.getContext().getEnginePrompt().equals("CostCollectEvidence")) {
+                    evidenceAsks[0]++;
+                }
+                return null; // Forge AI's
+            };
+            s.play(1);
+            assertTrue(offered[0], "not offered");
+            assertTrue(evidenceAsks[0] >= 1, "evidence not asked card by card");
+            long exiled = s.events.stream().filter(e -> e.hasZoneMove()
+                && e.getZoneMove().getFrom() == magicdosa.protocol.v1.Zone.ZONE_GRAVEYARD
+                && e.getZoneMove().getTo() == magicdosa.protocol.v1.Zone.ZONE_EXILE).count();
+            assertTrue(exiled >= 3, "cards exiled as evidence: " + exiled + ", asked " + evidenceAsks[0]);
+        } finally {
+            System.clearProperty(key);
+        }
+    }
+
     /** Seat 0 can pay Nethergoyf's escape ({2}{B}); its graveyard as given. */
     private static Scenario nethergoyf(String name, String... graveyard) {
         Scenario s = new Scenario(name, 5, 0);
@@ -120,6 +190,25 @@ class FourDeckCastTest {
      */
     @Test
     void nethergoyfEscapeOffersOnlyXThatReachFourTypesAndIsCast() throws Exception {
+        nethergoyfEscape(false);
+    }
+
+    /**
+     * 12-14 delegation removal, kind 2 (switch {@code -Dmagicdosa.delegation.cost.ExileWithTypes}): the agent chooses
+     * the escape's cards, one at a time among those that keep four types reachable; no intended delegation.
+     */
+    @Test
+    void nethergoyfEscapeCardsAreTheAgentsChoiceWithTheSwitchOn() throws Exception {
+        String key = "magicdosa.delegation.cost.ExileWithTypes";
+        System.setProperty(key, "true");
+        try {
+            nethergoyfEscape(true);
+        } finally {
+            System.clearProperty(key);
+        }
+    }
+
+    private void nethergoyfEscape(boolean agentChooses) throws Exception {
         // other cards: land, artifact, enchantment creature, instant: four types take three cards (FOMO gives two)
         Scenario s = nethergoyf("fourdeck-nethergoyf-0", "Nethergoyf", "Swamp", "Mishra's Bauble", "Fear of Missing Out",
             "Lightning Bolt");
@@ -149,8 +238,9 @@ class FourDeckCastTest {
         assertEquals(java.util.List.of(3L, 4L), xs, "X offered");
         assertEquals(0, s.sessionStats.rejected().size(), "refusals: " + s.sessionStats.rejected() + " notes: " + s.sessionStats.notes());
         assertEquals(0, s.sessionStats.fallbacks().size(), "fallbacks: " + s.sessionStats.fallbacks());
-        assertEquals(1, s.sessionStats.delegated().getOrDefault("cost:CostExile(Card.Other+withTypesGE4)", 0),
-            "exile choice not recorded as an intended delegation: " + s.sessionStats.delegated());
+        assertEquals(agentChooses ? 0 : 1, s.sessionStats.delegated().getOrDefault("cost:CostExile(Card.Other+withTypesGE4)", 0),
+            "exile choice delegation: " + s.sessionStats.delegated());
+        assertEquals(0, s.stats.shadowErrors, s.stats.line());
         long exiled = s.events.stream().filter(e -> e.hasZoneMove() && e.getViewerSeat() == 0
             && e.getZoneMove().getFrom() == magicdosa.protocol.v1.Zone.ZONE_GRAVEYARD
             && e.getZoneMove().getTo() == magicdosa.protocol.v1.Zone.ZONE_EXILE).count();

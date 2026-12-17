@@ -190,6 +190,7 @@ final class AgentConnection implements AutoCloseable, RandomGames.Agents {
             if (k.startsWith("magicdosa.shadow") || k.startsWith("magicdosa.search") || k.startsWith("magicdosa.network.")
                     || k.startsWith("magicdosa.pregame.") || k.startsWith("magicdosa.forgeAi.")
                     || k.equals("magicdosa.sideboard") || k.startsWith("magicdosa.sideboard.")
+                    || k.startsWith("magicdosa.delegation.") // the decision layer's switches: real game and shadow alike
                     || k.equals("magicdosa.timing")) {
                 // shadowStats, shadowDump, network.temperature, sideboard (random sideboarding), ...; an override (one side's leaf model) replaces the
                 // run's value
