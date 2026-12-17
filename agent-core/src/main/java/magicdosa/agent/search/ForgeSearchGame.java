@@ -323,6 +323,13 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
 
     public static volatile java.util.function.Consumer<StopTrace> STOP_TRACE;
 
+    private final int[] stops = new int[3];
+
+    @Override
+    public int[] stopCounts() {
+        return stops.clone();
+    }
+
     /** Nothing waits to resolve and no action is under way: a priority or combat declaration with an empty stack. */
     static boolean quiet(DecisionType type, Game g) {
         return (type == DecisionType.DECISION_TYPE_PRIORITY || type == DecisionType.DECISION_TYPE_DECLARE_ATTACKERS
@@ -1827,6 +1834,9 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
                 COMBAT_PLAYOUT_STEPS.add(client.combatRequests);
             }
             if (client.turnPlayout) {
+                if (magicdosa.agent.model.StopNet.get() != null) {
+                    stops[client.stoppedBy]++;
+                }
                 count("turn playout: " + (copy.isGameOver() ? "game over" : client.valueNext ? "cut, valued at a request"
                     : "valued at the turn boundary"));
                 TURN_PLAYOUTS.increment();
@@ -1944,6 +1954,8 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
         /** {@link #STOP_TRACE}: features and values at the turn playout's requests so far. */
         private List<float[]> stopRows;
         private List<Double> stopValues;
+        /** Who ended the turn playout: 0 the stop net, 1 its request guard, 2 the turn boundary or the game's end. */
+        private int stoppedBy = 2;
         /** The play network's last answer in the turn playout (the stop net's features). */
         private final StopFeatures.Net lastNet = new StopFeatures.Net();
         /** {@link #DEPTH_STATS}: tree steps chosen, requests after the root, and the copy's turn and phase at the root. */
@@ -3204,10 +3216,12 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
                 : "inside an action";
             if (stop.change(x) < stop.threshold()) {
                 count("stop net: stop, " + where);
+                stoppedBy = 0;
                 return true;
             }
             if (turnPlayoutRequests >= STOP_MAX) {
                 count("stop net: cap");
+                stoppedBy = 1;
                 return true;
             }
             count("stop net: go on, " + where);
@@ -3652,6 +3666,7 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
                         }
                         if (chosen.isEmpty() && turnPlayout) {
                             if (stopHere(r)) { // where the walk left the tree
+                                valueNext = true;
                                 leafValue = valueOf(r, "stop");
                                 throw new LeafReached();
                             }

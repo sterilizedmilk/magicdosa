@@ -134,6 +134,17 @@ public final class AgentCore {
             }
             System.out.println("agent-core: search leaves valued by match value (docs/match-value.md)");
         }
+        if (magicdosa.agent.model.StopNet.get() != null) {
+            // docs/stop-net.md: loaded now, so a model that does not fit stops the start, not the first search
+            if (search == null || !magicdosa.agent.search.ForgeSearchGame.TURN_PLAYOUT.equals("policy")
+                    || magicdosa.agent.search.ForgeSearchGame.TURN_PLAYOUT_MAX_REQUESTS > 0) {
+                throw new IllegalArgumentException("-Dmagicdosa.search.stopNet needs --policy search, the policy turn"
+                    + " playout and no -Dmagicdosa.search.turnPlayoutMaxRequests (the net decides in its place)");
+            }
+            System.out.println("agent-core: simulations valued where the stop net " + magicdosa.agent.model.StopNet.fileName()
+                + " " + magicdosa.agent.model.StopNet.sha256() + " says, threshold "
+                + magicdosa.agent.model.StopNet.get().threshold() + " (docs/stop-net.md)");
+        }
         if (magicdosa.agent.search.BudgetRandomization.SETTING != null) {
             // self-play only (2026-11-30 directive item 3); the league loop refuses it on gates and benchmarks
             System.out.println("agent-core: " + magicdosa.agent.search.BudgetRandomization.SETTING.describe()

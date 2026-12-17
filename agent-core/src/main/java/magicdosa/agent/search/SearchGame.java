@@ -54,6 +54,11 @@ public interface SearchGame {
         return 1;
     }
 
+    /** The turn playouts so far that ended where the stop net said so, at its request guard, and by themselves. */
+    default int[] stopCounts() {
+        return new int[3];
+    }
+
     /** Whether a simulation's value is the network's value of the node its walk expanded (a network leaf). */
     default boolean leafIsNetwork() {
         return false;

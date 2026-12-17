@@ -54,6 +54,8 @@ public final class SearchResult {
      * 1 with game value (recorded as 0, GAME).
      */
     public final double valueScale;
+    /** {@link SearchGame#stopCounts()}. */
+    private final int[] stopCounts;
     /**
      * The root seat's per-deal simulation values over this search's backed-up simulations (docs/value-shape.md), and
      * per root action (a member of an identical-candidate arm maps to its arm's). Recording only.
@@ -132,6 +134,7 @@ public final class SearchResult {
         this.carried = b.carried;
         this.commonDeals = b.commonDeals;
         this.valueScale = b.valueScale;
+        this.stopCounts = b.stopCounts;
         this.dealValues = b.deals.proto();
         Map<String, magicdosa.protocol.v1.DealValues> byAction = new java.util.HashMap<>();
         for (Map.Entry<String, DealShape> e : b.armDeals.entrySet()) {
@@ -344,7 +347,13 @@ public final class SearchResult {
             .setLeafValue(MatchValue.ON ? magicdosa.protocol.v1.LeafValue.LEAF_VALUE_MATCH
                 : magicdosa.protocol.v1.LeafValue.LEAF_VALUE_GAME)
             .setMatchLeverage(MatchValue.ON ? (float) valueScale : 0f)
-            .setDealValues(dealValues)).build();
+            .setDealValues(dealValues)
+            .setStopModel(magicdosa.agent.model.StopNet.fileName())
+            .setStopModelSha256(magicdosa.agent.model.StopNet.sha256())
+            .setStopThreshold(magicdosa.agent.model.StopNet.get() == null ? 0f
+                : (float) magicdosa.agent.model.StopNet.get().threshold())
+            .setStopMaxRequests(magicdosa.agent.model.StopNet.get() == null ? 0 : ForgeSearchGame.STOP_MAX)
+            .setStopByNet(stopCounts[0]).setStopByCap(stopCounts[1]).setStopPlayedOut(stopCounts[2])).build();
     }
 
     /**
@@ -437,6 +446,7 @@ public final class SearchResult {
         boolean commonDeals;
         /** {@link SearchGame#valueScale()} of the search (match value: the root's leverage). */
         double valueScale = 1;
+        int[] stopCounts = new int[3];
 
         void valueScale(double s) {
             valueScale = s;

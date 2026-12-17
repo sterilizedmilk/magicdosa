@@ -24,9 +24,9 @@ public final class StopFeatures {
         DecisionType.DECISION_TYPE_DECLARE_ATTACKERS, DecisionType.DECISION_TYPE_DECLARE_BLOCKERS,
         DecisionType.DECISION_TYPE_TARGET, DecisionType.DECISION_TYPE_CHOOSE_CARDS, DecisionType.DECISION_TYPE_CHOOSE_OPTION,
         DecisionType.DECISION_TYPE_TRIGGER_ORDER);
-    private static final List<PhaseType> PHASES = List.of(PhaseType.UPKEEP, PhaseType.DRAW, PhaseType.MAIN1,
-        PhaseType.COMBAT_BEGIN, PhaseType.COMBAT_DECLARE_ATTACKERS, PhaseType.COMBAT_DECLARE_BLOCKERS,
-        PhaseType.COMBAT_DAMAGE, PhaseType.COMBAT_END, PhaseType.MAIN2, PhaseType.END_OF_TURN);
+    /** By name: a model is loaded and checked before Forge starts, and Forge's enums need a started Forge. */
+    private static final List<String> STEPS = List.of("UPKEEP", "DRAW", "MAIN1", "COMBAT_BEGIN",
+        "COMBAT_DECLARE_ATTACKERS", "COMBAT_DECLARE_BLOCKERS", "COMBAT_DAMAGE", "COMBAT_END", "MAIN2", "END_OF_TURN");
 
     /** The inputs in order; a model names the list it was trained on and is refused when it differs. */
     public static final List<String> NAMES = names();
@@ -39,8 +39,8 @@ public final class StopFeatures {
         for (DecisionType t : TYPES) {
             n.add("type_" + t.name().replace("DECISION_TYPE_", "").toLowerCase(java.util.Locale.ROOT));
         }
-        for (PhaseType p : PHASES) {
-            n.add("step_" + p.name().toLowerCase(java.util.Locale.ROOT));
+        for (String p : STEPS) {
+            n.add("step_" + p.toLowerCase(java.util.Locale.ROOT));
         }
         n.addAll(List.of("asked_me", "my_turn", "stack", "stack_mine", "stack_theirs", "stack_spells", "stack_abilities",
             "resolving", "requests", "tree_steps", "candidates", "net_known", "net_age", "top_prior", "pass_prior", "entropy",
@@ -84,9 +84,10 @@ public final class StopFeatures {
         for (DecisionType t : TYPES) {
             x[i++] = r.getType() == t ? 1 : 0;
         }
-        PhaseType phase = ph.getPhase() == PhaseType.COMBAT_FIRST_STRIKE_DAMAGE ? PhaseType.COMBAT_DAMAGE : ph.getPhase();
-        for (PhaseType p : PHASES) {
-            x[i++] = phase == p ? 1 : 0;
+        String step = ph.getPhase() == null ? "" : ph.getPhase() == PhaseType.COMBAT_FIRST_STRIKE_DAMAGE ? "COMBAT_DAMAGE"
+            : ph.getPhase().name();
+        for (String p : STEPS) {
+            x[i++] = step.equals(p) ? 1 : 0;
         }
         int mine = 0;
         int spells = 0;

@@ -309,6 +309,7 @@ public final class IsMcts {
                 st[1] / st[0], Math.sqrt(Math.max(0, st[2] / st[0] - (st[1] / st[0]) * (st[1] / st[0]))))));
             System.out.println(b);
         }
+        out.stopCounts = game.stopCounts();
         long[] visits = new long[n];
         double reward = 0;
         for (int i = 0; i < n; i++) {

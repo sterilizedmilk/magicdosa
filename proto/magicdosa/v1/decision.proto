@@ -532,6 +532,19 @@ message SearchRun {
   // head answering until then (at most 50 requests). false: the request right after the cap, wherever it was, also with a
   // spell or a trigger on the stack (the default, and protocol 51 and older runs).
   bool turn_playout_cut_quiet = 44;
+  reserved 45 to 47; // the opponent-hand belief (protocol 54, a branch of its own)
+  // protocol 55 (2026-12-17 user decision "더 볼지판단하는 망 만들어", docs/stop-net.md): the stop net that chose where a
+  // simulation that left the tree is valued: its file name and the first 16 hex digits of its SHA-256 (empty: none),
+  // the predicted change below which it stops, and the request guard (a simulation is valued at the next request after
+  // this many, whatever the net says). Then how many turn playouts ended where the net said so, at the guard, and by
+  // themselves (turn boundary or game over).
+  string stop_model = 48;
+  string stop_model_sha256 = 49;
+  float stop_threshold = 50;
+  uint32 stop_max_requests = 51;
+  uint32 stop_by_net = 52;
+  uint32 stop_by_cap = 53;
+  uint32 stop_played_out = 54;
 }
 
 // protocol 51 (docs/match-value.md), switch magicdosa.search.leafValue

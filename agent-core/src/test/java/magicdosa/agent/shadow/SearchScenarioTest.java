@@ -1199,7 +1199,61 @@ class SearchScenarioTest {
         }
     }
 
+    /**
+     * The stop net (docs/stop-net.md): with no cap a net that always says "go on" plays every turn playout to the turn
+     * boundary, one that always says "stop" values the request where the walk left the tree, one that reads only the
+     * stack never stops on it, and the request guard ends a playout whatever the net says.
+     */
+    @Test
+    void theStopNetDecidesWhereASimulationIsValued() throws Exception {
+        int stackAt = magicdosa.agent.search.StopFeatures.NAMES.indexOf("stack");
+        int requestsAt = magicdosa.agent.search.StopFeatures.NAMES.indexOf("requests"); // the walk leaves the tree with an empty stack here
+        java.util.Map<String, Integer> on = evokeWithStop("search-stop-never", x -> 1);
+        assertEquals(0, on.getOrDefault("stop net: stop, quiet", 0) + on.getOrDefault("stop net: stop, stack not empty", 0), on.toString());
+        assertTrue(on.getOrDefault("turn playout: valued at the turn boundary", 0) > 0, on.toString());
+        java.util.Map<String, Integer> off = evokeWithStop("search-stop-always", x -> 0);
+        assertTrue(off.getOrDefault("stop net: stop, quiet", 0) > 0, off.toString());
+        assertEquals(0, off.keySet().stream().filter(k -> k.startsWith("stop net: go on")).count(), off.toString());
+        assertEquals(0, off.getOrDefault("turn playout: valued at the turn boundary", 0), off.toString());
+        java.util.Map<String, Integer> stack = evokeWithStop("search-stop-stack", x -> x[stackAt] > 0 || x[requestsAt] == 0 ? 1 : 0);
+        assertEquals(0, stack.getOrDefault("stop net: stop, stack not empty", 0), stack.toString());
+        assertTrue(stack.getOrDefault("stop net: go on, stack not empty", 0) > 0, stack.toString());
+        assertTrue(stack.getOrDefault("stop net: stop, quiet", 0) > 0, stack.toString());
+        int was = magicdosa.agent.search.ForgeSearchGame.STOP_MAX;
+        magicdosa.agent.search.ForgeSearchGame.STOP_MAX = 1;
+        try {
+            java.util.Map<String, Integer> cap = evokeWithStop("search-stop-cap", x -> 1);
+            assertTrue(cap.getOrDefault("stop net: cap", 0) > 0, cap.toString());
+        } finally {
+            magicdosa.agent.search.ForgeSearchGame.STOP_MAX = was;
+        }
+    }
+
+    private static java.util.Map<String, Integer> evokeWithStop(String name, java.util.function.ToDoubleFunction<float[]> change)
+            throws Exception {
+        magicdosa.agent.model.StopNet.use(new magicdosa.agent.model.Stopper() {
+            @Override
+            public double change(float[] features) {
+                return change.applyAsDouble(features);
+            }
+
+            @Override
+            public double threshold() {
+                return 0.5;
+            }
+        }, "test", "test");
+        try {
+            return evokeWithCap(name, false, 0);
+        } finally {
+            magicdosa.agent.model.StopNet.use(null, "", "");
+        }
+    }
+
     private static java.util.Map<String, Integer> evokeWithCap(String name, boolean quiet) throws Exception {
+        return evokeWithCap(name, quiet, 1);
+    }
+
+    private static java.util.Map<String, Integer> evokeWithCap(String name, boolean quiet, int cap) throws Exception {
         Scenario s = new Scenario(name, 5, 0);
         s.seat(0).deck("Plains", 30).deck("Solitude", 30)
             .library("Plains", "Plains", "Plains", "Plains")
@@ -1215,7 +1269,7 @@ class SearchScenarioTest {
         boolean wasQuiet = magicdosa.agent.search.ForgeSearchGame.TURN_PLAYOUT_CUT_QUIET;
         String wasPlayout = magicdosa.agent.search.ForgeSearchGame.TURN_PLAYOUT;
         magicdosa.agent.search.ForgeSearchGame.TURN_PLAYOUT = "policy";
-        magicdosa.agent.search.ForgeSearchGame.TURN_PLAYOUT_MAX_REQUESTS = 1;
+        magicdosa.agent.search.ForgeSearchGame.TURN_PLAYOUT_MAX_REQUESTS = cap;
         magicdosa.agent.search.ForgeSearchGame.TURN_PLAYOUT_CUT_QUIET = quiet;
         try {
             ShadowGame.Result r = s.play(1);
