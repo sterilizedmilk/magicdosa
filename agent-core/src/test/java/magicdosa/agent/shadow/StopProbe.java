@@ -30,7 +30,7 @@ import java.util.TreeSet;
  * {@code <log.pb.gz> <seat> <decision id>,...}; a variant is
  * {@code <name>:<cap, 0 none>:<any|quiet>:<stop net .onnx beside -DstopNets|trace|->:<threshold>:<budget multiplier>:<seed salt>},
  * comma separated. Lines: {@code #} per search (CPU ms, counts), {@code C} per root candidate, {@code T} per request of a
- * traced simulation (simulation, request, end value, value here, features). A game's lines are written when it is done.
+ * traced simulation (simulation, request, end value, value here, features, the state in thousandths where asked). A game's lines are written when it is done.
  */
 public final class StopProbe {
     record Variant(String name, int cap, boolean quiet, boolean trace, magicdosa.agent.model.Stopper stop, double mult, long salt) {
@@ -159,6 +159,12 @@ public final class StopProbe {
                                 .append('\t').append((float) (double) t.values().get(i));
                             for (float f : t.features().get(i)) {
                                 LINES.append('\t').append(f == Math.rint(f) ? Integer.toString((int) f) : Float.toString(f));
+                            }
+                            if (t.states().get(i) != null) {
+                                LINES.append('\t');
+                                for (float f : t.states().get(i)) {
+                                    LINES.append(Math.round(f * 1000)).append(' ');
+                                }
                             }
                             LINES.append('\n');
                         }

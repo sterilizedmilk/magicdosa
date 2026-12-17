@@ -164,7 +164,7 @@ public final class NetworkCache {
 
     /** The stored answer's own priors array: no caller can change what the cache holds. */
     private static Evaluator.Evaluation copy(Evaluator.Evaluation e) {
-        return new Evaluator.Evaluation(e.priors().clone(), e.value(), e.matchValue());
+        return new Evaluator.Evaluation(e.priors().clone(), e.value(), e.matchValue(), e.state());
     }
 
     /** This search's counts, "caller type" to {calls, hits}. */

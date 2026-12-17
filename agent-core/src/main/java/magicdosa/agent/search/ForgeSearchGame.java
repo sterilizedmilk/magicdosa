@@ -316,9 +316,10 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
 
     /**
      * Training data for the stop net (off in production): each simulation that left the tree inside the turn, with the
-     * features and the network's value at every request of its turn playout, and the value the simulation ended with.
+     * features and the network's value at every request of its turn playout, the network's summary of the state where it
+     * was asked (else null), and the value the simulation ended with.
      */
-    public record StopTrace(List<float[]> features, List<Double> values, double end) {
+    public record StopTrace(List<float[]> features, List<Double> values, List<float[]> states, double end) {
     }
 
     public static volatile java.util.function.Consumer<StopTrace> STOP_TRACE;
@@ -1843,7 +1844,7 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
                 TURN_PLAYOUT_STEPS.add(client.turnPlayoutRequests);
             }
             if (STOP_TRACE != null && client.stopRows != null && (client.leafValue != null || copy.isGameOver())) {
-                STOP_TRACE.accept(new StopTrace(client.stopRows, client.stopValues,
+                STOP_TRACE.accept(new StopTrace(client.stopRows, client.stopValues, client.stopStates,
                     client.leafValue != null ? client.leafValue : value(copy, me)));
             }
             if (client.leafValue != null) {
@@ -1954,6 +1955,7 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
         /** {@link #STOP_TRACE}: features and values at the turn playout's requests so far. */
         private List<float[]> stopRows;
         private List<Double> stopValues;
+        private List<float[]> stopStates;
         /** Who ended the turn playout: 0 the stop net, 1 its request guard, 2 the turn boundary or the game's end. */
         private int stoppedBy = 2;
         /** The play network's last answer in the turn playout (the stop net's features). */
@@ -3191,6 +3193,7 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
             if (step.isEmpty()) {
                 return false;
             }
+            float[] state = null;
             if (step.size() > 1) { // the evaluation the policy head's answer reads, from the search's cache
                 magicdosa.agent.model.Evaluator.Evaluation e = net("playout").evaluate(r, step, List.of());
                 int pass = step.indexOf(-1);
@@ -3198,6 +3201,7 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
                     pass = step.get(i) >= 0 && r.getCandidates(step.get(i)).hasPass() ? i : -1;
                 }
                 double v = leaf(e);
+                state = e.state();
                 lastNet.answer(e.priors(), pass, r.getSeat() == rootSeat ? v : 1 - v, turnPlayoutRequests);
             }
             float[] x = StopFeatures.of(r, copyGame, rootSeat, turnPlayoutRequests, treeSteps, lastNet, rootValue());
@@ -3205,8 +3209,10 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
                 if (stopRows == null) {
                     stopRows = new ArrayList<>();
                     stopValues = new ArrayList<>();
+                    stopStates = new ArrayList<>();
                 }
                 stopRows.add(x);
+                stopStates.add(state);
                 stopValues.add(valueOf(r, "stop trace"));
             }
             if (stop == null) {
