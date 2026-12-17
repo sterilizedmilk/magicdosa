@@ -658,12 +658,20 @@ public final class BehaviorMetrics {
      * sits in seat {@code match % 2} (HeadToHead.agentSeats); "?" for another name.
      */
     static String side(Path log, int seat) {
+        return side(log, seat, false);
+    }
+
+    /**
+     * As {@link #side(Path, int)}; with {@code fixedSeats} (HeadToHead's {@code -Dmagicdosa.h2hFixedSeats=true}, the
+     * multi-deck self-play and handicap runs) side A sits in seat 0 in every match.
+     */
+    static String side(Path log, int seat, boolean fixedSeats) {
         java.util.regex.Matcher m = java.util.regex.Pattern.compile("-(\\d+)-g\\d+\\.pb\\.gz$")
             .matcher(log.getFileName().toString());
         if (!m.find()) {
             return "?";
         }
-        return Integer.parseInt(m.group(1)) % 2 == seat ? "A" : "B";
+        return (fixedSeats ? 0 : Integer.parseInt(m.group(1)) % 2) == seat ? "A" : "B";
     }
 
     /**
@@ -699,6 +707,7 @@ public final class BehaviorMetrics {
         Path harmOut = null;
         int top = 10;
         boolean sides = false;
+        boolean fixedSeats = false;
         List<Path> inputs = new ArrayList<>();
         for (int i = 0; i < args.length; i++) {
             switch (args[i]) {
@@ -709,12 +718,13 @@ public final class BehaviorMetrics {
                 case "--harm" -> harmOut = Path.of(args[++i]);
                 case "--top" -> top = Integer.parseInt(args[++i]);
                 case "--sides" -> sides = true;
+                case "--fixed-seats" -> fixedSeats = true;
                 default -> inputs.add(Path.of(args[i]));
             }
         }
         if (inputs.isEmpty() || !Files.isDirectory(cards)) {
             System.err.println("usage: BehaviorMetrics --label NAME [--cards res/cardsfolder] [--out table.md]"
-                + " [--cases burns.md [--top N]] [--harm harm.md] [--sides] <log dir or file>...");
+                + " [--cases burns.md [--top N]] [--harm harm.md] [--sides [--fixed-seats]] <log dir or file>...");
             System.exit(2);
         }
         Types types = new CardScripts(cards);
@@ -745,8 +755,10 @@ public final class BehaviorMetrics {
                 skipped++;
             }
             for (SeatResult s : seats) {
-                String mode = sides ? s.mode() + " side " + side(f, s.seat()) : s.mode();
+                String mode = sides ? s.mode() + " side " + side(f, s.seat(), fixedSeats) : s.mode();
                 groups.computeIfAbsent(s.matchup() + "\t" + mode, k -> new Tally()).add(s.tally());
+                // per own deck, every opponent (2026-12-17): the deck is the seat's in this game's header
+                groups.computeIfAbsent("deck: " + s.matchup().split(" vs ")[0] + "\t" + mode, k -> new Tally()).add(s.tally());
                 all.computeIfAbsent("all\t" + mode, k -> new Tally()).add(s.tally());
                 burns.computeIfAbsent(mode, k -> new ArrayList<>()).addAll(s.burns());
             }
