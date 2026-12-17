@@ -84,6 +84,9 @@ public final class BehaviorMetrics {
     public static final class Tally {
         public int games;
         public int wins;
+        public int timeLimit;           // games ended by the match clock (TIME), no winner (2026-12-17)
+        public int timeLimitAhead;      // ... where the seat was ahead / behind by the seats' last values (MatchMetrics.lead)
+        public int timeLimitBehind;
         public int killKnownGames;      // games whose log carries kill_check (protocol 17+)
         public int killTurns;
         public int killTurnsApproximate;
@@ -118,6 +121,9 @@ public final class BehaviorMetrics {
         void add(Tally o) {
             games += o.games;
             wins += o.wins;
+            timeLimit += o.timeLimit;
+            timeLimitAhead += o.timeLimitAhead;
+            timeLimitBehind += o.timeLimitBehind;
             killKnownGames += o.killKnownGames;
             killTurns += o.killTurns;
             killTurnsApproximate += o.killTurnsApproximate;
@@ -199,6 +205,12 @@ public final class BehaviorMetrics {
             t.games = 1;
             boolean won = over.hasWinnerSeat() && over.getWinnerSeat() == seat;
             t.wins = won ? 1 : 0;
+            if (MatchMetrics.timeLimit(over.getReason())) {
+                String lead = MatchMetrics.lead(MatchMetrics.lastValues(records), seat);
+                t.timeLimit = 1;
+                t.timeLimitAhead = lead.equals("ahead") ? 1 : 0;
+                t.timeLimitBehind = lead.equals("behind") ? 1 : 0;
+            }
             t.turns = over.getTurns();
             t.killKnownGames = h.getProtocolVersion() >= 17 ? 1 : 0;
             boolean searched = false;
@@ -517,7 +529,9 @@ public final class BehaviorMetrics {
         String confident = t.confidentGames == 0 ? "-" : String.format(Locale.ROOT, "%.1f (%d, %.0f%%)",
             (double) t.confidentTurnsToEnd / t.confidentGames, t.confidentGames, 100.0 * t.confidentWins / t.confidentGames);
         return "| " + matchup + " | " + mode + " | " + t.games + " | "
-            + String.format(Locale.ROOT, "%.1f", 100.0 * t.wins / Math.max(1, t.games)) + " | " + kill + " | "
+            + String.format(Locale.ROOT, "%.1f", 100.0 * t.wins / Math.max(1, t.games))
+            + (t.timeLimit == 0 ? "" : String.format(Locale.ROOT, " (time limit %d: ahead %d, behind %d)", t.timeLimit,
+                t.timeLimitAhead, t.timeLimitBehind)) + " | " + kill + " | "
             + share(t.freeMissed, t.freeCombats) + (t.freeLostCombats == 0 ? "" : "; lost or crack-back "
                 + share(t.freeLostMissed, t.freeLostCombats)) + " | " + share(t.landMissed, t.landTurns) + " | "
             + share(t.passed, t.priorityChoices) + " | "
@@ -658,12 +672,20 @@ public final class BehaviorMetrics {
      * sits in seat {@code match % 2} (HeadToHead.agentSeats); "?" for another name.
      */
     static String side(Path log, int seat) {
+        return side(log, seat, false);
+    }
+
+    /**
+     * As {@link #side(Path, int)}; with {@code fixedSeats} (HeadToHead's {@code -Dmagicdosa.h2hFixedSeats=true}, the
+     * multi-deck self-play and handicap runs) side A sits in seat 0 in every match.
+     */
+    static String side(Path log, int seat, boolean fixedSeats) {
         java.util.regex.Matcher m = java.util.regex.Pattern.compile("-(\\d+)-g\\d+\\.pb\\.gz$")
             .matcher(log.getFileName().toString());
         if (!m.find()) {
             return "?";
         }
-        return Integer.parseInt(m.group(1)) % 2 == seat ? "A" : "B";
+        return (fixedSeats ? 0 : Integer.parseInt(m.group(1)) % 2) == seat ? "A" : "B";
     }
 
     /**
@@ -699,6 +721,7 @@ public final class BehaviorMetrics {
         Path harmOut = null;
         int top = 10;
         boolean sides = false;
+        boolean fixedSeats = false;
         List<Path> inputs = new ArrayList<>();
         for (int i = 0; i < args.length; i++) {
             switch (args[i]) {
@@ -709,12 +732,13 @@ public final class BehaviorMetrics {
                 case "--harm" -> harmOut = Path.of(args[++i]);
                 case "--top" -> top = Integer.parseInt(args[++i]);
                 case "--sides" -> sides = true;
+                case "--fixed-seats" -> fixedSeats = true;
                 default -> inputs.add(Path.of(args[i]));
             }
         }
         if (inputs.isEmpty() || !Files.isDirectory(cards)) {
             System.err.println("usage: BehaviorMetrics --label NAME [--cards res/cardsfolder] [--out table.md]"
-                + " [--cases burns.md [--top N]] [--harm harm.md] [--sides] <log dir or file>...");
+                + " [--cases burns.md [--top N]] [--harm harm.md] [--sides [--fixed-seats]] <log dir or file>...");
             System.exit(2);
         }
         Types types = new CardScripts(cards);
@@ -745,8 +769,10 @@ public final class BehaviorMetrics {
                 skipped++;
             }
             for (SeatResult s : seats) {
-                String mode = sides ? s.mode() + " side " + side(f, s.seat()) : s.mode();
+                String mode = sides ? s.mode() + " side " + side(f, s.seat(), fixedSeats) : s.mode();
                 groups.computeIfAbsent(s.matchup() + "\t" + mode, k -> new Tally()).add(s.tally());
+                // per own deck, every opponent (2026-12-17): the deck is the seat's in this game's header
+                groups.computeIfAbsent("deck: " + s.matchup().split(" vs ")[0] + "\t" + mode, k -> new Tally()).add(s.tally());
                 all.computeIfAbsent("all\t" + mode, k -> new Tally()).add(s.tally());
                 burns.computeIfAbsent(mode, k -> new ArrayList<>()).addAll(s.burns());
             }
