@@ -17,6 +17,24 @@ The decision after a halving round is a choice of three, not a yes or no: `END` 
 were not compared), or `REPEAT` (more deals for the moves left). Each has its own estimate of what it would change; `END`
 is the answer when neither is worth its cost.
 
+Depth alone does not find the combo (search-measure, 12-17, 36 Yawgmoth positions, choices that continue the loop):
+
+| Setting | Mean depth | Loop continued |
+| --- | --- | --- |
+| 1x | 3.0 | 7 |
+| 4x | 5.0 | 10 |
+| 16x | 8.1 | 18 |
+| depth setting | 10.3 | 6 |
+
+The deepest setting finds the fewest, and 4x and 16x add breadth and repetition as well as depth. So the stop net is for
+land drops and the quality and cost of the valuation, not for the combo, and the choice after a round must not count a
+deeper line as a reason to end. Before building it, the traced combo positions have to say which of the two is missing:
+
+- breadth inside the line: the loop's next step is offered at a tree node and never tried;
+- repetition: it is tried, and its value's spread over deals is wider than its lead.
+
+`WIDEN` therefore has to reach moves inside the line as well as root moves.
+
 ## Switches
 
 - `-Dmagicdosa.search.stopNet=<onnx>`: the net. Empty (default): nothing changes.
