@@ -59,3 +59,28 @@ repetition are read. For a position whose choice is wrong, the three are reporte
 - repetition: the spread of each move's value over deals, and the choice with other deal seeds.
 
 A position can lack more than one of them.
+
+## First results (2026-12-17, model e12-gen1, 1x, 12 per candidate)
+
+Net `stop30`: 54 inputs, five members trained on 300 gen1b self-play games (1,894 random positions), answers "change to
+the end of the turn" with the stack written into them (a stack is a change of at least .30); threshold .040 (half of
+the quiet requests of the validation folds). Data and scripts: `metrics/stop-net-1217` of the run folder.
+
+- **Never stops with a stack (first criterion), by the net alone.** 0 of 19,165 stack requests in 184 unseen matches;
+  smallest prediction there .21 against the threshold .04. In live searches: 0 of about 40,000 stack requests asked,
+  no guard stops. A net trained on the change alone stops at 23 to 39% of stack requests and fails.
+- The play network's state as more inputs did not help (held-out AUC .762 against .771).
+
+Live searches (CPU against today's cap 1 with the quiet cut):
+
+| Positions | today | net 25% | net 50% | net 75% | full playout |
+| --- | --- | --- | --- | --- | --- |
+| random 200, CPU | 1.00 | 1.32 | 1.14 | 1.02 | 1.62 |
+| combo 85, CPU | 1.00 | 1.08 | 1.05 | 0.96 | 1.74 |
+| missed land 55, CPU | 1.00 | 1.18 | 1.14 | 1.02 | 1.28 |
+| missed land 55, land played | 3 | 18 | 14 | 11 | 19 |
+| combo 85, loop continued | 25 | 27 | 24 | 25 | 29 |
+
+On the random positions the loss depends on the referee: against 16x with full playouts the net at 25% loses .0035
+(today .0083, full .0032); against 16x with today's cut today loses least (.0030, net 25% .0051). Each referee favours
+its own valuation, so strength needs equal-time games. Depth does not continue the combo (see above).
