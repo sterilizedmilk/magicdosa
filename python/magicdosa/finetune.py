@@ -79,8 +79,11 @@ def not_training_data(parts: Sequence[str]) -> bool:
 
 
 def split_runs(runs: Sequence[Path | str], val: float, test: float,
-               exclude: Sequence[Path | str] = ()) -> Dict[str, List[Path]]:
-    """Games of the runs by match hash into train / val / test; `exclude` (e.g. the league holdout) is left out."""
+               exclude: Sequence[Path | str] = (), handicap_train: bool = False) -> Dict[str, List[Path]]:
+    """Games of the runs by match hash into train / val / test; `exclude` (e.g. the league holdout) is left out.
+    Handicap mulligan games (docs/handicap-mulligan.md) are left out too, unless `handicap_train` (2026-12-17, 특훈
+    round): then every one of them goes to train and none to val or test."""
+    from . import shards
     skip = {Path(x).resolve() for x in exclude}
     split = {"train": [], "val": [], "test": []}
     seen = set()
@@ -91,6 +94,10 @@ def split_runs(runs: Sequence[Path | str], val: float, test: float,
         for path in sorted(run.rglob("*.arrow")):
             parts = path.relative_to(run).parts
             if not_training_data(parts) or (skip and path.resolve() in skip):
+                continue
+            if shards.is_handicap_shard(path):   # never validates or tests; trains only when asked
+                if handicap_train:
+                    split["train"].append(path)
                 continue
             h = zlib.crc32(match_key(path, run).encode()) % 10000
             part = "test" if h < test * 10000 else "val" if h < (test + val) * 10000 else "train"
@@ -131,13 +138,13 @@ def check_head_rows(heads: Dict[str, Tuple[float, int]]) -> None:
 
 def load(paths: Sequence[Path], protocols: Sequence[int], mix: Dict[str, int] | None = None,
          matchups: List[str] | None = None, games: List[int] | None = None, keys: List[str] | None = None,
-         runs: Sequence[Path | str] = ()):
+         runs: Sequence[Path | str] = (), handicap_ok: bool = False):
     """One table of the given games. Columns that only some shards carry (protocol 15 added the search's horizon and
     leaf evaluation, which training does not read) are dropped; the model's input and target columns are in all.
     `matchups`, if given, gets each row's matchup label; `games` each row's shard index (one shard = one game seen by
     one seat, the unit whose rows share a value label)."""
     from . import imitation, shards
-    tables = [shards.read_shard(p, protocols) for p in paths]
+    tables = [shards.read_shard(p, protocols, handicap_ok=handicap_ok) for p in paths]
     if mix is not None:
         for k, v in data_mix(tables).items():
             mix[k] = mix.get(k, 0) + v
@@ -198,11 +205,16 @@ def league_defaults(path: str | Path) -> Dict[str, object]:
 
 
 def completed_q_target(c_visit: float = 50.0, c_scale: float = 0.1, q_normalize: bool = True,
-                       q_floor: float | None = None) -> Dict[str, object]:
-    """q_floor: the normalizer floor (targets module notes); None takes targets.Q_FLOOR."""
+                       q_floor: float | None = None, unmix_prior: bool = True) -> Dict[str, object]:
+    """q_floor: the normalizer floor (targets module notes); None takes targets.Q_FLOOR. unmix_prior (default since
+    2026-12-17, user decision "1세대 후속 조치" after comparison arms D/E): the target's prior is the policy head's own
+    distribution over the root arms, without the search's uniform mix (targets.unmix_logits); False (CLI
+    --keep-prior-mix) is the earlier target, kept for comparison."""
     from . import targets
-    return {"kind": "completed-q", "c_visit": c_visit, "c_scale": c_scale, "q_normalize": q_normalize,
-            "q_floor": targets.Q_FLOOR if q_floor is None else q_floor}
+    out = {"kind": "completed-q", "c_visit": c_visit, "c_scale": c_scale, "q_normalize": q_normalize,
+           "q_floor": targets.Q_FLOOR if q_floor is None else q_floor}
+    out["unmix_prior"] = bool(unmix_prior)
+    return out
 
 
 def _list(table, name: str, rows: np.ndarray, width: int, fill, dtype) -> np.ndarray:
@@ -230,11 +242,14 @@ def policy_mask(table, rows: np.ndarray, target: Dict[str, object] | None = None
 
 def batch(table, rows: np.ndarray, value_only: bool = False,
           target: Dict[str, object] | None = None, vt=None,
-          aux: Dict[str, np.ndarray] | None = None) -> Dict[str, Dict[str, np.ndarray]]:
+          aux: Dict[str, np.ndarray] | None = None, both_priors: bool = False) -> Dict[str, Dict[str, np.ndarray]]:
     """Model inputs and targets, padded to the candidate width. Nothing privileged. `policy_target` is the visit
-    ratios or the completed-Q distribution (targets.completed_q) per `target`; `visit_ratio` is kept for diagnostics."""
+    ratios or the completed-Q distribution (targets.completed_q) per `target`; `visit_ratio` is kept for diagnostics.
+    both_priors (completed-Q, evaluation logs): also `policy_target_mixed` and `policy_target_unmixed`, the target with
+    the search's uniform prior mix kept and removed, whichever `target` trains on."""
     from . import shards, targets
     target = target or VISITS
+    alt = {}
     b = shards.training_batch(table, rows)
     y = b["targets"]
     mask = b["inputs"]["cand_mask"]
@@ -256,19 +271,32 @@ def batch(table, rows: np.ndarray, value_only: bool = False,
             prior = _list(table, "cand_prior", rows, width, np.nan, np.float64)[pm]
             root = table.column("search_root_value").to_numpy()[rows][pm].astype(np.float64)
             rep = targets.representatives(cls[pm], mask[pm])      # one candidate per root arm
+            unmixed = prior
+            if "search_prior_mix" in table.column_names:
+                unmixed = targets.unmix_logits(prior, rep, table.column("search_prior_mix").to_numpy(
+                    zero_copy_only=False)[rows][pm].astype(np.float64))
             # match value (shard schema 18, docs/match-value.md): Q in match units, the floor scaled by the root's
             # leverage as the search scaled it, so it keeps its meaning in game-value units
             lev = table.column("search_match_leverage").to_numpy()[rows][pm].astype(np.float64)
             floor = target.get("q_floor", 0.0) * np.where(lev > 0, lev, 1.0)
-            arm = targets.completed_q(n_all[pm], q_all[pm], root, rep, logits=prior, c_visit=target["c_visit"],
-                                      c_scale=target["c_scale"], q_normalize=target.get("q_normalize", True),
-                                      q_floor=floor)
-            pt[pm] = targets.split_classes(arm, cls[pm], mask[pm])
+
+            def dist(logits):
+                arm = targets.completed_q(n_all[pm], q_all[pm], root, rep, logits=logits, c_visit=target["c_visit"],
+                                          c_scale=target["c_scale"], q_normalize=target.get("q_normalize", True),
+                                          q_floor=floor)
+                full = np.zeros(vr.shape, np.float32)
+                full[pm] = targets.split_classes(arm, cls[pm], mask[pm])
+                return full
+            pt = dist(unmixed if target.get("unmix_prior", True) else prior)
+            if both_priors:
+                alt = {"policy_target_mixed": dist(prior), "policy_target_unmixed": dist(unmixed)}
     result, vmask = y["result"], y["value_mask"]
     if vt is not None:   # (result per row, value mask per row) of the table under a value_target.Spec (training)
         result, vmask = vt[0][rows], vt[1][rows]
     out = {"policy_target": pt, "visit_ratio": vr, "policy_mask": pm, "result": result, "value_mask": vmask,
            "turn": turn}
+    if both_priors and target["kind"] != "visits":
+        out.update(alt if pm.any() else {"policy_target_mixed": pt, "policy_target_unmixed": pt})
     if aux is not None:   # encoder 12 item 4 (aux_targets of the whole table)
         out["aux_life"] = aux["life"][rows]
         out["aux_match"] = aux["match"][rows]
@@ -282,11 +310,12 @@ def batch(table, rows: np.ndarray, value_only: bool = False,
 
 
 def batches(table, rows: np.ndarray, size: int, rng, shuffle: bool, value_only: bool = False,
-            target: Dict[str, object] | None = None, vt=None, aux: Dict[str, np.ndarray] | None = None):
+            target: Dict[str, object] | None = None, vt=None, aux: Dict[str, np.ndarray] | None = None,
+            both_priors: bool = False):
     from . import shards
     if not shuffle:
         for j in range(0, len(rows), size):
-            b = batch(table, rows[j:j + size], value_only, target, vt, aux)
+            b = batch(table, rows[j:j + size], value_only, target, vt, aux, both_priors)
             b["rows"] = rows[j:j + size]
             yield b
         return
@@ -483,6 +512,31 @@ CAND_PASS = 4      # cand_kind of a pass candidate (Candidate.ActionCase PASS; E
 TURN_BUCKETS =((1, 2), (3, 4), (5, 6), (7, 8), (9, 10), (11, 14), (15, 999))
 
 
+def _entropies(acc: Dict[int, Dict[str, float]], b, out, pm: np.ndarray) -> None:
+    """Per decision type, over the batch's policy rows with two or more candidates: the mean entropy of the net's
+    policy and of the completed-Q target with the search's uniform prior mix kept (mixed) and removed (unmixed), and the
+    uniform entropy (2026-12-17: always logged, so a target that flattens or sharpens shows in every training log)."""
+    if "policy_target_mixed" not in b["targets"]:      # a visit-ratio target has no prior to mix
+        return
+    m = b["inputs"]["cand_mask"][pm]
+    n = m.sum(-1)
+    dtype = b["inputs"]["decision_type"][pm]
+    logits = np.where(m, out["logits"].numpy()[pm], -np.inf)
+    z = np.exp(logits - logits.max(-1, keepdims=True))
+    pol = z / z.sum(-1, keepdims=True)
+
+    def ent(p):
+        return -(np.where(m & (p > 0), p * np.log(np.where(p > 0, p, 1)), 0)).sum(-1)
+    cols = {"policy_entropy": ent(pol), "target_entropy_unmixed": ent(b["targets"]["policy_target_unmixed"][pm]),
+            "target_entropy_mixed": ent(b["targets"]["policy_target_mixed"][pm]), "uniform_entropy": np.log(np.maximum(n, 1))}
+    for d in np.unique(dtype[n >= 2]):
+        s = (n >= 2) & (dtype == d)
+        a = acc.setdefault(int(d), {"rows": 0})
+        a["rows"] += int(s.sum())
+        for k, v in cols.items():
+            a[k] = a.get(k, 0.0) + float(v[s].sum())
+
+
 def evaluate(net, table, rows: np.ndarray, target: Dict[str, object] | None = None) -> Dict[str, object]:
     """Policy: soft cross-entropy against the policy target (visit ratios or completed-Q) and top-1 agreement with it
     (the net's argmax is one of the target's most likely candidates), overall and per decision type; PRIORITY
@@ -490,16 +544,17 @@ def evaluate(net, table, rows: np.ndarray, target: Dict[str, object] | None = No
     result, overall and by turn."""
     import torch
     net.eval()
-    ce, ent, hit, n, per_type = 0.0, 0.0, 0, 0, {}
+    ce, ent, hit, n, per_type, per_ent = 0.0, 0.0, 0, 0, {}, {}
     pri = {k: [] for k in ("top", "pass_prior", "pass_argmax", "pass_vr", "pass_vr_argmax", "pass_vr_unique", "tied",
                            "uniform", "n")}
     v_all, r_all, t_all, bce, nv = [], [], [], 0.0, 0
     with torch.no_grad():
-        for b in batches(table, rows, 512, None, shuffle=False, target=target):
+        for b in batches(table, rows, 512, None, shuffle=False, target=target, both_priors=True):
             out = losses(net, b)
             y = b["targets"]
             pm = y["policy_mask"]
             if pm.any():
+                _entropies(per_ent, b, out, pm)
                 vr = y["policy_target"][pm]
                 pred = out["logits"].numpy()[pm].argmax(-1)
                 ok = vr[np.arange(len(pred)), pred] >= vr.max(-1) - 1e-6
@@ -559,6 +614,8 @@ def evaluate(net, table, rows: np.ndarray, target: Dict[str, object] | None = No
             "policy_excess": (ce - ent) / max(n, 1), "top1_vs_search": hit / max(n, 1), "priority": priority,
             "ece": value_errors(v, r)["ece"] if len(v) else float("nan"),
             "per_type": {k: {"rows": a, "top1": h / a} for k, (a, h) in sorted(per_type.items())},
+            "entropy_per_type": {k: {f: (v if f == "rows" else v / a["rows"]) for f, v in a.items()}
+                                 for k, a in sorted(per_ent.items())},
             "value_rows": nv, "value_bce": bce / max(nv, 1), "brier": float(((v - r) ** 2).mean()),
             "brier_base_rate": base * (1 - base), "value_accuracy": float(((v > 0.5) == (r > 0.5)).mean()),
             "auc": auc(v, r), "by_turn": by_turn}
@@ -668,6 +725,14 @@ def main(argv: Iterable[str] | None = None) -> None:
                    help="min-max stretch of q_hat over the row's candidates before sigma")
     p.add_argument("--q-floor", type=float, default=None,
                    help="floor on the min-max normalizer (targets.Q_FLOOR when not given; 0 = plain min-max)")
+    p.add_argument("--keep-prior-mix", dest="unmix_prior", action="store_false",
+                   help="policy target: keep the search's uniform prior mix in the completed-Q prior (the target before "
+                        "2026-12-17, for comparison); by default the policy head's own prior is used (targets.unmix_logits)")
+    p.add_argument("--unmix-prior", dest="unmix_prior", action="store_true", help=argparse.SUPPRESS)  # the default now
+    p.add_argument("--handicap-train", action="store_true",
+                   help="handicap mulligan games (forced_mulligans in the shard metadata) join the TRAIN split only, never "
+                        "val/test/holdout; their forced mulligan rows stay out of the targets (mull_explored); the start "
+                        "event logs their games, rows and share (default: handicap games are left out of every split)")
     p.add_argument("--reset-policy-head", action="store_true",
                    help="keep the init checkpoint's encoder and value head, re-initialize the policy head")
     p.add_argument("--aux-life-weight", type=float, default=0.0,
@@ -691,7 +756,7 @@ def main(argv: Iterable[str] | None = None) -> None:
     check_explore_mulligan(a.league_config, a.runs, a.allow_no_explore_mulligan, a.eval_only)
     from .pretrain import _setup_threads
     _setup_threads(a.threads)
-    target = completed_q_target(a.c_visit, a.c_scale, a.q_normalize == "on", a.q_floor) if a.policy_target == "completed-q" else VISITS
+    target = completed_q_target(a.c_visit, a.c_scale, a.q_normalize == "on", a.q_floor, a.unmix_prior) if a.policy_target == "completed-q" else VISITS
 
     import torch
     from . import imitation, versions
@@ -706,7 +771,7 @@ def main(argv: Iterable[str] | None = None) -> None:
         print(json.dumps(entry), flush=True)
 
     exclude = Path(a.exclude).read_text(encoding="utf-8").split() if a.exclude else []
-    split = split_runs(a.runs, a.val, a.test, exclude)
+    split = split_runs(a.runs, a.val, a.test, exclude, a.handicap_train)
     rng = np.random.default_rng(a.seed)
     imit_paths: List[Path] = []
     if a.imitation and a.imitation_games:
@@ -720,7 +785,7 @@ def main(argv: Iterable[str] | None = None) -> None:
     game_of: List[int] = []
     keys: List[str] = []
     tables = {k: load(v, a.protocols, mix, labels if k == "train" else None, game_of if k == "train" else None,
-                      keys if k == "train" else None, a.runs)
+                      keys if k == "train" else None, a.runs, handicap_ok=a.handicap_train and k == "train")
               for k, v in split.items()}
     use_aux = a.aux_life_weight > 0 or a.aux_match_weight > 0 or a.aux_opp_next_weight > 0 or a.aux_opp_hand_weight > 0
     aux = aux_targets(tables["train"], keys) if use_aux else None
@@ -735,7 +800,15 @@ def main(argv: Iterable[str] | None = None) -> None:
             raise shards.VersionMismatch("feature names differ between the training sets")
     all_rows = {k: np.arange(t.num_rows) for k, t in tables.items()}
     train_rows = all_rows["train"]
+    from . import shards as _sh
+    hand_games = [i for i, q in enumerate(split["train"]) if a.handicap_train and _sh.is_handicap_shard(q)]
+    hand_rows = int(np.isin(games_arr, hand_games).sum()) if hand_games else 0
+    handicap = {"train_games": len(hand_games), "train_rows": hand_rows,
+                "train_row_share": hand_rows / max(1, int(tables["train"].num_rows)),
+                "mulligan_rows_left_out": int(_sh.explored_rows(tables["train"])[np.isin(games_arr, hand_games)].sum())
+                if hand_games else 0}
     write({"event": "start", "games": {k: len(v) for k, v in split.items()}, "imitation_games": len(imit_paths),
+           "handicap": handicap,
            "rows": {k: int(t.num_rows) for k, t in tables.items()},
            "policy_rows": {k: int(policy_mask(t, np.arange(t.num_rows), target).sum()) for k, t in tables.items()},
            "imitation_rows": int(imit.num_rows) if imit is not None else 0,

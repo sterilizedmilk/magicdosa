@@ -40,6 +40,11 @@ from . import sprt
 REPO = Path(__file__).resolve().parents[2]
 
 DEFAULT_CONFIG: Dict = {
+    # HeadToHead's shared match queue takes the matches of the longest expected matchups first (-Dmagicdosa.h2hCosts, lines
+    # "<deck0> <deck1> <minutes per match>", python tools h2h_costs.py of the league's tools folder measures them from
+    # finished runs). Set to the file's path to pass it to the mixed self-play units, promotion runs and benchmark cells
+    # (builds without the queue ignore the property); None: the queue takes matches in match-number order.
+    "h2h_costs": None,
     # Promotion (user decision 2026-11-29): new generation (side B) vs champion (side A), both in search mode, Bo3 match
     # SPRT of B's match score, H0 p0 vs H1 p1: H1 promotes (alarms permitting), H0 rejects. At cap_games, promote if the
     # match score is >= cap_score (equal strength passes): a cap decision. The values over sprt.GATE_KINDS[base] go to
@@ -80,6 +85,12 @@ DEFAULT_CONFIG: Dict = {
         "min_rows": 50,  # decision types with fewer holdout rows are reported, not alarmed nor averaged
         # BehaviorMetrics columns, percentage points against the champion's same cell: these only when worse (up)...
         "behaviour_worse": {"① kill not closed": 10.0, "② free damage missed": 10.0, "③ land not played": 10.0},
+        # ...or (user decision 2026-12-17, after e12-gen1's land not played rose 6.0% to 10.9%, +80%) a smaller rise that is
+        # also large against the champion's rate: at least behaviour_worse_small points AND at least
+        # behaviour_worse_ratio_small times the champion's rate (a champion rate of 0 needs the points only); same
+        # interval and denominator conditions as the magnitude rule. Columns of behaviour_worse only.
+        "behaviour_worse_small": 3.0,
+        "behaviour_worse_ratio_small": 1.5,
         # ...and these either way
         "behaviour_either": {"④ pass share": 10.0},
         # mana waste (user directive 2026-11-30), relative to the champion's same cell: alarm if worse (up) by this
@@ -139,7 +150,10 @@ DEFAULT_CONFIG: Dict = {
     # the holdout, gates, promotion, benchmark or acceptance (agent-core's default is none); the property itself is
     # refused in search.props / selfplay.props.
     "selfplay": {"exploration": "gumbel-noise", "opening_randomisation": False, "opponents": "self",
-                 "props": ["-Dmagicdosa.search.gumbelNoise=true"], "explore_mulligan": 0.10, "sideboard": "random"},
+                 "props": ["-Dmagicdosa.search.gumbelNoise=true"], "explore_mulligan": 0.10, "sideboard": "random",
+                 # share of a self-play or promotion schedule's matches that may carry a forced-mulligan handicap
+                 # (docs/handicap-mulligan.md); 0: none (the measurement schedules are written by hand with their own cap)
+                 "handicap_share_max": 0.0},
     # Budget randomization (playout cap randomization) per deck and seat (user decisions 2026-12-07; replaces the
     # 11-30 start rule). Every deck starts off and stays off until it is turned on by hand: `on` lists the decks that
     # are on (the automatic Forge AI-based rule was dropped the same day; when to turn a deck on is decided later by a
@@ -1006,12 +1020,38 @@ def mix_schedule(decks: Sequence[str], weights: Dict[str, float], matches: int, 
     return out[:matches]
 
 
-def write_schedule(path: str | Path, schedule: Sequence[tuple], first: int = 0) -> str:
-    """HeadToHead's -Dmagicdosa.h2hSchedule file: "<match> <deck0> <deck1>" per match, match = first + index."""
+def handicap_share(schedule: Sequence[tuple]) -> float:
+    """Share of the schedule's matches with a forced-mulligan handicap (entries (deck0, deck1, n0, n1) with n0 or n1 > 0)."""
+    if not schedule:
+        return 0.0
+    return sum(1 for e in schedule if len(e) > 2 and (e[2] or e[3])) / len(schedule)
+
+
+def check_handicap_share(schedule: Sequence[tuple], share_max: float = 0.0) -> None:
+    """Refuses a schedule whose handicap matches exceed `share_max` of its matches (league.json selfplay.handicap_share_max,
+    default 0: no handicap in league schedules; user decision 2026-12-17 asks for a cap on a handicap's share of self-play)."""
+    share = handicap_share(schedule)
+    if share > share_max + 1e-12:
+        raise SystemExit(f"schedule: {100 * share:.1f}% of the matches carry a forced-mulligan handicap, over the allowed "
+                         f"{100 * share_max:.1f}% (selfplay.handicap_share_max)")
+
+
+def write_schedule(path: str | Path, schedule: Sequence[tuple], first: int = 0, handicap_share_max: float = 0.0) -> str:
+    """HeadToHead's -Dmagicdosa.h2hSchedule file: "<match> <deck0> <deck1>" per match, match = first + index; an entry
+    (deck0, deck1, n0, n1) adds the forced mulligans of seat 0 and seat 1 (docs/handicap-mulligan.md), allowed only up to
+    `handicap_share_max` of the matches (default 0: refused)."""
+    check_handicap_share(schedule, handicap_share_max)
     f = Path(path)
     f.parent.mkdir(parents=True, exist_ok=True)
-    f.write_text("".join(f"{first + i} {d0} {d1}\n" for i, (d0, d1) in enumerate(schedule)), encoding="utf-8")
+    f.write_text("".join(f"{first + i} " + " ".join(str(x) for x in e) + "\n" for i, e in enumerate(schedule)),
+                 encoding="utf-8")
     return str(f)
+
+
+def h2h_costs_props(lg: League) -> List[str]:
+    """-Dmagicdosa.h2hCosts for the runs that play a schedule on HeadToHead lanes (league.json h2h_costs), or nothing."""
+    f = lg.config.get("h2h_costs")
+    return [f"-Dmagicdosa.h2hCosts={Path(f).as_posix()}"] if f else []
 
 
 def mix_props(lg: League, run: str, seed: int, grid: bool = False) -> List[str]:
@@ -1024,8 +1064,10 @@ def mix_props(lg: League, run: str, seed: int, grid: bool = False) -> List[str]:
     weights = {} if grid else dict(mu["weights"])
     f = lg.root / "schedules" / f"{run}.txt"
     if not f.exists():  # frozen once written: a run keeps its schedule while it resumes, whatever the config does
-        write_schedule(f, mix_schedule(list(mu["decks"]), weights, n, seed, cross_weight=2.0 if grid else 1.0))
-    return [f"-Dmagicdosa.h2hSchedule={f.as_posix()}"]  # forward slashes: the props pass through bash (league-at.sh)
+        write_schedule(f, mix_schedule(list(mu["decks"]), weights, n, seed, cross_weight=2.0 if grid else 1.0),
+                       handicap_share_max=float(lg.config["selfplay"].get("handicap_share_max", 0.0)))
+    # forward slashes: the props pass through bash (league-at.sh)
+    return [f"-Dmagicdosa.h2hSchedule={f.as_posix()}"] + h2h_costs_props(lg)
 
 
 _MATCH_LINE = re.compile(r"^match \S*?(\d+): (\S+) in seat 0 \((\S+) vs (\S+)\); games won (\S+) (\d+), (\S+) (\d+)\s*$",
@@ -1529,6 +1571,9 @@ def check_full_budget(runs: Sequence[Dict], what: str) -> None:
         if bad:
             raise SystemExit(f"{what} run {r.get('run')}: exploration mulligans are for self-play only, refused: "
                              + " ".join(bad))
+        bad = [p for p in r.get("props", []) if "handicapMulligan" in p or "forcedMulligans" in p]
+        if bad:
+            raise SystemExit(f"{what} run {r.get('run')}: handicap mulligans are a measurement, refused: " + " ".join(bad))
         bad = sideboard_props(r.get("props", []))
         if bad:
             raise SystemExit(f"{what} run {r.get('run')}: random sideboarding is for self-play only, refused: "
@@ -2120,9 +2165,16 @@ def cell_alarms(a: Dict, cell: str, c: Dict, o: Dict, insufficient: Optional[Lis
         if behaviour_worse_significant(nc[col], oc[col], either):
             out.append(f"{line}, 95% interval of the difference above 0")
 
+    small, small_ratio = a.get("behaviour_worse_small"), a.get("behaviour_worse_ratio_small", 1.5)
     for col, lim in a["behaviour_worse"].items():
-        if col in nb and col in ob and nb[col] - ob[col] >= lim:
+        if col not in nb or col not in ob:
+            continue
+        rise = nb[col] - ob[col]
+        if rise >= lim:
             judged(col, f"behaviour {cell} {col}: {nb[col]:g} vs champion {ob[col]:g} (worse by {lim:g}+ points)")
+        elif small is not None and rise >= small and (ob[col] <= 0 or nb[col] >= small_ratio * ob[col] - 1e-9):
+            judged(col, f"behaviour {cell} {col}: {nb[col]:g} vs champion {ob[col]:g} (worse by {small:g}+ points and "
+                        f"{small_ratio:g}x or more of the champion's rate)")
     for col, lim in a["behaviour_either"].items():
         if col in nb and col in ob and abs(nb[col] - ob[col]) >= lim:
             judged(col, f"behaviour {cell} {col}: {nb[col]:g} vs champion {ob[col]:g} (changed by {lim:g}+ points)",
@@ -2337,6 +2389,21 @@ def waiver_for(lg: League, waivers: List[Dict], alarm: str, gen: str) -> Optiona
     return None
 
 
+def benchmark_missing(lg: League, name: str, champ: Optional[str], al: Optional[Dict]) -> List[str]:
+    """Why the win-rate and behaviour alarms could not be judged for `name` (empty when they were): no benchmark.json of
+    the generation, none of the champion to compare with (no champion at all is the first generation: nothing to
+    compare), or the alarms.json notes say they were not checked."""
+    out = []
+    if not (lg.gen_dir(name) / "benchmark.json").exists():
+        out.append(f"{name} has no benchmark.json")
+    if champ and champ != name and not (lg.gen_dir(champ) / "benchmark.json").exists():
+        out.append(f"champion {champ} has no benchmark.json")
+    for n in (al or {}).get("notes", []):
+        if "win-rate and behaviour alarms not checked" in n and not out:
+            out.append(n)
+    return out
+
+
 def promote(lg: League, name: str, results: list, excluded: Optional[Dict] = None, health: Optional[Dict] = None,
             accept_health: Optional[str] = None, accept_value_target: Optional[str] = None,
             by_deck: Optional[Dict] = None) -> Dict:
@@ -2395,6 +2462,20 @@ def promote(lg: League, name: str, results: list, excluded: Optional[Dict] = Non
         return _record(lg, name, decision)
     waivers = alarm_waivers(lg)
     left, waived = [], []
+    # 2026-12-17 (user decision "1세대 후속 조치"): a promotion needs the win-rate and behaviour checks. Without the
+    # generation's benchmark.json, or the champion's to compare with, `league alarms` could not run them (its notes say
+    # so): the verdict is held unless the user's waiver file has a `benchmark-missing` entry for this generation.
+    missing = benchmark_missing(lg, name, champ, al)
+    if missing:
+        w = waiver_for(lg, waivers, "benchmark-missing", name)
+        if w:
+            waived.append({"alarm": "benchmark-missing", "text": "; ".join(missing), "reason": w["reason"], "waiver": w})
+        else:
+            g["status"] = "held"
+            decision.update(outcome="held", reason=why + "; win-rate and behaviour alarms not checked ("
+                            + "; ".join(missing) + "): run the benchmark and `league alarms`, or the user waives "
+                            "`benchmark-missing` in " + ALARM_WAIVERS)
+            return _record(lg, name, decision, event="held")
     for t in (al or {}).get("triggered", []):
         n = alarm_name(t)
         w = waiver_for(lg, waivers, n, name)

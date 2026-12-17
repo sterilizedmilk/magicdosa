@@ -61,8 +61,41 @@ def test_plan_has_promotion_and_twelve_cells_with_fixed_fresh_seeds(lg, tmp_path
     assert "-Dmagicdosa.agentPolicyA=random" in rnd and "-Dmagicdosa.sideB.magicdosa.network.temperature=1" in rnd
 
 
-def _alarms(lg, triggered=(), name="gen4"):
+def _alarms(lg, triggered=(), name="gen4", benchmarks=True):
     (lg.gen_dir(name) / "alarms.json").write_text(json.dumps({"triggered": list(triggered)}), encoding="utf-8")
+    if benchmarks:
+        _benchmarks(lg, name)
+
+
+def _benchmarks(lg, name):
+    """The benchmark files `league alarms` compared (a promotion needs them since 2026-12-17)."""
+    for g in (name, lg.state["champion"]):
+        if g:
+            lg.gen_dir(g).mkdir(parents=True, exist_ok=True)
+            (lg.gen_dir(g) / "benchmark.json").write_text("{}", encoding="utf-8")
+
+
+def test_promotion_is_held_without_the_benchmark_unless_the_user_waives_it(lg):
+    _alarms(lg, benchmarks=False)
+    d = league.promote(lg, "gen4", [(0, 2), (0, 2), (2, 1)] * 100)
+    assert d["outcome"] == "held" and "benchmark" in d["reason"] and "benchmark-missing" in d["reason"]
+    assert lg.state["champion"] != "gen4"
+    # the champion's missing benchmark counts alike
+    lg.gen_dir("gen4").mkdir(parents=True, exist_ok=True)
+    (lg.gen_dir("gen4") / "benchmark.json").write_text("{}", encoding="utf-8")
+    (lg.gen_dir(lg.state["champion"]) / "benchmark.json").unlink(missing_ok=True)
+    assert league.promote(lg, "gen4", [(0, 2), (0, 2), (2, 1)] * 100)["outcome"] == "held"
+    # a waiver for another alarm does not cover it; the named one does and is recorded in promotion.json
+    wf = lg.root / "alarm-waivers.json"
+    wf.write_text(json.dumps([{"alarm": "policy-kl", "from": "gen4", "reason": "other"}]), encoding="utf-8")
+    assert league.promote(lg, "gen4", [(0, 2), (0, 2), (2, 1)] * 100)["outcome"] == "held"
+    wf.write_text(json.dumps([{"alarm": "benchmark-missing", "from": "gen4", "to": "gen4",
+                               "reason": "benchmark not run (user, 12-17)"}]), encoding="utf-8")
+    d = league.promote(lg, "gen4", [(0, 2), (0, 2), (2, 1)] * 100)
+    assert d["outcome"] == "promoted" and lg.state["champion"] == "gen4"
+    assert [w["alarm"] for w in d["alarms_waived"]] == ["benchmark-missing"]
+    saved = json.loads((lg.gen_dir("gen4") / "promotion.json").read_text(encoding="utf-8"))
+    assert saved["alarms_waived"][0]["reason"] == "benchmark not run (user, 12-17)"
 
 
 def test_the_holdout_seed_block_is_reserved(lg, tmp_path):
@@ -109,6 +142,7 @@ def test_a_promoted_generation_inherits_prior_health_only_after_a_clean_policy_c
     win = [(0, 2), (0, 2), (2, 1)] * 100
     (lg.gen_dir("gen3") / "prior-health.json").write_text(json.dumps({"passed": True, "time": "t0"}))
     (lg.gen_dir("gen4") / "alarms.json").write_text(json.dumps({"triggered": [], "policy": {"per_type": {}}}))
+    _benchmarks(lg, "gen4")
     d = league.promote(lg, "gen4", win)
     assert d["outcome"] == "promoted" and d["prior_health"]["inherited"] is True
     assert d["prior_health"]["source"] == "gen3"
@@ -124,6 +158,7 @@ def test_a_promoted_generation_inherits_prior_health_only_after_a_clean_policy_c
         pt, onnx = _files(tmp_path, n)
         league.register(lg, n, pt, onnx, "x")
         (lg.gen_dir(n) / "alarms.json").write_text(json.dumps(alarms))
+        _benchmarks(lg, n)
         if accept:
             (lg.root / "alarm-waivers.json").write_text(json.dumps(
                 [{"alarm": "policy-flat:6", "reason": accept, "from": n, "to": n}]))
@@ -923,7 +958,7 @@ def test_rollback_twice_goes_further_back(lg, tmp_path):
     league.promote(lg, "gen4", [(0, 2), (0, 2), (2, 1)] * 100)
     pt, onnx = _files(tmp_path, "gen5")
     league.register(lg, "gen5", pt, onnx, "b")
-    (lg.gen_dir("gen5") / "alarms.json").write_text(json.dumps({"triggered": []}), encoding="utf-8")
+    _alarms(lg, name="gen5")
     league.promote(lg, "gen5", [(0, 2), (0, 2), (2, 1)] * 100)
     assert lg.state["champion"] == "gen5"
     assert league.rollback(lg, None, "gen5 bad") == "gen4"
@@ -1140,6 +1175,8 @@ def test_budget_randomization_is_refused_outside_self_play(lg, tmp_path, monkeyp
         with pytest.raises(SystemExit, match="self-play only"):
             league.check_full_budget([{"run": "x", "props": [p]}], "gate")
     league.check_full_budget([{"run": "x", "props": ["-Dmagicdosa.search.gumbelNoise=true"]}], "gate")
+    with pytest.raises(SystemExit, match="handicap"):
+        league.check_full_budget([{"run": "x", "props": ["-Dmagicdosa.agentJvmArgs=-Dmagicdosa.handicapMulligan=true"]}], "promotion")
     assert all(not league.budget_random_props(p["props"]) for p in league.plan(lg, "gen4", tmp_path / "runs"))
     monkeypatch.setattr(league, "COMMON", league.COMMON + [on[0]])
     with pytest.raises(SystemExit, match="promotion and benchmark run .*self-play only"):
@@ -1386,6 +1423,16 @@ def test_mix_schedule_pairs_matches_and_follows_the_weights_in_every_prefix():
         league.mix_schedule(DECKS, {league.matchup_key(x, y): 0 for x, y in league.all_matchups(DECKS)}, 10, 1)
 
 
+def test_h2h_costs_file_goes_to_mixed_runs_only_when_set(lg, tmp_path):
+    _mode_all(lg)
+    promo = [x for x in league.plan(lg, "gen4", tmp_path / "runs") if league.is_promotion_run(x)][0]
+    assert not [x for x in promo["props"] if x.startswith("-Dmagicdosa.h2hCosts=")]   # unset: queue in number order
+    costs = tmp_path / "costs.txt"
+    lg.config["h2h_costs"] = str(costs)
+    promo = [x for x in league.plan(lg, "gen4", tmp_path / "runs") if league.is_promotion_run(x)][0]
+    assert f"-Dmagicdosa.h2hCosts={costs.as_posix()}" in promo["props"]
+
+
 def test_single_mode_plans_stay_the_izzet_mirror(lg, tmp_path):
     p = league.plan(lg, "gen4", tmp_path / "runs")
     assert all(_schedule(x) is None and not x.get("mix") for x in p)
@@ -1543,3 +1590,43 @@ def test_kl_reference_is_the_current_champion_not_the_parent(lg, tmp_path, table
     out = league.alarms(lg, "gen4", **fns)
     assert calls == ["gen4", "gen5"] and out["reference"] == "gen5" and out["kl_reference"] == "gen5"
     assert out["parent"] == "gen3"
+
+
+def test_small_but_large_relative_behaviour_rises_alarm_too():
+    """2026-12-17 user decision: ①②③ also alarm for a rise of at least behaviour_worse_small points that is at least
+    behaviour_worse_ratio_small times the champion's rate (same interval and sample conditions); a champion rate of 0
+    needs the points only."""
+    a = CFG["alarms"]
+    assert a["behaviour_worse_small"] == 3.0 and a["behaviour_worse_ratio_small"] == 1.5
+    old = {"③ land not played": 6.0, "① kill not closed": 10.0, "② free damage missed": 2.0}
+    # land 6.0 -> 10.9 (+4.9 points, x1.8): the old 10-point rule is silent, the new one speaks
+    new = {**old, "③ land not played": 10.9}
+    al = league.check_alarms(CFG, None, _bench(0.7, n=1300, **new), _bench(0.7, n=1300, **old))
+    assert len(al) == 1 and "③ land not played" in al[0] and "1.5x or more" in al[0], al
+    # +3 points but only x1.3 of a 10% rate: no alarm; +2.9 points at x1.9: no alarm (below 3 points)
+    assert league.check_alarms(CFG, None, _bench(0.7, n=1300, **{**old, "① kill not closed": 13.0}), _bench(0.7, n=1300, **old)) == []
+    assert league.check_alarms(CFG, None, _bench(0.7, n=1300, **{**old, "② free damage missed": 4.9}), _bench(0.7, n=1300, **old)) == []
+    # a champion rate of 0: three points are enough
+    zero = {**old, "③ land not played": 0.0}
+    assert len(league.check_alarms(CFG, None, _bench(0.7, n=1300, **{**zero, "③ land not played": 3.0}), _bench(0.7, n=1300, **zero))) == 1
+    # an interval that reaches 0 (few games) is no alarm, and neither is a sample under the floor
+    assert league.check_alarms(CFG, None, _bench(0.7, n=150, **new), _bench(0.7, n=150, **old)) == []
+    # the pass share (④) and the mana-waste rules are unchanged: +4 points on ④ does not alarm
+    assert league.check_alarms(CFG, None, _bench(0.7, n=1300, **{**old, "④ pass share": 54.0}), _bench(0.7, n=1300, **{**old, "④ pass share": 50.0})) == []
+
+
+def test_handicap_schedule_share_is_capped_by_the_setting(tmp_path):
+    """2026-12-17: forced-mulligan handicaps may be at most selfplay.handicap_share_max of a schedule's matches (default 0)."""
+    plain = [("A.dck", "B.dck")] * 8
+    mixed = plain[:6] + [("A.dck", "B.dck", 0, 4), ("B.dck", "A.dck", 3, 0)]           # 2 of 8 = 25%
+    assert league.handicap_share(plain) == 0 and league.handicap_share(mixed) == 0.25
+    assert league.handicap_share([("A.dck", "B.dck", 0, 0)]) == 0                       # an all-zero pair is none
+    assert league.DEFAULT_CONFIG["selfplay"]["handicap_share_max"] == 0.0
+    league.write_schedule(tmp_path / "p.txt", plain)
+    with pytest.raises(SystemExit, match="25.0%.*0.0%"):
+        league.write_schedule(tmp_path / "m.txt", mixed)                                  # the default cap is 0
+    with pytest.raises(SystemExit, match="25.0%.*15.0%"):
+        league.write_schedule(tmp_path / "m.txt", mixed, handicap_share_max=0.15)
+    f = league.write_schedule(tmp_path / "m.txt", mixed, handicap_share_max=0.25)
+    assert (tmp_path / "m.txt").read_text().splitlines()[6:] == ["6 A.dck B.dck 0 4", "7 B.dck A.dck 3 0"]
+    assert f == str(tmp_path / "m.txt")

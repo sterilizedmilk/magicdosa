@@ -156,6 +156,9 @@ def root(tmp_path):
     pt.write_bytes(b"pt")
     onnx.write_bytes(b"onnx")
     league.register(lg, "gen0", str(pt), str(onnx), "abc123", bootstrap=True)
+    # the bootstrap champion has no benchmark to compare with (a promotion needs one since 2026-12-17: waived here)
+    (r / "alarm-waivers.json").write_text(json.dumps([{"alarm": "benchmark-missing", "from": "gen1",
+                                                       "reason": "test: the bootstrap champion has no benchmark"}]))
     return r
 
 

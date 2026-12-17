@@ -72,6 +72,29 @@ def completed_q(n: np.ndarray, q: np.ndarray, root_value: np.ndarray, mask: np.n
     return (e / e.sum(-1, keepdims=True)).astype(np.float32)
 
 
+def unmix_logits(logits: np.ndarray, mask: np.ndarray, mix) -> np.ndarray:
+    """Undoes the root's uniform prior mix (agent-core IsMcts.rootLogits, priorMix): the recorded arm logit is
+    log((1 - mix) x pi_arm + mix / k) with pi the policy head's distribution over the row's k root arms, so
+    pi = (p - mix / k) / (1 - mix) for p the softmax of the recorded logits over `mask` (one candidate per arm). Returns
+    log(pi) on the masked candidates (a tiny floor where rounding makes pi <= 0), the logits themselves where mix is 0 or
+    nan (older shards, no search) and on unmasked candidates. mix: a number or one per row."""
+    z = np.asarray(logits, np.float64)
+    m = np.asarray(mask, bool)
+    mix = np.broadcast_to(np.asarray(mix, np.float64), z.shape[:1]).copy()
+    mix = np.where(np.isnan(mix), 0.0, mix)
+    zz = np.where(m, np.nan_to_num(z, nan=0.0), -np.inf)
+    p = np.exp(zz - zz.max(-1, keepdims=True))
+    p = np.where(m, p, 0.0)
+    p = p / p.sum(-1, keepdims=True)
+    k = np.maximum(m.sum(-1, keepdims=True), 1)
+    mx = mix[:, None]
+    pi = np.maximum((p - mx / k) / (1.0 - mx), 1e-6)
+    pi = np.where(m, pi, 0.0)
+    pi = pi / pi.sum(-1, keepdims=True)
+    out = np.where(m & (mx > 0), np.log(np.where(pi > 0, pi, 1.0)), z)
+    return out
+
+
 def normalized_q(q_hat: np.ndarray, mask: np.ndarray, q_floor=0.0) -> np.ndarray:
     """The min-max stretch over each row's candidates, the normalizer floored at q_floor (a number, or one per row:
     match-value rows scale it by their leverage, docs/match-value.md)."""

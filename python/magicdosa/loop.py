@@ -474,13 +474,15 @@ class Loop:
             piece = sched[done:len(sched) * (i + 1) // chunks]
             done += len(piece)
             name = f"u{len(units)}-mix"
-            f = league.write_schedule(out / f"{name}.schedule.txt", piece, first) if not self.dry \
+            f = league.write_schedule(
+                out / f"{name}.schedule.txt", piece, first,
+                float(self.lg.config["selfplay"].get("handicap_share_max", 0.0))) if not self.dry \
                 else str(out / f"{name}.schedule.txt")
             units.append((name, first, len(piece)))
             decks_of[name] = groups[0][:2]
             unit_props[name] = list(budget) + [
                 f"-Dmagicdosa.h2hThreads={max(1, min(self.cfg['parallel']['threads'], len(piece)))}",
-                f"-Dmagicdosa.h2hSchedule={f}"]
+                f"-Dmagicdosa.h2hSchedule={f}"] + league.h2h_costs_props(self.lg)
             first += len(piece)
         return first
 

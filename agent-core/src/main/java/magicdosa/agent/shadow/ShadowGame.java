@@ -284,6 +284,11 @@ public final class ShadowGame {
         void unmapped(DecisionRequest request, String engineDecision, String why);
 
         /** The search settings when the policy searches (phase 3), else null (the shadow's Forge AI answers). */
+        /** Mulligans {@code seat} must take before it decides freely (handicap measurement; 0 without one). */
+        default int forcedMulligans(int seat) {
+            return 0;
+        }
+
         default magicdosa.agent.search.SearchConfig search() {
             return null;
         }
@@ -1429,6 +1434,7 @@ public final class ShadowGame {
                     // a search root: the answer goes to the real game and, below, to the shadow)
                     PregameValue pv = new PregameValue(magicdosa.agent.model.LeafNetwork.get(),
                         PregameValue.cardsOf(game, session, real.getSeat()));
+                    pv.forcedMulligans(live.forcedMulligans(real.getSeat()));
                     resp = pv.answer(real);
                     live.searched(null, pv.counts);
                     live.answer(resp, "pregame value");

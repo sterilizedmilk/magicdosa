@@ -41,8 +41,14 @@ import java.util.Set;
  * self-play matchups in one JVM). Every match the run plays must have a line; the deck arguments are then unused.
  * Decks still belong to seats, so side A plays deck0 when it sits in seat 0.
  *
- * {@code -Dmagicdosa.h2hThreads=N} plays N blocks of matches on threads of this JVM at once, against the same two
- * agent-cores (needs a Forge with per-game ability IDs, forge-patches/; one JVM per game stays the default).
+ * {@code -Dmagicdosa.h2hThreads=N} plays matches on N lanes (threads of this JVM) at once, against the same two
+ * agent-cores (needs a Forge with per-game ability IDs, forge-patches/; one JVM per game stays the default). The lanes
+ * share one queue (2026-12-16): a lane that is free takes the next match, the matches of the longest expected matchups
+ * first when {@code -Dmagicdosa.h2hCosts=<file>} gives lines "{@code <deck0> <deck1> <minutes>}" (with a schedule),
+ * otherwise in match-number order. Seeds, seats and IDs follow the match number, so which lane plays a match changes
+ * nothing; each lane logs to its own folder and has its own summary section. {@code -Dmagicdosa.h2hBlocks=true} gives
+ * the earlier fixed blocks of ceil(matches / lanes) consecutive matches per lane (one lane could be left with all the
+ * long matches while the others idled).
  *
  * <pre>HeadToHead &lt;abs decks dir&gt; deck0 deck1 matches &lt;abs log dir&gt; [match prefix]</pre>
  */
@@ -88,10 +94,20 @@ public final class HeadToHead {
                 continue;
             }
             String[] f = t.split("\\s+");
-            if (f.length != 3) {
-                throw new IllegalArgumentException("h2hSchedule " + file + ": expected '<match> <deck0> <deck1>', got: " + line);
+            if (f.length != 3 && f.length != 5) {
+                throw new IllegalArgumentException("h2hSchedule " + file
+                    + ": expected '<match> <deck0> <deck1> [<forced mulligans seat 0> <forced mulligans seat 1>]', got: " + line);
             }
-            if (out.put(Integer.parseInt(f[0]), new String[] {f[1], f[2]}) != null) {
+            if (f.length == 5) {
+                for (int i = 3; i < 5; i++) {
+                    int n = Integer.parseInt(f[i]);
+                    if (n < 0 || n > 6) {
+                        throw new IllegalArgumentException("h2hSchedule " + file + ": forced mulligans " + n + " not in 0..6: " + line);
+                    }
+                }
+            }
+            // decks in [0], [1]; the optional handicap columns (forced mulligans of seat 0 and seat 1) in [2], [3]
+            if (out.put(Integer.parseInt(f[0]), f.length == 3 ? new String[] {f[1], f[2]} : new String[] {f[1], f[2], f[3], f[4]}) != null) {
                 throw new IllegalArgumentException("h2hSchedule " + file + ": match " + f[0] + " twice");
             }
         }
@@ -190,14 +206,26 @@ public final class HeadToHead {
         java.util.concurrent.ExecutorService pool = java.util.concurrent.Executors.newFixedThreadPool(lanes);
         List<java.util.concurrent.Future<RandomGames.Summary>> laneRuns = new ArrayList<>();
         List<String> laneNames = new ArrayList<>();
+        // Shared queue (2026-12-16): every lane takes the next match of the run when it is free, the matches of the longest
+        // expected matchups first (-Dmagicdosa.h2hCosts), so no lane idles while another still has a block of long
+        // matches (the Azorius mirror, 37 minutes against a few for the rest). -Dmagicdosa.h2hBlocks=true: the earlier
+        // fixed blocks of ceil(matches / lanes) consecutive matches per lane. Seeds, seats and IDs follow the match
+        // number, so the results do not depend on which lane plays a match.
+        boolean blocks = Boolean.getBoolean("magicdosa.h2hBlocks") || lanes == 1;
         int per = (matches + lanes - 1) / lanes;
+        MatchQueue queue = blocks ? null : MatchQueue.of(RandomGames.FIRST_MATCH, matches, schedule, System.getProperty("magicdosa.h2hCosts"));
+        if (!blocks) {
+            RandomGames.ledgerRange(args[1], args[2], RandomGames.FIRST_MATCH, matches, logDir, prefix);
+        }
         for (int lane = 0; lane < lanes; lane++) {
             int first = RandomGames.FIRST_MATCH + lane * per;
-            int count = Math.min(per, matches - lane * per);
+            int count = blocks ? Math.min(per, matches - lane * per) : matches;
             if (count <= 0) {
                 break;
             }
-            laneNames.add("lane " + lane + ": matches " + first + "-" + (first + count - 1));
+            laneNames.add(blocks ? "lane " + lane + ": matches " + first + "-" + (first + count - 1)
+                : "lane " + lane + ": shared queue of matches " + RandomGames.FIRST_MATCH + "-"
+                    + (RandomGames.FIRST_MATCH + matches - 1));
             SeatRouter router = new SeatRouter();
             RandomGames.Agents both = new RandomGames.Agents() {
                 @Override
@@ -249,6 +277,12 @@ public final class HeadToHead {
                 }
 
                 @Override
+                public int[] forcedMulligans(int match) {
+                    String[] d = schedule == null ? null : schedule.get(match);
+                    return d == null || d.length < 4 ? null : new int[] {Integer.parseInt(d[2]), Integer.parseInt(d[3])};
+                }
+
+                @Override
                 public void beforeMatch(int match) {
                     DecisionClient ca = a == null ? null : a.client();
                     DecisionClient cb = b == null ? null : b.client();
@@ -281,8 +315,10 @@ public final class HeadToHead {
             // each lane logs to its own folder: a lane checks its folder's logs when it ends, while others still write
             Path laneLogs = lanes == 1 ? logDir : logDir.resolve("lane" + lane);
             Files.createDirectories(laneLogs);
-            laneRuns.add(pool.submit(() -> RandomGames.run(deckDir, args[1], args[2], first, count, laneLogs, both, keys,
-                prefix, seating)));
+            laneRuns.add(pool.submit(() -> blocks
+                ? RandomGames.run(deckDir, args[1], args[2], first, count, laneLogs, both, keys, prefix, seating)
+                : RandomGames.run(deckDir, args[1], args[2], first, count, laneLogs, both, keys, prefix, seating,
+                    RandomGames.SEED_BASE, queue::next)));
         }
         pool.shutdown();
         List<RandomGames.Summary> summaries = new ArrayList<>();

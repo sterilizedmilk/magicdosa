@@ -112,6 +112,11 @@ round trip adds one synthetic relation.
 - critic: the same against the critic's output;
 - total = 1 x policy + 1 x value + 1 x critic.
 
+`finetune.py` trains the policy on the completed-Q target. Since 2026-12-17 (user decision) the target's prior is the
+policy head's own distribution over the root arms: the search's 20% uniform share stays in the search only
+(`targets.unmix_logits`). `--keep-prior-mix` gives the earlier target for comparison. Every evaluation logs, per decision
+type, the policy's entropy and the target's entropy with and without the mix (`entropy_per_type`).
+
 ## ONNX contract
 
 `export_onnx(net, example_inputs, path, model_name, feature_names)` uses the `torch.export` exporter at opset 18.

@@ -64,6 +64,10 @@ Waivers (P18, user decision 12-03 "경보 면제"):
   - The range follows registration order and includes both ends; `to` may be left out for no end.
   - A generation name not registered yet is fine: an unregistered `from` covers nothing yet, an unregistered `to` leaves the end open.
   - An entry without an alarm, a reason or `from` is refused.
+- **A promotion needs the win-rate and behaviour checks (2026-12-17, user decision "1세대 후속 조치"):** `promote` holds
+  when the generation has no `benchmark.json`, the champion has none to compare with, or `alarms.json` says those alarms
+  were not checked. Only the user's waiver named `benchmark-missing` for that generation lets it through; the applied
+  waiver goes into `promotion.json` like any other.
 - `promote` (and the loop's promote step) applies only the waivers that cover a triggered alarm's name for that
   generation. Each applied waiver goes into `promotion.json` under `alarms_waived`, with its reason. Any other alarm
   still holds, and the held reason lists each alarm with its `[name]`.
@@ -151,6 +155,7 @@ thresholds are in `league.json` under `alarms`.
 | Policy fit against the reference (2026-12-08) | A decision type's excess rose over the reference generation's by more than `excess_change_ratio` (50%) of the reference's excess and by more than `excess_change_min` (0.05 nats). A fall is no alarm. Only when both generations trained on the same kind of policy target. |
 | KL | KL(current champion ‖ new) on the holdout (C1, 12-03: always the current champion, never the parent recorded at registration nor the generation training started from), as the unweighted mean over decision types, exceeds `kl_max` (0.5 nats). |
 | Behaviour, worse direction only | `① kill not closed`, `② free damage missed` or `③ land not played` rises by `behaviour_worse` (10 points) or more against the champion's same benchmark cell. |
+| Behaviour, worse direction, small but large in relative terms (2026-12-17) | `① kill not closed`, `② free damage missed` or `③ land not played` rises by `behaviour_worse_small` (3 points) or more AND is at least `behaviour_worse_ratio_small` (1.5) times the champion's same cell (a champion rate of 0 needs the 3 points only). The same 95% interval and denominator (100) conditions as the 10-point rule. ④ and ⑥-⑧ are unchanged. |
 | Behaviour, either direction | `④ pass share` moves by `behaviour_either` (10 points) or more. |
 | Mana waste, worse direction only (2026-11-30) | `⑥ mana burned / turn`, `⑦ colour screw` or `⑧ mana left (b)+(c)` is higher than the champion's same benchmark cell by `behaviour_worse_ratio` (10% of the champion's value) or more; a rise from 0 counts. Definitions in `docs/behavior-metrics.md`; observation only. |
 | Benchmark win rate | A cell's match score is `matchup_drop_points` (10) or more below the champion's same cell AND significant: the 95% interval of the drop (Wald, two independent proportions) lies wholly above zero. Both cells need at least `matchup_min_matches` (30) matches. |

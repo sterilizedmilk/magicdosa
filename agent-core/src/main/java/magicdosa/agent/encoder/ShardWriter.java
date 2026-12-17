@@ -420,6 +420,8 @@ public final class ShardWriter {
         // the match this game belongs to (3단계 게임 전 샤드 항목, 2026-11-24): our deck, the opponent's, game number
         meta.put("match_id", hello.getMatchId());
         meta.put("game_number", String.valueOf(hello.getGameNumber()));
+        // the handicap of a mulligan measurement ("n0,n1", empty: none): such shards are never training data
+        meta.put("forced_mulligans", hello.getForcedMulligansList().stream().map(String::valueOf).collect(java.util.stream.Collectors.joining(",")));
         int me = hello.getAgentSeatsCount() > 0 ? hello.getAgentSeats(0) : 0;
         meta.put("agent_seat", String.valueOf(me));
         if (!decided.isEmpty()) {

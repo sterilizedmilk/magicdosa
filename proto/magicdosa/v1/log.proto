@@ -50,6 +50,7 @@ message LogHeader {
   repeated MatchPlayer players = 11;
   repeated string player_kinds = 12; // per seat: "agent:<model>", "forge-ai", "forge-ai-flatmc", ...
   repeated uint32 agent_seats = 13;
+  repeated uint32 forced_mulligans = 14; // protocol 53: the handicap of Hello.forced_mulligans (empty = none)
 }
 
 // The end of a step bundle (Q18): after its last asked step. `completed` is false when it was cut short (no usable

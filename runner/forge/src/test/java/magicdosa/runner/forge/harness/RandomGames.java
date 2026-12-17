@@ -180,6 +180,11 @@ public final class RandomGames {
         default String[] decks(int match) {
             return null;
         }
+
+        /** Mulligans each seat must take in a match (index = seat), or null for none (handicap measurement, 2026-12-17). */
+        default int[] forcedMulligans(int match) {
+            return null;
+        }
     }
 
     static Summary run(String deckDir, String deck0Name, String deck1Name, int matches, Path logDir, Agents agent,
@@ -198,6 +203,31 @@ public final class RandomGames {
                        Agents agent, CardKeys keys, String matchPrefix, Seating seating, long seedBase) throws Exception {
         Seeds.ledger(Seeds.sessionKey(seedBase, firstMatch), Seeds.sessionKey(seedBase, firstMatch + matches - 1),
             matchPrefix + "@" + seedBase, deck0Name + " vs " + deck1Name + (logDir == null ? "" : " " + logDir));
+        java.util.concurrent.atomic.AtomicInteger next = new java.util.concurrent.atomic.AtomicInteger(firstMatch);
+        int end = firstMatch + matches;
+        return run(deckDir, deck0Name, deck1Name, firstMatch, matches, logDir, agent, keys, matchPrefix, seating, seedBase,
+            () -> {
+                int m = next.getAndIncrement();
+                return m < end ? m : -1;
+            });
+    }
+
+    /** Records a whole run's session keys in the seed ledger once (HeadToHead's shared queue: its lanes share one run). */
+    static void ledgerRange(String deck0Name, String deck1Name, int firstMatch, int matches, Path logDir, String matchPrefix)
+        throws java.io.IOException {
+        long seedBase = SEED_BASE;
+        Seeds.ledger(Seeds.sessionKey(seedBase, firstMatch), Seeds.sessionKey(seedBase, firstMatch + matches - 1),
+            matchPrefix + "@" + seedBase, deck0Name + " vs " + deck1Name + (logDir == null ? "" : " " + logDir));
+    }
+
+    /**
+     * Plays the matches the {@code source} hands out, one after the other, until it returns -1 (HeadToHead's shared
+     * queue gives every lane the next match of the whole run, so no lane idles while another still has a block left).
+     * {@code firstMatch} and {@code matches} describe the whole run for the report; the seed ledger is the caller's.
+     */
+    static Summary run(String deckDir, String deck0Name, String deck1Name, int firstMatch, int matches, Path logDir,
+                       Agents agent, CardKeys keys, String matchPrefix, Seating seating, long seedBase,
+                       java.util.function.IntSupplier source) throws Exception {
         Map<String, Deck> loaded = new java.util.HashMap<>();
         loaded.put(deck0Name, DeckFiles.load(new File(deckDir, deck0Name)));
         loaded.putIfAbsent(deck1Name, DeckFiles.load(new File(deckDir, deck1Name)));
@@ -218,7 +248,8 @@ public final class RandomGames {
         Set<String> unmappedBefore = new TreeSet<>(keys.unmapped());
         long start = System.nanoTime();
         Set<Integer> retried = new java.util.HashSet<>();
-        for (int m = firstMatch; m < firstMatch + matches; m++) {
+        int m = source.getAsInt();
+        while (m >= 0) {
             Seeds.claim(Seeds.sessionKey(seedBase, m), matchPrefix + m); // a collision fails the run, not the match
             String[] names = seating.decks(m);
             if (names == null) {
@@ -230,6 +261,7 @@ public final class RandomGames {
                 Deck deck1 = deck(loaded, deckDir, names[1]);
                 seating.beforeMatch(m);
                 runner.flatMonteCarloSeats(seating.flatMonteCarloSeats(m));
+                runner.forcedMulligans(seating.forcedMulligans(m));
                 ForgeMatchRunner.Result r = runner.playMatch(matchPrefix + m, deck0, deck1, seating.seats(m),
                     seedOf(seedBase, m, PAIRED_SEEDS), Seeds.sessionKey(seedBase, m), logDir);
                 seating.afterMatch(m, r);
@@ -253,8 +285,7 @@ public final class RandomGames {
                     agent.restart();
                     abandon(logDir, matchPrefix + m);
                     retried.add(m);
-                    m--;
-                    continue;
+                    continue; // the same match again
                 }
                 errors++;
                 tally[0]++;
@@ -267,8 +298,10 @@ public final class RandomGames {
                 System.out.println("MATCH " + m + " FAILED: " + e);
                 e.printStackTrace(System.out);
             }
+            m = source.getAsInt();
         }
         double seconds = (System.nanoTime() - start) / 1e9;
+        int played = byMatchup.values().stream().mapToInt(t -> t[0]).sum();
         List<String> out = new ArrayList<>();
         if (!retried.isEmpty()) {
             out.add("agent-core restarts (a stuck Forge thread it could not end): " + agent.restarts() + ", matches played again "
@@ -282,7 +315,7 @@ public final class RandomGames {
         }
         if (byMatchup.isEmpty()) {
             out.add(String.format("%s (agent, random) vs %s (Forge AI): matches=%d games=%d errors=%d", deck0Name, deck1Name,
-                matches, games, errors));
+                played, games, errors));
         }
         // a failed match has no result: its games are in no total above (logs keep a game-over or aborted record each)
         out.add("Forge AI profile: " + magicdosa.adapter.forge.ForgeAiProfile.NAME + ", "
@@ -340,7 +373,7 @@ public final class RandomGames {
         }
         boolean pass = logProblems.isEmpty() && errors == 0 && total.fallbacks().isEmpty() && ignored == 0
             && unmapped.isEmpty() && total.errors() == 0 && total.unclassified().isEmpty() && total.copyFailures() == 0;
-        return new Summary(out, pass, total, matches, games, errors, seconds, logProblems.size(), unmapped);
+        return new Summary(out, pass, total, played, games, errors, seconds, logProblems.size(), unmapped);
     }
 
     /**

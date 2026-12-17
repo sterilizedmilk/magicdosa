@@ -19,6 +19,10 @@ message Hello {
   repeated uint32 agent_seats = 6; // seats agent-core decides for (both in self-play)
   string match_id = 7;           // ties games 1-3 of a Bo3 together (sideboarding, match result) (Q13)
   uint32 game_number = 8;        // 1..3
+  // Protocol 53 (2026-12-17, handicap measurement, never training): per seat, how many mulligans the seat must take
+  // before it decides freely (-Dmagicdosa.h2hSchedule columns 4 and 5; empty = none). The forced mulligans are recorded
+  // as exploration mulligans (MulliganValues.explored), so no value or policy target is learned from them.
+  repeated uint32 forced_mulligans = 9;
 }
 
 message HelloReply {
