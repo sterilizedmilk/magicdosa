@@ -178,3 +178,8 @@ MODEL_VERSION = 6
 # checkpoint model versions a MODEL_VERSION network takes with the same outputs (model.upgrade_state adds model 6's
 # zero-output part; finetune.check_checkpoint)
 SAME_WEIGHTS_MODELS = (4, 5, 6)
+# Match module (sideboarding) model, docs/sideboard-learning.md; agent-core SideboardModel.VERSION. Its own structure
+# version: it is a separate ONNX file with its own inputs, not the play network.
+# 1 (2026-12-18): inputs my_delta, my_main, opp_main [batch, vocab cards] and context [batch, 5]; outputs game_value,
+# match_value.
+SIDEBOARD_MODEL_VERSION = 1
