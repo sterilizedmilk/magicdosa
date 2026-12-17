@@ -2691,16 +2691,21 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
                 return recorded(r, out, chosen, "trigger order");
             }
             if (r.getType() == DecisionType.DECISION_TYPE_TARGET) {
-                if (!r.getContext().hasAbility()) {
-                    return notRecorded(r, "targets of no recorded action");
-                }
+                // a request whose context names only its source (a reflexive trigger: Ajani, Nacatl Avenger's "when you do")
+                // is matched by that card: unmatched, the copy's trigger hit another target than the recorded Cat, and
+                // the root seat's trigger on that Cat's death, the root itself, was never asked (se12-gen1a-401-g1
+                // decisions 287 and 353)
+                boolean named = r.getContext().hasAbility();
                 magicdosa.protocol.v1.Event e = takeChoice(magicdosa.protocol.v1.Event.BodyCase.TRIGGER_STACKED, x -> {
                     magicdosa.protocol.v1.AbilityTriggered t = rec.triggered().get(x.getTriggerStacked().getAbilityId());
-                    return t != null && t.getAbility().equals(r.getContext().getAbility()) && x.getTriggerStacked().getTargetsCount() > 0;
+                    return t != null && x.getTriggerStacked().getTargetsCount() > 0
+                        && (named ? t.getAbility().equals(r.getContext().getAbility())
+                            : sameCard(t.getSourceId(), r.getContext().getSourceId()));
                 });
                 List<Integer> chosen = e == null ? null : candidatesOf(e.getTriggerStacked().getTargetsList(), r);
                 if (chosen == null) {
-                    return notRecorded(r, e == null ? "no stacked trigger of that ability with targets in the record"
+                    return notRecorded(r, e == null ? named ? "no stacked trigger of that ability with targets in the record"
+                        : "targets of no recorded action"
                         : "a recorded target is not among the copy's");
                 }
                 return recorded(r, out, chosen, "trigger targets");

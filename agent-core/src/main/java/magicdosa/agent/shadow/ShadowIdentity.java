@@ -143,6 +143,109 @@ final class ShadowIdentity {
     }
 
     /**
+     * Verification ②: the viewer's search of the other seat's hand and library for a name (Surgical Extraction) shows
+     * every copy there is. In games 2 and 3 the 60 is sampled, and one with more copies than the search found offered
+     * one the real request does not have, or asked a choice where the real search found nothing (gen1a 40-g2 D133,
+     * 314-g2 D405, 176-g2 D119): the copies the record does not show go to the sideboard. Done before the spell resolves,
+     * where the record already shows the search: live that is the turn replayed from its memento after the first
+     * mismatch.
+     */
+    void searchedForName(int seat, long fromSeq) {
+        if (!shadowGame.beliefSamples || shadowGame.game.getStack().isResolving()
+                || shadowGame.shadowRecovery.startSnapshot.snapshot().getObservation().getMatch().getGameNumber() <= 1) {
+            return;
+        }
+        List<Event> after = new ArrayList<>(shadowGame.rec.events.tailMap(fromSeq, false).values());
+        for (int i = 0; i < after.size(); i++) {
+            Event e = after.get(i);
+            if (e.getBodyCase() != Event.BodyCase.CAST_SPELL || e.getCastSpell().getSeat() != shadowGame.viewer
+                    || e.getCastSpell().getTargetsCount() != 1) {
+                continue;
+            }
+            Card spell = shadowGame.session.cardOf(e.getCastSpell().getCardId());
+            if (spell == null || !searchesForName(spell)) {
+                continue;
+            }
+            long spellId = e.getCastSpell().getSpellId();
+            long targetId = e.getCastSpell().getTargets(0).getEntityId();
+            String oracle = null; // of the target, once the spell has exiled it
+            int owner = -1;
+            Set<Long> named = new java.util.HashSet<>(); // objects the record shows as that card
+            boolean searched = false;
+            boolean over = false;
+            long last = e.getSeq();
+            for (int k = i + 1; k < after.size() && !over; k++) {
+                Event f = after.get(k);
+                last = f.getSeq();
+                if (f.getBodyCase() == Event.BodyCase.ZONE_MOVE) {
+                    var m = f.getZoneMove();
+                    if (m.getPrevId() == targetId && m.getTo() == magicdosa.protocol.v1.Zone.ZONE_EXILE) {
+                        oracle = m.getOracleId();
+                        owner = m.getOwnerSeat();
+                    }
+                    over = m.getPrevId() == spellId;
+                } else if (f.getBodyCase() == Event.BodyCase.RESOLUTION_CHOICE && f.getResolutionChoice().getResolvingId() == spellId) {
+                    searched = true;
+                }
+            }
+            if (!over) {
+                // live, inside the search: our own choice among what it found is the newest request
+                DecisionRequest pending = shadowGame.live == null ? null : shadowGame.live.pending();
+                over = pending != null && pending.getType() == magicdosa.protocol.v1.DecisionType.DECISION_TYPE_CHOOSE_CARDS
+                    && pending.getContext().getSourceId() == spellId && pending.getCandidatesList().stream()
+                        .anyMatch(c -> shadowGame.shadowLibrary.inLibraryOf(seat, c.getCardId()));
+            }
+            if (!over || !searched || oracle == null || oracle.isEmpty() || owner != seat) {
+                continue;
+            }
+            for (Event f : shadowGame.rec.events.subMap(fromSeq, false, last, true).values()) {
+                if (f.getBodyCase() == Event.BodyCase.CARD_REVEALED && oracle.equals(f.getCardRevealed().getOracleId())) {
+                    named.add(f.getCardRevealed().getId());
+                } else if (f.getBodyCase() == Event.BodyCase.ZONE_MOVE && oracle.equals(f.getZoneMove().getOracleId())) {
+                    named.add(f.getZoneMove().getPrevId());
+                }
+            }
+            int unplaced = 0; // shown under an ID the shadow has not given yet (a shuffle before the search)
+            for (long id : named) {
+                Card c = shadowGame.session.cardOf(id);
+                if (c == null) {
+                    unplaced++;
+                } else if (c.isInZone(ZoneType.Library) || c.isInZone(ZoneType.Hand)) {
+                    identity(id, oracle, false);
+                }
+            }
+            Player p = shadowGame.game.getRegisteredPlayers().get(seat);
+            List<Card> hidden = new ArrayList<>();
+            p.getCardsIn(ZoneType.Library).forEach(hidden::add);
+            p.getCardsIn(ZoneType.Hand).forEach(hidden::add);
+            for (Card c : hidden) {
+                long id = shadowGame.session.idOf(c);
+                if (!oracle.equals(shadowGame.keys.oracleId(c)) || named.contains(id) || shownIds.contains(id)) {
+                    continue;
+                }
+                if (unplaced > 0) {
+                    unplaced--;
+                } else if (shadowGame.session.outOfSixty(id)) {
+                    shadowGame.result.sixtyChanges++;
+                }
+            }
+        }
+    }
+
+    /** Whether the spell searches a library for the cards named like its target. */
+    private static boolean searchesForName(Card spell) {
+        for (forge.game.spellability.SpellAbility sa : spell.getSpellAbilities()) {
+            for (forge.game.spellability.SpellAbility s = sa; s != null; s = s.getSubAbility()) {
+                if (s.getApi() == forge.game.ability.ApiType.ChangeZone && "Library".equals(s.getParam("Origin"))
+                        && s.hasParam("ChangeType") && s.getParam("ChangeType").contains("sameName")) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    /**
      * Verification ②: the cards a recorded cost uses (a card exiled from hand for evoke, a discarded card) are the
      * cards their move shows right after.
      */

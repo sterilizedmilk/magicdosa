@@ -67,6 +67,11 @@ public interface ReplaySource {
         return 0;
     }
 
+    /** Whether the record moves the object {@code id} to no zone (a token that left the battlefield): no later ID names it. */
+    default boolean ceased(long id) {
+        return false;
+    }
+
     /**
      * The mana the record has {@code seat} add to its pool before its next action, after the last of its record entries
      * taken, in record order: with an action just taken, the mana its payment made (a filter's own cost paid by a source

@@ -603,6 +603,11 @@ public final class ForgeGameSession {
         return facts.placeKey(c);
     }
 
+    /** {@link LibraryIdentity#outOfSixty}. */
+    public boolean outOfSixty(long id) {
+        return libraryIdentity.outOfSixty(id);
+    }
+
     /** {@link LibraryIdentity#lookedAtFirst}. */
     public int lookedAtFirst(Set<Long> looked) {
         return libraryIdentity.lookedAtFirst(looked);

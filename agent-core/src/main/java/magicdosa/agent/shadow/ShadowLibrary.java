@@ -68,6 +68,7 @@ final class ShadowLibrary {
         shownOnTop(seat, fromSeq, leaving);
         if (seat != shadowGame.viewer) {
             shadowGame.shadowIdentity.noQualifyingDigs(seat, fromSeq);
+            shadowGame.shadowIdentity.searchedForName(seat, fromSeq);
         }
     }
 
