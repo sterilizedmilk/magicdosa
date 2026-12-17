@@ -201,6 +201,7 @@ public final class SubtreeCarry {
         to.visits += from.visits;
         to.available += from.available;
         to.reward += from.reward;
+        to.rewardSq += from.rewardSq;
         for (Map.Entry<String, IsMcts.Node> k : from.next.entrySet()) {
             IsMcts.Node there = to.next.get(k.getKey());
             to.next.put(k.getKey(), there == null ? merge(List.of(k.getValue())) : merge(List.of(there, k.getValue())));
@@ -249,6 +250,7 @@ public final class SubtreeCarry {
                 to.visits += old.visits;
                 to.available += old.available;
                 to.reward += old.reward;
+                to.rewardSq += old.rewardSq;
                 for (Map.Entry<String, IsMcts.Node> k : old.next.entrySet()) {
                     if (k.getValue().continuation) {
                         continue; // a multi-pick's later steps, keyed by the previous request

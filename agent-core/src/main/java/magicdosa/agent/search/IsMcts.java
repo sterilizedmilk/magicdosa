@@ -54,6 +54,7 @@ public final class IsMcts {
         long visits;
         long available;
         double reward;                // summed, from the point of view of the node's deciding seat
+        double rewardSq;              // the sum of the squared rewards (measurement: NOISE_FLOOR)
         List<SubChoice.Sim> sims;     // root actions only, with SubChoice on or measured
         final Map<String, Node> next = new HashMap<>();
 
@@ -327,7 +328,9 @@ public final class IsMcts {
                 Edge e = walk.path.get(i);
                 at.visits++;
                 e.visits++;
-                e.reward += at.seat == root.seat ? v : 1 - v;
+                double r = at.seat == root.seat ? v : 1 - v;
+                e.reward += r;
+                e.rewardSq += r * r;
             }
         }
         if (armTrace != null) {
@@ -583,6 +586,44 @@ public final class IsMcts {
      */
     public static volatile boolean FLOOR_BY_VALUE = Boolean.getBoolean("magicdosa.search.floorByValue");
 
+    /**
+     * Prototype (2026-12-18 coordinator request, default 0 off; {@code magicdosa.search.noiseFloor}): the root's
+     * normalizer floor is max(the plain floor, c x the standard error of the stretch), the stretch being the best minus
+     * the worst visited arm's mean: s * sqrt(1/n_best + 1/n_worst), s the pooled within-arm standard deviation of the
+     * simulation values (deals and play), or the SD of all the root's simulations while no arm has two. A gap above the
+     * noise keeps its width; a gap within it is squeezed and the prior decides. Not recorded in SearchRun.
+     */
+    public static volatile double NOISE_FLOOR = Double.parseDouble(System.getProperty("magicdosa.search.noiseFloor", "0"));
+
+    /** c x the standard error of the root's best-minus-worst arm gap (see {@link #NOISE_FLOOR}); 0 without two visited arms. */
+    static double noiseFloor(java.util.Collection<Edge> edges, double c) {
+        long within = 0, all = 0;
+        double ss = 0, sum = 0, sumSq = 0;
+        Edge hi = null, lo = null;
+        for (Edge e : edges) {
+            if (e.visits == 0) {
+                continue;
+            }
+            double m = e.reward / e.visits;
+            ss += Math.max(0, e.rewardSq - e.reward * m);
+            within += e.visits - 1;
+            all += e.visits;
+            sum += e.reward;
+            sumSq += e.rewardSq;
+            if (hi == null || m > hi.reward / hi.visits) {
+                hi = e;
+            }
+            if (lo == null || m < lo.reward / lo.visits) {
+                lo = e;
+            }
+        }
+        if (hi == null || hi == lo) {
+            return 0;
+        }
+        double var = within > 0 ? ss / within : all > 1 ? Math.max(0, sumSq - sum * sum / all) / (all - 1) : 0;
+        return c * Math.sqrt(var * (1.0 / hi.visits + 1.0 / lo.visits));
+    }
+
     /** Measurement only: the root's normalizer floor times this (qFloor variants), and the budget times that. */
     public static volatile double FLOOR_TIMES = 1;
     public static volatile int BUDGET_TIMES = 1;
@@ -778,8 +819,12 @@ public final class IsMcts {
                     lg[i] = x == null ? Double.NaN : x;
                 }
             }
+            double floor = gumbel.qFloor() * floorScale * (LOGIT_ROOT ? 4 : 1);
+            if (NOISE_FLOOR > 0 && !LOGIT_ROOT) {
+                floor = Math.max(floor, noiseFloor(edges, NOISE_FLOOR));
+            }
             double[] s = GumbelMath.sigmas(lg, n, scale(q, LOGIT_ROOT), scale(rootValue, LOGIT_ROOT), null, gumbel.cVisit(), gumbel.cScale(), gumbel.normalize(),
-                gumbel.qFloor() * floorScale * (LOGIT_ROOT ? 4 : 1));
+                floor);
             java.util.Map<String, Double> out = new java.util.HashMap<>();
             for (int i = 0; i < n.length; i++) {
                 out.put(edges.get(i).action, s[i]);

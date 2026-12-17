@@ -29,7 +29,8 @@ import java.util.TreeSet;
  * {@code PlayoutCutCompare <perCandidate> <multiplier> <variants> <roots file> <out.tsv>}: a roots line is
  * {@code <log.pb.gz> <seat> <decision id>,<decision id>,...}; a variant is {@code <name>:<cap>:<mode>:<seed salt>}
  * (mode any, quiet, resolve-policy (D1), resolve-pass (D2), quiet+pass (P), quiet+floor (S)),
- * comma separated. The mode may carry {@code *<n>} (budget times n) and {@code ~<x>} (root qFloor times x), and
+ * comma separated. The mode may carry {@code *<n>} (budget times n), {@code ~<x>} (root qFloor times x), {@code ^<c>}
+ * (root floor at least c standard errors of the arm gap, IsMcts.NOISE_FLOOR) and
  * {@code line-<deals>-<turns>} plays every root arm on the same deals with the policy head for both seats, valuing each
  * walk at the cap 1 cut and at every turn start ({@code @line} lines; {@code @leaf} lines give a search's leaves per arm
  * and kind). One output line per root, variant and root candidate, and one {@code #} line per search with its
@@ -239,6 +240,7 @@ public final class PlayoutCutCompare {
                 magicdosa.agent.search.IsMcts.LOGIT_TREE = v.mode().contains("+logittree");
                 magicdosa.agent.search.IsMcts.LOGIT_CLIP = v.mode().contains("%") ? number(v.mode(), '%') : 0.002;
                 magicdosa.agent.search.IsMcts.FLOOR_TIMES = number(v.mode(), '~');
+                magicdosa.agent.search.IsMcts.NOISE_FLOOR = v.mode().contains("^") ? number(v.mode(), (char) 94) : 0;
                 magicdosa.agent.search.IsMcts.subChoiceQ(v.mode().contains("+sub"));
                 magicdosa.agent.search.IsMcts.NEAR_TIE = v.mode().contains("+ext") ? 2 : 0; // always goes on: cut later
                 if (v.mode().contains("+play")) { // the position played on to the end of the turn, a search at every decision

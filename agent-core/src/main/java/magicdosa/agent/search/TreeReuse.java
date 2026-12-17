@@ -171,6 +171,7 @@ public final class TreeReuse {
                     e.visits = old.visits;
                     e.available = old.available;
                     e.reward = old.reward;
+                    e.rewardSq = old.rewardSq;
                     for (Map.Entry<String, IsMcts.Node> k : old.next.entrySet()) {
                         if (!k.getValue().continuation) {
                             e.next.put(k.getKey(), k.getValue());
