@@ -19,6 +19,19 @@ import org.junit.jupiter.api.io.TempDir;
 
 class MatchQueueTest {
     @Test
+    void aScheduleLineMayCarryTheForcedMulligansOfBothSeats(@TempDir Path dir) throws Exception {
+        Path f = dir.resolve("schedule.txt");
+        Files.writeString(f, "0 A.dck B.dck\n1 A.dck B.dck 0 3\n");
+        Map<Integer, String[]> s = HeadToHead.schedule(f.toString(), 0, 2);
+        assertArrayEquals(new String[] {"A.dck", "B.dck"}, s.get(0));
+        assertArrayEquals(new String[] {"A.dck", "B.dck", "0", "3"}, s.get(1));
+        Files.writeString(f, "0 A.dck B.dck 0 7\n");
+        org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException.class, () -> HeadToHead.schedule(f.toString(), 0, 1));
+        Files.writeString(f, "0 A.dck B.dck 2\n");
+        org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException.class, () -> HeadToHead.schedule(f.toString(), 0, 1));
+    }
+
+    @Test
     void withoutCostsTheOrderIsTheMatchNumbers() {
         assertArrayEquals(new int[] {5, 6, 7, 8}, MatchQueue.of(5, 4, null, null).order());
     }

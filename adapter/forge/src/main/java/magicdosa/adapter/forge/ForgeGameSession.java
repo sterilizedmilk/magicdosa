@@ -303,7 +303,7 @@ public final class ForgeGameSession {
         Hello hello = Hello.newBuilder()
             .setProtocolVersion(Versions.PROTOCOL).setAdapter("forge-adapter").setEngineVersion(engineVersion)
             .setGameId(gameId).setMode(mode).addAllAgentSeats(agentSeats).setMatchId(matchId).setGameNumber(gameNumber)
-            .build();
+            .addAllForcedMulligans(forcedMulligans).build();
         HelloReply reply = client.hello(hello);
         if (!reply.getAccepted()) {
             throw new IllegalStateException("agent-core refused the game: " + reply.getReason());
@@ -317,7 +317,7 @@ public final class ForgeGameSession {
             .setProtocolVersion(Versions.PROTOCOL).setEncoderVersion(reply.getEncoderVersion())
             .setModelVersion(reply.getModelVersion()).setAdapter("forge-adapter").setEngineVersion(engineVersion)
             .setMode(mode).setMatchId(matchId).setGameId(gameId).setGameNumber(gameNumber).setGameSeed(gameSeed)
-            .addAllPlayerKinds(playerKinds).addAllAgentSeats(agentSeats);
+            .addAllPlayerKinds(playerKinds).addAllAgentSeats(agentSeats).addAllForcedMulligans(forcedMulligans);
         for (int s = 0; s < seatCount(); s++) {
             h.addPlayers(observations.matchContext(s).getPlayers(s));
         }
@@ -1024,6 +1024,19 @@ public final class ForgeGameSession {
         }
         return out;
     }
+
+    /** Mulligans each seat must take before it decides freely (index = seat; null or all 0: none), sent in the Hello and logged. */
+    public ForgeGameSession forcedMulligans(int[] perSeat) {
+        this.forcedMulligans = new ArrayList<>();
+        if (perSeat != null && java.util.Arrays.stream(perSeat).anyMatch(n -> n != 0)) {
+            for (int n : perSeat) {
+                this.forcedMulligans.add(n);
+            }
+        }
+        return this;
+    }
+
+    private List<Integer> forcedMulligans = new ArrayList<>();
 
     /** {@link SeatKnowledge#seenInEarlierGames}. */
     public void seenInEarlierGames(Map<Integer, Map<String, Integer>> seen) {

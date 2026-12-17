@@ -85,6 +85,7 @@ public final class ForgeMatchRunner {
     private final boolean reproducible;
     /** Forge AI seats that play with Forge's Flat Monte Carlo on (per-player override, Forge's FLAT_MC_* defaults). */
     private Set<Integer> flatMonteCarloSeats = Set.of();
+    private int[] forcedMulligans;
     private String flatMonteCarloSettings;
     /** Called with each game before it starts (test harnesses). */
     private java.util.function.BiConsumer<Game, ForgeGameSession> onGame = (g, s) -> { };
@@ -108,6 +109,12 @@ public final class ForgeMatchRunner {
      * from a preference), so without this every Forge AI plays without it. The switch is
      * {@code AiController.setFlatMonteCarloOverride(true)} on that player only; its settings stay the AI profile's.
      */
+    /** The next matches' handicap: mulligans each seat must take (index = seat; null: none), 2026-12-17 measurement. */
+    public ForgeMatchRunner forcedMulligans(int[] perSeat) {
+        this.forcedMulligans = perSeat;
+        return this;
+    }
+
     public ForgeMatchRunner flatMonteCarloSeats(Set<Integer> seats) {
         this.flatMonteCarloSeats = java.util.Collections.unmodifiableSet(new java.util.TreeSet<>(seats)); // seat order
         return this;
@@ -198,6 +205,7 @@ public final class ForgeMatchRunner {
                     : GameLogWriter.open(logDir.resolve(matchId + "-g" + gameNumber + ".pb.gz"))) {
                 ForgeGameSession session = new ForgeGameSession(game, matchId, gameNumber, decks, won.clone(), agentSeats,
                     client, keys, log, mode, sessionKey * 31 + gameNumber);
+                session.forcedMulligans(forcedMulligans);
                 session.seenInEarlierGames(seenEarlier);
                 session.matchClock(clock);
                 session.priorityCheck(CandidateCheck.HOOK);

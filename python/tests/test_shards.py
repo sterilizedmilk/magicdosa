@@ -203,3 +203,66 @@ def test_an_exploration_mulligans_row_is_not_a_value_target():
     assert not rows[i] and not shards.policy_target_rows(t)[i]
     others = np.arange(n) != i
     assert (rows[others] == before[others]).all()
+
+
+def test_handicap_mulligan_shards_are_never_read_as_training_data(tmp_path):
+    """Shards of a handicap mulligan measurement (meta forced_mulligans, 2026-12-17) are refused by every reader that does not
+    ask for them; an empty or all-zero handicap is no handicap."""
+    table = shards.read_shard(SAMPLE)
+    for value, refused in (("", False), ("0,0", False), ("0,3", True), ("2,0", True)):
+        meta = dict(table.schema.metadata)
+        meta[b"forced_mulligans"] = value.encode()
+        path = tmp_path / f"h{value or 'none'}.arrow".replace(",", "_")
+        with pa.OSFile(str(path), "wb") as sink:
+            with ipc.new_file(sink, table.schema.with_metadata(meta)) as writer:
+                writer.write_table(table)
+        if refused:
+            with pytest.raises(shards.HandicapShard):
+                shards.read_shard(path)
+            assert shards.read_shard(path, handicap_ok=True).num_rows == table.num_rows
+        else:
+            assert shards.read_shard(path).num_rows == table.num_rows
+
+
+def test_splits_never_contain_handicap_shards(tmp_path):
+    """2026-12-17: a handicap mulligan game never lands in train, val, test or an imitation split, whatever its match hash."""
+    from magicdosa import finetune, imitation
+    table = shards.read_shard(SAMPLE)
+    run = tmp_path / "run"
+    run.mkdir()
+    for i in range(60):
+        meta = dict(table.schema.metadata)
+        meta[b"forced_mulligans"] = (b"0,4" if i % 3 == 0 else b"")
+        with pa.OSFile(str(run / f"m{i}-g1.arrow"), "wb") as sink:
+            with ipc.new_file(sink, table.schema.with_metadata(meta)) as writer:
+                writer.write_table(table)
+    sp = finetune.split_runs([run], 0.2, 0.2)
+    got = {p.name for part in sp.values() for p in part}
+    assert got == {f"m{i}-g1.arrow" for i in range(60) if i % 3}
+    assert all(shards.is_handicap_shard(run / f"m{i}-g1.arrow") == (i % 3 == 0) for i in range(60))
+    sg = imitation.split_games([run], fraction=0.2, val=0.2)
+    assert {p.name for part in (sg.train, sg.held_out, sg.val) for p in part} == got
+
+
+def test_handicap_train_puts_handicap_games_in_the_train_split_only(tmp_path):
+    """2026-12-17 (특훈): with the switch every handicap game is in train and none in val or test; without it, in none."""
+    from magicdosa import finetune
+    table = shards.read_shard(SAMPLE)
+    run = tmp_path / "run"
+    run.mkdir()
+    for i in range(80):
+        meta = dict(table.schema.metadata)
+        meta[b"forced_mulligans"] = b"0,4" if i % 2 == 0 else b""
+        with pa.OSFile(str(run / f"m{i}-g1.arrow"), "wb") as sink:
+            with ipc.new_file(sink, table.schema.with_metadata(meta)) as writer:
+                writer.write_table(table)
+    hand = {f"m{i}-g1.arrow" for i in range(80) if i % 2 == 0}
+    off = finetune.split_runs([run], 0.2, 0.2)
+    assert not hand & {p.name for part in off.values() for p in part}
+    on = finetune.split_runs([run], 0.2, 0.2, handicap_train=True)
+    assert hand <= {p.name for p in on["train"]}
+    assert not hand & {p.name for p in on["val"] + on["test"]}
+    assert {p.name for p in on["val"] + on["test"]} == {p.name for p in off["val"] + off["test"]}   # others split as before
+    assert len(finetune.load(on["train"][:3], [], handicap_ok=True).column(0)) > 0
+    with pytest.raises(shards.HandicapShard):
+        finetune.load([run / "m0-g1.arrow"], [])

@@ -1175,6 +1175,8 @@ def test_budget_randomization_is_refused_outside_self_play(lg, tmp_path, monkeyp
         with pytest.raises(SystemExit, match="self-play only"):
             league.check_full_budget([{"run": "x", "props": [p]}], "gate")
     league.check_full_budget([{"run": "x", "props": ["-Dmagicdosa.search.gumbelNoise=true"]}], "gate")
+    with pytest.raises(SystemExit, match="handicap"):
+        league.check_full_budget([{"run": "x", "props": ["-Dmagicdosa.agentJvmArgs=-Dmagicdosa.handicapMulligan=true"]}], "promotion")
     assert all(not league.budget_random_props(p["props"]) for p in league.plan(lg, "gen4", tmp_path / "runs"))
     monkeypatch.setattr(league, "COMMON", league.COMMON + [on[0]])
     with pytest.raises(SystemExit, match="promotion and benchmark run .*self-play only"):
@@ -1611,3 +1613,20 @@ def test_small_but_large_relative_behaviour_rises_alarm_too():
     assert league.check_alarms(CFG, None, _bench(0.7, n=150, **new), _bench(0.7, n=150, **old)) == []
     # the pass share (④) and the mana-waste rules are unchanged: +4 points on ④ does not alarm
     assert league.check_alarms(CFG, None, _bench(0.7, n=1300, **{**old, "④ pass share": 54.0}), _bench(0.7, n=1300, **{**old, "④ pass share": 50.0})) == []
+
+
+def test_handicap_schedule_share_is_capped_by_the_setting(tmp_path):
+    """2026-12-17: forced-mulligan handicaps may be at most selfplay.handicap_share_max of a schedule's matches (default 0)."""
+    plain = [("A.dck", "B.dck")] * 8
+    mixed = plain[:6] + [("A.dck", "B.dck", 0, 4), ("B.dck", "A.dck", 3, 0)]           # 2 of 8 = 25%
+    assert league.handicap_share(plain) == 0 and league.handicap_share(mixed) == 0.25
+    assert league.handicap_share([("A.dck", "B.dck", 0, 0)]) == 0                       # an all-zero pair is none
+    assert league.DEFAULT_CONFIG["selfplay"]["handicap_share_max"] == 0.0
+    league.write_schedule(tmp_path / "p.txt", plain)
+    with pytest.raises(SystemExit, match="25.0%.*0.0%"):
+        league.write_schedule(tmp_path / "m.txt", mixed)                                  # the default cap is 0
+    with pytest.raises(SystemExit, match="25.0%.*15.0%"):
+        league.write_schedule(tmp_path / "m.txt", mixed, handicap_share_max=0.15)
+    f = league.write_schedule(tmp_path / "m.txt", mixed, handicap_share_max=0.25)
+    assert (tmp_path / "m.txt").read_text().splitlines()[6:] == ["6 A.dck B.dck 0 4", "7 B.dck A.dck 3 0"]
+    assert f == str(tmp_path / "m.txt")

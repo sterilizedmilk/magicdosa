@@ -67,6 +67,17 @@ public final class PregameValue {
     }
     static final int HAND = 7;
 
+    /**
+     * Handicap measurement (2026-12-17, never training): mulligans this seat must take before it decides freely, from
+     * Hello.forced_mulligans. A MULLIGAN with fewer taken is answered with a mulligan whatever the values, recorded like
+     * an exploration mulligan (MulliganValues.explored: the row's value and policy targets are left out of training).
+     */
+    private int forced;
+
+    void forcedMulligans(int n) {
+        this.forced = n;
+    }
+
     private final Evaluator net;
     /**
      * The seat's cards by oracle ID: their characteristics as an observation shows a known card (the shadow game's
@@ -177,8 +188,14 @@ public final class PregameValue {
                     keepIt = false;
                     count("pregame value: exploration mulligan");
                 }
+                if (m < forced) {
+                    // handicap: the mulligan is owed (also at four cards, where the table keeps)
+                    keepIt = false;
+                    explored = true;
+                    count("pregame value: forced mulligan");
+                }
                 chosen = List.of(index(r, keepIt));
-                value = keepIt ? keep : mull;
+                value = keepIt || Double.isNaN(mull) ? keep : mull;
                 mulliganValues = magicdosa.protocol.v1.MulliganValues.newBuilder().setKeep((float) keep)
                     .setV6((float) t.v6()).setV5((float) t.v5()).setV4((float) t.v4()).setHands6(t.hands6())
                     .setHands5(t.hands5()).setHands4(t.hands4()).setCached(t.cached()).setEvaluations(t.evaluations())

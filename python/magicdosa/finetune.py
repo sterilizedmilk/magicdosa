@@ -79,8 +79,11 @@ def not_training_data(parts: Sequence[str]) -> bool:
 
 
 def split_runs(runs: Sequence[Path | str], val: float, test: float,
-               exclude: Sequence[Path | str] = ()) -> Dict[str, List[Path]]:
-    """Games of the runs by match hash into train / val / test; `exclude` (e.g. the league holdout) is left out."""
+               exclude: Sequence[Path | str] = (), handicap_train: bool = False) -> Dict[str, List[Path]]:
+    """Games of the runs by match hash into train / val / test; `exclude` (e.g. the league holdout) is left out.
+    Handicap mulligan games (docs/handicap-mulligan.md) are left out too, unless `handicap_train` (2026-12-17, 특훈
+    round): then every one of them goes to train and none to val or test."""
+    from . import shards
     skip = {Path(x).resolve() for x in exclude}
     split = {"train": [], "val": [], "test": []}
     seen = set()
@@ -91,6 +94,10 @@ def split_runs(runs: Sequence[Path | str], val: float, test: float,
         for path in sorted(run.rglob("*.arrow")):
             parts = path.relative_to(run).parts
             if not_training_data(parts) or (skip and path.resolve() in skip):
+                continue
+            if shards.is_handicap_shard(path):   # never validates or tests; trains only when asked
+                if handicap_train:
+                    split["train"].append(path)
                 continue
             h = zlib.crc32(match_key(path, run).encode()) % 10000
             part = "test" if h < test * 10000 else "val" if h < (test + val) * 10000 else "train"
@@ -131,13 +138,13 @@ def check_head_rows(heads: Dict[str, Tuple[float, int]]) -> None:
 
 def load(paths: Sequence[Path], protocols: Sequence[int], mix: Dict[str, int] | None = None,
          matchups: List[str] | None = None, games: List[int] | None = None, keys: List[str] | None = None,
-         runs: Sequence[Path | str] = ()):
+         runs: Sequence[Path | str] = (), handicap_ok: bool = False):
     """One table of the given games. Columns that only some shards carry (protocol 15 added the search's horizon and
     leaf evaluation, which training does not read) are dropped; the model's input and target columns are in all.
     `matchups`, if given, gets each row's matchup label; `games` each row's shard index (one shard = one game seen by
     one seat, the unit whose rows share a value label)."""
     from . import imitation, shards
-    tables = [shards.read_shard(p, protocols) for p in paths]
+    tables = [shards.read_shard(p, protocols, handicap_ok=handicap_ok) for p in paths]
     if mix is not None:
         for k, v in data_mix(tables).items():
             mix[k] = mix.get(k, 0) + v
@@ -722,6 +729,10 @@ def main(argv: Iterable[str] | None = None) -> None:
                    help="policy target: keep the search's uniform prior mix in the completed-Q prior (the target before "
                         "2026-12-17, for comparison); by default the policy head's own prior is used (targets.unmix_logits)")
     p.add_argument("--unmix-prior", dest="unmix_prior", action="store_true", help=argparse.SUPPRESS)  # the default now
+    p.add_argument("--handicap-train", action="store_true",
+                   help="handicap mulligan games (forced_mulligans in the shard metadata) join the TRAIN split only, never "
+                        "val/test/holdout; their forced mulligan rows stay out of the targets (mull_explored); the start "
+                        "event logs their games, rows and share (default: handicap games are left out of every split)")
     p.add_argument("--reset-policy-head", action="store_true",
                    help="keep the init checkpoint's encoder and value head, re-initialize the policy head")
     p.add_argument("--aux-life-weight", type=float, default=0.0,
@@ -760,7 +771,7 @@ def main(argv: Iterable[str] | None = None) -> None:
         print(json.dumps(entry), flush=True)
 
     exclude = Path(a.exclude).read_text(encoding="utf-8").split() if a.exclude else []
-    split = split_runs(a.runs, a.val, a.test, exclude)
+    split = split_runs(a.runs, a.val, a.test, exclude, a.handicap_train)
     rng = np.random.default_rng(a.seed)
     imit_paths: List[Path] = []
     if a.imitation and a.imitation_games:
@@ -774,7 +785,7 @@ def main(argv: Iterable[str] | None = None) -> None:
     game_of: List[int] = []
     keys: List[str] = []
     tables = {k: load(v, a.protocols, mix, labels if k == "train" else None, game_of if k == "train" else None,
-                      keys if k == "train" else None, a.runs)
+                      keys if k == "train" else None, a.runs, handicap_ok=a.handicap_train and k == "train")
               for k, v in split.items()}
     use_aux = a.aux_life_weight > 0 or a.aux_match_weight > 0 or a.aux_opp_next_weight > 0 or a.aux_opp_hand_weight > 0
     aux = aux_targets(tables["train"], keys) if use_aux else None
@@ -789,7 +800,15 @@ def main(argv: Iterable[str] | None = None) -> None:
             raise shards.VersionMismatch("feature names differ between the training sets")
     all_rows = {k: np.arange(t.num_rows) for k, t in tables.items()}
     train_rows = all_rows["train"]
+    from . import shards as _sh
+    hand_games = [i for i, q in enumerate(split["train"]) if a.handicap_train and _sh.is_handicap_shard(q)]
+    hand_rows = int(np.isin(games_arr, hand_games).sum()) if hand_games else 0
+    handicap = {"train_games": len(hand_games), "train_rows": hand_rows,
+                "train_row_share": hand_rows / max(1, int(tables["train"].num_rows)),
+                "mulligan_rows_left_out": int(_sh.explored_rows(tables["train"])[np.isin(games_arr, hand_games)].sum())
+                if hand_games else 0}
     write({"event": "start", "games": {k: len(v) for k, v in split.items()}, "imitation_games": len(imit_paths),
+           "handicap": handicap,
            "rows": {k: int(t.num_rows) for k, t in tables.items()},
            "policy_rows": {k: int(policy_mask(t, np.arange(t.num_rows), target).sum()) for k, t in tables.items()},
            "imitation_rows": int(imit.num_rows) if imit is not None else 0,

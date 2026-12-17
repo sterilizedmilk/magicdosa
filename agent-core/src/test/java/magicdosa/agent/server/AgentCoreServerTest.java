@@ -63,6 +63,18 @@ class AgentCoreServerTest {
             .setMode(mode).addAgentSeats(0).setMatchId("m").setGameNumber(1).build();
     }
 
+    /** Handicap mulligans (2026-12-17) are a measurement: an agent-core not started for one refuses the game. */
+    @org.junit.jupiter.api.Test
+    void forcedMulligansAreRefusedWithoutTheMeasurementSwitch() {
+        Hello h = hello("game-forced", Mode.MODE_TRAINING).toBuilder().addForcedMulligans(0).addForcedMulligans(3).build();
+        var reply = agent.hello(h);
+        org.junit.jupiter.api.Assertions.assertFalse(reply.getAccepted());
+        org.junit.jupiter.api.Assertions.assertTrue(reply.getReason().contains("forced mulligans"), reply.getReason());
+        // a zero handicap is no handicap
+        Hello none = hello("game-zero", Mode.MODE_TRAINING).toBuilder().addForcedMulligans(0).addForcedMulligans(0).build();
+        org.junit.jupiter.api.Assertions.assertTrue(agent.hello(none).getAccepted());
+    }
+
     private static AdapterMessage event(String gameId, long seq) {
         return AdapterMessage.newBuilder().setEvent(Event.newBuilder().setGameId(gameId).setViewerSeat(0).setSeq(seq)
             .setPassPriority(PassPriority.getDefaultInstance())).build();

@@ -180,6 +180,11 @@ public final class RandomGames {
         default String[] decks(int match) {
             return null;
         }
+
+        /** Mulligans each seat must take in a match (index = seat), or null for none (handicap measurement, 2026-12-17). */
+        default int[] forcedMulligans(int match) {
+            return null;
+        }
     }
 
     static Summary run(String deckDir, String deck0Name, String deck1Name, int matches, Path logDir, Agents agent,
@@ -256,6 +261,7 @@ public final class RandomGames {
                 Deck deck1 = deck(loaded, deckDir, names[1]);
                 seating.beforeMatch(m);
                 runner.flatMonteCarloSeats(seating.flatMonteCarloSeats(m));
+                runner.forcedMulligans(seating.forcedMulligans(m));
                 ForgeMatchRunner.Result r = runner.playMatch(matchPrefix + m, deck0, deck1, seating.seats(m),
                     seedOf(seedBase, m, PAIRED_SEEDS), Seeds.sessionKey(seedBase, m), logDir);
                 seating.afterMatch(m, r);
