@@ -30,7 +30,8 @@ import java.util.TreeSet;
  * {@code <log.pb.gz> <seat> <decision id>,...}; a variant is
  * {@code <name>:<cap, 0 none>:<any|quiet>:<stop net .onnx beside -DstopNets|trace|->:<threshold>:<budget multiplier>:<seed salt>},
  * comma separated. Lines: {@code #} per search (CPU ms, counts), {@code C} per root candidate, {@code T} per request of a
- * traced simulation (simulation, request, end value, value here, features, the state in thousandths where asked). A game's lines are written when it is done.
+ * traced simulation (simulation, request, end value, value here, features, the state in thousandths where asked), {@code P}
+ * per simulation (its T number or -1, value, then node/actions offered/action of its tree path). A game's lines are written when it is done.
  */
 public final class StopProbe {
     record Variant(String name, int cap, boolean quiet, boolean trace, magicdosa.agent.model.Stopper stop, double mult, long salt) {
@@ -150,6 +151,7 @@ public final class StopProbe {
             java.util.Collections.rotate(order, (int) Long.remainderUnsigned(real.getSeed(), variants.size()));
             for (Variant v : order) {
                 ForgeSearchGame.STOP_TRACE = null;
+                magicdosa.agent.search.IsMcts.SIM_TRACE = null;
                 if (v.trace()) {
                     int[] sim = new int[1];
                     String head = "T" + game + "\t" + real.getDecisionId() + "\t" + v.name() + "\t";
@@ -169,6 +171,20 @@ public final class StopProbe {
                             LINES.append('\n');
                         }
                         sim[0]++;
+                    };
+                    // what each simulation tried: depth, breadth and repetition are judged apart (docs/stop-net.md)
+                    int[] seen = new int[1];
+                    magicdosa.agent.search.IsMcts.SIM_TRACE = t -> {
+                        LINES.append('P').append(head.substring(1)).append(sim[0] > seen[0] ? sim[0] - 1 : -1).append('\t')
+                            .append((float) t.value());
+                        for (int i = 0; i < t.actions().size(); i++) {
+                            LINES.append('\t').append(Integer.toHexString(t.nodeKeys().get(i).hashCode())).append('/')
+                                .append(t.offered().get(i)).append('/').append(i == 0
+                                    ? t.actions().get(0).replace('\t', ' ').replace('\n', ' ').replace('/', '|')
+                                    : Integer.toHexString(t.actions().get(i).hashCode()));
+                        }
+                        LINES.append('\n');
+                        seen[0] = sim[0];
                     };
                 }
                 magicdosa.agent.model.StopNet.use(v.stop(), v.name(), "");
