@@ -33,6 +33,9 @@ public final class IsMcts {
      */
     public static volatile boolean COMMON_DEALS = Boolean.parseBoolean(System.getProperty("magicdosa.search.commonDeals", "true"));
 
+    /** Measurement only: multiplies every search's budget; 1 in production. */
+    public static volatile double BUDGET_PROBE = 1;
+
     private final SearchConfig config;
     /** Playout cap randomization (self-play only; null: every decision gets the full budget). */
     private final BudgetRandomization randomization;
@@ -166,7 +169,7 @@ public final class IsMcts {
                 representatives.add(a);
             }
         }
-        long fullBudget = config.budgetFor(representatives.size());
+        long fullBudget = Math.round(config.budgetFor(representatives.size()) * BUDGET_PROBE);
         if (config.gumbel() != null && budgetMultiplier != 1.0) {
             fullBudget = Math.max(1, Math.round(fullBudget * budgetMultiplier));
         }

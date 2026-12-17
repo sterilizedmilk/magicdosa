@@ -60,7 +60,7 @@ public final class LeafNetwork {
         return sha256;
     }
 
-    private static String sha256(Path file) throws IOException {
+    static String sha256(Path file) throws IOException {
         try {
             java.security.MessageDigest md = java.security.MessageDigest.getInstance("SHA-256");
             return java.util.HexFormat.of().formatHex(md.digest(java.nio.file.Files.readAllBytes(file)));

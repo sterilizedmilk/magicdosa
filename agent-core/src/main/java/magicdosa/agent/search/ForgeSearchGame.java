@@ -307,6 +307,22 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
      */
     public static volatile int QUIET_WAIT_MAX = Integer.getInteger("magicdosa.search.turnPlayoutQuietWaitMax", 50);
 
+    /**
+     * With a stop net ({@link magicdosa.agent.model.StopNet}, docs/stop-net.md) a simulation is valued at the next request
+     * after this many, whatever the net says (counted "stop net: cap"): a guard against play that never ends the turn, not
+     * a depth to rely on.
+     */
+    public static volatile int STOP_MAX = Integer.getInteger("magicdosa.search.stopNetMaxRequests", 200);
+
+    /**
+     * Training data for the stop net (off in production): each simulation that left the tree inside the turn, with the
+     * features and the network's value at every request of its turn playout, and the value the simulation ended with.
+     */
+    public record StopTrace(List<float[]> features, List<Double> values, double end) {
+    }
+
+    public static volatile java.util.function.Consumer<StopTrace> STOP_TRACE;
+
     /** Nothing waits to resolve and no action is under way: a priority or combat declaration with an empty stack. */
     static boolean quiet(DecisionType type, Game g) {
         return (type == DecisionType.DECISION_TYPE_PRIORITY || type == DecisionType.DECISION_TYPE_DECLARE_ATTACKERS
@@ -1816,6 +1832,10 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
                 TURN_PLAYOUTS.increment();
                 TURN_PLAYOUT_STEPS.add(client.turnPlayoutRequests);
             }
+            if (STOP_TRACE != null && client.stopRows != null && (client.leafValue != null || copy.isGameOver())) {
+                STOP_TRACE.accept(new StopTrace(client.stopRows, client.stopValues,
+                    client.leafValue != null ? client.leafValue : value(copy, me)));
+            }
             if (client.leafValue != null) {
                 count("leaf: network");
                 if (client.boundaryValue != null) {
@@ -1921,6 +1941,11 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
         boolean turnPlayout;
         /** Requests the turn playout answered ({@link #TURN_PLAYOUT_MAX_REQUESTS}, measurement). */
         int turnPlayoutRequests;
+        /** {@link #STOP_TRACE}: features and values at the turn playout's requests so far. */
+        private List<float[]> stopRows;
+        private List<Double> stopValues;
+        /** The play network's last answer in the turn playout (the stop net's features). */
+        private final StopFeatures.Net lastNet = new StopFeatures.Net();
         /** {@link #DEPTH_STATS}: tree steps chosen, requests after the root, and the copy's turn and phase at the root. */
         int treeSteps;
         int requests;
@@ -3120,6 +3145,75 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
             return out.build();
         }
 
+        /** The steps the first step of {@code r} chooses among: candidate indices, -1 for "done". */
+        private List<Integer> firstStep(DecisionRequest r) {
+            List<Integer> all = new ArrayList<>();
+            for (int i = 0; i < r.getCandidatesCount(); i++) {
+                all.add(i);
+            }
+            List<Integer> step = new ArrayList<>(fitting(r, all, List.of()));
+            if (doneAllowed(r, List.of())) {
+                step.add(-1);
+            }
+            return step;
+        }
+
+        /** The network's value of this request for the root seat, as a leaf's. */
+        private double valueOf(DecisionRequest r, String kind) {
+            double v = r.getSeat() == rootSeat || !LEAF_ROOT_VIEW
+                ? leaf(net("cut").evaluate(CombatFeatures.attach(r, copyGame, session), firstStep(r), List.of())) : Double.NaN;
+            return leafFor(r, session, copyGame, v, kind);
+        }
+
+        /**
+         * The stop net's decision at a request of the turn playout: whether the simulation is valued here
+         * ({@link magicdosa.agent.model.StopNet}); false without one. {@link #STOP_TRACE} records the same point.
+         */
+        private boolean stopHere(DecisionRequest r) {
+            magicdosa.agent.model.Stopper stop = magicdosa.agent.model.StopNet.get();
+            if (stop == null && STOP_TRACE == null || r.getCandidatesCount() == 0 || r.getConstraints().getMax() == 0
+                    || DELEGATED.contains(r.getType())) {
+                return false;
+            }
+            List<Integer> step = firstStep(r);
+            if (step.isEmpty()) {
+                return false;
+            }
+            if (step.size() > 1) { // the evaluation the policy head's answer reads, from the search's cache
+                magicdosa.agent.model.Evaluator.Evaluation e = net("playout").evaluate(r, step, List.of());
+                int pass = step.indexOf(-1);
+                for (int i = 0; i < step.size() && pass < 0; i++) {
+                    pass = step.get(i) >= 0 && r.getCandidates(step.get(i)).hasPass() ? i : -1;
+                }
+                double v = leaf(e);
+                lastNet.answer(e.priors(), pass, r.getSeat() == rootSeat ? v : 1 - v, turnPlayoutRequests);
+            }
+            float[] x = StopFeatures.of(r, copyGame, rootSeat, turnPlayoutRequests, treeSteps, lastNet, rootValue());
+            if (STOP_TRACE != null) {
+                if (stopRows == null) {
+                    stopRows = new ArrayList<>();
+                    stopValues = new ArrayList<>();
+                }
+                stopRows.add(x);
+                stopValues.add(valueOf(r, "stop trace"));
+            }
+            if (stop == null) {
+                return false;
+            }
+            String where = !copyGame.getStack().isEmpty() ? "stack not empty" : quiet(r.getType(), copyGame) ? "quiet"
+                : "inside an action";
+            if (stop.change(x) < stop.threshold()) {
+                count("stop net: stop, " + where);
+                return true;
+            }
+            if (turnPlayoutRequests >= STOP_MAX) {
+                count("stop net: cap");
+                return true;
+            }
+            count("stop net: go on, " + where);
+            return false;
+        }
+
         /** When the last delegated request went to Forge AI (measurement only: rollout decision times). */
         private long delegatedAt;
 
@@ -3219,6 +3313,9 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
                     count("turn playout: quiet wait over");
                 }
                 valueNext = true; // the playout's length is reached: the network values this request
+            }
+            if (turnPlayout && !valueNext && stopHere(r)) {
+                valueNext = true;
             }
             if (valueNext && askedRoot && r.getCandidatesCount() > 0) {
                 List<Integer> all = new ArrayList<>();
@@ -3554,6 +3651,10 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
                             return playoutAnswer(r, out);
                         }
                         if (chosen.isEmpty() && turnPlayout) {
+                            if (stopHere(r)) { // where the walk left the tree
+                                leafValue = valueOf(r, "stop");
+                                throw new LeafReached();
+                            }
                             turnPlayoutRequests++;
                             return fastAnswer(r, out, "policy");
                         }
