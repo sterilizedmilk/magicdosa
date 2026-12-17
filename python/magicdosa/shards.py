@@ -185,6 +185,14 @@ def with_schema2_columns(table: pa.Table) -> pa.Table:
         if name not in table.column_names:
             table = table.append_column(pa.field(name, pa.int32(), nullable=False),
                                         pa.array(np.full(n, unknown, dtype=np.int32)))
+    # shard schema 21 (protocol 56, recording only): the search's cost, -1 / NaN where not recorded
+    for name in ("search_tree_decisions", "search_playout_decisions", "search_leaf_evaluations", "search_network_runs",
+                 "search_network_calls"):
+        if name not in table.column_names:
+            table = table.append_column(pa.field(name, pa.int64(), nullable=False), pa.array(np.full(n, -1, dtype=np.int64)))
+    if "search_cpu_ms" not in table.column_names:
+        table = table.append_column(pa.field("search_cpu_ms", pa.float32(), nullable=False),
+                                    pa.array(np.full(n, np.nan, dtype=np.float32)))
     if "search_depth_mean" not in table.column_names:   # tree steps per simulation, not recorded before
         table = table.append_column(pa.field("search_depth_mean", pa.float32(), nullable=False),
                                     pa.array(np.full(n, np.nan, dtype=np.float32)))

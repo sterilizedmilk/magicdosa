@@ -760,7 +760,8 @@ final class ShadowSearchBridge {
         lastNetCache = g.netCache();
         lastNetCacheTurn = shadowGame.game.getPhaseHandler().getTurn();
         long debugMs = (System.nanoTime() - debugStart) / 1_000_000;
-        long debugCpuMs = (java.lang.management.ManagementFactory.getThreadMXBean().getCurrentThreadCpuTime() - debugCpu) / 1_000_000;
+        long searchCpuNanos = java.lang.management.ManagementFactory.getThreadMXBean().getCurrentThreadCpuTime() - debugCpu; // measurement only
+        long debugCpuMs = searchCpuNanos / 1_000_000;
         long debugProcCpuMs = (((com.sun.management.OperatingSystemMXBean) java.lang.management.ManagementFactory.getOperatingSystemMXBean()).getProcessCpuTime() - debugProcCpu) / 1_000_000;
         magicdosa.agent.Timing.addHistogram("search.decision", t0);
         magicdosa.agent.search.SearchDepth.sampleHeap(); // measurement only
@@ -802,9 +803,23 @@ final class ShadowSearchBridge {
         // the visit ratios of its node
         List<Integer> chosen = new ArrayList<>();
         boolean done = false;
+        // protocol 56 (recording only): what the search spent, on the decision's first step
+        long netCalls = 0, netRuns = 0;
+        if (g.netCache() != null) {
+            for (long[] c : g.netCache().counts().values()) {
+                netCalls += c[0];
+                netRuns += c[0] - c[1];
+            }
+        }
+        magicdosa.protocol.v1.SearchCost cost = magicdosa.protocol.v1.SearchCost.newBuilder().setTreeDecisions(r.treeSteps)
+            .setPlayoutDecisions(g.playoutDecisions).setLeafEvaluations(g.leafEvaluations).setNetworkRuns(netRuns)
+            .setNetworkCalls(netCalls).setCpuMs(searchCpuNanos / 1e6f).build();
         for (magicdosa.agent.search.SearchResult.Step s : r.steps) {
             magicdosa.protocol.v1.DecisionStep.Builder b = magicdosa.protocol.v1.DecisionStep.newBuilder()
                 .setDecider(magicdosa.protocol.v1.Decider.DECIDER_MODEL).setMethod(r.method());
+            if (out.getStepsCount() == 0) {
+                b.setDiagnostics(magicdosa.protocol.v1.Diagnostics.newBuilder().setSearchCost(cost));
+            }
             for (String a : s.actions()) {
                 int idx = g.rootCandidate(a);
                 b.addCandidates(idx < 0 ? magicdosa.protocol.v1.StepCandidate.newBuilder().setDone(true)

@@ -67,6 +67,8 @@ public final class SearchResult {
     public final Map<String, Integer> problems;
     /** The root decision's steps, the first one over the root candidates (one step for a single pick). */
     public final List<Step> steps;
+    /** Tree steps over the backed-up simulations, the root's steps included (protocol 56 SearchCost; recording only). */
+    public final long treeSteps;
 
     /** How the chosen action was told apart from others with as many visits. */
     public enum Tie {
@@ -124,6 +126,7 @@ public final class SearchResult {
         this.failures = b.failures;
         this.nodes = b.nodes;
         this.depthMean = b.depthCount == 0 ? 0 : (double) b.depthSum / b.depthCount;
+        this.treeSteps = b.depthSum;
         this.depthMax = b.depthMax;
         this.depthHist = b.depthHist.clone();
         this.inheritedVisits = b.inheritedVisits;

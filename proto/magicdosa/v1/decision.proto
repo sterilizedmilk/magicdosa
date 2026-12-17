@@ -674,6 +674,22 @@ message Diagnostics {
   // protocol 43 (2026-12-07 user decision, docs/mulligan-value.md): a MULLIGAN decided by the value network, the values
   // it compared.
   MulliganValues mulligan = 4;
+  // protocol 56 (provisional, renumbered by merge order; 2026-12-17 user request "예산은 실제로 얼마나 썼는지 측정 및 통계가 필요하겠다"): what the search of this
+  // decision spent, on its first step only. Measurement only: no decision reads it.
+  SearchCost search_cost = 5;
+}
+
+// What one search spent (protocol 56, recording only; docs/search-cost.md). Kept apart from SearchRun, whose fields are
+// reproducible from the seed: cpu_ms is not.
+message SearchCost {
+  uint64 tree_decisions = 1;        // tree steps over the backed-up simulations (the root's steps included)
+  uint64 playout_decisions = 2;     // requests a fast policy answered after a simulation left the tree (turn, combat
+                                    // and leaf playouts: the policy head, random or Forge AI)
+  uint64 leaf_evaluations = 3;      // simulations whose end the leaf network valued
+  uint64 network_runs = 4;          // network evaluations computed (cache misses, every caller: priors, leaves, playout
+                                    // policy, replay before the root); 0 with the cache off
+  uint64 network_calls = 5;         // network evaluations asked for, cache hits included
+  float cpu_ms = 6;                 // CPU time of the search thread over the search (ThreadMXBean), wall clock never
 }
 
 // The mulligan decision's values (protocol 43): the hand's keep value (best bottom cards) and the per-match mean values

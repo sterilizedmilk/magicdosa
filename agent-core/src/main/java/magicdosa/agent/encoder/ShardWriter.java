@@ -64,6 +64,12 @@ public final class ShardWriter {
         "search_q_floor_tree", "search_depth_mean", "search_prior_mix", "search_match_leverage", "search_deals_mean", "search_deals_var",
         "search_deals_below", "search_deals_above", "search_deals_extreme", "mull_keep", "mull_v6", "mull_v5", "mull_v4",
         "lbl_life_my_1", "lbl_life_opp_1", "lbl_life_my_2", "lbl_life_opp_2");
+    /**
+     * Shard schema 21 (protocol 56, SearchCost, recording only): what the row's search spent, on the decision's first step
+     * (-1 elsewhere, NaN for the CPU time).
+     */
+    private static final List<String> COST_COLS = List.of("search_tree_decisions", "search_playout_decisions",
+        "search_leaf_evaluations", "search_network_runs", "search_network_calls");
     private static final List<String> STRING_COLS = List.of("search_leaf_model", "search_leaf_model_sha256");
     private static final List<String> FLOAT_LISTS = List.of("global", "token_feat", "attr_value", "cand_feat", "deck_feat",
         "visit_ratio", "cand_q", "cand_prior", "cand_deals_mean", "cand_deals_var");
@@ -134,8 +140,11 @@ public final class ShardWriter {
      * 20 (protocol 52, 2026-12-15, docs/search.md): search_playout_max_requests (the turn playout's cap: 0 none, the
      * playout reached the turn boundary; -1 no search or no turn playout) and search_playout_cut_quiet (1: the capped
      * playout was valued only with nothing unresolved). Older shards read -1 (not recorded) and 0.
+     * 21 (protocol 56; both numbers provisional, renumbered by merge order; 2026-12-17, docs/search-cost.md, recording only): search_tree_decisions, search_playout_decisions,
+     * search_leaf_evaluations, search_network_runs, search_network_calls (int64, -1 where not recorded: rows other than a
+     * search's first step, older shards) and search_cpu_ms (the search thread's CPU time, NaN where not recorded).
      */
-    public static final int SHARD_SCHEMA_VERSION = 20;
+    public static final int SHARD_SCHEMA_VERSION = 21;
 
     /** {@code row_kind}: a decision step. */
     public static final int ROW_DECISION = 0;
@@ -591,6 +600,16 @@ public final class ShardWriter {
         r.put("search_deals_below", deals ? run.getDealValues().getBelowHalf() : Float.NaN);
         r.put("search_deals_above", deals ? run.getDealValues().getAboveHalf() : Float.NaN);
         r.put("search_deals_extreme", deals ? run.getDealValues().getExtreme() : Float.NaN);
+        // shard schema 21 (protocol 56, recording only): the search's cost, on the step that carries it
+        if (step.getDiagnostics().hasSearchCost()) {
+            magicdosa.protocol.v1.SearchCost cost = step.getDiagnostics().getSearchCost();
+            r.put("search_tree_decisions", cost.getTreeDecisions());
+            r.put("search_playout_decisions", cost.getPlayoutDecisions());
+            r.put("search_leaf_evaluations", cost.getLeafEvaluations());
+            r.put("search_network_runs", cost.getNetworkRuns());
+            r.put("search_network_calls", cost.getNetworkCalls());
+            r.put("search_cpu_ms", cost.getCpuMs());
+        }
         r.put("search_depth_mean", run == null ? Float.NaN : run.getDepthMean());
         r.put("search_depth_max", run == null ? 0 : run.getDepthMax());
         r.put("search_leaf_view", run == null ? 0 : run.getLeafViewValue()); // shard schema 10 (protocol 37)
@@ -745,6 +764,10 @@ public final class ShardWriter {
         fields.add(new Field("search_failed_sims", FieldType.notNullable(I64), null));
         fields.add(new Field("search_full_budget", FieldType.notNullable(I64), null));
         fields.add(new Field("search_seed", FieldType.notNullable(I64), null));
+        for (String c : COST_COLS) {
+            fields.add(new Field(c, FieldType.notNullable(I64), null));
+        }
+        fields.add(new Field("search_cpu_ms", FieldType.notNullable(F32), null));
         for (String c : INT_COLS) {
             fields.add(new Field(c, FieldType.notNullable(I32), null));
         }
@@ -779,6 +802,10 @@ public final class ShardWriter {
                 ((BigIntVector) root.getVector("search_failed_sims")).setSafe(i, (Long) r.get("search_failed_sims"));
                 ((BigIntVector) root.getVector("search_full_budget")).setSafe(i, (Long) r.get("search_full_budget"));
                 ((BigIntVector) root.getVector("search_seed")).setSafe(i, (Long) r.get("search_seed"));
+                for (String c : COST_COLS) { // shard schema 21: -1 where nothing was recorded (header rows included)
+                    ((BigIntVector) root.getVector(c)).setSafe(i, ((Number) r.getOrDefault(c, -1L)).longValue());
+                }
+                ((Float4Vector) root.getVector("search_cpu_ms")).setSafe(i, ((Number) r.getOrDefault("search_cpu_ms", Float.NaN)).floatValue());
                 for (String c : INT_COLS) {
                     ((IntVector) root.getVector(c)).setSafe(i, ((Number) r.get(c)).intValue());
                 }

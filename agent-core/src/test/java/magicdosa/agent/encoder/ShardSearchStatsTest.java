@@ -75,6 +75,15 @@ class ShardSearchStatsTest {
         return b.build();
     }
 
+    /** Shard schema 21 (protocol 56): what the search spent, on the first step's diagnostics. */
+    private static DecisionResponse withCost(DecisionResponse a) {
+        DecisionResponse.Builder b = a.toBuilder();
+        b.setSteps(0, b.getSteps(0).toBuilder().setDiagnostics(magicdosa.protocol.v1.Diagnostics.newBuilder()
+            .setSearchCost(magicdosa.protocol.v1.SearchCost.newBuilder().setTreeDecisions(15).setPlayoutDecisions(40)
+                .setLeafEvaluations(5).setNetworkRuns(30).setNetworkCalls(52).setCpuMs(12.5f))));
+        return b.build();
+    }
+
     @Test
     void searchStatisticsAndStatusAreWritten(@TempDir Path dir) throws Exception {
         Vocab v = Vocab.read(new ByteArrayInputStream("#version 1\ncard\tbolt\n".getBytes(StandardCharsets.UTF_8)));
@@ -90,9 +99,9 @@ class ShardSearchStatsTest {
             .setLeafModel("m.onnx").setLeafModelSha256("0123456789abcdef")).build();
         Method stopped = Method.newBuilder().setSkipped(SearchSkipReason.SEARCH_SKIP_REASON_SHADOW_STOPPED).build();
         Path file = w.write(Hello.newBuilder().setGameId("g1").setMatchId("m1").setGameNumber(1).build(), List.of(
-            new ShardWriter.Decided(request(1), answer(1, ran, List.of(CandidateStats.newBuilder().setVisits(0).build(),
+            new ShardWriter.Decided(request(1), withCost(answer(1, ran, List.of(CandidateStats.newBuilder().setVisits(0).build(),
                 CandidateStats.newBuilder().setVisits(5).setMeanValue(0.75f).setDealValues(magicdosa.protocol.v1.DealValues
-                    .newBuilder().setCount(5).setMean(0.75f).setVariance(0.1875f)).build()))),
+                    .newBuilder().setCount(5).setMean(0.75f).setVariance(0.1875f)).build())))),
             new ShardWriter.Decided(request(2), withMulligan(answer(2, stopped, List.of())))),
             GameOver.newBuilder().setWinnerSeat(0).build());
         try (RootAllocator alloc = new RootAllocator();
@@ -141,6 +150,15 @@ class ShardSearchStatsTest {
             // shard schema 19 (docs/value-shape.md): the per-deal value spread, 0 / NaN without search or record
             assertEquals(5, ((IntVector) root.getVector("search_deals_n")).get(0));
             assertEquals(0, ((IntVector) root.getVector("search_deals_n")).get(1));
+            // shard schema 21 (protocol 56): the search's cost, -1 / NaN where none was recorded
+            assertEquals(15L, ((org.apache.arrow.vector.BigIntVector) root.getVector("search_tree_decisions")).get(0));
+            assertEquals(40L, ((org.apache.arrow.vector.BigIntVector) root.getVector("search_playout_decisions")).get(0));
+            assertEquals(5L, ((org.apache.arrow.vector.BigIntVector) root.getVector("search_leaf_evaluations")).get(0));
+            assertEquals(30L, ((org.apache.arrow.vector.BigIntVector) root.getVector("search_network_runs")).get(0));
+            assertEquals(52L, ((org.apache.arrow.vector.BigIntVector) root.getVector("search_network_calls")).get(0));
+            assertEquals(12.5f, ((Float4Vector) root.getVector("search_cpu_ms")).get(0), 1e-6);
+            assertEquals(-1L, ((org.apache.arrow.vector.BigIntVector) root.getVector("search_playout_decisions")).get(1));
+            assertTrue(Float.isNaN(((Float4Vector) root.getVector("search_cpu_ms")).get(1)));
             assertEquals(0.24f, ((Float4Vector) root.getVector("search_deals_var")).get(0), 1e-6);
             assertEquals(1f, ((Float4Vector) root.getVector("search_deals_extreme")).get(0), 1e-6);
             assertTrue(Float.isNaN(((Float4Vector) root.getVector("search_deals_mean")).get(1)));

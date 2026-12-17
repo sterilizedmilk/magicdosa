@@ -37,7 +37,7 @@ from typing import Dict, Iterable, List, Optional, Tuple
 
 import pyarrow.ipc as ipc
 
-# Recorded per search from shard schema 21 (protocol 54, Diagnostics.search_cost); -1 / NaN where not recorded.
+# Recorded per search from shard schema 21 (protocol 56 provisional, Diagnostics.search_cost); -1 / NaN where not recorded.
 OPTIONAL = ("search_tree_decisions", "search_playout_decisions", "search_leaf_evaluations", "search_network_runs",
             "search_cpu_ms")
 BASE = ("game_id", "seat", "step", "search_ran", "search_simulations", "search_budget", "search_failed_sims",

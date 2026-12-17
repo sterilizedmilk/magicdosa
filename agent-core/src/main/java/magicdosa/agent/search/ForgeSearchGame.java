@@ -920,6 +920,12 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
     private int keyDiffsPrinted;
     /** What the simulations did, for the search's report. */
     public final Map<String, Integer> counts = new TreeMap<>();
+
+    /**
+     * Protocol 56 (SearchCost, recording only): requests a fast policy answered after a simulation left the tree, and
+     * simulations whose end the leaf network valued. No decision reads them.
+     */
+    public long playoutDecisions, leafEvaluations;
     /**
      * Measurement only (2026-11-27 directive, depth of the tree): with {@code -Dmagicdosa.search.depthStats=true} each
      * simulation that reached the root decision counts how far its end lies from the root, in tree decisions (the
@@ -1818,6 +1824,7 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
             }
             if (client.leafValue != null) {
                 count("leaf: network");
+                leafEvaluations++;
                 if (client.boundaryValue != null) {
                     BOUNDARY_DIFF.add(Math.abs(client.boundaryValue - client.leafValue));
                     BOUNDARY_N.increment();
@@ -3104,6 +3111,7 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
             if (r.getConstraints().getMax() == 0) {
                 return out.build();
             }
+            playoutDecisions++;
             if (policy.equals("policy")) {
                 long tp = magicdosa.agent.Timing.start();
                 List<Integer> chosen = playoutPolicy.decide(r).getChosenList();
