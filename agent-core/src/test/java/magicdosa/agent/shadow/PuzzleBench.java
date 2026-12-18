@@ -336,6 +336,29 @@ public final class PuzzleBench {
         return out;
     }
 
+    /** A failed puzzle's stack in the log: the top frames, and for a deep recursion the frames that repeat. */
+    static void printStack(String file, Throwable e) {
+        StackTraceElement[] st = e.getStackTrace();
+        StringBuilder sb = new StringBuilder("puzzle-bench " + file + " failure: " + e + "\n");
+        int top = Math.min(st.length, 40);
+        for (int i = 0; i < top; i++) {
+            sb.append("    at ").append(st[i]).append('\n');
+        }
+        if (st.length > top) {
+            sb.append("    ... ").append(st.length - top).append(" more; the bottom:\n");
+            for (int i = Math.max(top, st.length - 40); i < st.length; i++) {
+                sb.append("    at ").append(st[i]).append('\n');
+            }
+        }
+        for (Throwable c = e.getCause(); c != null && c != c.getCause(); c = c.getCause()) {
+            sb.append("  caused by ").append(c).append('\n');
+            for (StackTraceElement f : java.util.Arrays.copyOf(c.getStackTrace(), Math.min(c.getStackTrace().length, 25))) {
+                sb.append("    at ").append(f).append('\n');
+            }
+        }
+        System.out.print(sb);
+    }
+
     /** One puzzle's outcome. */
     static final class Outcome {
         String status = "";       // solved, failed (lost or turn limit), invalid
@@ -556,6 +579,7 @@ public final class PuzzleBench {
         List<String> invalid = new ArrayList<>();
         if (failure[0] != null) {
             invalid.add("error " + failure[0]);
+            printStack(p.file, failure[0]);
         }
         if (t.isAlive()) {
             out.hung = true;
