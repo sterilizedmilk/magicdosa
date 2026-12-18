@@ -359,6 +359,45 @@ public final class PuzzleBench {
         System.out.print(sb);
     }
 
+    /**
+     * {@code -Dmagicdosa.puzzleBench.captureRejects=true} (diagnosis only): the session logs to a sink that keeps the
+     * decisions the engine refused or that fell back, printed after the puzzle (request type and constraints, the chosen
+     * candidates, the engine decision, the reason). Off by default: a logging session also records the hidden state at
+     * the game end, which nothing else here needs.
+     */
+    static final boolean CAPTURE_REJECTS = Boolean.getBoolean("magicdosa.puzzleBench.captureRejects");
+
+    static void captureReject(magicdosa.protocol.v1.LogRecord rec, List<String> out) {
+        if (!rec.hasDecision()) {
+            return;
+        }
+        var d = rec.getDecision();
+        boolean fell = d.getDecider() == Decider.DECIDER_UNINTENDED_FALLBACK;
+        if (!fell && d.getRejection().isEmpty()) {
+            return;
+        }
+        DecisionRequest req = d.getRequest();
+        StringBuilder sb = new StringBuilder(fell ? "FALLBACK " + d.getFallbackReason() : "REFUSED " + d.getRejection());
+        sb.append(" | ").append(d.getEngineDecision()).append(" | ").append(req.getType()).append(" constraints ")
+            .append(com.google.protobuf.TextFormat.shortDebugString(req.getConstraints())).append(" candidates ")
+            .append(req.getCandidatesCount());
+        if (d.hasResponse()) {
+            sb.append(" | chosen ").append(d.getResponse().getChosenList());
+            for (int i : d.getResponse().getChosenList()) {
+                if (i >= 0 && i < req.getCandidatesCount()) {
+                    String c = com.google.protobuf.TextFormat.shortDebugString(req.getCandidates(i));
+                    sb.append(" [").append(c.length() > 300 ? c.substring(0, 300) + "..." : c).append(']');
+                }
+            }
+            if (d.getResponse().getStepsCount() > 0) {
+                sb.append(" decider ").append(d.getResponse().getSteps(0).getDecider());
+            }
+        } else {
+            sb.append(" | no response");
+        }
+        out.add(sb.toString().replace('\n', ' '));
+    }
+
     /** One puzzle's outcome. */
     static final class Outcome {
         String status = "";       // solved, failed (lost or turn limit), invalid, setup-error
@@ -480,6 +519,8 @@ public final class PuzzleBench {
         boolean[] setUpDone = {false};
         String[] end = {""};
         ForgeGameSession[] sessionOut = {null};
+        List<String> captured = Collections.synchronizedList(new ArrayList<>());
+        LogSink capture = rec -> captureReject(rec, captured);
         Thread t = new Thread(() -> {
             try {
                 ForgeRandom.install();
@@ -490,7 +531,7 @@ public final class PuzzleBench {
                 List<Deck> decks = new ArrayList<>();
                 match.getPlayers().forEach(rp -> decks.add(rp.getDeck()));
                 ForgeGameSession session = new ForgeGameSession(game, matchId, 1, decks, new int[] {0, 0}, Set.of(0), client, keys,
-                    LogSink.DISCARD, Mode.MODE_TRAINING, seed);
+                    CAPTURE_REJECTS ? capture : LogSink.DISCARD, Mode.MODE_TRAINING, seed);
                 sessionOut[0] = session;
                 client.real = session;
                 client.realGame = game;
@@ -611,6 +652,10 @@ public final class PuzzleBench {
         } else if (t.isAlive()) {
             out.hung = true;
             invalid.add("did not finish within the safeguard");
+        }
+        if (!captured.isEmpty()) {
+            System.out.println("puzzle-bench " + p.file + " refused answers and fallbacks:");
+            captured.forEach(c -> System.out.println("    " + c));
         }
         if (out.fallbacks > 0) {
             invalid.add("unintended fallbacks " + out.fallbacks + " (" + sessionOut[0].stats().fallbacks().get(0) + ")");
