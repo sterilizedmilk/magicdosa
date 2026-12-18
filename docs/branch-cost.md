@@ -35,9 +35,15 @@ Branch `claude/branch-cost-1218` (from main ce279414). Everything added is a mea
    By phase: playout 39%, tree requests of the root seat 31%, root 5%, other seat in the tree 4%, after the last
    request 5% (boundary value), copy 15%. So the replayed prefix (root plus tree requests) is about 40% of a
    simulation, and with the copy 55%.
-4. **The simplification prototype (forced walk-through + symmetric folding) changes nothing that matters.** Combo 69:
-   0 answers changed, in-tree decisions per simulation +2%, time outside the network +4%. Random 200: 0 answers
-   changed, in-tree decisions +0.5%, time outside the network −4%. Both within the noise of a shared machine.
+4. **The simplification prototype (forced walk-through + symmetric folding) moves the first Familiar return into the
+   tree more often, but does not complete laps there.**
+   - Answers changed: 0 on combo 69 (two seeds) and 0 on random 200.
+   - Loop-arm simulations whose Familiar comes back inside the tree: 9.2% → 14.6% and 7.9% → 14.0% (two seeds). Every
+     root that changed went up (21 and 23 roots, none down).
+   - Such a walk takes about one tree decision fewer (7.4 → 6.4–6.6 nodes).
+   - A strict lap inside the tree (state back with only life changed) stays at about 1% (0.7 → 0.8–0.9%). Wins and
+     returns counting the playout are unchanged.
+   - Time outside the network: +4% on combo, −4% on random, both within the noise of a shared machine. (§3)
 5. **Near-zero branch cost needs a design change, and it is the user's call.** The only large saving is not
    replaying the prefix (up to about 40% of a simulation, plus part of the copy). Today no simulation could resume
    from a stored node: every simulation of one arm has its own deal, and arms that share a deal (common deals) part at
@@ -158,8 +164,48 @@ On random roots, 1.74 own tree decisions per simulation: forced 2.7%, symmetric 
   comparable (C 19.8 ms, FS 1.7 ms per simulation). The comparison above leaves the network out.
 - Folded in the tree on combo 69: 248 CHOOSE_CARDS, 179 PRIORITY and 11 DECLARE_BLOCKERS steps.
 
-Verdict: as the lap counts predicted, folding forced and symmetric decisions does not change how deep the search
-looks. Not proposed as a default.
+### 3.1 Loops in the tree with and without folding (loop trace, combo 69, two seeds)
+
+- **Method:** the loop-find trace (`LoopTrace`, `LoopScript`), ported from claude/playout-variants-1215 (measurement
+  only), with one `@sim` row per simulation. C and FS ran in the same JVM from the same shadow state; seed 0 used salt 0
+  and seed 1 used salt 1. The loop arm is the root candidate that goes on with the loop.
+- **Files:** `lap.s0.tsv`, `lap.s1.tsv`, `lapcmp.py`.
+- **Checks:** with the trace on, the C and FS answers are byte-identical to the runs without it (69/69 roots each).
+- **Comparison with loop-find:** C here reproduces its C row. Back in the tree: 9.2% / 7.9% here, loop-find 9–10% and
+  13.6% (`g1`); its seeds varied as much.
+
+| loop arm (718 / 694 simulations) | C s0 | FS s0 | C s1 | FS s1 |
+| --- | ---: | ---: | ---: | ---: |
+| Familiar back inside the tree | 9.2% | 14.6% | 7.9% | 14.0% |
+| roots with a return inside the tree | 16 | 21 | 17 | 24 |
+| strict lap inside the tree | 0.7% | 0.8% | 0.7% | 0.9% |
+| back, playout included | 51.0% | 51.0% | 53.7% | 53.5% |
+| strict lap, playout included | 12.0% | 11.3% | 11.4% | 10.5% |
+| won (opponent at 0) | 6.7% | 6.7% | 6.9% | 6.9% |
+| tree nodes (walk path incl. root), all sims | 3.45 | 3.47 | 3.41 | 3.44 |
+| tree requests, all sims | 2.42 | 2.64 | 2.33 | 2.54 |
+| tree nodes, sims back in the tree | 7.35 | 6.40 | 7.40 | 6.57 |
+| tree requests, sims back in the tree | 5.38 | 5.59 | 5.44 | 5.76 |
+
+- **Root-seat decisions before the first return,** on loop-arm walks that returned in the tree:
+  - C: 2.9–3.0 real choices + 0.06–0.11 symmetric;
+  - FS: 2.9–3.0 choices + 0.17–0.27 symmetric (counted by the trace's own face comparison, which also sees the
+    folded steps).
+
+  So a lap has about three real choices, PRIORITY 1.8, CHOOSE_CARDS 0.8 and TARGET 0.2–0.3. Folding takes off about
+  one tree node per lap (the symmetric sacrifice or Food choice and equivalent priority actions). The walk keeps its
+  one expansion for a real choice, so the first return lands inside the tree 1.6–1.8× as often.
+- **Folded steps** (FS, seed 1): CHOOSE_CARDS 294, PRIORITY 210, DECLARE_BLOCKERS 12.
+
+Verdict:
+- Folding is exact in the measured sets: no answer changed on 69 combo roots (two seeds) or 200 random roots.
+- It shortens a lap in the tree by about one decision (≈12%) and moves the first return inside the tree 1.6–1.8× as
+  often.
+- It does not complete laps in the tree (strict lap ≈1%) and does not change what the search picks.
+- The loop-find bottlenecks remain: the sacrifice choice, the cut, and the loop−pass Q gap under qFloor.
+- If depth is pursued (`treeDepth`, §4.6), folding is a cheap, exact companion: about one node fewer per lap. It is
+  not proposed on its own as a default.
+- Not measured: the puzzle set (not ready yet).
 
 ## 4. Ways to cut the cost of a branch (b) with expected gain and risk (c)
 
