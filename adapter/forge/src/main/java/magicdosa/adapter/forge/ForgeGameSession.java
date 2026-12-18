@@ -454,6 +454,7 @@ public final class ForgeGameSession {
             }
         }
         ids.inheritedStack = stack;
+        facts.inheritEffectOrder(from.facts);
     }
 
     /**

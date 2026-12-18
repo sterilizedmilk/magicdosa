@@ -88,10 +88,19 @@ final class GameFacts {
                 }
             }
         }
-        for (Trigger t : delayedTriggers(game)) {
+        List<Trigger> delayed = delayedTriggers(game);
+        for (Trigger t : delayed) {
             if (now.put(t, true) == null) {
                 order.add(t);
             }
+        }
+        Map<String, Long> inherited = inheritedEffects;
+        inheritedEffects = null; // the first sync only
+        if (inherited != null) {
+            order.sort(java.util.Comparator.comparingLong(o -> {
+                String k = effectKey(o, delayed);
+                return k == null ? Long.MAX_VALUE : inherited.getOrDefault(k, Long.MAX_VALUE);
+            }));
         }
         List<Effect> created = new ArrayList<>();
         for (Object o : order) {
@@ -123,6 +132,14 @@ final class GameFacts {
      */
     private final Map<Card, Long> inheritedSources = new IdentityHashMap<>();
 
+    /**
+     * Search copy (2026-12-19, found by the snapshot prototype): the copier does not carry an effect card's creating
+     * ability (Forge {@code Card.effectSourceAbility}; the rules run on without it), so a copy would describe an effect
+     * made in the game it was copied from without its ability and with an end-of-turn duration. Such a card keeps the
+     * ability and duration {@code from} described it with.
+     */
+    private final Map<Card, Effect> inheritedDescriptions = new IdentityHashMap<>();
+
     void inheritSources(GameFacts from, forge.game.Game game, java.util.function.LongUnaryOperator gone) {
         Map<Integer, Card> mine = new HashMap<>();
         for (Card c : game.getCardsIn(forge.game.zone.ZoneType.Command)) {
@@ -136,7 +153,44 @@ final class GameFacts {
                     inheritedSources.put(m, gone.applyAsLong(e.getSourceId()));
                 }
             }
+            if (o instanceof Card c && e != null) {
+                Card m = mine.get(c.getId());
+                if (m != null && m.getEffectSourceAbility() == null) {
+                    inheritedDescriptions.put(m, e);
+                }
+            }
         });
+    }
+
+    /**
+     * Search snapshots (prototype, 2026-12-18): the IDs {@code from}'s effects have, by a key a copy keeps (an effect
+     * card's Forge card number, a delayed trigger's place in Forge's list); the first sync issues the copy's effect IDs in
+     * that order (else effect cards first, then delayed triggers, while from issued them as they appeared).
+     */
+    private Map<String, Long> inheritedEffects;
+
+    void inheritEffectOrder(GameFacts from) {
+        List<Trigger> delayed = delayedTriggers(from.session.game());
+        Map<String, Long> m = new HashMap<>();
+        from.effectIds.forEach((o, id) -> {
+            String k = effectKey(o, delayed);
+            if (k != null) {
+                m.put(k, id);
+            }
+        });
+        inheritedEffects = m;
+    }
+
+    private static String effectKey(Object o, List<Trigger> delayed) {
+        if (o instanceof Card c) {
+            return "c" + c.getId();
+        }
+        for (int i = 0; i < delayed.size(); i++) {
+            if (delayed.get(i) == o) {
+                return "t" + i;
+            }
+        }
+        return null;
     }
 
     /** Shadow game: an effect object the rebuild made is the real game's effect {@code e}. */
@@ -185,8 +239,9 @@ final class GameFacts {
         }
         Card eff = (Card) o;
         SpellAbility creator = eff.getEffectSourceAbility();
+        Effect told = creator == null ? inheritedDescriptions.get(eff) : null;
         b.setKind(eff.getReplacementEffects().isEmpty() ? EffectKind.EFFECT_KIND_CONTINUOUS : EffectKind.EFFECT_KIND_SHIELD)
-            .setDuration(duration(creator == null ? null : creator.getParam("Duration")))
+            .setDuration(told != null ? told.getDuration() : duration(creator == null ? null : creator.getParam("Duration")))
             .setSourceId(inheritedSources.containsKey(eff) ? inheritedSources.get(eff) : session.ids().idOf(eff.getEffectSource()))
             .setControllerSeat(session.seat(eff.getController()))
             .setDescription(ForgeGameSession.withoutCardNumbers(eff.getName()));
@@ -209,6 +264,9 @@ final class GameFacts {
             if (key != null) {
                 b.setAbility(key);
             }
+        }
+        if (told != null && told.hasAbility()) {
+            b.setAbility(told.getAbility());
         }
         if (!b.hasAbility() && eff.getEffectSource() != null && eff.getEffectSource().getFirstSpellAbility() != null) {
             // no creator recorded (Lava Coil's replace-dying effect): the source card's spell names it
