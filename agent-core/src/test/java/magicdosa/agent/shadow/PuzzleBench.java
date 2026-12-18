@@ -343,12 +343,12 @@ public final class PuzzleBench {
     private static final class Client implements DecisionClient {
         final CardKeys keys;
         final SearchConfig search;
-        final NetworkPolicy alone;
+        final magicdosa.agent.policy.Policy alone;
         LiveShadow shadow;
         final List<DecisionResponse> responses = Collections.synchronizedList(new ArrayList<>());
         volatile Map<Integer, Long> realIds; // Forge card number -> entity ID, at the start snapshot
 
-        Client(CardKeys keys, SearchConfig search, NetworkPolicy alone) {
+        Client(CardKeys keys, SearchConfig search, magicdosa.agent.policy.Policy alone) {
             this.keys = keys;
             this.search = search;
             this.alone = alone;
@@ -424,7 +424,7 @@ public final class PuzzleBench {
         return new SnapshotBuilder.Result(game, match, ids, new HashMap<>(), max + 1, gaps);
     }
 
-    static Outcome run(Puzzle p, long seed, CardKeys keys, SearchConfig search, NetworkPolicy alone, Vocab vocab) throws Exception {
+    static Outcome run(Puzzle p, long seed, CardKeys keys, SearchConfig search, magicdosa.agent.policy.Policy alone, Vocab vocab) throws Exception {
         Outcome out = new Outcome();
         Client client = new Client(keys, search, alone);
         ShadowRecovery.BENCH_BUILD = s -> shadowBuild(p, client, s);
@@ -620,14 +620,21 @@ public final class PuzzleBench {
         if (classifyOnly) {
             return;
         }
-        String model = System.getProperty("magicdosa.search.leafModel");
-        if (model == null || model.isEmpty()) {
-            throw new IllegalArgumentException("-Dmagicdosa.search.leafModel=<model.onnx> is required");
+        // the leaf model (prior and leaf value); "none": the model-free baseline (uniform prior, Forge's static leaf score)
+        String model = System.getProperty("magicdosa.search.leafModel", "");
+        if (model.isEmpty()) {
+            throw new IllegalArgumentException("-Dmagicdosa.search.leafModel=<model.onnx> or =none is required");
         }
         Vocab vocab = Vocab.load();
-        OnnxEvaluator net = new OnnxEvaluator(Path.of(model), new Encoder(vocab));
-        LeafNetwork.use(net, Path.of(model).getFileName().toString());
-        NetworkPolicy alone = new NetworkPolicy(net, Path.of(model).getFileName().toString());
+        magicdosa.agent.policy.Policy alone;
+        if (model.equals("none")) {
+            LeafNetwork.use(null, "");
+            alone = new magicdosa.agent.policy.RandomPolicy();
+        } else {
+            OnnxEvaluator net = new OnnxEvaluator(Path.of(model), new Encoder(vocab));
+            LeafNetwork.use(net, Path.of(model).getFileName().toString());
+            alone = new NetworkPolicy(net, Path.of(model).getFileName().toString());
+        }
         SearchConfig search = SearchConfig.fromSystemProperties(1).perCandidate(perCandidate, multiplier);
         Path results = outDir.resolve("results-" + multiplier + "x.tsv");
         Set<String> done = new java.util.HashSet<>();
