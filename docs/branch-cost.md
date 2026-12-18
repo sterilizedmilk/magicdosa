@@ -36,8 +36,8 @@ Branch `claude/branch-cost-1218` (from main ce279414). Everything added is a mea
    request 5% (boundary value), copy 15%. So the replayed prefix (root plus tree requests) is about 40% of a
    simulation, and with the copy 55%.
 4. **The simplification prototype (forced walk-through + symmetric folding) changes nothing that matters.** Combo 69:
-   0 answers changed, the in-tree decisions per simulation rose 3.5%, and the time outside the network rose about 4%.
-   Random roots: see §3.
+   0 answers changed, in-tree decisions per simulation +2%, time outside the network +4%. Random 102: 0 answers
+   changed, in-tree decisions +0.5%, time outside the network −5% (within the noise of a shared machine).
 5. **Near-zero branch cost needs a design change, and it is the user's call.** The only large saving is not
    replaying the prefix (up to about 40% of a simulation, plus part of the copy). Today no simulation could resume
    from a stored node: every simulation of one arm has its own deal, and arms that share a deal (common deals) part at
@@ -123,7 +123,22 @@ Combo 69 (C = today's default, 2,760 simulations, 110 ms per simulation here):
   - root seat (2.28 per simulation): forced 3.9%, symmetric 1.2%, partly 5.1%, choice 89.9%;
   - other seat: choice 94.6%.
 
-Random roots (depth3 rnd.0 + rnd.1): (filled in when the runs end)
+Random roots, depth3 rnd.0 (102 roots, 4,020 simulations, C, 109 ms per simulation here):
+
+| part | combo 69 | random 102 |
+| --- | ---: | ---: |
+| Forge stepping (rest of engine) | 37% | 39% |
+| legal actions | 12% | 17% |
+| network inference | 18% | 13% |
+| copy + deal | 15% | 13% |
+| observation builds | 6% | 7% |
+| node key | 6% | 4% |
+| derived features | 4% | 4% |
+| network input encoding | 3% | 2% |
+| replayed prefix (before root, root, tree requests) | 40% | 48% |
+
+On random roots, 1.78 own tree decisions per simulation: forced 3.3%, symmetric 0.0%, partly 8.4%. The rest
+(rnd.1) is noted at the end when it finishes.
 
 ## 3. Simplification prototypes (a)
 
@@ -136,8 +151,8 @@ Random roots (depth3 rnd.0 + rnd.1): (filled in when the runs end)
 
 | set | roots | answers changed | in-tree decisions / sim | Q changed | time outside the network |
 | --- | ---: | ---: | --- | ---: | --- |
-| combo 69 | 69 | 0 | 3.50 → 3.58 (+2%; root seat 2.28 → 2.36) | 29 roots, by ≤ .01 | +4% (node keys of the extra tree steps) |
-| random | (filled in) | | | | |
+| combo 69 | 69 | 0 | 3.50 → 3.58 (+2%; root seat 2.28 → 2.36) | 29 roots, by ≤ .01 | +4% |
+| random (rnd.0) | 102 | 0 | root seat 1.78 → 1.79 | 20 roots | −5% (load noise; ±5% is within it) |
 
 - FS ran right after C in the same JVM, so the network cache carried over within the turn; its inference time is not
   comparable (C 19.8 ms, FS 1.7 ms per simulation). The comparison above leaves the network out.
