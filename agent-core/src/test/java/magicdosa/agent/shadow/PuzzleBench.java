@@ -369,7 +369,9 @@ public final class PuzzleBench {
         int oovValues, unmappedAbilities;
         int endTurn;
         String endPhase = "";
-        boolean hung;              // the game thread outlived the safeguard
+        boolean hung;              // the game thread outlived the safeguard or the memory guard
+        long memoryLimit;          // private MB when the memory guard ended the puzzle, else 0
+        long privateMb0, peakPrivateMb; // the process's private memory at the start and its peak (the log line)
     }
 
     /** The in-process agent-core of one puzzle: the live shadow, its answers recorded. */
@@ -538,7 +540,24 @@ public final class PuzzleBench {
         }, "Game-puzzle-" + p.file);
         t.setDaemon(true);
         t.start();
-        t.join(Long.getLong("magicdosa.puzzleBench.safetyMs", 1_800_000L)); // a hang safeguard, never a budget
+        // a hang safeguard and a memory guard, never a budget: the process's private memory (committed virtual memory,
+        // Windows private bytes) is looked at every few seconds; past the limit the puzzle ends as "memory limit" and
+        // the JVM exits after its row (12-18: bench JVMs grew to 7-12 GB private with a 3 GB heap)
+        long safetyMs = Long.getLong("magicdosa.puzzleBench.safetyMs", 1_800_000L);
+        long limitMb = Long.getLong("magicdosa.puzzleBench.privateLimitMb", 5_120L);
+        long until = System.currentTimeMillis() + safetyMs;
+        long privateMb0 = os.getCommittedVirtualMemorySize() >> 20;
+        while (t.isAlive() && System.currentTimeMillis() < until) {
+            t.join(Math.min(5_000L, Math.max(1L, until - System.currentTimeMillis())));
+            long mb = os.getCommittedVirtualMemorySize() >> 20;
+            out.peakPrivateMb = Math.max(out.peakPrivateMb, mb);
+            if (mb > limitMb) {
+                out.memoryLimit = mb;
+                break;
+            }
+        }
+        out.peakPrivateMb = Math.max(out.peakPrivateMb, os.getCommittedVirtualMemorySize() >> 20);
+        out.privateMb0 = privateMb0;
         ShadowGame.Result r = client.shadow == null ? null : client.shadow.stopAndResult();
         LiveShadow.Stats st = client.shadow == null ? null : client.shadow.stats();
         ShadowRecovery.BENCH_BUILD = null;
@@ -586,7 +605,10 @@ public final class PuzzleBench {
             invalid.add("error " + failure[0]);
             printStack(p.file, failure[0]);
         }
-        if (t.isAlive()) {
+        if (out.memoryLimit > 0) {
+            out.hung = true;
+            invalid.add("memory limit (private " + out.memoryLimit + " MB)");
+        } else if (t.isAlive()) {
             out.hung = true;
             invalid.add("did not finish within the safeguard");
         }
@@ -717,9 +739,9 @@ public final class PuzzleBench {
                 + o.unmappedAbilities + "\t" + o.endTurn + "\t" + o.endPhase + "\t" + o.cpuMs + "\t" + o.wallMs + "\n";
             Files.writeString(results, row, StandardCharsets.UTF_8, java.nio.file.StandardOpenOption.APPEND);
             System.out.println("puzzle-bench " + i + " " + p.file + ": " + o.status + " (" + o.detail + ") searched=" + o.searched
-                + " sims=" + o.simulations + " cpu=" + o.cpuMs + "ms");
+                + " sims=" + o.simulations + " cpu=" + o.cpuMs + "ms private=" + o.privateMb0 + "->" + o.peakPrivateMb + "MB");
             if (o.hung) {
-                System.out.println("puzzle-bench: " + p.file + " hit the safeguard; a new JVM goes on");
+                System.out.println("puzzle-bench: " + p.file + " hit the safeguard or the memory guard; a new JVM goes on");
                 System.out.flush();
                 Runtime.getRuntime().halt(3); // the hung game thread would keep running
             }
