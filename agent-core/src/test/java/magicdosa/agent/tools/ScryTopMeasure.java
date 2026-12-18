@@ -45,10 +45,8 @@ public final class ScryTopMeasure {
             byLog.computeIfAbsent(f[0], k -> new ArrayList<>()).add(f);
         }
         Map<String, GameObject> templates = new HashMap<>();
-        Map<String, List<LogRecord>> logs = new LinkedHashMap<>();
-        for (String log : byLog.keySet()) {
+        for (String log : byLog.keySet()) { // first pass: card templates (the logs are read again below, not kept)
             List<LogRecord> recs = GameRecord.read(Path.of(log));
-            logs.put(log, recs);
             for (LogRecord r : recs) {
                 if (r.hasDecision() && r.getDecision().hasRequest()) {
                     for (GameObject g : r.getDecision().getRequest().getObservation().getObjectsList()) {
@@ -60,7 +58,7 @@ public final class ScryTopMeasure {
                 }
             }
         }
-        System.out.println("logs " + logs.size() + ", card templates " + templates.size());
+        System.out.println("logs " + byLog.size() + ", card templates " + templates.size());
         int done = 0;
         long nanos = 0;
         int evaluations = 0;
@@ -69,7 +67,7 @@ public final class ScryTopMeasure {
             out.println("log\tdecision\tseat\tdeck\tcard\tis_land\tkept\tshort\tlands_bf\tlands_hand\town_turns\tkind"
                 + "\tpriority_decision\tunknown\tland_before\tland_after\tkeep_land\tkeep_nonland\tevaluations\tms\tmissing_templates");
             for (var e : byLog.entrySet()) {
-                List<LogRecord> recs = logs.get(e.getKey());
+                List<LogRecord> recs = GameRecord.read(Path.of(e.getKey()));
                 for (String[] f : e.getValue()) {
                     long scry = Long.parseLong(f[1]);
                     int seat = Integer.parseInt(f[2]);
