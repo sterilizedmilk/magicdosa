@@ -893,6 +893,12 @@ public final class IsMcts {
     }
 
     /** One simulation's walk down the tree: the tree-lookup chooser. */
+    /**
+     * Prototype, measurement switch (branch cost 2026-12-18, {@code -Dmagicdosa.search.forcedThrough=true}; off by
+     * default, not in SearchRun): a tree decision with a single distinct action makes no node and does not end the walk.
+     */
+    public static boolean FORCED_THROUGH = Boolean.getBoolean("magicdosa.search.forcedThrough");
+
     private final class Walk implements SearchGame.Chooser {
         private final Node root;
         private final List<String> rootActions;
@@ -913,6 +919,8 @@ public final class IsMcts {
         int added;
         /** The actions of the decision where {@link #created} was added, until the leaf priors fill its logits. */
         private List<String> createdActions;
+        /** Prototype counter: one-action decisions walked through without a node. */
+        int forcedThrough;
         /** Root members of an arm -> its representative: never selected at the root. */
         java.util.Map<String, String> rootArms = java.util.Map.of();
         /** Why the root decision did not match, also when the engine swallowed the exception. */
@@ -976,6 +984,12 @@ public final class IsMcts {
                     // a walk adds one node: after a new pass-only node the next missing node ends the walk unexpanded
                     outOfTree = true;
                     return ROLLOUT;
+                }
+                if (FORCED_THROUGH && new java.util.HashSet<>(d.actions()).size() == 1) {
+                    // prototype (branch cost 12-18, off by default): a decision with one action is no node; the walk
+                    // goes on to the next decision under the same edge and keeps its one expansion for a real choice
+                    forcedThrough++;
+                    return 0;
                 }
                 if (node == null && LazyHand.ON && d.seat() != root.seat && d.actions().size() == 1) {
                     // lazy hand: the other seat's pass-only priority is a node (so "holds no answer" and "holds one but

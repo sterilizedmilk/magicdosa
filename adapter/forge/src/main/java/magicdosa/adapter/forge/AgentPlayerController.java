@@ -328,10 +328,14 @@ public class AgentPlayerController extends ObservedAiController {
             session.action(player, true, b -> b.setPassPriority(PassPriority.newBuilder().setSeat(session.seat(player))));
             return null;
         }
+        long tpc = PhaseTimes.ON ? System.nanoTime() : 0;
         List<Candidate> candidates = new ArrayList<>();
         candidates.add(pass());
         for (SpellAbility sa : actions) {
             candidates.add(priorityWindow.candidate(sa));
+        }
+        if (PhaseTimes.ON) {
+            PhaseTimes.add(1, System.nanoTime() - tpc);
         }
         ForgeGameSession.Asked asked = session.resolveDelegation(
             session.ask(decider, player, DecisionType.DECISION_TYPE_PRIORITY, candidates, Asking.ONE, null, List.copyOf(priorityWindow.priorityRejections)),

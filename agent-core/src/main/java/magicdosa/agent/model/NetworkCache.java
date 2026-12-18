@@ -100,6 +100,9 @@ public final class NetworkCache {
     }
 
     /** The network as {@code caller} asks it: an evaluator that goes through this cache, its calls counted under that name. */
+    /** Measurement only ({@code -Dmagicdosa.simCost}): input encoding and inference times go to SimCost. */
+    private static final boolean MEASURE = magicdosa.adapter.forge.PhaseTimes.ON;
+
     public Evaluator view(String caller) {
         if (mode == Mode.OFF) {
             return network;
@@ -124,7 +127,11 @@ public final class NetworkCache {
 
     private synchronized Evaluator.Evaluation answer(String caller, DecisionRequest request, List<Integer> candidates,
                                                      List<Integer> chosen) {
+        long te = MEASURE ? System.nanoTime() : 0;
         NetworkInput x = network.input(request, candidates, chosen);
+        if (MEASURE) {
+            magicdosa.agent.search.SimCost.netTime(0, System.nanoTime() - te);
+        }
         if (x == null) {
             return network.evaluate(request, candidates, chosen);
         }
@@ -152,7 +159,11 @@ public final class NetworkCache {
             }
             return copy(stored);
         }
+        long ti = MEASURE ? System.nanoTime() : 0;
         Evaluator.Evaluation fresh = network.evaluate(x);
+        if (MEASURE) {
+            magicdosa.agent.search.SimCost.netTime(1, System.nanoTime() - ti);
+        }
         answers.put(x, copy(fresh));
         long b = x.bytes();
         bytes += b;

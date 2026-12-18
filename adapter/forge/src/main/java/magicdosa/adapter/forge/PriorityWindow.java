@@ -129,6 +129,18 @@ final class PriorityWindow {
      * decision 7.)
      */
     List<SpellAbility> legalActions() {
+        if (!PhaseTimes.ON) {
+            return legalActions0();
+        }
+        long tp = System.nanoTime();
+        try {
+            return legalActions0();
+        } finally {
+            PhaseTimes.add(0, System.nanoTime() - tp);
+        }
+    }
+
+    private List<SpellAbility> legalActions0() {
         Game game = owner.getPlayer().getGame();
         CardCollection cards = ComputerUtilAbility.getAvailableCards(game, owner.getPlayer());
         List<SpellAbility> out = new ArrayList<>();

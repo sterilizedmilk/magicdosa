@@ -1301,6 +1301,7 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
     @Override
     public Simulation determinize(SplittableRandom rng) {
         long t0 = magicdosa.agent.Timing.start(); // measurement only
+        long tc = SimCost.ON ? System.nanoTime() : 0;
         Game source = anchor == null ? shadow : anchor.game();
         List<?> wl = waitingList(source);
         List<Object> w0 = wl == null ? List.of() : new ArrayList<>(wl);
@@ -1325,14 +1326,23 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
         } else if (cleanupDiscard(root)) {
             PhaseState.rewindToCleanup(copy);
         }
+        long td = SimCost.ON ? System.nanoTime() : 0;
         deal(source, copier, rng);
+        if (SimCost.ON) {
+            long now = System.nanoTime();
+            SimCost.sim(td - tc, now - td); // measurement only
+        }
         magicdosa.agent.Timing.add("search.copy", t0);
         return chooser -> {
             long t1 = magicdosa.agent.Timing.start();
+            long ts = SimCost.ON ? System.nanoTime() : 0;
             int p0 = waiting(source);
             try {
                 return play(copy, chooser, rng);
             } finally {
+                if (SimCost.ON) {
+                    SimCost.simEnd(System.nanoTime() - ts, lastSetupNs);
+                }
                 if (waiting(source) != p0) {
                     count("problem: a simulation changed the source's waiting triggers");
                 }
@@ -1708,7 +1718,11 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
         };
     }
 
+    /** Measurement only ({@link SimCost}): the last simulation's set-up time before its first engine step. */
+    private long lastSetupNs;
+
     private double play(Game copy, Chooser chooser, SplittableRandom rng) {
+        long playStart = SimCost.ON ? System.nanoTime() : 0;
         Client client = new Client(chooser, rng.split());
         ForgeGameSession s = new ForgeGameSession(copy, matchId, gameNumber, decks, gamesWon.clone(), Set.of(0, 1), client,
             keys, LogSink.DISCARD, Mode.MODE_TRAINING, copySessionSeed(rng.nextLong()));
@@ -1734,6 +1748,11 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
         }
         java.util.Random saved = ForgeRandom.current();
         ForgeRandom.seed(rng.nextLong());
+        if (SimCost.ON) {
+            lastSetupNs = System.nanoTime() - playStart;
+            SimCost.resetPending();
+            client.phaseMark = System.nanoTime();
+        }
         try {
             PhaseHandler ph = copy.getPhaseHandler();
             Player me = copy.getRegisteredPlayers().get(rootSeat);
@@ -1796,6 +1815,9 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
                 if (++steps > MAX_LOOP_STEPS) {
                     throw new IllegalStateException("no horizon after " + MAX_LOOP_STEPS + " loop steps");
                 }
+            }
+            if (SimCost.ON) {
+                SimCost.request("after the last request", "-", System.nanoTime() - client.phaseMark, 0);
             }
             if (client.askedRoot) {
                 SearchDepth.add(client.treeSteps, ph.getTurn() - client.rootTurnAt); // measurement only
@@ -3267,8 +3289,49 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
             }
         }
 
+        /** Measurement only ({@link SimCost}): when the last answer ended (engine time is counted from here). */
+        long phaseMark;
+
+        /** Measurement only: the phase a request belongs to. */
+        String phaseOf(DecisionRequest r) {
+            if (valueNext && askedRoot && r.getCandidatesCount() > 0) {
+                return "valued request";
+            }
+            if (!askedRoot) {
+                return r.getSeat() != rootSeat ? "before root, other seat"
+                    : anchor != null && replayed < anchor.replay().size() ? "before root, replay" : "root";
+            }
+            if (combatPlayout || turnPlayout || chooser.outOfTree()) {
+                return "playout";
+            }
+            return r.getSeat() == rootSeat ? "tree, root seat" : "tree, other seat";
+        }
+
         @Override
         public DecisionResponse decide(DecisionRequest r) {
+            if (!SimCost.ON) {
+                return decide0(r);
+            }
+            long now = System.nanoTime();
+            String phase = phaseOf(r);
+            long engine = now - phaseMark;
+            long[] pending = magicdosa.adapter.forge.PhaseTimes.PENDING.get().clone();
+            SimCost.resetPending();
+            try {
+                return decide0(r);
+            } finally {
+                long end = System.nanoTime();
+                long[] p = magicdosa.adapter.forge.PhaseTimes.PENDING.get();
+                // the engine work done inside the answer (observation of a later step, nested requests) stays with it
+                p[0] = pending[0];
+                p[1] = pending[1];
+                p[2] = pending[2];
+                SimCost.request(phase, r.getType().name().replace("DECISION_TYPE_", ""), engine, end - now);
+                phaseMark = System.nanoTime();
+            }
+        }
+
+        private DecisionResponse decide0(DecisionRequest r) {
             delegate = false;
             java.util.function.Consumer<DecisionRequest> trace = COPY_REQUEST_TRACE;
             if (trace != null) {
@@ -3510,6 +3573,21 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
                     break;
                 }
                 int pick = Chooser.ROLLOUT;
+                if (inTree && SYMMETRIC_IN_TREE && !isRoot && !chooser.outOfTree() && fit.size() > 1) {
+                    // prototype (branch cost 12-18, off by default): in the tree, candidates of one content name are one
+                    // action, the first in canonical order stands for them (as the root arms do at the root)
+                    java.util.Set<String> seenNames = new java.util.HashSet<>();
+                    List<Integer> reps = new ArrayList<>();
+                    for (int i : fit) {
+                        if (seenNames.add(CanonicalKey.contentName(r, r.getCandidates(i)))) {
+                            reps.add(i);
+                        }
+                    }
+                    if (reps.size() < fit.size()) {
+                        count("prototype: symmetric candidates folded in the tree " + r.getType().name().replace("DECISION_TYPE_", ""));
+                        fit = reps;
+                    }
+                }
                 if (inTree) {
                     List<String> actions = stepActions(names, fit, doneAllowed);
                     // a step's information set: the decision's plus what is chosen so far, in order-free form unless
@@ -3546,6 +3624,11 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
                     }
                     if (KEY_TRACE != null) {
                         KEY_TRACE.accept(r.getSeat() + "|" + (chosen.isEmpty() ? info : info + "|" + chosenKey) + " -> " + actions);
+                    }
+                    if (SimCost.ON && !chooser.outOfTree()) {
+                        SimCost.kind(isRoot ? "root" : r.getSeat() == rootSeat ? "tree, root seat" : "tree, other seat",
+                            r.getType().name().replace("DECISION_TYPE_", "") + (chosen.isEmpty() ? "" : " later step"),
+                            decisionKind(r, fit, doneAllowed, actions));
                     }
                     pick = chooser.choose(new Decision(r.getSeat(), chosen.isEmpty() ? info : info + "|" + chosenKey, actions,
                         !chosen.isEmpty(), priors));
@@ -3705,6 +3788,28 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
      * Whether the request leaves nothing to choose: one candidate that must be chosen (priority with one candidate, or a
      * selection of at least one from one that fits). Such a decision is answered without search (single candidate).
      */
+    /**
+     * Measurement only ({@link SimCost}): forced (one action), symmetric (every fitting candidate has one content name
+     * and stopping is not an option), partly symmetric (fewer content names than actions), or a real choice.
+     */
+    static String decisionKind(DecisionRequest r, List<Integer> fit, boolean doneAllowed, List<String> actions) {
+        if (new java.util.HashSet<>(actions).size() <= 1) {
+            return "forced";
+        }
+        java.util.Set<String> names = new java.util.HashSet<>();
+        for (int i : fit) {
+            names.add(CanonicalKey.contentName(r, r.getCandidates(i)));
+        }
+        int classes = names.size() + (doneAllowed ? 1 : 0);
+        return classes <= 1 ? "symmetric" : classes < actions.size() ? "partly" : "choice";
+    }
+
+    /**
+     * Prototype, measurement switch (branch cost 2026-12-18, {@code -Dmagicdosa.search.symmetricInTree=true}; off by
+     * default, not in SearchRun): below the root, a tree step offers one action per content name.
+     */
+    public static boolean SYMMETRIC_IN_TREE = Boolean.getBoolean("magicdosa.search.symmetricInTree");
+
     public static boolean forced(DecisionRequest r) {
         if (r.getCandidatesCount() != 1) {
             return false;

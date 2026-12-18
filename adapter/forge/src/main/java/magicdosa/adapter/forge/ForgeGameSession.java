@@ -616,6 +616,14 @@ public final class ForgeGameSession {
     /** The seat's observation now; library moves collected so far are taken in first. */
     Observation observation(int seat) {
         zoneSync.movedWithinLibraries();
+        if (PhaseTimes.ON) {
+            long tp = System.nanoTime();
+            try {
+                return observations.build(seat);
+            } finally {
+                PhaseTimes.add(2, System.nanoTime() - tp);
+            }
+        }
         if (!OBSERVATION_TIMING) {
             return observations.build(seat);
         }

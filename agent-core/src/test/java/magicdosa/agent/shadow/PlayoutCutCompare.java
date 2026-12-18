@@ -32,10 +32,10 @@ import java.util.TreeSet;
  * cost and counts. Run with forge-gui as the working directory and the search's properties, carry off.
  */
 public final class PlayoutCutCompare {
-    record Variant(String name, int cap, boolean quiet, long salt) {
+    record Variant(String name, int cap, boolean quiet, long salt, String flags) {
         static Variant of(String s) {
             String[] p = s.split(":");
-            return new Variant(p[0], Integer.parseInt(p[1]), p[2].equals("quiet"), Long.parseLong(p[3]));
+            return new Variant(p[0], Integer.parseInt(p[1]), p[2].equals("quiet"), Long.parseLong(p[3]), p.length > 4 ? p[4] : "");
         }
     }
 
@@ -71,6 +71,9 @@ public final class PlayoutCutCompare {
                     e.printStackTrace(System.out);
                 }
                 System.out.printf("done %s %s %.1f s%n", Path.of(p[0]).getFileName(), roots, (System.nanoTime() - t0) / 1e9);
+            }
+            if (magicdosa.agent.search.SimCost.ON) {
+                System.out.print(magicdosa.agent.search.SimCost.lines());
             }
         } catch (Throwable t) {
             t.printStackTrace();
@@ -108,6 +111,11 @@ public final class PlayoutCutCompare {
             }
             DecisionResponse played = null;
             for (Variant v : variants) {
+                magicdosa.agent.search.SimCost.label = v.name(); // measurement only (-Dmagicdosa.simCost)
+                // branch-cost prototypes (measurement switches): f = one-action decisions walked through, s = symmetric
+                // candidates folded in the tree
+                magicdosa.agent.search.IsMcts.FORCED_THROUGH = v.flags().contains("f");
+                ForgeSearchGame.SYMMETRIC_IN_TREE = v.flags().contains("s");
                 ForgeSearchGame.TURN_PLAYOUT_MAX_REQUESTS = v.cap();
                 ForgeSearchGame.TURN_PLAYOUT_CUT_QUIET = v.quiet();
                 Map<String, Integer> before = new HashMap<>(shadow.stats().search);
