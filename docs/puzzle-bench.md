@@ -63,7 +63,11 @@ are in `E:/magicdosa-runs/metrics/puzzle-bench-1218/tools/`:
 .\run-registered.ps1 <name> <build dir> <out dir> --multiplier 1 # registered in perf/running while it runs
 ```
 
-`bench.ps1` takes `PUZZLE_MODEL` (another leaf model) and `PUZZLE_PROPS` (extra JVM properties, space separated: a search
+Memory: one bench JVM takes a 3 GB heap. Start one only when the machine's free commit is at least heap + 2 GB + 6 GB
+(coordinator 12-18, after a commit-limit crash took down several JVMs at once); `lane.ps1` waits for that, and for a free
+timed lock, before each stage.
+
+`bench.ps1` takes `PUZZLE_MODEL` (`none`: the model-free baseline, uniform prior and Forge's static leaf score) (another leaf model) and `PUZZLE_PROPS` (extra JVM properties, space separated: a search
 switch under test) from the environment. Arguments: `--multiplier M`, `--per-candidate N` (12), `--seed-base` (9840000),
 `--only a.pzl,b.pzl`, `--from I --to J` (puzzle indices, to split a run over two JVMs). Each puzzle uses seed
 `9840000 + its index` at every budget (paired comparison; the range 9840000-9840378 is in the seed ledger).
