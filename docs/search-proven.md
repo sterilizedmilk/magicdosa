@@ -100,6 +100,61 @@ Per simulation one flag (the value came from a finished game) and one count (dec
 That is a few operations against about 60 ms per simulation. Level D needs a legal-action check of the other seat's whole
 unseen pool at each of its decisions on a won line; it runs only on lines already won, so it is rare.
 
+## 6. Carrying the tree between decisions (12-18 addition)
+
+Coordinator, 12-18 (user "가잣"): design a Gumbel-compatible way for the next decision to inherit the subtree of the move
+played, measure what consecutive decisions recompute, and add a prototype switch with no default change.
+
+### 6.1 What exists
+
+The premise "tree reuse is off under Gumbel" holds only for the old `treeReuse` (UCB1). Since 12-06 Gumbel has its own
+carry-over, `SubtreeCarry` (`-Dmagicdosa.search.carry`, **on by default**, docs/search.md "Subtree carry-over"). It is
+the first design the coordinator sketched: the inherited visits enter the root's statistics and the top-k score,
+sequential halving runs again but splits only the fresh simulations (fresh = budget - inherited). It starts afresh
+when public information changed (user rule 12-06), the other seat acted off the tree, the node is not in the tree, the
+root is a multi-pick, or a shadow recovery came. The loop-find runs set `carry=false` because they search single roots.
+
+### 6.2 Measured (shards, no new games)
+
+gen1b self-play, every third shard (56,002 searches):
+
+| Deck | Carried | Inherited / budget when carried (median) | No fresh simulation | Budget saved |
+| --- | --- | --- | --- | --- |
+| Azorius | 45% | .46 | 5% | 18.1% |
+| Izzet | 50% | .46 | 4% | 22.1% |
+| Rakdos | 46% | .46 | 4% | 18.9% |
+| Yawgmoth | 48% | .46 | 6% | 18.8% |
+| all | 47% | .46 | 5% | 19.2% |
+
+Starts afresh, all searches: no previous 15.8%, public info 20.4%, not in tree 8.2%, multi pick 5.8%, opponent action
+2.3%, fingerprint 0.02%.
+
+The combo turns (gen1a games of the 69 combo positions, from each position to the end of its turn, 304 searches): carried
+66%, budget saved 28.3%; afresh because of public info 12.8%, not in tree 12.2%, multi pick 4.3%, no previous 3.3%.
+
+So consecutive decisions already reuse about half of what they could; what is still thrown away is mainly (a) trees
+dropped because something was drawn or revealed, and (b) states the previous tree never reached.
+
+### 6.3 Design options
+
+| Option | What changes | Risk | Needs |
+| --- | --- | --- | --- |
+| A. keep own draws | After the seat's own draw, carry the nodes whose key matches the new root. The key holds the drawn card, so only simulations whose deal drew that card match: they are consistent with what happened | Low: the matched simulations saw the same card; the other seat's hand is still a sample, as in any carry | **User decision**: relaxes the 12-06 rule "공개정보가 변동되었거나 ... 없애버리고" for own draws |
+| B. prior only | On any restart, use the dropped subtree's per-arm Q only as the starting Q of unvisited arms (completed-Q), not as visits; halving schedule fully fresh | Low for the budget; the Q may come from deals that are now impossible | User decision (same rule) |
+| C. proven lines | Carry only arms proven won (section 1): the line is replayed and checked first; any other statistics follow today's rule | Level C: a hidden answer can break it; level D: none | Section 1 machinery; acts only where the end is reached (rare today) |
+| D. deeper reach | Fewer "not in tree": more budget along the played line (the budget allocator, stop net) | none for correctness | the allocator work |
+
+A combined with C is the version that fits the loop: Yawgmoth draws a card on each activation, so a draw is the usual
+public-information change inside the loop, and a proven line survives one's own draw (an extra card only adds options).
+
+### 6.4 Prototype switch
+
+`-Dmagicdosa.search.carryLost` (default off, measurement only, commit af111872): on a restart for public information it
+counts how many searches were own-draw-only and the root visits the previous tree held for the new root
+("carry lost: ..."). It reads the tree and changes nothing. It runs in live games only (the carry lives in the shadow
+bridge), so it needs a game run; the next step is a small run with it on (no default change), then option A behind its
+own switch if the counts are worth it.
+
 ## 5. Proposal
 
 - Build the switch for levels A-C and the lexicographic root order (measurement only, default off) once the loop search
