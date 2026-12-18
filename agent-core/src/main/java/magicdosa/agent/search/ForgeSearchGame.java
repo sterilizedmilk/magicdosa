@@ -3957,6 +3957,9 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
      * The walk first goes down the deal's decisions already met (the chooser answering as in a full replay); the
      * simulation then starts from the deepest kept copy on that path, the answers below it replayed by the tape.
      */
+    /** Snapshot prototype: the group's last simulation plays on the kept copy instead of a copy of it (default on). */
+    static boolean CONSUME_LAST = !"false".equals(System.getProperty("magicdosa.search.snapshotConsume"));
+
     private double resume(DealTrie trie, SplittableRandom dealRng, SplittableRandom playRng, Chooser chooser, boolean keep) {
         List<TNode> visited = new ArrayList<>();
         List<Integer> picks = new ArrayList<>();
@@ -3997,12 +4000,22 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
         Snapshot snap = visited.get(from).snap;
         tape.resumed = true;
         long tc = SimCost.ON ? System.nanoTime() : 0;
-        GameCopier copier = new GameCopier(snap.game()).withStack(true).withSideboards(fromSideboard());
-        Game copy = copier.makeCopy();
-        copy.AI_TIMEOUT = 600;
-        PhaseState.copy(snap.game(), copy, copier);
-        if (copy.getStack().size() != snap.game().getStack().size()) {
-            throw new IllegalStateException("snapshot: stack not copied");
+        Game copy;
+        if (!keep && CONSUME_LAST) {
+            // the group's last simulation: no later walk of this arm and deal comes, and other arms part at the root, so
+            // it plays on the kept copy itself (one copy fewer); the kept session stops following that game
+            visited.get(from).snap = null;
+            snap.session().stopListening();
+            copy = snap.game();
+            count("snapshot: consumed by the group's last simulation");
+        } else {
+            GameCopier copier = new GameCopier(snap.game()).withStack(true).withSideboards(fromSideboard());
+            copy = copier.makeCopy();
+            copy.AI_TIMEOUT = 600;
+            PhaseState.copy(snap.game(), copy, copier);
+            if (copy.getStack().size() != snap.game().getStack().size()) {
+                throw new IllegalStateException("snapshot: stack not copied");
+            }
         }
         long ts = SimCost.ON ? System.nanoTime() : 0;
         if (SimCost.ON) {
