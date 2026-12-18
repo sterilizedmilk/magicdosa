@@ -2,7 +2,8 @@
 docs/sideboard-learning.md).
 
 Predicts, for a seat about to play game 2 or 3 of a Bo3 match, P(win this game) and P(win the match) from:
-- my_delta [B, V]: the 60 it will play minus its registered main deck, copies per vocabulary card index;
+- my_in [B, V]: copies of each card put in (the 60 it will play minus its registered main, positive part), per
+  vocabulary card index; my_out [B, V]: copies of each main card taken out (the negative part, as positive counts);
 - my_main [B, V]: its registered main deck; opp_main [B, V]: the opponent's registered main deck;
 - context [B, 5]: game 2, game 3, my games won, opponent's games won, on the play (1 / 0, 0.5 not known yet; it is not
   known while sideboarding, so training always gives 0.5).
@@ -11,10 +12,16 @@ V is agent-core's vocabulary card table size (indices 0-2 reserved). Every input
 MatchPlayer (main, current_deck) and MatchContext; nothing is classified by hand. The opponent's own swaps are not an
 input (unknown when deciding); the model averages over them as the training games did.
 
-Structure (small on purpose; the data is a few thousand games): the decks enter through two linear embeddings
-(registered main / 60 -> d; the registered mains come from the shards, sideboard_data's
-<table>.mains.json); a swap plan enters linearly, card c's effect = u_c + (E h_opp)_c + (F h_my)_c, so a card's value depends on
-the opponent's deck and on my own and on my own (+ (F h_my)_c). Game and match logits share the card effects.
+Structure (version 2, 12-18 user: "이 덱을 상대로 이걸 넣으면 좋다와 이걸 빼는게 좋고 이건 빼면 안된다"): every card has
+two values against the opponent's deck, both learned from results only:
+- in(c): the effect of putting one copy of c in (넣으면 좋다);
+- out(c): the effect of taking one copy of c out (빼는 게 좋다 > 0, 빼면 안 된다 strongly < 0).
+A swap plan's logit change is sum(in) + sum(out), so an (in, out) pair is worth in + out; interactions can come later.
+Each value = a card term u + a term by the opponent's deck (E h_opp) + a term by my own deck (F h_my) + Forge card
+attributes (land, mana value / 10, card-costs.tsv) weighted per (my deck, opponent's deck), so "a land" is learned once.
+The decks enter through linear embeddings (registered main / 60 -> d; the registered mains come from the shards,
+sideboard_data's <table>.mains.json; the opponent's 75 can replace its main later). Game and match logits share the
+card effects.
 
 Train / validate (holdout by match) and export:
     python -m magicdosa.sideboard_model train <table.csv> <out dir> [--epochs N] [--dim d] [--seed s]
@@ -38,7 +45,7 @@ import numpy as np
 from . import versions
 from .sideboard_data import CardTable, read_csv, read_mains
 
-INPUTS = ("my_delta", "my_main", "opp_main", "context")
+INPUTS = ("my_in", "my_out", "my_main", "opp_main", "context")
 OUTPUTS = ("game_value", "match_value")
 CONTEXT = ("game2", "game3", "my_games_won", "opp_games_won", "on_the_play")
 MODEL_KIND = "sideboard-match"
@@ -54,15 +61,16 @@ def features(rows: List[dict], cards: CardTable, registered: Dict[str, Dict[str,
     V = card_count(cards)
     index = {o: i for i, o in cards.oracle_of.items()}
     n = len(rows)
-    delta = np.zeros((n, V), np.float32)
+    ins = np.zeros((n, V), np.float32)
+    outs = np.zeros((n, V), np.float32)
     my_main = np.zeros((n, V), np.float32)
     opp_main = np.zeros((n, V), np.float32)
     ctx = np.zeros((n, len(CONTEXT)), np.float32)
     for k, r in enumerate(rows):
         for o in r["cards_in"]:
-            delta[k, index[o]] += 1
+            ins[k, index[o]] += 1
         for o in r["cards_out"]:
-            delta[k, index[o]] -= 1
+            outs[k, index[o]] += 1
         for o, c in registered[r["deck"]].items():
             my_main[k, index[o]] = c
         for o, c in registered[r["opp_deck"]].items():
@@ -72,7 +80,7 @@ def features(rows: List[dict], cards: CardTable, registered: Dict[str, Dict[str,
         ctx[k] = [g == 2, g == 3, r["_wins_before"], r["_losses_before"],
                   0.5]   # on the play: not known while sideboarding (agent-core passes 0.5), so not learned from
                          # the game's actual play/draw; the slot stays for a protocol that sideboards after the choice
-    return {"my_delta": delta, "my_main": my_main, "opp_main": opp_main, "context": ctx}
+    return {"my_in": ins, "my_out": outs, "my_main": my_main, "opp_main": opp_main, "context": ctx}
 
 
 def wins_before(rows: List[dict]) -> None:
@@ -104,40 +112,57 @@ def build_net(V: int, dim: int, attrs: np.ndarray):
     import torch
     from torch import nn
 
-    class MatchModule(nn.Module):
+    class Effect(nn.Module):
+        """One of a card's two values (in or out) for every card, given both decks' embeddings."""
+
         def __init__(self):
             super().__init__()
-            self.emb_my = nn.Linear(V, dim, bias=False)
-            self.emb_opp = nn.Linear(V, dim, bias=False)
-            self.card = nn.Parameter(torch.zeros(V))            # u: a card's effect against any deck
-            self.card_vs = nn.Linear(dim, V, bias=False)         # E: its effect by the opponent's deck
-            self.card_in = nn.Linear(dim, V, bias=False)         # F: its effect by my own deck (what it replaces)
-            nn.init.zeros_(self.card_vs.weight)
-            nn.init.zeros_(self.card_in.weight)
-            self.base = nn.Linear(3 * dim + len(CONTEXT), 2)     # game and match logits without the swaps
-            self.match_scale = nn.Parameter(torch.ones(1))
-            # shared card attributes (constant, from Forge's card rules): a land or a 1-drop is worth the same in
-            # every copy, so their effect is learned once per (my deck, opponent deck) instead of per card
-            self.register_buffer("attrs", torch.from_numpy(attrs))
+            self.card = nn.Parameter(torch.zeros(V))            # u: against any deck
+            self.vs = nn.Linear(dim, V, bias=False)              # E: by the opponent's deck
+            self.mine = nn.Linear(dim, V, bias=False)            # F: by my own deck
+            nn.init.zeros_(self.vs.weight)
+            nn.init.zeros_(self.mine.weight)
             self.attr_base = nn.Parameter(torch.zeros(attrs.shape[1]))
             self.attr_my = nn.Linear(dim, attrs.shape[1], bias=False)
             self.attr_opp = nn.Linear(dim, attrs.shape[1], bias=False)
             nn.init.zeros_(self.attr_my.weight)
             nn.init.zeros_(self.attr_opp.weight)
 
-        def forward(self, my_delta, my_main, opp_main, context):
+        def forward(self, hm, ho, attrs_):
+            eff = self.card + self.vs(ho) + self.mine(hm)
+            return eff + (self.attr_base + self.attr_my(hm) + self.attr_opp(ho)) @ attrs_.T
+
+        def l2(self):
+            return (self.card ** 2).sum() + (self.vs.weight ** 2).sum() + (self.mine.weight ** 2).sum()
+
+    class MatchModule(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.emb_my = nn.Linear(V, dim, bias=False)
+            self.emb_opp = nn.Linear(V, dim, bias=False)
+            self.put_in = Effect()
+            self.take_out = Effect()
+            self.base = nn.Linear(3 * dim + len(CONTEXT), 2)     # game and match logits without the swaps
+            self.match_scale = nn.Parameter(torch.ones(1))
+            # card attributes (constant, from Forge's card rules)
+            self.register_buffer("attrs", torch.from_numpy(attrs))
+
+        def effects(self, my_main, opp_main):
+            """[B, V] in and out effects (log-odds per copy)."""
             hm = self.emb_my(my_main / 60.0)
             ho = self.emb_opp(opp_main / 60.0)
-            eff = self.card + self.card_vs(ho) + self.card_in(hm)  # [B, V]
-            eff = eff + (self.attr_base + self.attr_my(hm) + self.attr_opp(ho)) @ self.attrs.T
-            swap = (my_delta * eff).sum(-1)
+            return self.put_in(hm, ho, self.attrs), self.take_out(hm, ho, self.attrs), hm, ho
+
+        def forward(self, my_in, my_out, my_main, opp_main, context):
+            e_in, e_out, hm, ho = self.effects(my_main, opp_main)
+            swap = (my_in * e_in).sum(-1) + (my_out * e_out).sum(-1)
             base = self.base(torch.cat([hm, ho, hm * ho, context], -1))
             game = base[:, 0] + swap
             match = base[:, 1] + self.match_scale * swap
-            return torch.sigmoid(game), torch.sigmoid(match), eff
+            return torch.sigmoid(game), torch.sigmoid(match), swap
 
         def l2(self):
-            return (self.card ** 2).sum() + (self.card_vs.weight ** 2).sum() + (self.card_in.weight ** 2).sum()
+            return self.put_in.l2() + self.take_out.l2()
 
     return MatchModule()
 
@@ -166,7 +191,8 @@ def train(rows: List[dict], mains: Dict[str, Dict[str, int]], cards: CardTable, 
     def tensors(rs):
         f = features(rs, cards, mains)
         if not use_swaps:
-            f["my_delta"][:] = 0
+            f["my_in"][:] = 0
+            f["my_out"][:] = 0
         t = {k: torch.from_numpy(v) for k, v in f.items()}
         yg = torch.tensor([r["result"] for r in rs], dtype=torch.float32)
         ym = torch.tensor([r["match_result"] for r in rs], dtype=torch.float32)
@@ -209,32 +235,95 @@ def train(rows: List[dict], mains: Dict[str, Dict[str, int]], cards: CardTable, 
     return net, out
 
 
-def land_effects(net, mains: Dict[str, Dict[str, int]], cards: CardTable) -> Dict[str, Dict[str, float]]:
-    """Per (my deck, opponent deck): the predicted log-odds change of taking one land out (mean over the main's lands,
-    copy-weighted; the card that comes in instead is not counted)."""
+def effect_tables(net, mains: Dict[str, Dict[str, int]], cards: CardTable, sideboards: Dict[str, Dict[str, int]]):
+    """Per (my deck, opponent deck): every main card's out effect and every sideboard card's in effect (log-odds per
+    copy), and the copy-weighted mean out effect of the main's lands ("lands out", per land). Every training game swaps
+    one for one, so only in + out is identified; reported as contrasts: out against taking out an average main card
+    (copy-weighted), in as putting the card in for an average main card."""
     import torch
 
     index = {o: i for i, o in cards.oracle_of.items()}
     V = card_count(cards)
-    res: Dict[str, Dict[str, float]] = {}
+
     def vec(m):
         v = torch.zeros(1, V)
         for o, c in m.items():
             v[0, index[o]] = c
-        return v / 60.0
+        return v
 
-    for opp, om in sorted(mains.items()):
-        for me, mm in sorted(mains.items()):
+    res: Dict[str, dict] = {}
+    for me, mm in sorted(mains.items()):
+        for opp, om in sorted(mains.items()):
             with torch.no_grad():
-                hm, ho = net.emb_my(vec(mm)), net.emb_opp(vec(om))
-                eff = (net.card + net.card_vs(ho) + net.card_in(hm)
-                       + (net.attr_base + net.attr_my(hm) + net.attr_opp(ho)) @ net.attrs.T)[0].numpy()
+                e_in, e_out, _, _ = net.effects(vec(mm), vec(om))
+            e_in, e_out = e_in[0].numpy(), e_out[0].numpy()
+            mean_out = sum(e_out[index[o]] * c for o, c in mm.items()) / sum(mm.values())
+            e_in, e_out = e_in + mean_out, e_out - mean_out
             lands = [(o, c) for o, c in mm.items() if cards.is_land(o)]
-            if not lands:
-                continue
             tot = sum(c for _, c in lands)
-            res[f"{me} v {opp}"] = {"one_land_out": float(-sum(eff[index[o]] * c for o, c in lands) / tot)}
+            res[f"{me}|{opp}"] = {
+                "in": {o: float(e_in[index[o]]) for o in sideboards.get(me, {})},
+                "out": {o: float(e_out[index[o]]) for o in mm},
+                "lands_out": float(sum(e_out[index[o]] * c for o, c in lands) / tot) if tot else None}
     return res
+
+
+def sideboards_from(rows: List[dict], mains: Dict[str, Dict[str, int]]) -> Dict[str, Dict[str, int]]:
+    """Cards a deck put in at least once in the table (its sideboard as the data saw it)."""
+    out: Dict[str, Dict[str, int]] = defaultdict(dict)
+    for r in rows:
+        for o in r["cards_in"]:
+            out[r["deck"]][o] = 1
+    return dict(out)
+
+
+def effect_report(boot: List[dict], rows: List[dict], cards: CardTable) -> str:
+    """Markdown: per matchup, cards good to put in / good to take out / not to take out, with the bootstrap mean,
+    a 95% interval over the refits and the number of games 2-3 in which the deck swapped that card."""
+    n = defaultdict(int)
+    for r in rows:
+        if r["game_number"] >= 2:
+            for kind, cs in (("in", r["cards_in"]), ("out", r["cards_out"])):
+                for o in set(cs):
+                    n[(r["deck"], r["opp_deck"], kind, o)] += 1
+    out = [f"Matchup model card effects (log-odds per copy; mean and 95% interval over {len(boot)} refits on matches "
+           "resampled with replacement; n = games 2-3 with that card swapped). Learned from results only.", "",
+           "Out effects are against taking out an average main card (copy-weighted): > 0 good to take out, < 0 do "
+           "not take out. In effects are putting the card in for an average main card. A pair's effect is in + out.",
+           ""]
+
+    def stats(vals):
+        a = np.array(vals)
+        return float(a.mean()), float(np.percentile(a, 2.5)), float(np.percentile(a, 97.5))
+
+    def row(name, vals, k):
+        m, lo, hi = stats(vals)
+        return f"| {name} | {m:+.3f} | [{lo:+.2f}, {hi:+.2f}] | {k} |"
+
+    for key in sorted(boot[0]):
+        me, opp = key.split("|")
+        out += [f"### {me} v {opp}", ""]
+        ins = sorted(boot[0][key]["in"], key=lambda o: -np.mean([b[key]["in"][o] for b in boot]))
+        outs = list(boot[0][key]["out"])
+        means = {o: np.mean([b[key]["out"][o] for b in boot]) for o in outs}
+
+        def nm(o):
+            return cards.name.get(o, o) + (" (land)" if cards.is_land(o) else "")
+
+        for title, lst, kind in (
+                ("Good to put in (best first)", ins, "in"),
+                ("Good to take out (out effect > 0)", sorted([o for o in outs if means[o] > 0], key=lambda o: -means[o]), "out"),
+                ("Do not take out (out effect < 0, worst first)", sorted([o for o in outs if means[o] <= 0], key=lambda o: means[o]), "out")):
+            out += [f"**{title}**", "", "| card | effect | 95% | n |", "|---|---|---|---|"]
+            out += [row(nm(o), [b[key][kind][o] for b in boot], n[(me, opp, kind, o)]) for o in lst] or ["| - | | | |"]
+            out.append("")
+        lo = [b[key]["lands_out"] for b in boot if b[key]["lands_out"] is not None]
+        if lo:
+            land_n = sum(1 for r in rows if r["game_number"] >= 2 and r["deck"] == me and r["opp_deck"] == opp
+                         and r["lands_out"] > 0)
+            out += ["**Lands out, total (copy-weighted mean of the main's lands)**", "", "| card | effect | 95% | n |",
+                    "|---|---|---|---|", row("lands out (per land)", lo, land_n), ""]
+    return "\n".join(out) + "\n"
 
 
 def export(net, cards: CardTable, path: Path, model_name: str) -> Path:
@@ -246,15 +335,15 @@ def export(net, cards: CardTable, path: Path, model_name: str) -> Path:
             super().__init__()
             self.n = n
 
-        def forward(self, my_delta, my_main, opp_main, context):
-            g, m, _ = self.n(my_delta, my_main, opp_main, context)
+        def forward(self, my_in, my_out, my_main, opp_main, context):
+            g, m, _ = self.n(my_in, my_out, my_main, opp_main, context)
             return g, m
 
     V = card_count(cards)
-    ex = (torch.zeros(2, V), torch.zeros(2, V), torch.zeros(2, V), torch.zeros(2, len(CONTEXT)))
+    ex = (torch.zeros(2, V), torch.zeros(2, V), torch.zeros(2, V), torch.zeros(2, V), torch.zeros(2, len(CONTEXT)))
     batch = torch.export.Dim("batch", min=1)
     program = torch.onnx.export(Wrapper(net).eval(), ex, input_names=list(INPUTS), output_names=list(OUTPUTS),
-                                dynamic_shapes=({0: batch}, {0: batch}, {0: batch}, {0: batch}), opset_version=18,
+                                dynamic_shapes=({0: batch},) * len(INPUTS), opset_version=18,
                                 dynamo=True, verbose=False)
     model = program.model_proto
     meta = {"model_kind": MODEL_KIND, "sideboard_model_version": str(versions.SIDEBOARD_MODEL_VERSION),
@@ -280,6 +369,7 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
     t.add_argument("--l2", type=float, default=1e-1)
     t.add_argument("--seed", type=int, default=0)
     t.add_argument("--name", default="sideboard-match")
+    t.add_argument("--bootstrap", type=int, default=20, help="refits on resampled matches for the effect tables")
     a = ap.parse_args(argv)
     cards = CardTable.load()
     mains = read_mains(a.table)
@@ -289,14 +379,33 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
     report["matchup_only"] = base
     net, full = train([dict(r) for r in rows], mains, cards, a.epochs, a.dim, a.l2, a.seed)
     report["with_swaps"] = full
-    report["land_effects"] = land_effects(net, mains, cards)
-    # the exported model is refit on every match (no holdout), with the epoch count validation chose
+    sideboards = sideboards_from(rows, mains)
+    # the effect tables: refits on matches resampled with replacement (no holdout), the epoch count validation chose
     epochs = (full["best_epoch"] or a.epochs - 1) + 1
+    boot = []
+    by_match = defaultdict(list)
+    for r in rows:
+        by_match[r["match_id"]].append(r)
+    keys = sorted(by_match)
+    for b in range(a.bootstrap):
+        rnd = random.Random(1000 + b)
+        sample = []
+        for i in range(len(keys)):
+            for r in by_match[keys[rnd.randrange(len(keys))]]:
+                sample.append(dict(r, match_id=f"{r['match_id']}#{i}"))
+        bnet, _ = train(sample, mains, cards, epochs, a.dim, a.l2, a.seed + b, holdout=0)
+        boot.append(effect_tables(bnet, mains, cards, sideboards))
+    if boot:
+        report["effects_bootstrap"] = boot
+        (a.out / "card-effects.md").parent.mkdir(parents=True, exist_ok=True)
+        (a.out / "card-effects.md").write_text(effect_report(boot, rows, cards), encoding="utf-8")
+    # the exported model is refit on every match (no holdout), with the epoch count validation chose
     net, _ = train([dict(r) for r in rows], mains, cards, epochs, a.dim, a.l2, a.seed, holdout=0)
     path = export(net, cards, a.out / "sideboard-match.onnx", a.name)
     report["onnx"] = str(path)
+    report["effects"] = effect_tables(net, mains, cards, sideboards)
     (a.out / "report.json").write_text(json.dumps(report, indent=1), encoding="utf-8")
-    print(json.dumps(report, indent=1))
+    print(json.dumps({k: v for k, v in report.items() if k not in ("effects", "effects_bootstrap")}, indent=1))
 
 
 if __name__ == "__main__":

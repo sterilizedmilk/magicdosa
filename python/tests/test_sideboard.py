@@ -75,6 +75,19 @@ def test_the_analysis_finds_a_planted_land_effect(cards):
     assert reg["opp_lands_out"]["coef"] > 0.3
 
 
+def test_card_effects_find_the_planted_land_contrast(cards):
+    rows, mains = _synthetic(cards, n_matches=1500)
+    land = cards.land
+    eff = sideboard_analysis.card_effects(rows, cards.name, land, mains, lands_total=True)
+    lo = eff["effects"]["out|A|B|LANDS"]
+    assert lo["effect"] < -0.3 and lo["hi"] < 0, lo
+    anyd = sideboard_analysis.card_effects(rows, cards.name, land, mains, lands_total=True, matchup=False)
+    assert anyd["effects"]["out|A|any|LANDS"]["hi"] < 0
+    per_card = sideboard_analysis.card_effects(rows, cards.name, land, mains)
+    md = sideboard_analysis.card_tables(per_card, eff)
+    assert "### A v B" in md and "lands out (per land)" in md
+
+
 torch = pytest.importorskip("torch")
 onnx = pytest.importorskip("onnx")
 ort = pytest.importorskip("onnxruntime")
@@ -103,3 +116,17 @@ def test_train_and_export_round_trip(cards, tmp_path):
     np.testing.assert_allclose(g, tg.numpy(), rtol=1e-4, atol=1e-5)
     np.testing.assert_allclose(m, tm.numpy(), rtol=1e-4, atol=1e-5)
     assert ((g > 0) & (g < 1)).all()
+
+
+def test_the_model_learns_lands_out_as_a_loss(cards):
+    from magicdosa import sideboard_model as sm
+
+    rows, mains = _synthetic(cards, n_matches=1500)
+    net, _ = sm.train([dict(r) for r in rows], mains, cards, epochs=300, seed=0, holdout=0)
+    eff = sm.effect_tables(net, mains, cards, sm.sideboards_from(rows, mains))
+    assert eff["A|B"]["lands_out"] < -0.2 and eff["B|A"]["lands_out"] < -0.2
+    # planted: a land out costs 0.6 more than a nonland out (the contrasts are against the average main card)
+    nonland = [v for o, v in eff["A|B"]["out"].items() if not cards.is_land(o)]
+    assert -0.9 < eff["A|B"]["lands_out"] - float(np.mean(nonland)) < -0.35
+    md = sm.effect_report([eff, eff], rows, cards)
+    assert "Do not take out" in md and "lands out (per land)" in md

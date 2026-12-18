@@ -182,4 +182,6 @@ SAME_WEIGHTS_MODELS = (4, 5, 6)
 # version: it is a separate ONNX file with its own inputs, not the play network.
 # 1 (2026-12-18): inputs my_delta, my_main, opp_main [batch, vocab cards] and context [batch, 5]; outputs game_value,
 # match_value.
-SIDEBOARD_MODEL_VERSION = 1
+# 2 (2026-12-18): my_delta split into my_in and my_out (inputs my_in, my_out, my_main, opp_main, context): a card has
+# an effect put in and another taken out.
+SIDEBOARD_MODEL_VERSION = 2
