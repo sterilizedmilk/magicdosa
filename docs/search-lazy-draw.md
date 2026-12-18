@@ -1,153 +1,218 @@
-# Lazy draws: my own cards drawn in the tree held undetermined (design review, 2026-12-18, no code)
+# Lazy draws: the lazy hand mirrored onto the root seat's own draws (design review, 2026-12-18)
 
-User 12-18: "탐색중 공개된 카드는 중첩된 상태로 만들고 싶지만 그게 또 애매하단 말이지". The idea: a card the root seat
-draws inside a simulation (or sees by a scry or surveil) is not decided at the draw. It stays a superposition of the
-possible cards and is decided only when something uses it. This extends the lazy hand (`docs/search-lazy-hand.md`,
-the other seat's hand decided when used, merged default off) to the root seat's own library. This note is design only:
-no code, no measurement, nothing changed.
+User 12-18:
+- "탐색중 공개된 카드는 중첩된 상태로 만들고 싶지만 그게 또 애매하단 말이지"
+- "중첩카드란 의미는 20%의 확률로 라볼이라면 라볼을 쓸수 있을때 20%확률인 분기를 만드는걸로 생각했어 / 어렵겠니"
+- "이거 상대좌석에서 똑같은 얘기 했을걸"
 
-## What the search does today
+This is not a new mechanism. It is the lazy hand (`docs/search-lazy-hand.md`, 12-12, merged default off: open decision
+D5, "the root seat's library under the same scheme") applied to the cards the root seat draws inside the tree.
 
-- **The deal:** each simulation deals the root seat's unseen library anew (`ForgeSearchGame.deal`). A card drawn
-  inside the tree is whatever the deal put there, so it is decided at the deal, before the draw.
-- **Keys:** the root seat's tree nodes are keyed by its own request (G5 canonical key). Its hand is part of that
-  request, so after an in-tree draw the next node of the root seat differs between deals that drew different cards.
-  The tree splits at every own draw into one branch per drawn name, each visited by that name's share of the deals.
-- **Priors and values:** a node's prior comes from the policy head on the request that created it (`leafPriors`, one
-  deal's hand). Leaf values come from the value network on the root seat's request, which reads every hand card.
-  Turn playouts are run by the policy head, which also reads the hand.
-- **Horizon:** the horizon is the next turn's start (a temporary speed setting). The root seat's draw step is outside
-  the tree, so in-tree own draws come from effects:
-  - Yawgmoth's activation: pay 1 life, sacrifice, draw a card. This is once per loop step.
-  - cantrips (Consider, Preordain), Expressive Iteration, Bowmasters, Fable's loot.
-  - scries and surveils that show the top card.
-- **The Yawgmoth case:** the loop draws on every activation, so with today's keys every activation splits the tree by
-  the card drawn. loop-find-1218 found the tree depth median at 3 decisions, with a loop step of 3–4 real choices
-  (report section 1). These draws are one cause of the shallow trees; how large a cause is not measured.
+The lazy hand already builds the branch the user describes. Its public opponent node is keyed by the action. Only the
+cards usable now are decided, with exact hypergeometric probability, so the walk reaches "cast Bolt" in the share of
+simulations that hold a Bolt. Lazy draws reuse its ledger, collapse rule and stratified sampling. This note covers only
+what differs for the root seat's own cards, the chance-node reading of the idea, and a measurement that says whether
+it is worth building now.
 
-## (a) When the drawn card must be decided
+Design and measurement only. No change to the decision path.
 
-The drawn card D is held as filler: a real card, so Forge works, plus a ledger saying nothing has read it. This is the
-lazy hand's `LazyHand.Ledger` and swap mechanism, unchanged. The pool is the root seat's unseen library: cards whose
-place the root seat does not know, and that no earlier collapse excluded.
+## What carries over unchanged from the lazy hand
 
-**Decisions that may share D's node.** D is not decided at:
-- a choice that does not name hand cards and whose candidates do not depend on them: a sacrifice, a target, a
-  creature returning, the order of triggers, attackers and blockers;
-- a priority where no name of the pool is usable now. "Usable" is the lazy hand's check: put one card of each pool name
-  in the hand and run the priority window's `playable` check. Then D's identity does not change the candidates. "Pass"
-  and the other actions are the same for every D.
+- **Ledger and filler:** `LazyHand.Ledger`. D, the drawn card, is a real card from the current deal, marked as nothing
+  having read it. Any read the ledger does not intercept sees a correctly distributed card.
+- **Collapse:** swaps with library cards through the session (`swapHiddenCards`), so no zone-move event. The library
+  stays exchangeable.
+- **Usable-now set S:** one card of each pool name is put in the hand, and the priority window's `playable` check is
+  run. S depends only on public state and the pool, never on the filler. That makes the conditioning exact.
+- **The draw:** k, the number of S cards held, is hypergeometric. The u is stratified per collapse point, and arms
+  share strata under common deals. "No usable card" is also a decided answer: it excludes S's names. A held card whose
+  cost reads the hand fixes the whole hand. A request naming an undetermined card fixes the whole hand.
+- **The rule that keeps every simulation an exact sample:** never re-decide what something has read.
+- **The exit:** the tree exit decides nothing extra. The filler is already conditioned on the walk.
 
-For such a decision, the root seat's node key uses a hand with D replaced by an "undetermined card" placeholder,
-together with the names already excluded. All deals reach the same node.
+## What differs for the root seat
 
-**The first use decides D.** D is decided at the first of:
-1. **A root-seat priority where some pool name is usable now.** The candidate set then depends on D (cast D or not).
-   This is the lazy hand's collapse with the same exact rule. S is the set of usable names in the pool. The number of
-   undetermined cards that hold an S name is hypergeometric. The stratified u is per collapse point. Holding no
-   usable card excludes the S names from the undetermined slots, and "no card of S" is itself a decided answer. After
-   a collapse the node key holds the decided cards.
-2. **A request that names hand cards:** discard, a cleanup discard, a pitch or reveal cost (Force of Negation,
-   Solitude's evoke), "put a card from your hand on top". The whole hand is decided, as the lazy hand does.
-3. **A Forge rule that reads hand contents:** a colour in hand, a count of a type in hand. Hand size alone does not
-   decide D. The lazy hand's `costReadsHand` is conservative and would be extended to static abilities and triggers
-   that read the root seat's hand.
-4. **The network:** every network evaluation of a root-seat request. That is a node's prior (`leafPriors`), a leaf
-   value, and every turn-playout step. The encoder gives each hand card a token with its card and characteristics, so
-   it needs D's identity. This is the hard point (d).
-5. **A look:** a scry or surveil that shows D, or a reveal. The request then names it, so D is decided where it is
-   seen. A scry in the tree therefore always decides the cards it looks at. Superposition only covers cards nothing has
-   looked at yet. The scry-top prototype (`docs/scry-top.md`) is the other half: it gives the next draw's distribution
-   after a scry without deciding it.
-6. **The tree exit:** D is decided once, conditioned on what the walk did, as at the lazy hand's exit.
+1. **Keys.** The other seat's lazy nodes are keyed by the root seat's information set, which never held its hand.
+   The root seat's own nodes hold its hand.
+   - Under lazy draws, a root-seat node after an in-tree draw is keyed with the undetermined cards removed, hand size
+     kept (`CanonicalKey.publicNode` with the drawn objects hidden), plus the names already excluded and the cards
+     already decided.
+   - At a priority, the candidates themselves are the grouping: a usable card D adds "cast D" to the action set.
+     Collapse there, by the lazy hand's rule. After the collapse, the node is the one with the decided cards in its
+     key. So the root seat's own priority is grouped by how D changes what it can do now, not by D's name (see the
+     chance-node section, point 1).
+2. **Network input.** This is the main difference.
+   - The lazy hand's other-seat nodes never meet the network with the hand. Leaves are valued from the root seat's
+     view, and the other seat's hand is only a count there. That is why D2, a uniform prior at public opponent nodes,
+     was enough.
+   - The root seat's own requests are evaluated with its hand: a node's prior when it is created (`leafPriors`), leaf
+     values, and turn-playout moves all read D.
+   - If a network read counts as a use, D collapses at the first evaluation after the draw, and lazy draws share
+     nothing. The routes are listed under "Network input" below.
+3. **Throwing information away, not leaking it.**
+   - There is no leak. Only draws after the root are undetermined, and the collapse reads only public state and the
+     root seat's knowledge.
+   - The reverse problem is real. The real seat sees D at once. A shared node forces one action for every D, so the
+     tree plays a seat that has not looked at its draw, at decisions where D is not castable but still matters: which
+     creature to sacrifice, whether to keep looping, whether to attack.
+   - The other seat's lazy nodes have the same structure, but it is correct there. The root seat really does not know
+     the other seat's hand, so sharing over it is the information set. For the root seat's own draw it is an
+     approximation.
 
-## (b) Information leaks
+## The chance-node reading ("20%의 확률로 라볼이라면 … 20%확률인 분기")
 
-- **No leak by construction:**
-  - Only draws after the root are undetermined. A card the root seat drew before the root is known in the real game
-    and stays known; the shadow game's knowledge (`seenNow`, known library places) is unchanged.
-  - The pool and the usable-now check read only public state and the root seat's own knowledge. A collapse is
-    conditioned on nothing the root seat could not know. It is exact for the same reason as the lazy hand: S never
-    depends on which card the filler holds.
-  - The other seat cannot see D anyway. With lazy-hand keys its nodes are keyed by the root seat's information set,
-    which then holds "an undetermined card" until D is decided.
-- **The opposite problem, information thrown away.** In the real game the root seat sees D at once and can use it in
-  every later choice. A shared node forces one action for every D, so the tree plays as a seat that has not looked at
-  its draw.
-  - Most shared decisions are fine: a sacrifice cost in the Yawgmoth loop is one choice whatever was drawn.
-  - Some are not. Whether to keep looping, which creature to sacrifice when one of them must be kept, and whether to
-    attack can depend on D even when D is not castable now. For example, with a removal spell drawn for next turn, the
-    best sacrifice can differ.
-  - So sharing under-uses information and biases the value of lines where the draw matters toward its average. Today's
-    eager deal has the opposite trade: correct conditioning, fewer visits per node.
-  - A middle rule: decide D at any decision of the root seat whose node has visits split widely between actions, or
-    whose actions differ in their consequence for the hand. That is heuristic and not exact; not proposed.
+Instead of one sampled collapse per simulation, an explicit chance node: at the point where D starts to matter, one
+child per outcome, and the parent's value is Σ p_i Q_i.
 
-## (c) Compared with carry-over plan A ("after my draw, carry only the nodes whose key matches")
+1. **Grouping outcomes.** Group by how D changes the legal action set now, computed by Forge's rules, not by card
+   name and not by a hand-made class. For each pool name, run the usable-now check, and its effect on the candidate
+   set (which candidates it adds) is its group key.
+   - Example: a Bolt castable now 20%; a land with the land drop open 40%; nothing changes now 40%. Every "changes
+     nothing now" name is one child.
+   - p_i is the exact share of the pool. Same-effect names, such as two different lands that both add "play a land",
+     are one child only if the candidates they add are the same. Two lands of different colours add different mana, so
+     with the G5 key they are different children. Merging them would need a coarser candidate name; that is a choice
+     for the user.
+2. **Choosing the child in the tree.**
+   - Proportional to p_i: the stratified u already does this exactly. Over a collapse point's visits, each outcome comes
+     in its share. Σ p_i Q_i is then the mean of the walks, as it is today.
+   - Proportional to p_i × uncertainty (p_i σ_i, as in stratified sampling with Neyman allocation): fewer visits wasted
+     on a stable "nothing changes" child. The parent value must then be Σ p_i Q_i over child means, not the walk mean.
+     That is a change to how IsMcts backs up values through these nodes, so they would become real chance nodes. Gumbel
+     halving at the root is unaffected, because chance nodes are never at the root: the root's hand is known.
+3. **Network input needs a concrete card.** A child is a group, and the network needs one card. Evaluate with a
+   representative sampled from the group's names by their pool share, once per child, and keep it for that child's
+   later visits. Within a group, D's identity does not change the actions now. It still changes the value (a Bolt and a
+   Lightning Helix are both "cast an instant", but in different groups only if their candidates differ). Where the
+   group holds several names, the representative's value stands for the group's mean: one sample, the noise of route 1
+   below.
+4. **A card that does not matter now but matters later** (a land drawn mid-turn, playable next turn; the next draw
+   step).
+   - It sits in the "nothing changes now" child, still undetermined. It is decided at its first use: the next priority
+     where it is usable, a hand read, the exit.
+   - Under the next-turn horizon, "next turn" is outside the tree, so it is decided at the exit, by sampling. The
+     playout and the leaf value read a concrete card, and the chance-node weights no longer apply.
+   - When the horizon is lifted, its later use becomes a second chance node below the first, weighted by the pool at
+     that point, with the earlier exclusions. That is exact and grows the tree by the number of groups at each use.
+5. **Compared with the sampled collapse** (the lazy hand today).
+   - Expectation: the same. Both give the hypergeometric weights.
+   - The difference: the chance node keeps per-outcome statistics (Q of "Bolt castable" apart from "nothing changes").
+     The weights are exact rather than sampled, and stratification already makes the sampled shares nearly exact.
+     Under p × uncertainty, the visits go where the variance is.
+   - Cost: one child per group per collapse point, each needing its first visits and its own network evaluation. With
+     a 12-per-candidate budget (about 50–150 simulations per search), a few groups at each of a few points would
+     leave each child 1–3 visits. That is the opponent-node problem of the lazy hand 12-14 ("its nodes are visited a
+     few times each"), moved to our own draws.
+6. **Implementation difficulty.**
+   - Sampled collapse: medium. Reuse the lazy hand's ledger. Add the root seat's keys with hidden drawn objects, the
+     own-seat usable-now check at its priority, and the network-read route.
+   - Chance nodes: high. IsMcts has no chance node type. Selection, backup (Σ p Q), Gumbel's completed-Q at non-root
+     nodes, subtree carry-over and the tree's canonical keys would all need to know about them. The lazy hand's
+     opponent nodes would want the same change, under D1's alternative "chance node from the policy head".
+   - Do it for both seats at once if at all.
 
-The two act on different searches:
-- **Lazy draws:** within one search, more visits per node after an in-tree draw, until D is used.
-- **Plan A:** across searches. Today, after the real game's own draw (the draw step or a cantrip), carry-over starts
-  afresh (`public info`: a card left a library). Plan A instead keeps the subtree below the chance outcome that really
-  happened: the previous tree's nodes whose key matches the new root, which holds the drawn card.
+## Network input (the hard part)
 
-How they interact:
-- **Plan A with eager deals:** the previous tree split at the draw, so the matching subtree is the share of
-  simulations that dealt the card actually drawn, about its copies in the unseen library divided by the library size.
-  These statistics are exact for the new root: they were gathered with that card in hand.
-- **Plan A with lazy draws:** a shared node above D's collapse holds statistics averaged over every D. The new root
-  knows D, so carrying them would put other draws' results into a D-known root. That is a bias, not a reuse. Only
-  subtrees below a collapse that decided the real D can be carried. Lazy draws put the collapse later, so less of the
-  tree can be carried.
-- **Where each helps:** plan A saves time at the real game's own draws, which happen each turn in the draw step and
-  in cantrip turns. Lazy draws deepen a search that draws inside the tree: the Yawgmoth loop, cantrips. With the
-  next-turn horizon, the in-tree draws are only the effect draws above. Once the horizon is lifted, the draw step falls
-  inside the tree too, and both matter more.
-- **Using both:** plan A carries only collapse-decided subtrees whose D matches. Lazy draws then decide D at the
-  latest point. Combined, carry-over gives less than plan A alone and the search gives more per simulation. Which is
-  worth more is a measurement.
+1. **The network reads the filler, and that does not count as a use** ("soft reads"). The prior and value of a shared
+   node come from one sample of D. They are unbiased over deals but noisy per node, and the first visitor's D sets the
+   prior. This breaks the "never re-decide what was read" rule for the network only. No version change.
+2. **An "undetermined card" hand token.** The encoder shows the card as its pool (the library composition, as for the
+   next draw) instead of an identity.
+   - This is clean, but off the training distribution until shards carry it: training rows with own cards masked at
+     random.
+   - It is an encoder change, listed as an encoder 14 bundle candidate (`docs/encoder.md`, on `claude/encoder14-1218`;
+     user 12-18: encoder 14's merge is on hold).
+3. **Average over groups:** one evaluation per group at the collapse point only. With chance nodes this is natural:
+   each child has its own evaluation.
+4. **Uniform prior at shared nodes** (the lazy hand's D2), with values from 1 or 2.
 
-## (d) The awkward part
+## The lazy hand's open points, on the draw side
 
-- **The networks need identities.** Every node of the root seat after the draw is evaluated by the network when it is
-  created (prior), at a leaf (value) and in playouts. All of them read D. Taking "the network read it" as a use
-  (rule 4) makes D decided at the first evaluation after the draw, which is almost always the next node. Lazy draws
-  would then share nothing. To keep D undetermined through network evaluations, the input needs one of these:
-  1. **Evaluate with the filler and do not count it as a use.** The prior and value of a shared node then come from
-     one sample of D, the deal that created the node. They are unbiased over deals but noisy per node, and the first
-     visitor's D sets the prior for all. This is the current noise at an opponent node under eager deals, moved to
-     my own nodes. It breaks the "never re-decide what something read" rule, so the per-simulation sample is no longer
-     exact. The ledger would have to treat network reads as soft.
-  2. **An "unknown card" hand token** (the encoder already shows the other seat's hidden hand only as a count). The
-     value net has never been trained with an unknown own card, so this is off the training distribution until shards
-     carry it. That means an encoder bump and training rows with own cards masked, for example masking at random a
-     card drawn after the decision being trained. It is the clean route, and a model change.
-  3. **Average over D:** evaluate the node with each usable name (or k samples) and weight by p. That costs one
-     evaluation per name, like scry-top's 40 evaluations, at every shared node. It is too expensive for the tree,
-     possible only at the collapse point.
-  4. **Uniform prior at shared nodes** (the lazy hand's D2 for the other seat's public nodes), with values from (1) or
-     (2).
-- **Bias by collapse time.** Where D is decided shapes what is learned:
-  - an early collapse (at the first network evaluation) is today's eager deal;
-  - a late collapse (at the first usable priority) shares more but values shared nodes as a seat that ignores its
-    draw;
-  - with stratified collapse, the decided D's mix per point is exact. The bias is in the decisions taken before the
-    collapse, not in the deal.
-  - Search targets (visit shares at the root) are root-only and the root's hand is known, so the root's own action set
-    never has an undetermined card. The bias reaches training only through the values the subtree reports.
-- **Policy targets from the tree** stay correct: the training row is the root, whose hand is fully known.
+- **D1, the selection rule:**
+  - For the other seat it is "best answer vs chance node from the policy".
+  - For our draw, the chance part is the draw itself (by p). Our own action below it is chosen as now (Gumbel
+    completed-Q, our value).
+  - If chance nodes are built (point 6), D1's chance variant comes with them.
+- **D2, the prior:**
+  - Opponent public nodes use the uniform prior.
+  - Our shared nodes need a prior too. Uniform is the same answer and loses the policy head's knowledge at our own
+    nodes, which today carry the policy prior.
+  - Route 2 above is the real fix.
+- **D3, recording:** the same. A default would need `SearchRun.lazy_draw` and a shard column (protocol and shard
+  bump). Not before it wins.
+- **D4, which part helps:**
+  - Shared keys alone (eager deal, D's identity dropped from the key, a "plain SO-ISMCTS" on our draws) vs keys plus
+    the collapse.
+  - For our own seat, dropping D from the key with an eager deal is wrong in a way it is not for the opponent: our node
+    then mixes simulations where we held a usable Bolt with ones where we did not, under one action set.
+  - So for the root seat the collapse is required, not optional.
+- **D5:** this note.
+- **The lazy hand's other-seat node bias** (12-14: low-visit opponent nodes average exploratory blunders into our
+  arms):
+  - The draw side has the mirror risk. Rare outcome groups ("Bolt castable", p .2) get few visits, and their means are
+    noisy.
+  - Under the sampled collapse they are visited in their share. That is unbiased, but a 1-visit outcome's Q is one walk.
+  - Chance nodes with p × uncertainty allocation are the one design here that addresses it directly.
 
-## Recommendation (for the user to decide)
+## Measurement (12-18): are own in-tree draws there to share?
 
-1. Do not build lazy draws before a measurement says own in-tree draws cost depth or strength. The cheap measurement
-   uses the loop-find-1218 roots: count root-seat nodes created right after an own draw, and the share of a loop
-   step's simulations that reach a second activation with the same key versus a different drawn card. It needs no new
-   search code, only a count in the existing per-simulation rows plus the drawn card.
-2. If it does, the smallest version is: Yawgmoth-loop-shaped decisions (choices that name no hand card) share D, D is
-   decided at the first usable priority, and the networks read the filler (route 1, soft reads). It is behind a
-   default-off switch like the lazy hand. No protocol, encoder or shard change; the same D3 recording question as the
-   lazy hand if it ever becomes a default.
-3. Route 2 (an unknown own card token, trained) is the principled version. It belongs to an encoder bundle and would
-   need its own training data; list it as a later encoder item, not for encoder 14.
-4. Plan A carry-over is independent and cheaper. If both are wanted, carry only below collapses that decided the real
-   draw.
+Code: branch `claude/lazy-draw-measure-1218`, on the loop-find measurement branch; `DrawTrace`, `PlayoutCutCompare
+-DdrawTrace=true`. Measurement only.
+
+For every root-seat tree node in every simulation, it records:
+- whether an own in-tree draw came before it, from `cards_drawn_this_turn`;
+- its key as the tree keys it;
+- its key with the drawn cards hidden.
+
+Per search: hits of either key, and how many full keys one drawn-card-free key splits into. Tree depth is compared for
+simulations with and without an in-tree draw.
+
+Settings:
+- gen1;
+- 12 per candidate;
+- qFloor .05;
+- carry off;
+- the loop-find roots (combo 69) under C (cap 1 quiet, the default) and B (no cap);
+- the random 198 roots under C.
+
+Results (`E:/magicdosa-runs/metrics/lazy-draw-1218/`, `combo.tsv` and `rnd.tsv`, `@drawsum` rows):
+
+| Set | Simulations | With an own in-tree draw | Roots with any | Root-seat tree nodes | After a draw | Drawn card named by a candidate | Hits, full key | Hits, drawn card hidden | Hidden-card keys → full keys | Depth: all / with a draw | Draws, playouts included |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| combo 69, C | 2,760 | 3 (0.1%) | 1 | 5,216 | 3 | 1 | 0 | 2 | 1 → 3 | 2.73 / 2.00 | 34 |
+| combo 69, B | 2,760 | 3 (0.1%) | 1 | 5,116 | 3 | 1 | 0 | 2 | 1 → 3 | 2.73 / 2.00 | 96 |
+| random 198, C | 7,848 | 182 (2.3%) | 22 of 200 | 15,512 | 304 (2.0%) | 53 | 172 | 208 | 96 → 132 | 2.37 / 2.65 | 949 |
+
+Every request carried `cards_drawn_this_turn`: 15,312, 26,183 and 37,832 of them. `DrawTraceTest` checks the counting
+on a synthetic walk.
+
+- **Combo roots: there are no in-tree own draws to share.** The loops that loop-find studies (Familiar and Samwise,
+  Viscera Seer's scry, Carrion Feeder) do not draw inside the tree. Yawgmoth's draw is not what splits them: 3
+  simulations in 2,760 drew, all in one root. Draws happen in playouts (34 under C, 96 under B), where the playout reads
+  a concrete card anyway.
+  - **"The second activation meets the same key":** not measurable, because the loop's tree has no own draw.
+  - **The shallow loop tree:** the median of 3 is not caused by draws.
+- **Random roots:**
+  - 2% of root-seat tree nodes come after an own in-tree draw, in 22 of 200 searches.
+  - 17% of those nodes (53 of 304) have a candidate naming the drawn card. There D is used, and a lazy draw would
+    collapse anyway.
+  - Hiding the drawn cards raises the node hits from 172 to 208. That is 36 more shared visits in 200 searches, 0.23%
+    of the root seat's tree nodes.
+  - In most of these roots the drawn card is the same in every simulation: one hidden-card key, one full key. The deal
+    or a known top decides it.
+  - Splitting appears in a few roots: 2 keys → 10 and 2 → 8.
+  - Simulations with a draw are not shallower (2.65 vs 2.37).
+
+**Verdict for the minimal version** (shared D at loop-shaped decisions, collapse at the first usable priority, the
+networks reading the filler, default off): not worth building now. Under the next-turn horizon, own in-tree draws are
+rare: 0.1% of combo simulations and 2% of random-root nodes. Hiding them would add 0.2% shared visits. The combo loops
+do not draw in the tree at all. The chance-node version has even less to work on.
+
+Re-measure when the horizon is lifted: the next draw step then falls inside the tree on every walk that crosses a turn,
+and the same `DrawTrace` run answers the question again.
+
+### Planned next measurement (after the horizon lift, or if draws become common): the expected child count
+
+At each in-tree own draw, the number of groups of point 1: the pool's names grouped by the candidates the usable-now
+check adds. Reported as the distribution of the group count, and p of the "nothing changes" group, on combo 69 and
+random 198. It needs the lazy hand's usable-now query on the root seat's priority; the lazy hand has it, merged on main.
