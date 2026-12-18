@@ -443,6 +443,9 @@ public final class PuzzleBench {
         for (Card c : allCards(game)) {
             Long id = real == null ? null : real.get(c.getId());
             if (id == null) {
+                if (c.isInZone(ZoneType.Sideboard)) {
+                    continue; // outside the game (a Lesson to learn): the session names it when it comes in
+                }
                 gaps.add("shadow card " + c.getId() + " " + c.getName() + " has no real ID");
                 continue;
             }
