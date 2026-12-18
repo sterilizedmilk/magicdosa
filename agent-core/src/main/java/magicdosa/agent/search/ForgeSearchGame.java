@@ -4145,6 +4145,19 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
                         com.google.protobuf.Message n = SNAPSHOT_DEBUG.get(d.infoKey().split("\\|")[0]);
                         if (k != null && n != null) {
                             System.out.println("  diff " + magicdosa.agent.shadow.Fingerprint.diff(k, n).stream().limit(12).toList());
+                            for (com.google.protobuf.Message m : List.of(k, n)) {
+                                StringBuilder sb = new StringBuilder("  effects");
+                                for (var fd : m.getDescriptorForType().getFields()) {
+                                    if (fd.getName().equals("observation")) {
+                                        com.google.protobuf.Message o = (com.google.protobuf.Message) m.getField(fd);
+                                        var ef = o.getDescriptorForType().findFieldByName("effects");
+                                        for (int i = 0; i < o.getRepeatedFieldCount(ef); i++) {
+                                            sb.append("\n    ").append(o.getRepeatedField(ef, i).toString().replace("\n", " "));
+                                        }
+                                    }
+                                }
+                                System.out.println(sb);
+                            }
                         }
                     }
                     throw new IllegalStateException("snapshot: a replayed decision differs");
