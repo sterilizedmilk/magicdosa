@@ -3,6 +3,7 @@ checkpoint to a newer vocabulary (`--vocab`, vocabulary 7 -> 8, user 2026-12-14 
 
     python -m magicdosa.widen --init <gen1 model.pt> --shard <an encoder-12 shard> --out <widened.pt>
     python -m magicdosa.widen --vocab <agent-core vocab.tsv> --init <model-4 .pt> --out <widened.pt>
+    python -m magicdosa.widen --features <FeatureNames .json> --init <model-6 .pt> --out <widened.pt>   (encoder 14)
 
 Vocabulary widening: an entry the old vocabulary lacked was encoded as "not in the vocabulary" (index 2), so its new
 row in each embedding table starts as a copy of that table's row 2: every old input encodes to the same vectors and
@@ -92,6 +93,35 @@ def widen(ck: Mapping[str, object], new_features: Mapping[str, Sequence[str]], d
     return net, asdict(net.config)
 
 
+def widen_columns(ck: Mapping[str, object], new_features: Mapping[str, Sequence[str]]):
+    """(net, config dict) of checkpoint `ck` (model 4-6, with `features`) on the input columns `new_features`
+    (encoder 13 -> 14, docs/encoder.md "Encoder 14"). The input layers `global_in`, `token_feat`, `cand_feat` gain
+    zero columns for the new features (matched by name); every other weight is copied, the auxiliary heads too. The
+    widened net's outputs equal the old net's on every input whose old columns and indices are unchanged."""
+    from .model import ModelConfig, PlayNet, upgrade_state
+    import torch
+    cfg = dict(ck["config"])
+    cfg.update(global_width=len(new_features["global"]), token_width=len(new_features["token"]),
+               candidate_width=len(new_features["candidate"]))
+    net = PlayNet(ModelConfig(**cfg))
+    old = upgrade_state(ck["state"], net, ck.get("model_version"))
+    state = net.state_dict()
+    out = {}
+    for k, v in state.items():
+        suffix = k.split(".", 1)[1] if k.startswith("encoder.") else k
+        group = WIDE.get(k) or WIDE.get(suffix)
+        if k not in old:
+            raise ValueError(f"{k}: not in the old checkpoint")
+        if group is not None:
+            out[k] = _columns(old[k], ck["features"][group], new_features[group])
+        elif tuple(old[k].shape) != tuple(v.shape):
+            raise ValueError(f"{k}: shape {tuple(old[k].shape)} vs {tuple(v.shape)}")
+        else:
+            out[k] = old[k]
+    net.load_state_dict(out)
+    return net, asdict(net.config)
+
+
 # embedding tables by vocabulary kind (model.py): the last-but-one name part of the weight
 VOCAB_TABLES = {"card": ("card",), "key": ("ability",), "attr": ("string",), "cand_string": ("string", "card")}
 OOV = 2
@@ -149,6 +179,8 @@ def main(argv=None) -> None:
     p.add_argument("--init", required=True, help="encoder-11 / model-3 checkpoint (.pt) with feature names")
     p.add_argument("--shard", help="an encoder-12 shard: the new feature names")
     p.add_argument("--vocab", help="agent-core's vocab.tsv: widen a model-4 checkpoint to this vocabulary")
+    p.add_argument("--features", help="agent-core FeatureNames JSON: widen a model-4..6 checkpoint to these input "
+                   "columns (encoder 13 -> 14)")
     p.add_argument("--out", required=True)
     p.add_argument("--seed", type=int, default=0)
     a = p.parse_args(argv)
@@ -166,8 +198,24 @@ def main(argv=None) -> None:
         print(f"widened {a.init} -> {a.out}: vocabulary " + ", ".join(
             f"{k} {ck['config']['vocab'][k]}->{new_vocab[k]}" for k in new_vocab))
         return
+    if a.features:
+        import json
+        ck = torch.load(a.init, map_location="cpu")
+        if ck.get("model_version") not in versions.SAME_WEIGHTS_MODELS or "features" not in ck:
+            raise SystemExit(f"{a.init}: expected a model {versions.SAME_WEIGHTS_MODELS} checkpoint with feature names")
+        spec = json.loads(Path(a.features).read_text(encoding="utf-8"))
+        if spec.get("encoder_version") != versions.ENCODER_VERSION:
+            raise SystemExit(f"{a.features}: encoder {spec.get('encoder_version')}, expected {versions.ENCODER_VERSION}")
+        new = {g: list(spec[g]) for g in GROUPS}
+        net, cfg = widen_columns(ck, new)
+        out = {k: v for k, v in ck.items() if k not in ("config", "state", "features")}
+        out.update(config=cfg, state=net.state_dict(), features=new, model_version=versions.MODEL_VERSION,
+                   encoder_version=versions.ENCODER_VERSION, encoder_widened_from=a.init)
+        torch.save(out, a.out)
+        print(f"widened {a.init} -> {a.out}: " + ", ".join(f"{g} {len(ck['features'][g])}->{len(new[g])}" for g in GROUPS))
+        return
     if not a.shard:
-        raise SystemExit("--shard is required without --vocab")
+        raise SystemExit("--shard or --features is required without --vocab")
     ck = torch.load(a.init, map_location="cpu")
     if ck.get("model_version") != 3 or "features" not in ck:
         raise SystemExit(f"{a.init}: expected a model-3 checkpoint with feature names")

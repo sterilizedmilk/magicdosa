@@ -146,3 +146,35 @@ def test_vocab_widening_refuses_a_shared_table_overlap(config):
     net = PlayNet(cfg)
     with pytest.raises(ValueError, match="reuse rows"):
         widen_vocab({"config": dataclasses.asdict(cfg), "state": net.state_dict()}, new)
+
+
+def test_column_widening_keeps_a_model6_net(table, config):
+    """Encoder 14: new input columns (pass detail) start at zero weight; every other weight is the old net's."""
+    from magicdosa.model import PlayNet, to_tensors
+    from magicdosa.widen import widen_columns
+    names = {g: shards.feature_names(table, g) for g in ("global", "token", "candidate")}
+    old = {g: [n for n in v if not n.startswith("e12_")] for g, v in names.items()}
+    cfg = dataclasses.replace(config, global_width=len(old["global"]), token_width=len(old["token"]),
+                              candidate_width=len(old["candidate"]))
+    torch.manual_seed(5)
+    net = PlayNet(cfg)
+    ck = {"config": dataclasses.asdict(cfg), "state": net.state_dict(), "features": old, "model_version": 6}
+    wide, _ = widen_columns(ck, names)
+    b = shards.training_batch(table)["inputs"]
+    keep = {g: [i for i, n in enumerate(names[g]) if n in old[g]] for g in names}
+    new = {k: v.copy() for k, v in b.items()}
+    rng = np.random.default_rng(1)
+    for key, g in (("global", "global"), ("token_feat", "token"), ("cand_feat", "candidate")):
+        added = [i for i, n in enumerate(names[g]) if n not in old[g]]
+        new[key][..., added] = rng.uniform(0.1, 1.0, new[key][..., added].shape).astype(np.float32)
+    old_b = dict(b)
+    old_b["global"] = b["global"][..., keep["global"]]
+    old_b["token_feat"] = b["token_feat"][..., keep["token"]]
+    old_b["cand_feat"] = b["cand_feat"][..., keep["candidate"]]
+    net.eval()
+    wide.eval()
+    with torch.no_grad():
+        l0, v0, _ = net(to_tensors(old_b))
+        l1, v1, _ = wide(to_tensors(new))
+    np.testing.assert_allclose(l1.numpy(), l0.numpy(), rtol=1e-5, atol=1e-5)
+    np.testing.assert_allclose(v1.numpy(), v0.numpy(), rtol=1e-5, atol=1e-6)
