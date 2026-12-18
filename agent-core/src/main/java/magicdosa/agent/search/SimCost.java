@@ -19,10 +19,10 @@ public final class SimCost {
     /** Set by a measurement driver before a search: the variant's name, prefixed to every bucket. */
     public static volatile String label = "";
 
-    /** encode, infer nanos since the last request, per thread. */
-    static final ThreadLocal<long[]> NET = ThreadLocal.withInitial(() -> new long[2]);
+    /** encode, infer, node key, derived features (CombatFeatures.attach), this measurement's own classification nanos since the last request, per thread. */
+    static final ThreadLocal<long[]> NET = ThreadLocal.withInitial(() -> new long[5]);
 
-    /** bucket -> {requests, engine ns, legalActions ns, candidates ns, observation ns, answer ns, encode ns, infer ns}. */
+    /** bucket -> {requests, engine ns, legalActions ns, candidates ns, observation ns, answer ns, encode ns, infer ns, node key ns, features ns}. */
     private static final Map<String, long[]> BUCKETS = new ConcurrentHashMap<>();
     /** label -> {simulations, copy ns, deal ns, whole simulation ns, setup ns}. */
     private static final Map<String, long[]> SIMS = new ConcurrentHashMap<>();
@@ -56,7 +56,7 @@ public final class SimCost {
     static void request(String phase, String type, long engineNs, long answerNs) {
         long[] p = magicdosa.adapter.forge.PhaseTimes.PENDING.get();
         long[] n = NET.get();
-        long[] b = BUCKETS.computeIfAbsent(label + " | " + phase + " | " + type, k -> new long[8]);
+        long[] b = BUCKETS.computeIfAbsent(label + " | " + phase + " | " + type, k -> new long[11]);
         synchronized (b) {
             b[0]++;
             b[1] += engineNs;
@@ -66,16 +66,19 @@ public final class SimCost {
             b[5] += answerNs;
             b[6] += n[0];
             b[7] += n[1];
+            b[8] += n[2];
+            b[9] += n[3];
+            b[10] += n[4];
         }
         p[0] = p[1] = p[2] = 0;
-        n[0] = n[1] = 0;
+        n[0] = n[1] = n[2] = n[3] = n[4] = 0;
     }
 
     static void resetPending() {
         long[] p = magicdosa.adapter.forge.PhaseTimes.PENDING.get();
         p[0] = p[1] = p[2] = 0;
         long[] n = NET.get();
-        n[0] = n[1] = 0;
+        n[0] = n[1] = n[2] = n[3] = n[4] = 0;
     }
 
     static void kind(String where, String type, String kind) {
@@ -96,8 +99,9 @@ public final class SimCost {
         StringBuilder b = new StringBuilder();
         new TreeMap<>(SIMS).forEach((k, s) -> b.append(String.format("@simcost\tsims\t%s\t%d\t%.1f\t%.1f\t%.1f\t%.1f%n", k, s[0],
             s[1] / 1e6, s[2] / 1e6, s[3] / 1e6, s[4] / 1e6)));
-        new TreeMap<>(BUCKETS).forEach((k, s) -> b.append(String.format("@simcost\treq\t%s\t%d\t%.1f\t%.1f\t%.1f\t%.1f\t%.1f\t%.1f\t%.1f%n",
-            k.replace(" | ", "\t"), s[0], s[1] / 1e6, s[2] / 1e6, s[3] / 1e6, s[4] / 1e6, s[5] / 1e6, s[6] / 1e6, s[7] / 1e6)));
+        new TreeMap<>(BUCKETS).forEach((k, s) -> b.append(String.format("@simcost\treq\t%s\t%d\t%.1f\t%.1f\t%.1f\t%.1f\t%.1f\t%.1f\t%.1f\t%.1f\t%.1f\t%.1f%n",
+            k.replace(" | ", "\t"), s[0], s[1] / 1e6, s[2] / 1e6, s[3] / 1e6, s[4] / 1e6, s[5] / 1e6, s[6] / 1e6, s[7] / 1e6, s[8] / 1e6,
+            s[9] / 1e6, s[10] / 1e6)));
         new TreeMap<>(KINDS).forEach((k, s) -> b.append(String.format("@simcost\tkind\t%s\t%d%n", k.replace(" | ", "\t"), s[0])));
         return b.toString();
     }

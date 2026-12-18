@@ -54,6 +54,18 @@ public final class CombatFeatures {
      * entity IDs read through {@code session} (the one naming {@code game}'s objects).
      */
     public static DecisionRequest attach(DecisionRequest r, Game game, magicdosa.adapter.forge.ForgeGameSession session) {
+        if (!SimCost.ON) {
+            return attach0(r, game, session);
+        }
+        long t = System.nanoTime(); // measurement only (SimCost)
+        try {
+            return attach0(r, game, session);
+        } finally {
+            SimCost.netTime(3, System.nanoTime() - t);
+        }
+    }
+
+    private static DecisionRequest attach0(DecisionRequest r, Game game, magicdosa.adapter.forge.ForgeGameSession session) {
         CombatSummary s = summary(game, r.getSeat(), r.getType());
         magicdosa.protocol.v1.AvailableMana m = ManaFeatures.summary(game, r.getSeat());
         magicdosa.protocol.v1.AvailableMana om = opponentMana(game, r.getSeat());

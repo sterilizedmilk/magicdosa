@@ -307,6 +307,21 @@ public final class CanonicalKey {
     public static String contentName(DecisionRequest r, Candidate c) {
         Map<Long, String> content = new HashMap<>();
         collect(r.getObservation(), content);
+        return contentName(content, c);
+    }
+
+    /** {@link #contentName} of every candidate of the request, the observation's contents collected once. */
+    public static List<String> contentNames(DecisionRequest r) {
+        Map<Long, String> content = new HashMap<>();
+        collect(r.getObservation(), content);
+        List<String> out = new ArrayList<>();
+        for (Candidate c : r.getCandidatesList()) {
+            out.add(contentName(content, c));
+        }
+        return out;
+    }
+
+    private static String contentName(Map<Long, String> content, Candidate c) {
         StringBuilder out = new StringBuilder(com.google.protobuf.TextFormat.shortDebugString(renumber(c, Map.of())));
         List<Long> ids = new ArrayList<>();
         ids(c, ids);

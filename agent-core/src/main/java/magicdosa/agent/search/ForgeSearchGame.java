@@ -3475,6 +3475,7 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
             // a node is one information set in every copy (audit G5): keyed and its actions named with the IDs renumbered
             boolean canonicalNode = !isRoot && reuse == TreeReuse.Mode.OFF && NODE_KEY_CANONICAL;
             long tk = magicdosa.agent.Timing.start();
+            long tkSim = SimCost.ON ? System.nanoTime() : 0;
             String info;
             if (isRoot) {
                 info = "root";
@@ -3522,6 +3523,9 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
             }
             if (!isRoot) {
                 magicdosa.agent.Timing.add("search.nodeKey", tk); // measurement: the key's cost, raw or canonical
+                if (SimCost.ON) {
+                    SimCost.netTime(2, System.nanoTime() - tkSim);
+                }
             }
             if (!isRoot && reuse != TreeReuse.Mode.OFF) {
                 CanonicalKey.Canon canon = CanonicalKey.of(r);
@@ -3578,8 +3582,9 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
                     // action, the first in canonical order stands for them (as the root arms do at the root)
                     java.util.Set<String> seenNames = new java.util.HashSet<>();
                     List<Integer> reps = new ArrayList<>();
+                    List<String> contents = CanonicalKey.contentNames(r);
                     for (int i : fit) {
-                        if (seenNames.add(CanonicalKey.contentName(r, r.getCandidates(i)))) {
+                        if (seenNames.add(contents.get(i))) {
                             reps.add(i);
                         }
                     }
@@ -3626,9 +3631,11 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
                         KEY_TRACE.accept(r.getSeat() + "|" + (chosen.isEmpty() ? info : info + "|" + chosenKey) + " -> " + actions);
                     }
                     if (SimCost.ON && !chooser.outOfTree()) {
+                        long tm = System.nanoTime();
                         SimCost.kind(isRoot ? "root" : r.getSeat() == rootSeat ? "tree, root seat" : "tree, other seat",
                             r.getType().name().replace("DECISION_TYPE_", "") + (chosen.isEmpty() ? "" : " later step"),
                             decisionKind(r, fit, doneAllowed, actions));
+                        SimCost.netTime(4, System.nanoTime() - tm); // the measurement's own cost, reported apart
                     }
                     pick = chooser.choose(new Decision(r.getSeat(), chosen.isEmpty() ? info : info + "|" + chosenKey, actions,
                         !chosen.isEmpty(), priors));
@@ -3797,8 +3804,9 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
             return "forced";
         }
         java.util.Set<String> names = new java.util.HashSet<>();
+        List<String> all = CanonicalKey.contentNames(r);
         for (int i : fit) {
-            names.add(CanonicalKey.contentName(r, r.getCandidates(i)));
+            names.add(all.get(i));
         }
         int classes = names.size() + (doneAllowed ? 1 : 0);
         return classes <= 1 ? "symmetric" : classes < actions.size() ? "partly" : "choice";
