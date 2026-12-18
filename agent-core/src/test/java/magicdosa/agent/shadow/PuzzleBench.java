@@ -162,7 +162,7 @@ public final class PuzzleBench {
         Puzzle p = new Puzzle(file.getFileName().toString());
         String section = "";
         for (String raw : Files.readAllLines(file, StandardCharsets.UTF_8)) {
-            String line = raw.strip();
+            String line = raw.replace("﻿", "").strip(); // a byte order mark
             if (line.isEmpty() || line.startsWith("#")) {
                 continue;
             }
