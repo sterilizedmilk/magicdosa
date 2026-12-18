@@ -1,0 +1,233 @@
+# Branch cost and search simplification (2026-12-18, measurement and design draft; no default changed)
+
+User (12-18, via the coordinator): "탐색을 간략화 하거나 분기의 비용을 0에 가깝게 만드는 방법을 고민하자", in the context
+"루프를 탐색 안에서 찾아야해 이걸 못찾으면 더 어려운 콤보는 절대 못찾아". The premise was that a Yawgmoth drain lap is
+30–40 decisions while the tree is about 3.3 decisions deep.
+
+Branch `claude/branch-cost-1218` (from main ce279414). Everything added is a measurement switch, off by default:
+`SimCost` (`-Dmagicdosa.simCost=true`), and the prototypes `-Dmagicdosa.search.forcedThrough` and
+`-Dmagicdosa.search.symmetricInTree`. Run directory: `E:/magicdosa-runs/metrics/branch-cost-1218` (scripts
+`run.sh`, `simcost.py`, `answers.py`; logs and TSVs per run).
+
+## Summary
+
+1. **A lap is about 7.6 requests, and almost all of them are real choices.** In 598 laps of 191 recorded games, a lap
+   (one Cauldron Familiar return to the next, both seats) is 7.6 requests (median 7, max 39). Per lap: 0.17 forced,
+   0.08 symmetric, 0.17 partly symmetric, 7.21 real choices. The 30–40 is not what the logs show. Folding forced and
+   symmetric decisions can shorten a lap by about 5% at most.
+2. **The depth limit is the budget, not the cost of a simulation.** A walk adds one node per simulation. Each lap
+   request has about 2.5 options by content. With 12 simulations per candidate, the tree reaches about 3.5 decisions
+   per simulation (measured: root 1 + own 2.28 + other seat 0.22 on the combo roots). Making simulations cheaper by
+   x% buys x% more simulations, which deepens a tree of this width only logarithmically.
+3. **Where a simulation's time goes** (combo roots, machine shared with other runs, so read the shares):
+
+   | part | share | note |
+   | --- | ---: | --- |
+   | Forge stepping (engine time outside legal actions and observations) | 37% | Forge rules; upstream territory |
+   | network inference | 18% | policy-head playout steps, tree priors, leaf values |
+   | game copy (+ deal 0.5%) | 15% | one `GameCopier` copy per simulation |
+   | legal actions | 12% | `getSpellAbilities` and payability (search-perf lever g) |
+   | node key | 6% | canonical information-set key, tree steps only |
+   | observation builds | 6% | |
+   | derived features (`CombatFeatures.attach`) | 4% | |
+   | network input encoding | 3% | |
+
+   By phase: playout 39%, tree requests of the root seat 31%, root 5%, other seat in the tree 4%, after the last
+   request 5% (boundary value), copy 15%. So the replayed prefix (root plus tree requests) is about 40% of a
+   simulation, and with the copy 55%.
+4. **The simplification prototype (forced walk-through + symmetric folding) changes nothing that matters.** Combo 69:
+   0 answers changed, the in-tree decisions per simulation rose 3.5%, and the time outside the network rose about 4%.
+   Random roots: see §3.
+5. **Near-zero branch cost needs a design change, and it is the user's call.** The only large saving is not
+   replaying the prefix (up to about 40% of a simulation, plus part of the copy). Today no simulation could resume
+   from a stored node: every simulation of one arm has its own deal, and arms that share a deal (common deals) part at
+   the root. Resuming needs simulations that share a deal *and* a path, which means drawing fewer deals (§4.1). Depth
+   for loops comes from expansion policy instead (search-measure's `treeDepth` prototype, §4.6), whose extra cost per
+   added node is mainly the node key.
+
+## 1. Lap structure (`LapChoices`)
+
+Tool: `agent-core/src/test/java/magicdosa/agent/tools/LapChoices.java` (measurement; card names only find the laps).
+Data: e12-gen1a, e12-gen1b self-play and measure-1216, 2,993 logs.
+
+- A lap is the requests between two Familiar returns of one seat in one turn, both seats included.
+- Each request is classified as follows:
+  - **forced:** one way to answer (`ForgeSearchGame.forced`);
+  - **symmetric:** every candidate has the same `CanonicalKey.contentName`, the name root arms merge by;
+  - **partly symmetric:** fewer content names than candidates;
+  - **choice:** otherwise.
+
+| per lap | mean | median | max |
+| --- | ---: | ---: | ---: |
+| requests | 7.63 | 7 | 39 |
+| own requests | 6.58 | 6 | 25 |
+| forced | 0.17 | 0 | 4 |
+| symmetric | 0.08 | 0 | 1 |
+| partly symmetric | 0.17 | 0 | 10 |
+| choice | 7.21 | 6 | 36 |
+
+By type, per lap (forced / symmetric / partly / choice; mean content classes):
+
+| seat and type | forced | symmetric | partly | choice | classes |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| own PRIORITY | 0 | 0 | 0.03 | 3.81 | 2.5 |
+| own CHOOSE_CARDS | 0.12 | 0.08 | 0.11 | 0.94 | 3.2 |
+| own TRIGGER_ORDER | 0 | 0 | 0 | 0.83 | 2.0 |
+| own TARGET | 0.01 | 0 | 0.02 | 0.22 | 6.3 |
+| own CHOOSE_OPTION | 0 | 0 | 0 | 0.22 | 2.6 |
+| opp PRIORITY | 0 | 0 | 0 | 0.80 | 2.3 |
+
+A lap holds about 10 bits of choice (log2 of the content classes, summed).
+
+- The **content name** compares the public object state with the IDs taken out. An engine-state comparison (Forge
+  card state, timestamps, remembered objects, effects) can only find *fewer* candidates equal. So these counts are an
+  upper bound for engine-judged symmetry.
+- **Trigger orders** (0.83 per lap, two triggers each) are the one place where "the order does not change the result"
+  could apply. Judging that needs both orders resolved and compared. The 12-17 order-merge review found that Forge
+  states never come out equal (timestamps, entity IDs, triggers that see the board). Even if every trigger order were
+  free, a lap would shrink by about 11%.
+
+## 2. Cost of a simulation (`SimCost`)
+
+`-Dmagicdosa.simCost=true` puts every copy request in a bucket "variant | phase | decision type":
+- **engine time before the request** (since the last answer), split into legal actions, candidate protos and
+  observation builds (adapter `PhaseTimes`);
+- **answer time**, split into network input encoding, inference (`NetworkCache`), node key and derived features.
+
+The copy, the deal and the set-up are timed per simulation. Tree decisions are counted by kind (the classification's own
+time is a column of its own and left out of the totals).
+
+- **Rule ①:** the switch only reads clocks.
+  - On combo u0 (23 roots), main's frozen build bc937dc7 and this build with SimCost on give byte-identical
+    per-candidate lines (visits, Q, prior, chosen).
+  - On all 69 combo roots, the first and second instrumented builds agree too.
+- **Runs:** budget 12 per candidate, 1×, e12-gen1 leaf model, Gumbel, policy prior, qFloor .05, turn playout cap 1
+  quiet (today's default), carry off, one search thread, `PlayoutCutCompare`.
+- **Machine:** shared with 3–4 other runs. Absolute times run about 3× the quiet 12-18 bench (33 ms per simulation,
+  copy about 4.4 ms), so read the shares.
+
+Combo 69 (C = today's default, 2,760 simulations, 110 ms per simulation here):
+
+| phase | requests / sim | share | engine (legal / obs / rest) ms | answer (encode / infer / key / features) ms |
+| --- | ---: | ---: | --- | --- |
+| playout | 2.58 | 39% | 5.9 / 2.6 / 19.5 | 1.8 / 11.3 / 0 / 1.6 |
+| tree, root seat | 2.44 | 31% | 3.4 / 2.6 / 14.2 | 0.8 / 5.0 / 5.9 / 1.5 |
+| root | 1.00 | 5% | 2.5 / 1.0 / 1.9 | 0 |
+| after the last request | 1.00 | 5% | 0.7 / 0.3 / 4.8 | 0.3 / 1.4 / 0 / 1.1 |
+| tree, other seat | 0.22 | 4% | 0.5 / 0.2 / 0.5 | 0.3 / 2.0 / 0.5 / 0.5 |
+| copy + deal | | 15% | 15.9 + 0.5 | |
+
+- By type, PRIORITY dominates everywhere: 1.24 of the 2.44 tree requests (25 of 34 ms) and 1.95 of the 2.58 playout
+  requests.
+- Tree decisions by kind:
+  - root seat (2.28 per simulation): forced 3.9%, symmetric 1.2%, partly 5.1%, choice 89.9%;
+  - other seat: choice 94.6%.
+
+Random roots (depth3 rnd.0 + rnd.1): (filled in when the runs end)
+
+## 3. Simplification prototypes (a)
+
+- **F, `IsMcts.FORCED_THROUGH`:** a tree decision with one distinct action makes no node. The walk goes on under the
+  same edge and keeps its one expansion for a real choice. (LazyHand already does this for the other seat's pass-only
+  priorities.)
+- **S, `ForgeSearchGame.SYMMETRIC_IN_TREE`:** below the root, a tree step offers one action per content name, the first
+  in canonical order standing for the class, as root arms do at the root. A class folded to one action is then forced.
+- Variant FS has both. It ran in the same JVM as C, from the same shadow state with the same seed.
+
+| set | roots | answers changed | in-tree decisions / sim | Q changed | time outside the network |
+| --- | ---: | ---: | --- | ---: | --- |
+| combo 69 | 69 | 0 | 3.50 → 3.58 (+2%; root seat 2.28 → 2.36) | 29 roots, by ≤ .01 | +4% (node keys of the extra tree steps) |
+| random | (filled in) | | | | |
+
+- FS ran right after C in the same JVM, so the network cache carried over within the turn; its inference time is not
+  comparable (C 19.8 ms, FS 1.7 ms per simulation). The comparison above leaves the network out.
+- Folded in the tree on combo 69: 248 CHOOSE_CARDS, 179 PRIORITY and 11 DECLARE_BLOCKERS steps.
+
+Verdict: as the lap counts predicted, folding forced and symmetric decisions does not change how deep the search
+looks. Not proposed as a default.
+
+## 4. Ways to cut the cost of a branch (b) with expected gain and risk (c)
+
+### 4.1 Resume from a node snapshot (path prefix sharing, "copy once, go forward")
+- **What it would save:** the replayed prefix, about 40% of a simulation (root + tree requests), as the walk would start
+  at its deepest stored node.
+- **Why it does not apply today:**
+  - A snapshot holds one deal.
+  - Deals are new for every halving round, and within a round the i-th simulation of each arm shares deal i
+    (common deals). So two simulations with the same deal part at the root, and no (node, deal) pair is ever visited
+    twice below the root.
+- **What it needs:** deal reuse, for example k walks per deal, or each round reusing the previous round's deals for the
+  surviving arms. Then a walk could resume from the node where the same deal's previous walk expanded.
+- **Costs:**
+  - Each stored snapshot is one more copy (15% of a simulation).
+  - Memory: a copy per stored node.
+  - Fewer distinct deals per arm means more variance from hidden information.
+  - The value of a resumed walk would depend on the earlier walk's path.
+- **Expected gain:** at most about 25–35% of simulation time when walks resume (prefix saved minus snapshot copies).
+  At a fixed time that is 1.3–1.5× the simulations, which adds roughly one level of depth at this width.
+- **Risks:**
+  - Reproducibility: fine; it is all seeded and deterministic.
+  - Shadow match: not involved.
+  - Hidden information: the snapshot carries its deal, so it must never serve another deal.
+- **This is a design change** (how deals are drawn): user decision.
+
+### 4.2 Reusing decision stretches within one deal
+Same condition as 4.1: today the same deal never walks the same path twice. Without deal reuse there is nothing to
+reuse.
+
+### 4.3 Network result cache
+- The per-search cache, carried within the turn, already exists (`docs/search-perf.md`, 12-12/13).
+- Inference is 18% of a simulation. Tree priors are evaluated once per node already.
+- The remaining calls are playout steps and leaf values, whose inputs differ per deal (the hidden cards differ), so an
+  exact cache misses them.
+- A cache keyed on the public part only would answer with another deal's input: not exact, and it changes values.
+  Not proposed.
+
+### 4.4 Transposition (merging nodes by public state)
+The 12-17 order-merge review stands: Forge states of two move orders are never equal (timestamps, IDs, who saw what
+when), and the reachable gain was under 1% of simulations (4.3% at 16× with different moves, not orders). Nothing here
+changes that. The difference from the coordinator's framing is that a transposition must merge *states*, while
+symmetric folding (§3) merges *candidates of one state*, which is safe but rare.
+
+### 4.5 Cheaper per-simulation work (linear gains)
+- **Legal actions (12%):** `getSpellAbilities` per priority stop. Search-perf lever (g): cache per card and state, or
+  reuse between requests on an unchanged permanent. Exact if the cache is invalidated on any change of the card's
+  state; upstream candidate (`ComputerUtilAbility.getAllPossibleAbilities`).
+- **Copy (15%):** already the subject of the copy studies. The remaining cost is `CardFactory.getCard` per card.
+  A copy-on-write copy needs Forge changes (upstream).
+- **Node key (6%):** the canonical key is rebuilt from the observation at every tree step. It could be built once per
+  node and deal only if steps were resumed (4.1); otherwise an incremental key is the only route (larger change).
+- **Forge stepping (37%):** Forge rules, spread thin (`docs/search-perf.md`): upstream.
+
+These are linear: together perhaps 15–20% of a simulation, which adds depth only logarithmically.
+
+### 4.6 Where depth comes from: expansion policy
+- The marginal cost of keeping a playout step in the tree, beyond what the playout pays anyway (engine step and policy
+  head), is the node key (about 2.5 ms per request here, roughly 1 ms on a quiet machine) plus the node's memory. The
+  priors are the policy evaluation the playout makes anyway.
+- So "a branch at near-zero cost" is closest to adding the walk's own playout steps as nodes.
+- search-measure's prototype `-Dmagicdosa.search.treeDepth` (0ce68335, branch playout-variants-1215) does that kind of
+  multi-node expansion: depth 10.3 at a depth target of 14, for 1.8× the time (depth3-1217).
+- The time there comes from deeper walks taking more engine steps in the tree, not from branching overhead.
+- Combining it with a cheaper node key and the turn playout's own policy evaluation as the node prior is the line we
+  would pursue to put a full lap (7–8 requests, about 10 bits of choice) inside the tree.
+
+## 5. Next steps (proposal; nothing is switched on)
+1. If loops must be found inside the tree: continue from `treeDepth` (search-measure).
+   - Measure the lap reach on the 69 combo roots with a depth target of 8–10.
+   - Reuse the playout's policy evaluation as the node prior.
+2. If time per simulation is the target:
+   - legal-action caching (4.5), exactness checked by rule ①;
+   - deal reuse with node snapshots (4.1) only after a user decision, since it changes how deals are drawn.
+3. FS stays a measurement switch; it can be removed later.
+
+## Code (measurement only)
+- adapter: `PhaseTimes` (legal actions, candidate protos, observation timers).
+- agent-core:
+  - `search/SimCost`: buckets, per-simulation totals, tree decision kinds;
+  - `ForgeSearchGame`: copy/deal/set-up timers, the request wrapper, `decisionKind`, the `SYMMETRIC_IN_TREE` switch;
+  - `IsMcts.FORCED_THROUGH`;
+  - `NetworkCache`: encode and infer timers;
+  - `CombatFeatures.attach`: timer;
+  - `CanonicalKey.contentNames`: one collection per request.
+- test: `tools/LapChoices`; `PlayoutCutCompare` variant flags (5th field: `f`, `s`) and SimCost output.
