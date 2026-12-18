@@ -138,6 +138,7 @@ kind, size).
 | Outs (belief gaps ★4) | per card name, chance of at least one within k draws (k = 1, 2, 3) | library composition is in `DerivedFeatures.library` | encoder-only (deck tokens or globals); exact hypergeometric |
 | Known to opponent (belief gaps 6) | flag on my cards the opponent has seen | events have it | protocol or agent-core flag |
 | Play/draw choice as a signal (13) | global | not built | small |
+| Superposed own card (`docs/search-lazy-draw.md`, route 2; user 12-18 "탐색중 공개된 카드는 중첩된 상태로") | an "undetermined card" hand token: a card the root seat drew inside the search and nothing has read yet, shown as its pool (library composition as for the next draw) instead of an identity | design only; lazy draws not built | training rows with own cards masked at random (a card drawn after the trained decision); only worth it if the loop-find measurement shows own in-tree draws cost depth |
 
 Bundling these into one encoder version means one break in the training data. The rest of the bundle is for the
 user to choose.
