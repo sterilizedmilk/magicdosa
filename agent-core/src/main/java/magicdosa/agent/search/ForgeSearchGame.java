@@ -1304,7 +1304,7 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
         Game source = anchor == null ? shadow : anchor.game();
         List<?> wl = waitingList(source);
         List<Object> w0 = wl == null ? List.of() : new ArrayList<>(wl);
-        GameCopier copier = new GameCopier(source).withStack(true).withSideboards(fromSideboard());
+        GameCopier copier = new GameCopier(source).withStack(true).withSideboards(fromSideboard() || deckResample());
         Game copy = copier.makeCopy();
         if (wl != null && !w0.equals(wl)) {
             List<Object> added = new ArrayList<>(wl);
@@ -1339,6 +1339,84 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
                 magicdosa.agent.Timing.addHistogram("search.simulation", t1);
             }
         };
+    }
+
+    /** Whether search deals redraw the other seat's unseen 60 ({@link DeckInclusion#SEARCH_RESAMPLE}, games 2 and 3). */
+    private boolean deckResample() {
+        return DeckInclusion.SEARCH_RESAMPLE && gameNumber > 1;
+    }
+
+    /**
+     * Games 2 and 3 with {@link DeckInclusion#SEARCH_RESAMPLE}: the other seat's unseen cards in the copy's 60 (the dealt
+     * {@code pool}) and its sideboard cards are drawn anew by {@link DeckInclusion}, so the 60 is no longer the shadow's one
+     * sample. A sideboard card drawn in trades places with a pool card drawn out; the deal then puts the pool where it
+     * puts any. Cards the record places (played, fetched or seen since the anchor, seen in the hand now) stay in the 60.
+     */
+    private void redrawSixty(Player pc, List<Card> pool, Map<Integer, Integer> libraryAt, int seat, SplittableRandom rng) {
+        Set<Integer> toHand = seenInHandNow.getOrDefault(seat, Set.of());
+        java.util.function.IntPredicate placed = id -> playedSinceAnchor.contains(id) || fetchedSinceAnchor.contains(id)
+            || libraryAt.containsKey(id) || toHand.contains(id) || seenNow.contains(id);
+        List<Integer> free = new ArrayList<>();
+        List<String> names = new ArrayList<>();
+        Set<Integer> poolIds = new java.util.HashSet<>();
+        for (int k = 0; k < pool.size(); k++) {
+            Card c = pool.get(k);
+            poolIds.add(c.getId());
+            if (!placed.test(c.getId())) {
+                free.add(k);
+                names.add(keys.oracleId(c));
+            }
+        }
+        List<Card> side = new ArrayList<>(pc.getCardsIn(ZoneType.Sideboard));
+        List<Integer> sideAt = new ArrayList<>();
+        for (int i = 0; i < side.size(); i++) {
+            Card c = side.get(i);
+            Card now = shadow.findById(c.getId()); // null while it is in a sideboard
+            if (c.isToken() || placed.test(c.getId()) || now != null && !now.isInZone(ZoneType.Sideboard)) {
+                continue;
+            }
+            sideAt.add(i);
+            names.add(keys.oracleId(c));
+        }
+        int places = free.size();
+        if (places == 0 || sideAt.isEmpty()) {
+            return;
+        }
+        // the copies certainly in the 60: the seat's cards in the game outside the pool (a companion is not of the 60)
+        Map<String, Integer> shown = new java.util.TreeMap<>();
+        for (Card c : pc.getGame().getCardsInGame()) {
+            if (c.getOwner() == pc && !c.isToken() && !poolIds.contains(c.getId()) && c.getZone() != null
+                    && c.getZone().getZoneType() != ZoneType.Command && c.getZone().getZoneType() != ZoneType.Sideboard) {
+                shown.merge(keys.oracleId(c), 1, Integer::sum);
+            }
+        }
+        boolean[] in = DeckInclusion.redraw(names, shown, places, rng);
+        List<Integer> outs = new ArrayList<>();
+        for (int j = 0; j < places; j++) {
+            if (!in[j]) {
+                outs.add(free.get(j));
+            }
+        }
+        List<Integer> ins = new ArrayList<>();
+        for (int j = 0; j < sideAt.size(); j++) {
+            if (in[places + j]) {
+                ins.add(sideAt.get(j));
+            }
+        }
+        if (outs.size() != ins.size()) {
+            count("problem: deck redraw drew " + ins.size() + " in for " + outs.size() + " out");
+            return;
+        }
+        for (int j = 0; j < outs.size(); j++) {
+            Card out = pool.get(outs.get(j));
+            pool.set(outs.get(j), side.get(ins.get(j)));
+            side.set(ins.get(j), out);
+        }
+        count("deal: deck redraw");
+        if (!outs.isEmpty()) {
+            counts.merge("deal: deck redraw, sideboard cards drawn in", outs.size(), Integer::sum);
+            pc.getZone(ZoneType.Sideboard).setCards(side);
+        }
     }
 
     /**
@@ -1413,6 +1491,9 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
                 if (traded) {
                     pc.getZone(ZoneType.Sideboard).setCards(side);
                 }
+            }
+            if (deckResample() && po != viewer) {
+                redrawSixty(pc, pool, libraryAt, seat, rng);
             }
             // a card the root seat sees in this hand now that the copy holds in its library (the anchor is older than the
             // reveal: the shadow's sample then put it there) goes to a dealt hand slot, and its library place is dealt
