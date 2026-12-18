@@ -239,6 +239,9 @@ public final class IsMcts {
                     ^ ((long) dealInRound * 0xBF58476D1CE4E5B9L);
                 dealRng = new SplittableRandom(dealSeed);
                 dealKey = ((long) round << 32) | dealInRound;
+                // only an arm's later simulations of the deal can resume from a copy (another arm parts at the root, a
+                // later round deals anew): the group's last simulation keeps none
+                snapshotsWanted = SNAPSHOT_GROUP > 1 && indexInRound % SNAPSHOT_GROUP < SNAPSHOT_GROUP - 1;
                 playSeed = dealSeed ^ 0x706C6179L;
             }
             SearchGame.Simulation sim;
@@ -921,6 +924,9 @@ public final class IsMcts {
      * takes, instead of replaying the path from the root.
      */
     public static boolean SNAPSHOTS = Boolean.getBoolean("magicdosa.search.snapshots");
+
+    /** {@link #SNAPSHOTS}: whether the simulation about to play may keep copies (a later one of its deal and arm follows). */
+    public static volatile boolean snapshotsWanted;
 
     private final class Walk implements SearchGame.Chooser {
         private final Node root;

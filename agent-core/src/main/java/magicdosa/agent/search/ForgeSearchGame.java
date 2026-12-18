@@ -3949,14 +3949,15 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
             trieRound = round;
         }
         DealTrie trie = tries.computeIfAbsent(dealKey, k -> new DealTrie());
-        return chooser -> resume(trie, dealRng, playRng, chooser);
+        boolean keep = IsMcts.snapshotsWanted;
+        return chooser -> resume(trie, dealRng, playRng, chooser, keep);
     }
 
     /**
      * The walk first goes down the deal's decisions already met (the chooser answering as in a full replay); the
      * simulation then starts from the deepest kept copy on that path, the answers below it replayed by the tape.
      */
-    private double resume(DealTrie trie, SplittableRandom dealRng, SplittableRandom playRng, Chooser chooser) {
+    private double resume(DealTrie trie, SplittableRandom dealRng, SplittableRandom playRng, Chooser chooser, boolean keep) {
         List<TNode> visited = new ArrayList<>();
         List<Integer> picks = new ArrayList<>();
         for (TNode at = trie.root; at != null && !chooser.outOfTree(); ) {
@@ -3972,6 +3973,7 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
             }
         }
         Tape tape = new Tape(chooser, trie);
+        tape.keep = keep;
         int start = Math.max(from, 0);
         for (int i = start; i < visited.size(); i++) {
             tape.expected.add(visited.get(i).d);
@@ -4091,6 +4093,8 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
         Snapshot pendingSnap;
         /** Diagnosis: the simulation started from a kept copy. */
         boolean resumed;
+        /** Whether this simulation keeps copies ({@link IsMcts#snapshotsWanted}). */
+        boolean keep = true;
         /** Diagnosis: every answer this simulation's chooser gave after the virtual walk. */
         final List<String> trail = new ArrayList<>();
 
@@ -4110,7 +4114,7 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
         /** Whether the decision about to be asked has no copy kept yet (and the deal may keep one more). */
         boolean wantsSnapshot(String info) {
             TNode n = target();
-            return IsMcts.SNAPSHOTS && trie.snapshots < SNAPSHOTS_PER_DEAL && (n == null || n.snap == null || !n.d.infoKey().equals(info));
+            return IsMcts.SNAPSHOTS && keep && trie.snapshots < SNAPSHOTS_PER_DEAL && (n == null || n.snap == null || !n.d.infoKey().equals(info));
         }
 
         @Override
