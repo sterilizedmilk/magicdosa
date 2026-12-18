@@ -695,6 +695,35 @@ These settle the six open questions the first version listed.
 The gates' composition is unchanged. Mode `all` is not on in the live league yet; the coordinator turns it on after
 the gen1 re-judge.
 
+### Curse curriculum (self-play only, 2026-12-18)
+
+User decisions: 2026-12-17, half of Azorius's cross matches are cursed from the second generation; 2026-12-18,
+"이렇게 학습시키면서 승률 올라가면 상대한테 한장씩 더 주자". `magicdosa.curse`, switch `selfplay.curse.on` in
+league.json (off by default). The full rule and the guards are in `docs/handicap-mulligan.md` ("Curse curriculum").
+For the loop:
+
+- It needs threads mode with `one_jvm`, because the curses go into the schedule files. It also needs
+  `selfplay.handicap_share_max` at or above the cursed share. That share is about 15% of the matches with equal
+  weights: 3 Azorius cross pairs of 10 matchups, half of them cursed. When a unit's schedule would go over the cap,
+  the round stops (`StepFailed`).
+- **Timing:** with the curriculum on, a unit's schedule file is written just before the unit plays, using the curse
+  levels at that moment (`Loop.prepare_unit`). After each unit finishes, the cursed games are recorded and the step
+  rule runs (`Loop.curse_after`), so N can go down between the units of a round (`selfplay_matchups.units`; 4 in e12).
+  A replayed unit keeps its schedule file, so the same seeds get the same curses. A resumed loop first records the
+  units that had already finished.
+- Self-play agent JVMs get `-Dmagicdosa.handicapMulligan=true` only in such a run (`unit_job`). Training gets
+  `finetune --handicap-train`, which puts the cursed games in the train split only. The export step's example shard
+  is one without a handicap.
+- **Records:**
+  - Levels, games and steps are kept in state.json `curse`.
+  - League events `curse-start` (an opponent's first level) and `curse-step`.
+  - `<root>/curse.md` is rewritten after every unit.
+  - The same table appears in `progress.md` ("Curse curriculum").
+  - The selfplay step's `curse` holds the levels at its end.
+- **Never in evaluation:** the multi-deck holdout (`multi_deck(holdout=True)` refuses the curriculum), the promotion
+  and champion-cell mixes (`league.mix_props`) and the gates never call it. `league.check_full_budget` still refuses
+  the agent switch there.
+
 ## Generation loop runner
 
 `python -m magicdosa.loop run <root> [--gen NAME] [--dry-run] [--until STEP]` runs one generation end to end.
