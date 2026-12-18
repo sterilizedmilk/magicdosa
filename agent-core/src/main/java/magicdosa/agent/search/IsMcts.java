@@ -242,6 +242,7 @@ public final class IsMcts {
                 // only an arm's later simulations of the deal can resume from a copy (another arm parts at the root, a
                 // later round deals anew): the group's last simulation keeps none
                 snapshotsWanted = SNAPSHOT_GROUP > 1 && indexInRound % SNAPSHOT_GROUP < SNAPSHOT_GROUP - 1;
+                snapshotArm = forced;
                 playSeed = dealSeed ^ 0x706C6179L;
             }
             SearchGame.Simulation sim;
@@ -927,6 +928,9 @@ public final class IsMcts {
 
     /** {@link #SNAPSHOTS}: whether the simulation about to play may keep copies (a later one of its deal and arm follows). */
     public static volatile boolean snapshotsWanted;
+
+    /** {@link #SNAPSHOTS}: the root arm the simulation about to play is forced to (its group's copies are freed after it). */
+    public static volatile String snapshotArm;
 
     private final class Walk implements SearchGame.Chooser {
         private final Node root;

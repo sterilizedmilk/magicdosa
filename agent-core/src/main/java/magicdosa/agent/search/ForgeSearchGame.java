@@ -31,6 +31,7 @@ import java.lang.reflect.Field;
 import java.util.ArrayList;
 import java.util.EnumMap;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -3898,6 +3899,35 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
     private static final class DealTrie {
         TNode root;
         int snapshots;
+        /** Root picks each arm's simulations took: an arm's copies are freed after its group's last simulation. */
+        final Map<String, Set<Integer>> armPicks = new HashMap<>();
+
+        /** Drops the copies kept below the root under the arm's picks (no later walk of that arm resumes there). */
+        int free(String arm) {
+            Set<Integer> armRoot = armPicks.remove(arm);
+            int freed = 0;
+            if (armRoot == null || root == null) {
+                return freed;
+            }
+            List<TNode> todo = new ArrayList<>();
+            for (int pick : armRoot) {
+                TNode n = root.next.get(pick);
+                if (n != null) {
+                    todo.add(n);
+                }
+            }
+            while (!todo.isEmpty()) {
+                TNode n = todo.remove(todo.size() - 1);
+                if (n.snap != null) {
+                    n.snap.session().stopListening();
+                    n.snap = null;
+                    snapshots--;
+                    freed++;
+                }
+                todo.addAll(n.next.values());
+            }
+            return freed;
+        }
     }
 
     /** Snapshots one deal keeps at most (memory). */
@@ -3950,7 +3980,8 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
         }
         DealTrie trie = tries.computeIfAbsent(dealKey, k -> new DealTrie());
         boolean keep = IsMcts.snapshotsWanted;
-        return chooser -> resume(trie, dealRng, playRng, chooser, keep);
+        String arm = IsMcts.snapshotArm;
+        return chooser -> resume(trie, dealRng, playRng, chooser, keep, arm);
     }
 
     /**
@@ -3960,7 +3991,30 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
     /** Snapshot prototype: the group's last simulation plays on the kept copy instead of a copy of it (default on). */
     static boolean CONSUME_LAST = !"false".equals(System.getProperty("magicdosa.search.snapshotConsume"));
 
-    private double resume(DealTrie trie, SplittableRandom dealRng, SplittableRandom playRng, Chooser chooser, boolean keep) {
+    private double resume(DealTrie trie, SplittableRandom dealRng, SplittableRandom playRng, Chooser chooser, boolean keep,
+                          String arm) {
+        Tape[] played = new Tape[1];
+        try {
+            return resume(trie, dealRng, playRng, chooser, keep, played);
+        } finally {
+            Tape tape = played[0];
+            if (arm != null && tape != null) {
+                Integer rootPick = !tape.walkPicks.isEmpty() ? tape.walkPicks.get(0) : tape.rootPick;
+                if (rootPick != null) {
+                    trie.armPicks.computeIfAbsent(arm, k -> new HashSet<>()).add(rootPick);
+                }
+                if (!keep) {
+                    // memory: otherwise every arm's copies live until the halving round ends
+                    for (int i = trie.free(arm); i > 0; i--) {
+                        count("snapshot: freed after its group's last simulation");
+                    }
+                }
+            }
+        }
+    }
+
+    private double resume(DealTrie trie, SplittableRandom dealRng, SplittableRandom playRng, Chooser chooser, boolean keep,
+                          Tape[] played) {
         List<TNode> visited = new ArrayList<>();
         List<Integer> picks = new ArrayList<>();
         for (TNode at = trie.root; at != null && !chooser.outOfTree(); ) {
@@ -3976,6 +4030,8 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
             }
         }
         Tape tape = new Tape(chooser, trie);
+        played[0] = tape;
+        tape.walkPicks = picks;
         tape.keep = keep;
         int start = Math.max(from, 0);
         for (int i = start; i < visited.size(); i++) {
@@ -4108,6 +4164,10 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
         boolean resumed;
         /** Whether this simulation keeps copies ({@link IsMcts#snapshotsWanted}). */
         boolean keep = true;
+        /** The virtual walk's picks (its first is the root pick when the trie had a root). */
+        List<Integer> walkPicks = List.of();
+        /** The root pick when this simulation asked the root itself. */
+        Integer rootPick;
         /** Diagnosis: every answer this simulation's chooser gave after the virtual walk. */
         final List<String> trail = new ArrayList<>();
 
@@ -4181,6 +4241,9 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
                     } else {
                         parent.next.put(parentIdx, n);
                     }
+                }
+                if (parent == null) {
+                    rootPick = idx;
                 }
                 if (pendingSnap != null && n.snap == null) {
                     n.snap = pendingSnap;
