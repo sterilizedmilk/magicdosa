@@ -141,6 +141,15 @@ class SubtreeCarryTest {
         .setFrom(Zone.ZONE_HAND).setTo(Zone.ZONE_GRAVEYARD).setOwnerSeat(OPP)));
 
     @Test
+    void ownDrawOnlyTellsTheViewersDrawsFromOtherChanges() {
+        assertTrue(SubtreeCarry.ownDrawOnly(List.of(OWN_CAST, DRAW, OPP_PASS, DRAW), ME));
+        assertFalse(SubtreeCarry.ownDrawOnly(List.of(DRAW, SHUFFLE), ME));
+        assertFalse(SubtreeCarry.ownDrawOnly(List.of(DRAW, REVEAL), ME));
+        assertFalse(SubtreeCarry.ownDrawOnly(List.of(OPP_HAND_TO_GRAVEYARD), ME));
+        assertFalse(SubtreeCarry.ownDrawOnly(List.of(DRAW), OPP)); // the other seat's draw
+    }
+
+    @Test
     void carriesWhenNothingNewHappenedAndTheOpponentOnlyPassed() {
         SubtreeCarry.Decision d = SubtreeCarry.decide(previous(), new AtK("K", "PRIORITY|x,y"),
             List.of(OWN_CAST, OWN_CAST_FROM_HAND, OWN_CAST_REVEAL, OPP_PASS), ME);

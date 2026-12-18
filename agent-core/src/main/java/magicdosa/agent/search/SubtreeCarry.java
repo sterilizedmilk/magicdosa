@@ -336,6 +336,36 @@ public final class SubtreeCarry {
         return false;
     }
 
+    /**
+     * Measurement only ({@code -Dmagicdosa.search.carryLost}, default off; docs/search-proven.md): for a root that starts
+     * afresh because public information changed, the counts of what the previous tree held for it. Nothing here changes
+     * the search: the tree is only read. Keys: "carry lost: public info, own draw only" or "... other" (searches), and
+     * "carry lost: visits, own draw only" / "... other" (root visits a carry would have inherited; after an own draw
+     * only nodes of simulations whose deal drew the same card match the new key).
+     */
+    public static volatile boolean LOST = Boolean.getBoolean("magicdosa.search.carryLost");
+
+    public static Map<String, Integer> lostOnPublicInfo(Previous prev, Root next, Collection<Event> events, int viewer) {
+        String kind = ownDrawOnly(events, viewer) ? "own draw only" : "other";
+        Found f = find(prev, next.rootNodeKey(), next.rootNodeSignature());
+        return Map.of("carry lost: public info, " + kind, 1, "carry lost: visits, " + kind, (int) f.visits(),
+            "carry lost: matched, " + kind, f.nodes().isEmpty() ? 0 : 1);
+    }
+
+    /** Whether every public-information change in {@code events} is {@code viewer} drawing from its own library. */
+    static boolean ownDrawOnly(Collection<Event> events, int viewer) {
+        for (Event e : events) {
+            if (!publicInfoChanged(List.of(e), viewer)) {
+                continue;
+            }
+            if (e.getBodyCase() != Event.BodyCase.ZONE_MOVE || e.getZoneMove().getFrom() != Zone.ZONE_LIBRARY
+                || e.getZoneMove().getTo() != Zone.ZONE_HAND || e.getZoneMove().getOwnerSeat() != viewer) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     /** The other seat did something other than passing priority (its own choices, casts, activations, combat). */
     public static boolean opponentActed(Collection<Event> events, int viewer) {
         for (Event e : events) {

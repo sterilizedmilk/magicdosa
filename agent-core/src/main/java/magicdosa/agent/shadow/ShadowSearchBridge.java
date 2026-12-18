@@ -451,6 +451,12 @@ final class ShadowSearchBridge {
             d = magicdosa.agent.search.SubtreeCarry.decide(carryPrev, g,
                 shadowGame.rec.events.subMap(carryPrevSeq, false, real.getAppliedSeq(), true).values(), shadowGame.viewer);
             magicdosa.agent.Timing.add("search.carryDecision", tc);
+            if (magicdosa.agent.search.SubtreeCarry.LOST
+                && d.outcome() == magicdosa.protocol.v1.CarryOutcome.CARRY_OUTCOME_PUBLIC_INFO) {
+                shadowGame.live.searched(null, magicdosa.agent.search.SubtreeCarry.lostOnPublicInfo(carryPrev, g,
+                    shadowGame.rec.events.subMap(carryPrevSeq, false, real.getAppliedSeq(), true).values(),
+                    shadowGame.viewer));
+            }
         }
         shadowGame.live.searched(null, Map.of("carry: " + d.outcome().name().replace("CARRY_OUTCOME_", "")
             .toLowerCase(java.util.Locale.ROOT).replace('_', ' '), 1));
