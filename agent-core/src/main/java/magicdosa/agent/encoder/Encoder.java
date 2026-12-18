@@ -19,7 +19,9 @@ import magicdosa.protocol.v1.Effect;
 import magicdosa.protocol.v1.GameObject;
 import magicdosa.protocol.v1.MatchPlayer;
 import magicdosa.protocol.v1.ObjectRef;
+import magicdosa.protocol.v1.DecisionType;
 import magicdosa.protocol.v1.Observation;
+import magicdosa.protocol.v1.PassOutcome;
 import magicdosa.protocol.v1.PlayerState;
 import magicdosa.protocol.v1.PoolMana;
 import magicdosa.protocol.v1.StackItem;
@@ -222,7 +224,16 @@ public final class Encoder {
         // this X; the spell's mana cost with this target /5; hits /10: what the later step may take with this choice,
         // and whether hits is set)
         "e12_bound_known", "e12_bound_need", "e12_bound_reachable", "e12_cost_after_target", "e12_x_hits",
-        "e12_x_hits_known");
+        "e12_x_hits_known",
+        // encoder 14 item 1 (pass detail, 2026-12-18 user "넘기기는 세분화할까 단 넘어가는건 의미가 완전 다른데"): what a
+        // priority pass does, from the observation. Stack not empty: the top object that resolves once everyone passes
+        // (the candidate also refers to its token, card and key), mine or not, its kind, the stack size /10. Empty stack:
+        // the step that begins next and whether the turn ends. Either way, whether the opponent gets priority first.
+        "e14_pass_stack", "e14_pass_top_mine", "e14_pass_top_spell", "e14_pass_top_triggered", "e14_pass_top_activated",
+        "e14_pass_stack_size", "e14_pass_opp_first", "e14_pass_turn_ends", "e14_pass_next_untap", "e14_pass_next_upkeep",
+        "e14_pass_next_draw", "e14_pass_next_main1", "e14_pass_next_begin_combat", "e14_pass_next_declare_attackers",
+        "e14_pass_next_declare_blockers", "e14_pass_next_first_strike_damage", "e14_pass_next_combat_damage",
+        "e14_pass_next_end_combat", "e14_pass_next_main2", "e14_pass_next_end", "e14_pass_next_cleanup");
 
     /**
      * Token kinds. CONTEXT (encoder 7): the spell or ability the decision is about ({@code DecisionContext}).
@@ -685,6 +696,9 @@ public final class Encoder {
         float[] cf = new float[n * CANDIDATE.size()];
         for (int i = 0; i < n; i++) {
             candidate(q.getCandidates(i), i, ofEntity, ofPlayer, ck, r0, r1, cc, ckey, cs, cf);
+            if (q.getCandidates(i).hasPass() && q.getType() == DecisionType.DECISION_TYPE_PRIORITY) {
+                pass(o, me, i, ofEntity, r0, cc, ckey, cf); // encoder 14 item 1
+            }
         }
         for (CandidateOutlook co : q.getCandidateOutlooksList()) {
             if (co.getIndex() < n) {
@@ -1084,6 +1098,65 @@ public final class Encoder {
         f[G.get(p + "max_ratio")] = Math.min(2f, a.getMaxDamage() / life);
         f[G.get(p + "lethal")] = a.getMinDamage() >= a.getDefenderLife() ? 1 : 0;
         f[G.get(p + "approx")] = a.getApproximate() ? 1 : 0;
+    }
+
+    /**
+     * Encoder 14 item 1: what passing priority does. A pass on a stack refers to the top stack object (its token, card
+     * and key); a pass on an empty stack carries the step that begins next ({@link #nextStep}) and whether the turn ends.
+     */
+    private void pass(Observation o, int me, int i, Map<Long, Integer> ofEntity, int[] r0, int[] cc, int[] ckey, float[] cf) {
+        int base = i * CANDIDATE.size();
+        cf[base + C.get("e14_pass_opp_first")] = o.getGame().getPassOutcome() == PassOutcome.PASS_OUTCOME_OPPONENT_PRIORITY ? 1 : 0;
+        if (o.getStackCount() > 0) {
+            StackItem top = o.getStack(0); // top of stack first
+            cf[base + C.get("e14_pass_stack")] = 1;
+            cf[base + C.get("e14_pass_top_mine")] = top.getControllerSeat() == me ? 1 : 0;
+            cf[base + C.get(top.getKind() == StackItemKind.STACK_ITEM_KIND_SPELL ? "e14_pass_top_spell"
+                : top.getKind() == StackItemKind.STACK_ITEM_KIND_TRIGGERED ? "e14_pass_top_triggered" : "e14_pass_top_activated")] = 1;
+            cf[base + C.get("e14_pass_stack_size")] = Math.min(20, o.getStackCount()) / 10f;
+            r0[i] = idx(ofEntity.get(top.getId()));
+            if (top.hasSpell()) {
+                cc[i] = vocab.card(top.getSpell().getCard().getOracleId());
+                ckey[i] = top.getSpell().hasCastMethod() ? vocab.ability(top.getSpell().getCastMethod()) : Vocab.PAD;
+            } else if (top.hasAbility()) {
+                ckey[i] = vocab.ability(top.getAbility());
+            }
+            return;
+        }
+        magicdosa.protocol.v1.Step next = nextStep(o);
+        if (next != magicdosa.protocol.v1.Step.STEP_UNSPECIFIED) {
+            cf[base + C.get("e14_pass_next_" + next.name().substring(5).toLowerCase(java.util.Locale.ROOT))] = 1;
+        }
+        magicdosa.protocol.v1.Step now = o.getGame().getStep();
+        cf[base + C.get("e14_pass_turn_ends")] = now == magicdosa.protocol.v1.Step.STEP_END || now == magicdosa.protocol.v1.Step.STEP_CLEANUP ? 1 : 0;
+    }
+
+    /**
+     * The step that begins when the current one ends on an empty stack, from the observation alone (engine-neutral): the
+     * turn's step order (CR 500), the draw step skipped on the first turn (CR 103.8a, two players), the combat damage
+     * steps skipped when nothing attacks (CR 508.8), and an extra combat an effect added (extra_combats_pending: the
+     * next combat after the end of combat; an approximation of where the engine puts it). The step after cleanup is the
+     * next turn's untap step.
+     */
+    static magicdosa.protocol.v1.Step nextStep(Observation o) {
+        magicdosa.protocol.v1.Step now = o.getGame().getStep();
+        return switch (now) {
+            case STEP_UNTAP -> magicdosa.protocol.v1.Step.STEP_UPKEEP;
+            case STEP_UPKEEP -> o.getGame().getTurn() == 1 ? magicdosa.protocol.v1.Step.STEP_MAIN1 : magicdosa.protocol.v1.Step.STEP_DRAW;
+            case STEP_DRAW -> magicdosa.protocol.v1.Step.STEP_MAIN1;
+            case STEP_MAIN1 -> magicdosa.protocol.v1.Step.STEP_BEGIN_COMBAT;
+            case STEP_BEGIN_COMBAT -> magicdosa.protocol.v1.Step.STEP_DECLARE_ATTACKERS;
+            case STEP_DECLARE_ATTACKERS -> o.hasCombat() && o.getCombat().getAttacksCount() > 0 ? magicdosa.protocol.v1.Step.STEP_DECLARE_BLOCKERS
+                : magicdosa.protocol.v1.Step.STEP_END_COMBAT;
+            case STEP_DECLARE_BLOCKERS -> magicdosa.protocol.v1.Step.STEP_FIRST_STRIKE_DAMAGE;
+            case STEP_FIRST_STRIKE_DAMAGE -> magicdosa.protocol.v1.Step.STEP_COMBAT_DAMAGE;
+            case STEP_COMBAT_DAMAGE -> magicdosa.protocol.v1.Step.STEP_END_COMBAT;
+            case STEP_END_COMBAT -> o.getGame().getExtraCombatsPending() > 0 ? magicdosa.protocol.v1.Step.STEP_BEGIN_COMBAT : magicdosa.protocol.v1.Step.STEP_MAIN2;
+            case STEP_MAIN2 -> magicdosa.protocol.v1.Step.STEP_END;
+            case STEP_END -> magicdosa.protocol.v1.Step.STEP_CLEANUP;
+            case STEP_CLEANUP -> magicdosa.protocol.v1.Step.STEP_UNTAP;
+            default -> magicdosa.protocol.v1.Step.STEP_UNSPECIFIED;
+        };
     }
 
     private void candidate(Candidate c, int i, Map<Long, Integer> ofEntity, Map<Integer, Integer> ofPlayer, int[] ck,

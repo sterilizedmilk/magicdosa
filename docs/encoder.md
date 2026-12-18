@@ -51,6 +51,97 @@ vocabulary misses.
   pair limits), pool mana restrictions and persistence, designation kinds, belief, strategy labels, refusal counts;
   Forge AI evaluation values are out (design 관측·행동 "망 입력 목록").
 
+## Encoder 14 (provisional, 2026-12-18; the bundle waits for the user's approval)
+
+Branch `claude/encoder14-1218` (on `claude/scry-top-1218`). Protocol unchanged (53), model structure unchanged (6),
+vocabulary unchanged (8). The tensors change: 21 candidate columns more.
+
+### Item 1: pass detail
+
+The request: user 12-18, "넘기기는 세분화할까 단 넘어가는건 의미가 완전 다른데", then "ㄱㄱ".
+
+Background, from `metrics/loop-find-1218/REPORT.md` (e12-gen1, Yawgmoth combo positions):
+- The policy prior of pass is .66–.68 on a full stack (resolving, part of the loop) and .64–.68 on an empty stack
+  (the step ends, the loop stops).
+- Without the playout cap, 88% of broken loops end on an empty-stack pass.
+
+The pass candidate had no reference, card, key or column. Its only context was the global `pass_*` outcome. For the
+non-active seat's first pass that outcome is "opponent priority" both on a stack and on an empty stack.
+
+The engine's actions are unchanged. Encoder 14 describes what the pass does, from the observation alone, so any
+engine that fills the observation gets the same input:
+
+- **Stack not empty:** the top stack object resolves once everyone passes.
+  - The pass candidate's reference is the top stack object's token (`cand_ref0`).
+  - Its card is the spell's card, and its key is the spell's cast method or the ability's key (`cand_card`,
+    `cand_key`, as a cast or an activation candidate gives them).
+  - Columns: `e14_pass_stack`, `e14_pass_top_mine` (the controller is the deciding seat), the top's kind
+    (`e14_pass_top_spell`, `e14_pass_top_triggered`, `e14_pass_top_activated`), and `e14_pass_stack_size` (/10, at
+    most 2).
+- **Empty stack:** the step ends once everyone passes.
+  - `e14_pass_next_<step>` is a one-hot of the step that begins next (`Encoder.nextStep`): untap through cleanup.
+  - `e14_pass_turn_ends` is set when the current step is the end step or cleanup.
+- **Either way:** `e14_pass_opp_first` is set when the opponent gets priority before anything happens
+  (`pass_outcome` OPPONENT_PRIORITY).
+
+These go on the PRIORITY request's pass only. A "done" or "pass" in other decision types keeps its encoder-13 inputs.
+
+**The next step** (`Encoder.nextStep`) is computed from the observation, engine-neutral:
+- the turn order of CR 500;
+- the first turn has no draw step (CR 103.8a, two players);
+- declare attackers with no attack goes to end of combat (CR 508.8; Forge's `skipDamageSteps`);
+- end of combat with `extra_combats_pending` > 0 goes to beginning of combat;
+- cleanup goes to the next turn's untap step.
+
+Approximations:
+- Where an engine places an added combat (Forge `addExtraPhase`) can differ.
+- A replacement that skips a step (CR 805.8 team skip, "skip your next combat phase") is not seen.
+- A first strike damage step is named whether or not anything has first strike. Forge enters the step as well.
+
+It is a rule computation, not a hand-made card classification.
+
+**Why no protocol field:** everything it needs is in the observation already: the stack top first, the step, the
+turn, the combat, `extra_combats_pending` and `pass_outcome`. An optional adapter-filled `PassCandidate.next_step` would
+be exact for engine skips and extra phases. It can be added later if a measurement shows the approximation matters.
+
+**Widening** (`python -m magicdosa.widen --features <FeatureNames json> --init <model-6 .pt> --out <.pt>`; the JSON
+comes from `magicdosa.agent.tools.FeatureNames`):
+- The 21 new columns start at zero weight and every other weight is copied, the auxiliary heads too
+  (`test_column_widening_keeps_a_model6_net`).
+- A widened net gives exactly the old outputs everywhere except on a pass with a non-empty stack. There the
+  candidate now refers to the top object (reference, card and key embeddings), which the old net never saw on a pass.
+- That change is the purpose of the item. Its size before training is not measured.
+- Widened files, made with the commands above (`E:/magicdosa-runs/encoder14-1218/`):
+  - `e12-gen1-e14.pt` / `.onnx`: the current generation, widened.
+  - `aux-last-e14-m6.onnx`: the match-head test model (encoder-12 aux checkpoint, then `--vocab`, then `--features`).
+  - `gen0-c305-e14-v8-m6.onnx`: the gen0 leaf test model (`scripts/perf/bench_leaf.py` on the encoder-14 sample shard).
+  - `MatchHeadTest` and `LeafViewTest` default to these.
+
+**Shards:**
+- Encoder 12 and 13 shards are not read under encoder 14 (`versions.COMPATIBLE_ENCODERS = ()`). They lack the columns
+  and the pass references.
+- Training on gen1's encoder-13 data needs either re-encoding from the protocol logs (the original record), or an
+  explicit decision to read them with the new columns at zero and the pass references unset. The second is an
+  approximation of the same kind as encoder 12 under 13. **Open point for the user.**
+- The test sample shard is the encoder-13 one with the new columns added at zero (metadata relabelled to 14).
+
+Test: `EncoderTest.passDetail`. It covers MAIN1 → beginning of combat, the end step → cleanup with the turn ending,
+declare attackers with no attack → end of combat, and the opponent's spell on top of a trigger (reference, card,
+kind, size).
+
+### Other candidates for the same bundle (list only, not built)
+
+| Item | What | Where it is | Needs |
+|---|---|---|---|
+| Scry next draw (`docs/scry-top.md` step 2a) | candidate column "next draw is a land after this action" for a candidate that scries or surveils, from `ScryTop` | prototype on this branch, off | the candidates that scry and N from Forge's rules (`Scry`/`Surveil` effects); about 40 network evaluations (93 ms offline) per such decision; the keep chances come from the net itself (biased against a land on top, step 0) |
+| Action history (belief gaps ★3) | last two turns: mana available vs spent, missed land drops, turns a hidden hand card stayed, attacks or blocks possible but not made | not built | protocol fields or event-log derivation in agent-core (entered-hand turn of hidden cards is not in the observation) |
+| Outs (belief gaps ★4) | per card name, chance of at least one within k draws (k = 1, 2, 3) | library composition is in `DerivedFeatures.library` | encoder-only (deck tokens or globals); exact hypergeometric |
+| Known to opponent (belief gaps 6) | flag on my cards the opponent has seen | events have it | protocol or agent-core flag |
+| Play/draw choice as a signal (13) | global | not built | small |
+
+Bundling these into one encoder version means one break in the training data. The rest of the bundle is for the
+user to choose.
+
 ## Encoder 13 (protocol 49, 2026-12-14)
 
 Same tensors as encoder 12; two inputs mean more (user 12-14 "그렇게해", after the random-sideboarding coverage run).
@@ -483,6 +574,9 @@ Rows of the phase-1 random policy have a uniform prior and no search: `policy_ro
 The encoder version is raised whenever what the encoder is given changes, also when the tensors' layout stays the
 same: a model trained on shards of one version is not fed observations of another.
 
+- **14 (2026-12-18, provisional; protocol 53, vocabulary 8, model 6)**: section "Encoder 14". 21 candidate columns
+  more; the sample shard converted from the encoder 13 one (columns appended, zero); the export golden values
+  re-anchored.
 - **13 (2026-12-14, protocol 49, vocabulary 8, model 4, shard schema 17)**: section "Encoder 13". Same layout; the sample
   shard's metadata was relabelled, and the export golden values re-anchored for the final vocabulary 8.
 - **12 (2026-12-13, protocol 49, vocabulary 7, model 4, shard schema 17)**: section "Encoder 12". The sample shard was

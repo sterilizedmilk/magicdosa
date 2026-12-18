@@ -92,7 +92,7 @@ class LeafViewTest {
 
     /** gen0's leaf (the gen0-c305 checkpoint widened to encoder 12 / model 5 by scripts/perf/bench_leaf.py), or skipped. */
     private static magicdosa.agent.model.Evaluator gen0() throws Exception {
-        Path model = Path.of(System.getProperty("magicdosa.test.gen0Leaf", "E:/magicdosa-runs/perf/leaf/gen0-c305-e13-v8-m6.onnx"));
+        Path model = Path.of(System.getProperty("magicdosa.test.gen0Leaf", "E:/magicdosa-runs/encoder14-1218/gen0-c305-e14-v8-m6.onnx"));
         Assumptions.assumeTrue(Files.exists(model), "no gen0 leaf at " + model + " (-Dmagicdosa.test.gen0Leaf)");
         return new magicdosa.agent.model.OnnxEvaluator(model, new magicdosa.agent.encoder.Encoder(magicdosa.agent.encoder.Vocab.load()));
     }

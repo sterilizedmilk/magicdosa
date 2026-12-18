@@ -576,4 +576,49 @@ class EncoderTest {
         assertTrue(group(new Encoder(v).encode(request(2)), v, Encoder.OPP_REMAINING, null).isEmpty());
         assertEquals(0, v.oovCount());
     }
+
+    private static float cf(Encoder.Encoded e, int cand, String column) {
+        return e.candFeat()[cand * Encoder.CANDIDATE.size() + Encoder.candidateColumn(column)];
+    }
+
+    /**
+     * Encoder 14 item 1: a pass on a stack refers to the top stack object (token, card, controller, kind); a pass on an
+     * empty stack carries the next step and whether the turn ends.
+     */
+    @Test
+    void passDetail() throws Exception {
+        Vocab v = vocab();
+        DecisionRequest.Builder b = request(1).toBuilder().clearCandidates()
+            .addCandidates(Candidate.newBuilder().setPass(magicdosa.protocol.v1.PassCandidate.getDefaultInstance()))
+            .addCandidates(Candidate.newBuilder().setCardId(10));
+        b.getObservationBuilder().getGameBuilder().setStep(magicdosa.protocol.v1.Step.STEP_MAIN1)
+            .setPassOutcome(magicdosa.protocol.v1.PassOutcome.PASS_OUTCOME_OPPONENT_PRIORITY);
+        Encoder.Encoded empty = new Encoder(v).encode(b.build());
+        assertEquals(0f, cf(empty, 0, "e14_pass_stack"));
+        assertEquals(1f, cf(empty, 0, "e14_pass_next_begin_combat"));
+        assertEquals(1f, cf(empty, 0, "e14_pass_opp_first"));
+        assertEquals(0f, cf(empty, 0, "e14_pass_turn_ends"));
+        assertEquals(-1, empty.candRef0()[0]);
+        assertEquals(0f, cf(empty, 1, "e14_pass_next_begin_combat")); // only the pass
+        b.getObservationBuilder().getGameBuilder().setStep(magicdosa.protocol.v1.Step.STEP_END);
+        Encoder.Encoded end = new Encoder(v).encode(b.build());
+        assertEquals(1f, cf(end, 0, "e14_pass_next_cleanup"));
+        assertEquals(1f, cf(end, 0, "e14_pass_turn_ends"));
+        b.getObservationBuilder().getGameBuilder().setStep(magicdosa.protocol.v1.Step.STEP_DECLARE_ATTACKERS);
+        assertEquals(1f, cf(new Encoder(v).encode(b.build()), 0, "e14_pass_next_end_combat")); // nothing attacks
+        b.getObservationBuilder().addStack(magicdosa.protocol.v1.StackItem.newBuilder().setId(50).setSourceId(50)
+                .setControllerSeat(1).setKind(magicdosa.protocol.v1.StackItemKind.STACK_ITEM_KIND_SPELL)
+                .setSpell(magicdosa.protocol.v1.SpellKey.newBuilder().setCard(magicdosa.protocol.v1.CardFaceKey.newBuilder()
+                    .setOracleId("push"))))
+            .addStack(magicdosa.protocol.v1.StackItem.newBuilder().setId(51).setSourceId(10).setControllerSeat(0)
+                .setKind(magicdosa.protocol.v1.StackItemKind.STACK_ITEM_KIND_TRIGGERED));
+        Encoder.Encoded stack = new Encoder(v).encode(b.build());
+        assertEquals(1f, cf(stack, 0, "e14_pass_stack"));
+        assertEquals(0f, cf(stack, 0, "e14_pass_top_mine"));
+        assertEquals(1f, cf(stack, 0, "e14_pass_top_spell"));
+        assertEquals(0.2f, cf(stack, 0, "e14_pass_stack_size"), 1e-6f);
+        assertEquals(0f, cf(stack, 0, "e14_pass_next_end_combat"));
+        assertEquals((int) stack.tokenOfEntity().get(50L), stack.candRef0()[0]);
+        assertEquals(v.card("push"), stack.candCard()[0]);
+    }
 }

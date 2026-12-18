@@ -37,10 +37,11 @@ def test_refuses_other_versions(tmp_path):
 
 
 def test_reads_compatible_encoder_shards(tmp_path):
-    """Encoder 12 shards read under encoder 13 (same tensors, user 12-14); an older encoder is still refused."""
-    assert versions.COMPATIBLE_ENCODERS == (12,)
+    """Encoder 14 reads no older shard (encoder 12 and 13 shards lack the pass detail columns); the list's mechanism
+    still admits a listed encoder (12 read under 13, user 12-14)."""
+    assert versions.COMPATIBLE_ENCODERS == ()
     table = shards.read_shard(SAMPLE)
-    for encoder, ok in (("12", True), ("11", False)):
+    for encoder, ok in (("13", False), ("12", False)):
         meta = dict(table.schema.metadata)
         meta[b"encoder_version"] = encoder.encode()
         path = tmp_path / f"e{encoder}.arrow"

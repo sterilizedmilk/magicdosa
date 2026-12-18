@@ -144,11 +144,13 @@ SHARD_SCHEMA_VERSION = 20
 # opponent hand prior's globals (e12_hand_*; docs/encoder.md "Encoder 12").
 # Encoder 13 (2026-12-14, user "그렇게해"): same layout; castable inputs (e10_castable, potential casts) respect static
 # cast locks through Forge's own CantBeCast check, and protection adds the attribute keyword:protection:<from>.
-ENCODER_VERSION = 13
-# Older encoders whose shards read as is (read only, for training; models and exports stay encoder 13). Encoder 12
-# shards have the same tensors and differ only in the castable inputs under a static cast lock (Gaddock Teeg, Voice
-# of Victory, High Noon, Silence) and the missing keyword:protection:<from> attribute (user 12-14 "허용해").
-COMPATIBLE_ENCODERS = (12,)
+# Encoder 14 (2026-12-18, provisional: the bundle waits for the user's approval): pass detail, candidate columns
+# e14_pass_* (a pass on a stack refers to the top stack object's token, card and key; on an empty stack, the next
+# step and whether the turn ends; docs/encoder.md "Encoder 14"). Models widen with `magicdosa.widen --features`.
+ENCODER_VERSION = 14
+# Older encoders whose shards read as is (read only, for training). None for encoder 14: encoder 12 and 13 shards
+# lack the e14_pass_* columns and the pass candidates' references (docs/encoder.md "Encoder 14", open point).
+COMPATIBLE_ENCODERS = ()
 # 4 (2026-11-29): keyword:, counter: and type: strings for every Forge keyword, counter kind and type word.
 # 5 (2026-11-30): keyword: strings for Forge's internal keywords too (Chapter, etbCounter, ETBReplacement,
 # MayEffectFromOpeningHand, rule sentences): every name the card scripts can give (adapter KeywordNames).
