@@ -315,12 +315,17 @@ public final class PuzzleBench {
         return game;
     }
 
+    /** The game's objects as the session names them (EntityIds.allCards: Forge's effect cards in the command zone are not objects). */
     static List<Card> allCards(Game game) {
         List<Card> out = new ArrayList<>();
         for (Player pl : game.getRegisteredPlayers()) {
             for (ZoneType z : List.of(ZoneType.Hand, ZoneType.Library, ZoneType.Battlefield, ZoneType.Graveyard, ZoneType.Exile,
                     ZoneType.Command, ZoneType.Sideboard)) {
-                out.addAll(pl.getCardsIn(z));
+                for (Card c : pl.getCardsIn(z)) {
+                    if (z != ZoneType.Command || !c.isImmutable() || c.isEmblem()) {
+                        out.add(c);
+                    }
+                }
             }
         }
         game.getStackZone().getCards().forEach(out::add);
@@ -347,6 +352,7 @@ public final class PuzzleBench {
         LiveShadow shadow;
         final List<DecisionResponse> responses = Collections.synchronizedList(new ArrayList<>());
         volatile Map<Integer, Long> realIds; // Forge card number -> entity ID, at the start snapshot
+        volatile Map<Integer, String> realNames; // Forge card number -> name, at the start snapshot (a later rebuild: tokens gone since)
 
         Client(CardKeys keys, SearchConfig search, magicdosa.agent.policy.Policy alone) {
             this.keys = keys;
@@ -372,12 +378,15 @@ public final class PuzzleBench {
                 if (realIds == null) {
                     // on the real game's thread: its IDs as the snapshot names them
                     Map<Integer, Long> ids = new HashMap<>();
+                    Map<Integer, String> names = new HashMap<>();
                     for (Card c : allCards(realGame)) {
                         long id = real.idOf(c);
                         if (id != 0) {
                             ids.put(c.getId(), id);
+                            names.put(c.getId(), c.getName());
                         }
                     }
+                    realNames = names;
                     realIds = ids;
                 }
                 shadow.snapshot(m.getSnapshot());
@@ -401,10 +410,7 @@ public final class PuzzleBench {
         Map<Integer, Long> real = client.realIds;
         Map<Card, Long> ids = new HashMap<>();
         List<String> gaps = new ArrayList<>();
-        Map<Integer, String> realNames = new HashMap<>();
-        for (Card c : allCards(client.realGame)) {
-            realNames.put(c.getId(), c.getName());
-        }
+        Map<Integer, String> realNames = client.realNames == null ? Map.of() : client.realNames;
         long max = 0;
         for (Card c : allCards(game)) {
             Long id = real == null ? null : real.get(c.getId());
