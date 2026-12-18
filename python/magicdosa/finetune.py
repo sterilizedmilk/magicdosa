@@ -729,6 +729,11 @@ def main(argv: Iterable[str] | None = None) -> None:
                    help="policy target: keep the search's uniform prior mix in the completed-Q prior (the target before "
                         "2026-12-17, for comparison); by default the policy head's own prior is used (targets.unmix_logits)")
     p.add_argument("--unmix-prior", dest="unmix_prior", action="store_true", help=argparse.SUPPRESS)  # the default now
+    p.add_argument("--handicap-weight", type=int, default=1,
+                   help="with --handicap-train: every pass over the train rows repeats each row of a handicap game this "
+                        "many times in total (2026-12-18 drill2: 2 = double weight); the value subsample is drawn once per "
+                        "pass, so the copies share it and a handicap row counts exactly W times. Epochs count the weighted "
+                        "passes")
     p.add_argument("--handicap-train", action="store_true",
                    help="handicap mulligan games (forced_mulligans in the shard metadata) join the TRAIN split only, never "
                         "val/test/holdout; their forced mulligan rows stay out of the targets (mull_explored); the start "
@@ -803,8 +808,17 @@ def main(argv: Iterable[str] | None = None) -> None:
     from . import shards as _sh
     hand_games = [i for i, q in enumerate(split["train"]) if a.handicap_train and _sh.is_handicap_shard(q)]
     hand_rows = int(np.isin(games_arr, hand_games).sum()) if hand_games else 0
+    if a.handicap_weight < 1:
+        raise SystemExit("--handicap-weight must be at least 1")
+    if a.handicap_weight > 1 and not hand_games:
+        raise SystemExit("--handicap-weight needs --handicap-train and at least one handicap game in the train split")
+    hand_idx = np.flatnonzero(np.isin(games_arr, hand_games)) if hand_games else np.zeros(0, dtype=np.int64)
+    extra_hand = np.tile(hand_idx, a.handicap_weight - 1)
     handicap = {"train_games": len(hand_games), "train_rows": hand_rows,
                 "train_row_share": hand_rows / max(1, int(tables["train"].num_rows)),
+                "weight": a.handicap_weight,
+                "weighted_row_share": a.handicap_weight * hand_rows
+                / max(1, int(tables["train"].num_rows) + (a.handicap_weight - 1) * hand_rows),
                 "mulligan_rows_left_out": int(_sh.explored_rows(tables["train"])[np.isin(games_arr, hand_games)].sum())
                 if hand_games else 0}
     write({"event": "start", "games": {k: len(v) for k, v in split.items()}, "imitation_games": len(imit_paths),
@@ -867,7 +881,7 @@ def main(argv: Iterable[str] | None = None) -> None:
         reset_policy_head(net, a.seed)
     torch.manual_seed(a.seed)
     opt = torch.optim.AdamW(net.parameters(), lr=a.lr, weight_decay=a.weight_decay)
-    steps_per_epoch = (len(train_rows) + a.batch - 1) // a.batch
+    steps_per_epoch = (len(train_rows) + len(extra_hand) + a.batch - 1) // a.batch
     total_steps = max(1, int(np.ceil(steps_per_epoch * a.epochs)))
     sched = torch.optim.lr_scheduler.OneCycleLR(opt, max_lr=a.lr, total_steps=total_steps, pct_start=0.1)
 
@@ -896,6 +910,8 @@ def main(argv: Iterable[str] | None = None) -> None:
             rows = balanced_rows(train_rows, labels_arr, rng) if a.balance_matchups else train_rows
             keep = value_subsample(train_rows, games_arr, a.value_positions_per_game, rng) \
                 if a.value_positions_per_game > 0 else None
+            if len(extra_hand):
+                rows = np.concatenate([rows, extra_hand])
             for b in batches(tables["train"], rows, a.batch, rng, shuffle=True, target=target, vt=vt, aux=aux):
                 if keep is not None:
                     b["targets"]["value_mask"] = b["targets"]["value_mask"] & keep[b["rows"]]

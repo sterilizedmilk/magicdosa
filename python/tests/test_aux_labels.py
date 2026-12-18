@@ -158,3 +158,37 @@ def test_calibration():
     c = aux_labels.calibration(np.array([0.1, 0.1, 0.9, 0.9]), np.array([0, 0, 1, 1]))
     assert c["n"] == 4 and abs(c["ece"] - 0.1) < 1e-9 and c["rate"] == 0.5
     assert abs(c["log_loss"] - (-np.log(0.9))) < 1e-9
+
+
+def test_handicap_weight_repeats_handicap_rows_in_every_pass(table, config, tmp_path):
+    """2026-12-18 (drill2): --handicap-weight 2 doubles every handicap game's rows in a pass (steps per pass grow by
+    exactly the handicap rows), and the start event reports the weighted share."""
+    torch = pytest.importorskip("torch")
+    from dataclasses import asdict
+    from magicdosa.model import PlayNet
+    from test_finetune import write
+    d = tmp_path / "sp"
+    for m in range(60):
+        write(table, d / "shards-x1" / f"s{m}-g1.arrow", **({"forced_mulligans": "0,4"} if m % 2 == 0 else {}))
+    init = tmp_path / "init.pt"
+    torch.save({"config": asdict(config), "state": PlayNet(config).state_dict(),
+                "encoder_version": versions.ENCODER_VERSION, "model_version": versions.MODEL_VERSION}, init)
+    starts = {}
+    for w in (1, 2):
+        out = tmp_path / f"out{w}"
+        finetune.main(["--runs", str(d), "--init", str(init), "--out", str(out), "--val", "0.25", "--test", "0.25",
+                       "--batch", "16", "--threads", "1", "--epochs", "1", "--value-target", "mc",
+                       "--handicap-train", "--handicap-weight", str(w), "--allow-empty-heads"])
+        events = [json.loads(x) for x in (out / "log.jsonl").read_text().splitlines()]
+        starts[w] = next(e for e in events if e["event"] == "start")["handicap"]
+        starts[w]["epoch_step"] = next(e["step"] for e in events if e["event"] == "epoch")
+    h = starts[1]["train_rows"]
+    assert h > 0 and starts[1]["weight"] == 1 and starts[2]["weight"] == 2
+    total = h / starts[1]["train_row_share"]
+    assert starts[2]["weighted_row_share"] == pytest.approx(2 * h / (total + h))
+    assert starts[1]["weighted_row_share"] == pytest.approx(h / total)
+    assert starts[2]["epoch_step"] > starts[1]["epoch_step"]
+    with pytest.raises(SystemExit, match="handicap-weight"):
+        finetune.main(["--runs", str(d), "--init", str(init), "--out", str(tmp_path / "bad"), "--val", "0.25",
+                       "--test", "0.25", "--batch", "16", "--threads", "1", "--epochs", "1", "--value-target", "mc",
+                       "--handicap-weight", "2", "--allow-empty-heads"])
