@@ -496,6 +496,17 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
     public static volatile java.util.function.LongUnaryOperator COPY_SEED_TWEAK;
     /** Tests only: every request a copy's session asks (either seat), as asked; null in play. */
     public static volatile java.util.function.Consumer<DecisionRequest> COPY_REQUEST_TRACE;
+    /**
+     * Measurement only (loop-find, 2026-12-18; ported for branch cost): every request a copy's session asks (either
+     * seat), its answer (null when the walk ended there; empty when the engine answered) and where it was answered
+     * ("root", "tree" or "playout"). Null in play; no search reads it.
+     */
+    public static volatile CopyDecisionTrace COPY_DECISION_TRACE;
+
+    /** See {@link #COPY_DECISION_TRACE}. */
+    public interface CopyDecisionTrace {
+        void accept(DecisionRequest request, DecisionResponse response, String where, Game copy, ForgeGameSession session);
+    }
 
     private static long copySessionSeed(long seed) {
         java.util.function.LongUnaryOperator t = COPY_SEED_TWEAK;
@@ -3332,6 +3343,26 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
         }
 
         private DecisionResponse decide0(DecisionRequest r) {
+            CopyDecisionTrace t = COPY_DECISION_TRACE;
+            if (t == null) {
+                return decideCopy(r);
+            }
+            String where = turnPlayout ? "playout" : "tree";
+            boolean before = askedRoot;
+            DecisionResponse resp = null;
+            try {
+                resp = decideCopy(r);
+                return resp;
+            } catch (RuntimeException e) {
+                where += "-end";
+                throw e;
+            } finally {
+                where = !before && askedRoot ? "root" : turnPlayout && !where.endsWith("-end") ? "playout" : where;
+                t.accept(r, resp == null ? null : delegate ? DecisionResponse.getDefaultInstance() : resp, where, copyGame, session);
+            }
+        }
+
+        private DecisionResponse decideCopy(DecisionRequest r) {
             delegate = false;
             java.util.function.Consumer<DecisionRequest> trace = COPY_REQUEST_TRACE;
             if (trace != null) {

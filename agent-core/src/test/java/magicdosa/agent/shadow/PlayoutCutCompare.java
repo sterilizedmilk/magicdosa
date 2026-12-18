@@ -120,11 +120,26 @@ public final class PlayoutCutCompare {
                 ForgeSearchGame.TURN_PLAYOUT_CUT_QUIET = v.quiet();
                 Map<String, Integer> before = new HashMap<>(shadow.stats().search);
                 ShadowGame.FOLLOW_OWN = null;
+                // measurement (loop-find 12-18, ported): one @sim row per simulation, the loop's laps and where the walk left it
+                StringBuilder extra = new StringBuilder();
+                String head = game + "\t" + real.getDecisionId() + "\t" + v.name() + "\t";
+                magicdosa.agent.tools.LoopTrace loops = Boolean.getBoolean("loopTrace") ? new magicdosa.agent.tools.LoopTrace(seat) : null;
+                ForgeSearchGame.COPY_DECISION_TRACE = loops;
+                if (loops != null) {
+                    magicdosa.agent.search.IsMcts.SIM_TRACE = t -> {
+                        String sim = loops.end(t.value(), t.actions().size());
+                        if (sim != null) {
+                            extra.append("@sim\t").append(head).append(sim).append('\n');
+                        }
+                    };
+                }
                 long c0 = cpu();
                 played = search.apply(v.salt() == 0 ? real : real.toBuilder().setSeed(real.getSeed() ^ v.salt()).build());
                 long ms = (cpu() - c0) / 1_000_000;
                 DecisionResponse own = ShadowGame.FOLLOW_OWN;
-                write(out, lines(game, real, v, own, before, shadow.stats().search, ms));
+                ForgeSearchGame.COPY_DECISION_TRACE = null;
+                magicdosa.agent.search.IsMcts.SIM_TRACE = null;
+                write(out, lines(game, real, v, own, before, shadow.stats().search, ms) + extra);
             }
             return played;
         };
