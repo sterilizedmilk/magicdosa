@@ -71,7 +71,11 @@ import java.util.TreeMap;
  * observations and searches as usual.
  *
  * <pre>PuzzleBench &lt;puzzle dir&gt; &lt;out dir&gt; --multiplier M [--per-candidate 12] [--seed-base 9840000] [--only a.pzl,b.pzl]
- *   [--from N --to N] [--classify-only]</pre>
+ *   [--from N --to N] [--per-jvm N] [--classify-only]</pre>
+ * <p>{@code --per-jvm N}: at most N puzzles in this JVM, then exit code 3 (more left; the caller starts a new JVM, the
+ * results file resumes). Also exit 3 right after a puzzle that hit the safeguard: its game thread cannot be stopped and
+ * would keep searching beside the next puzzles. A JVM per few puzzles also bounds native memory (12-18: one JVM grew to
+ * 11.8 GB private over about 90 puzzles).
  * Writes {@code puzzles.tsv} (classification, every puzzle) and {@code results-<M>x.tsv} (one row per puzzle run, appended
  * as each finishes; a puzzle already in the file is skipped, so a stopped run resumes).
  */
@@ -342,6 +346,7 @@ public final class PuzzleBench {
         int oovValues, unmappedAbilities;
         int endTurn;
         String endPhase = "";
+        boolean hung;              // the game thread outlived the safeguard
     }
 
     /** The in-process agent-core of one puzzle: the live shadow, its answers recorded. */
@@ -553,6 +558,7 @@ public final class PuzzleBench {
             invalid.add("error " + failure[0]);
         }
         if (t.isAlive()) {
+            out.hung = true;
             invalid.add("did not finish within the safeguard");
         }
         if (out.fallbacks > 0) {
@@ -586,6 +592,7 @@ public final class PuzzleBench {
         Set<String> only = null;
         int from = 0;
         int to = Integer.MAX_VALUE;
+        int perJvm = Integer.MAX_VALUE;
         boolean classifyOnly = false;
         for (int i = 2; i < args.length; i++) {
             switch (args[i]) {
@@ -595,6 +602,7 @@ public final class PuzzleBench {
                 case "--only" -> only = Set.of(args[++i].split(","));
                 case "--from" -> from = Integer.parseInt(args[++i]);
                 case "--to" -> to = Integer.parseInt(args[++i]);
+                case "--per-jvm" -> perJvm = Integer.parseInt(args[++i]);
                 case "--classify-only" -> classifyOnly = true;
                 default -> throw new IllegalArgumentException("unknown argument " + args[i]);
             }
@@ -657,11 +665,17 @@ public final class PuzzleBench {
                 + "\tend_phase\tcpu_ms\twall_ms\n", StandardCharsets.UTF_8);
         }
         System.out.println("puzzle-bench: " + search + " model " + model + " multiplier " + multiplier);
+        int ran = 0;
         for (int i = 0; i < puzzles.size(); i++) {
             Puzzle p = puzzles.get(i);
             if (!p.excluded.isEmpty() || done.contains(p.file) || i < from || i > to || only != null && !only.contains(p.file)) {
                 continue;
             }
+            if (ran == perJvm) {
+                System.out.println("puzzle-bench: " + ran + " puzzles in this JVM, more left");
+                System.exit(3);
+            }
+            ran++;
             long seed = seedBase + i;
             Outcome o = run(p, seed, keys, search, alone, vocab);
             String row = i + "\t" + p.file + "\t" + seed + "\t" + o.status + "\t" + o.detail + "\t" + o.requests + "\t" + o.searched + "\t"
@@ -671,6 +685,11 @@ public final class PuzzleBench {
             Files.writeString(results, row, StandardCharsets.UTF_8, java.nio.file.StandardOpenOption.APPEND);
             System.out.println("puzzle-bench " + i + " " + p.file + ": " + o.status + " (" + o.detail + ") searched=" + o.searched
                 + " sims=" + o.simulations + " cpu=" + o.cpuMs + "ms");
+            if (o.hung) {
+                System.out.println("puzzle-bench: " + p.file + " hit the safeguard; a new JVM goes on");
+                System.out.flush();
+                Runtime.getRuntime().halt(3); // the hung game thread would keep running
+            }
         }
         System.out.println("puzzle-bench: done");
         System.exit(0);
