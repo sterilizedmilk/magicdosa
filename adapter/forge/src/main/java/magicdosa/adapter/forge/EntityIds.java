@@ -56,6 +56,13 @@ final class EntityIds {
      */
     Map<Integer, Long> inheritedOrder;
 
+    /**
+     * Search snapshots: the abilities on the stack (this game's Forge stack instance ids) with the IDs the session copied
+     * from gave them; the first sync issues their IDs in that order, right after the cards' (else they would be issued
+     * as observations first meet them, top of the stack first, while from issued them as they triggered).
+     */
+    Map<Integer, Long> inheritedStack;
+
     void salt(long salt) {
         this.salt = salt;
     }
@@ -298,6 +305,8 @@ final class EntityIds {
             .thenComparingLong((Pending p) -> p.prevId() == 0 && initialCard(p.card()) ? orderKey(p.forgeId(), 0) : 0)
             .thenComparingInt(Pending::forgeId));
         List<Move> moves = new ArrayList<>();
+        Map<Integer, Long> stackOrder = inherited == null ? null : inheritedStack;
+        inheritedStack = null;
         for (Pending p : pending) {
             if (p.to() == null) {
                 cards.remove(p.forgeId());
@@ -311,6 +320,10 @@ final class EntityIds {
                 prevOf.put(id, p.prevId());
             }
             moves.add(new Move(p.card(), p.prevId(), id, p.from(), p.to()));
+        }
+        if (stackOrder != null) {
+            stackOrder.entrySet().stream().sorted(Map.Entry.comparingByValue())
+                .forEach(e -> stackInstances.computeIfAbsent(e.getKey(), k -> issue()));
         }
         return moves;
     }

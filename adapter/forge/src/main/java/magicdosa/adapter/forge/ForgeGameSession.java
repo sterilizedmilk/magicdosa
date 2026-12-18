@@ -435,6 +435,25 @@ public final class ForgeGameSession {
         Map<Integer, Long> order = new HashMap<>();
         from.ids.forEachCurrent((c, id) -> order.put(c.getId(), id));
         ids.inheritedOrder = order;
+        // the stack's abilities, matched from the bottom while their hosts' Forge card numbers agree (as inheritKnowledge)
+        List<SpellAbilityStackInstance> theirs = new ArrayList<>();
+        from.game.getStack().forEach(theirs::add);
+        List<SpellAbilityStackInstance> ours = new ArrayList<>();
+        game.getStack().forEach(ours::add);
+        Map<Integer, Long> stack = new HashMap<>();
+        for (int i = 1; i <= Math.min(ours.size(), theirs.size()); i++) {
+            SpellAbilityStackInstance mine = ours.get(ours.size() - i);
+            SpellAbilityStackInstance other = theirs.get(theirs.size() - i);
+            Card mh = mine.getSpellAbility().getHostCard();
+            Card oh = other.getSpellAbility().getHostCard();
+            if (mh == null || oh == null || mh.getId() != oh.getId()) {
+                break;
+            }
+            if (from.ids.hasAbilityId(other)) {
+                stack.put(mine.getId(), from.ids.abilityId(other));
+            }
+        }
+        ids.inheritedStack = stack;
     }
 
     /**
