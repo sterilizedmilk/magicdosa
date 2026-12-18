@@ -586,7 +586,7 @@ public final class PuzzleBench {
             invalid.add("did not finish within the safeguard");
         }
         if (out.fallbacks > 0) {
-            invalid.add("unintended fallbacks " + out.fallbacks);
+            invalid.add("unintended fallbacks " + out.fallbacks + " (" + sessionOut[0].stats().fallbacks().get(0) + ")");
         }
         if (out.shadowErrors > 0) {
             invalid.add("shadow errors " + out.shadowErrors + " (" + client.shadow.shadowErrorLine() + ")");
