@@ -361,7 +361,7 @@ public final class PuzzleBench {
 
     /** One puzzle's outcome. */
     static final class Outcome {
-        String status = "";       // solved, failed (lost or turn limit), invalid
+        String status = "";       // solved, failed (lost or turn limit), invalid, setup-error
         String detail = "";
         int requests, searched, skipped, delegated, singles, fallbacks, shadowErrors, recoveries, gaps;
         long simulations, nodes, cpuMs, wallMs;
@@ -475,6 +475,7 @@ public final class PuzzleBench {
         String matchId = "pzl-" + p.file.replace(".pzl", "");
         Throwable[] failure = {null};
         boolean[] won = {false};
+        boolean[] setUpDone = {false};
         String[] end = {""};
         ForgeGameSession[] sessionOut = {null};
         Thread t = new Thread(() -> {
@@ -483,6 +484,7 @@ public final class PuzzleBench {
                 ForgeRandom.seed(seed);
                 Match match = match(p, matchId);
                 Game game = setUp(p, match);
+                setUpDone[0] = true;
                 List<Deck> decks = new ArrayList<>();
                 match.getPlayers().forEach(rp -> decks.add(rp.getDeck()));
                 ForgeGameSession session = new ForgeGameSession(game, matchId, 1, decks, new int[] {0, 0}, Set.of(0), client, keys,
@@ -597,7 +599,11 @@ public final class PuzzleBench {
         if (out.gaps > 0) {
             invalid.add("shadow build gaps " + r.gaps);
         }
-        if (invalid.isEmpty()) {
+        if (failure[0] != null && !setUpDone[0]) {
+            // Forge's own puzzle setup (GameState) threw: the puzzle cannot be played here, not a defect of ours
+            out.status = "setup-error";
+            out.detail = ("Forge puzzle setup: " + failure[0]).replace('\t', ' ').replace('\n', ' ');
+        } else if (invalid.isEmpty()) {
             out.status = won[0] ? "solved" : "failed";
             out.detail = end[0];
         } else {
