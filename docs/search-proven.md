@@ -92,7 +92,17 @@ stand-in for the Gumbel pick; read the columns against each other.
 
 ### 3.3 Random positions
 
-To be filled: 200 roots of the gen1 promotion games, today's cut and full playout, e12-gen1, 1x.
+The loop-find random set (200 roots of the gen1 promotion games; loop-find kept 198), e12-gen1, 1x, one seed:
+
+| Setting | Simulations | Ended in a win / loss | Searches with a won simulation | With an arm won in every simulation (2+) | Pick differs from mean: proven first / win share / lower bound |
+| --- | --- | --- | --- | --- | --- |
+| today's cut (C) | 7,848 | 3.5% / 0.5% | 6 | 2 | 1 / 1 / 6 |
+| full playout (F) | 7,848 | 12.4% / 0.8% | 14 | 13 | 8 / 0 / 3 |
+
+The 8 changes under full playout are the Q ~ 1 case the user asked about: the mean pick has Q 1.000 (pass in 3 of them, or
+a longer line), and another arm won in every one of its simulations in fewer decisions (median 1.8 against 2.8-4.0). But
+those proven arms have 3-6 simulations each, so they are level B on few deals; the mean pick is also won in practice in
+most of them. With today's cut such positions barely show (1 change): the cut ends simulations before the game does.
 
 ## 4. Cost
 
