@@ -292,6 +292,12 @@ public final class HandPrior {
         return out;
     }
 
+    /** Forge's land flag for a deck-list card (card-costs.tsv), or null for a card not in the table. */
+    public static Boolean isLand(String oracleId) {
+        CardCosts.Row r = CardCosts.get(oracleId);
+        return r == null ? null : r.land();
+    }
+
     /** {@code card-costs.tsv}: printed costs of the deck lists' cards (runner/forge tools.CardCostBuilder). */
     static final class CardCosts {
         record Row(boolean land, List<String> costs, List<String> alts, Set<String> flags) {}

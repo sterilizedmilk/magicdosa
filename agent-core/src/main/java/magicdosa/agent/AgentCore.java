@@ -124,6 +124,24 @@ public final class AgentCore {
             System.out.println("agent-core: random sideboarding (up to " + magicdosa.agent.policy.RandomSideboard.MAX_SWAPS
                 + " swaps per game from the 75)");
         }
+        if (magicdosa.agent.policy.RandomSideboard.MODE == magicdosa.agent.policy.RandomSideboard.Mode.MODEL) {
+            // docs/sideboard-learning.md: the match module's matchup model; refused (thrown) when it is missing or does
+            // not fit, never a silent fall back to random or none
+            var sm = magicdosa.agent.model.SideboardModel.get();
+            System.out.println("agent-core: sideboarding by the matchup model " + sm.metadata().get("model_name")
+                + " (exploring " + magicdosa.agent.policy.RandomSideboard.EXPLORE + " of plans at random, up to "
+                + magicdosa.agent.policy.RandomSideboard.MAX_SWAPS + " swaps)");
+        }
+        if (magicdosa.agent.shadow.SideboardStart.on()) {
+            // the game-start term (mulligan table's way) is part of the model mode and needs the value network
+            if (magicdosa.agent.policy.RandomSideboard.MODE != magicdosa.agent.policy.RandomSideboard.Mode.MODEL
+                    || magicdosa.agent.model.LeafNetwork.get() == null) {
+                throw new IllegalArgumentException("-Dmagicdosa.sideboard.pregame needs -Dmagicdosa.sideboard=model and a"
+                    + " leaf model (-Dmagicdosa.search.leafModel)");
+            }
+            System.out.println("agent-core: sideboarding adds the game-start term (" + magicdosa.agent.shadow.SideboardStart.HANDS
+                + " hands per card and side, weight " + magicdosa.agent.shadow.SideboardStart.WEIGHT + ")");
+        }
         if (magicdosa.agent.search.MatchValue.ON) {
             // docs/match-value.md: match value at the leaves needs a leaf model with the match-result head; never a
             // silent fall back to game value

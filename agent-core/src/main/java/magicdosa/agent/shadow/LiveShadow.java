@@ -119,8 +119,12 @@ public final class LiveShadow implements ShadowGame.Live {
     private final magicdosa.agent.search.SearchConfig searchConfig;
     private final GameRecord rec;
     private final Stats stats = new Stats();
-    /** Random sideboarding's plan for this game (-Dmagicdosa.sideboard=random). */
-    private final magicdosa.agent.policy.RandomSideboard sideboard = new magicdosa.agent.policy.RandomSideboard();
+    /** Sideboarding's plan for this game (-Dmagicdosa.sideboard=random, or model: the match module's matchup model). */
+    private final magicdosa.agent.policy.RandomSideboard sideboard =
+        magicdosa.agent.policy.RandomSideboard.MODE == magicdosa.agent.policy.RandomSideboard.Mode.MODEL
+            ? new magicdosa.agent.policy.RandomSideboard(magicdosa.agent.model.SideboardModel.get()::matchValues,
+                magicdosa.agent.policy.RandomSideboard.EXPLORE, SideboardStart.on() ? SideboardStart::term : null)
+            : new magicdosa.agent.policy.RandomSideboard();
 
     private final Object lock = new Object();
     /** Position of the next message in the game's stream (GameRecord's {@code at}). */
@@ -216,6 +220,9 @@ public final class LiveShadow implements ShadowGame.Live {
             stats.decisions++;
             if (r.getSeat() != viewer) {
                 return withoutShadowLocked(r, "not the shadow's seat");
+            }
+            if (SideboardStart.on()) {
+                SideboardStart.remember(r); // the game-start base and the seat's cards, for sideboarding later
             }
             int turn = r.getObservation().getGame().getTurn();
             firstOfTurn = turn != lastTurn;
@@ -594,12 +601,16 @@ public final class LiveShadow implements ShadowGame.Live {
             return resp;
         }
         if (r.getType() == DecisionType.DECISION_TYPE_SIDEBOARD
-                && magicdosa.agent.policy.RandomSideboard.MODE == magicdosa.agent.policy.RandomSideboard.Mode.RANDOM) {
+                && magicdosa.agent.policy.RandomSideboard.MODE != magicdosa.agent.policy.RandomSideboard.Mode.NONE) {
             // self-play (audit 1214 D1, design 학습·평가 Bo3·사이드보딩): a random plan from the seat's 75, decided by
-            // the model with a uniform prior, not delegated
+            // the model with a uniform prior, not delegated; or (docs/sideboard-learning.md) the matchup model's plan
             DecisionResponse resp = sideboard.decide(r);
             boolean pass = r.getCandidates(resp.getChosen(0)).hasPass();
-            stats.withoutShadow.merge(pass ? "random sideboard: done" : "random sideboard: swap", 1, Integer::sum);
+            String who = magicdosa.agent.policy.RandomSideboard.MODE == magicdosa.agent.policy.RandomSideboard.Mode.RANDOM
+                ? "random sideboard" : sideboard.byModel()
+                ? (sideboard.withStart() ? "model sideboard + game start" : "model sideboard")
+                : "model sideboard (exploring)";
+            stats.withoutShadow.merge(who + (pass ? ": done" : ": swap"), 1, Integer::sum);
             return resp;
         }
         int pick = -1;
