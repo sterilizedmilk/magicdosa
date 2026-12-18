@@ -241,7 +241,10 @@ public final class IsMcts {
                 dealKey = ((long) round << 32) | dealInRound;
                 // only an arm's later simulations of the deal can resume from a copy (another arm parts at the root, a
                 // later round deals anew): the group's last simulation keeps none
-                snapshotsWanted = SNAPSHOT_GROUP > 1 && indexInRound % SNAPSHOT_GROUP < SNAPSHOT_GROUP - 1;
+                // an arm's trailing partial group too: only when the next simulation is this arm's (the round's
+                // queue is by arm) does a later one of the deal follow; otherwise its copies would wait for the round's end
+                snapshotsWanted = SNAPSHOT_GROUP > 1 && indexInRound % SNAPSHOT_GROUP < SNAPSHOT_GROUP - 1
+                    && forced.equals(halving.warmup.isEmpty() ? halving.queue.peek() : halving.warmup.peek());
                 snapshotArm = forced;
                 playSeed = dealSeed ^ 0x706C6179L;
             }
