@@ -51,7 +51,7 @@ import sys
 from pathlib import Path
 from typing import Callable, Dict, List, Optional, Sequence
 
-from . import league
+from . import curse, league
 
 STEPS = ["selfplay", "search-health", "collect", "input-coverage", "train", "export", "register", "alarms-policy", "promotion-run", "benchmark-runs",
          "bench-summary", "alarms", "bench-recheck", "promote", "cycle", "report"]
@@ -408,18 +408,25 @@ class Loop:
         plan = self.play_plan(games, f"selfplay-{self.gen}", self.selfplay_dir(), f"s{self.gen}-",
                               player=self.selfplay_player())
         if mu["mode"] == "single":
+            if curse.on(self.lg):
+                raise StepFailed("league.json selfplay.curse is on, but the self-play plays one deck (mode single)")
             return plan
-        return self.multi_deck(plan, list(mu["decks"]), dict(mu["weights"]), one_jvm=bool(mu["one_jvm"]))
+        return self.multi_deck(plan, list(mu["decks"]), dict(mu["weights"]), one_jvm=bool(mu["one_jvm"]),
+                               curse_on=curse.on(self.lg))
 
     def multi_deck(self, plan: Dict, decks: List[str], weights: Dict[str, float], one_jvm: bool = True,
-                   holdout: bool = False, matches: Optional[int] = None) -> Dict:
+                   holdout: bool = False, matches: Optional[int] = None, curse_on: bool = False) -> Dict:
         """The self-play plan over every matchup of `decks` (2026-12-07), laid out on contiguous match keys of the
         seed block (league.matchup_layout). Side A sits in seat 0 for good (-Dmagicdosa.h2hFixedSeats=true), so side
         A always plays deck0 and side B deck1, and each side's own budget randomization follows its deck
         (league.seat_budget_props; none for the holdout). Processes mode: one unit per seated matchup, `workers` at a
         time. Threads mode with one_jvm: one unit per budget setting (both decks' sides alike: one unit while every
         deck is off) playing its matchups through a schedule file (-Dmagicdosa.h2hSchedule) on `threads` lanes;
-        without one_jvm, the seated-matchup units one at a time, each with min(threads, its matches) lanes."""
+        without one_jvm, the seated-matchup units one at a time, each with min(threads, its matches) lanes.
+        curse_on (self-play only, never the holdout): the curse curriculum (magicdosa.curse); each unit's schedule is
+        then written just before the unit plays, with the curse levels of that moment."""
+        if curse_on and (holdout or not (self.cfg["parallel"]["mode"] == "threads" and one_jvm)):
+            raise StepFailed("the curse curriculum needs a self-play run in threads mode with one_jvm (schedule files)")
         if len(decks) < 2:
             raise StepFailed("loop.selfplay_matchups.decks: mode 'all' needs two decks or more")
         try:
@@ -437,6 +444,7 @@ class Loop:
                   and not p.startswith("-Dmagicdosa.h2hThreads=")]
         out = Path(plan["out"])
         units, decks_of, unit_props, first = [], {}, {}, 0
+        pieces = {} if curse_on else None
         if par["mode"] == "threads" and one_jvm:
             sig = {}
             for d0, d1, _n in groups:
@@ -445,7 +453,7 @@ class Loop:
             for k, budget in enumerate(sig):
                 part = [g for g in groups if self.side_budget(g[0], g[1], holdout) == budget]
                 first = self.mixed_units(part, budget, k, first, self.cfg["selfplay_matchups"].get("units", 1),
-                                         plan["seed"], out, units, decks_of, unit_props)
+                                         plan["seed"], out, units, decks_of, unit_props, pieces)
             jobs = 1
         else:
             for i, (d0, d1, n) in enumerate(groups):
@@ -458,14 +466,15 @@ class Loop:
         return {**plan, "units": units, "props": shared + ["-Dmagicdosa.h2hFixedSeats=true"], "decks": decks_of,
                 "unit_props": unit_props, "matchups": {"decks": decks, "weights": weights, "holdout": holdout,
                                                        "mixed": par["mode"] == "threads" and one_jvm},
-                "jobs": jobs}
+                "jobs": jobs, **({"curse": True, "pieces": pieces} if curse_on else {})}
 
     def mixed_units(self, groups: List, budget: tuple, part: int, first: int, chunks: int, seed: int, out: Path,
-                    units: List, decks_of: Dict, unit_props: Dict) -> int:
+                    units: List, decks_of: Dict, unit_props: Dict, pieces: Optional[Dict] = None) -> int:
         """Appends the one-JVM units of one budget setting from match key `first`: the groups' matches shuffled (the
         lanes take contiguous match ranges, so grouped by matchup one lane would get all of the slow ones) and cut
         into `chunks` units played one after another (a unit that dies loses and replays only its share; audit 1214
-        L1). Returns the next free match key."""
+        L1). Returns the next free match key. With `pieces` (the curse curriculum) a unit's schedule is not written
+        here: its matches go into pieces[name] and prepare_unit writes the file just before the unit plays."""
         sched = [(d0, d1) for d0, d1, c in groups for _ in range(c)]
         random.Random(f"selfplay-schedule:{seed}:{part}").shuffle(sched)
         chunks = max(1, min(int(chunks), len(sched)))
@@ -474,10 +483,14 @@ class Loop:
             piece = sched[done:len(sched) * (i + 1) // chunks]
             done += len(piece)
             name = f"u{len(units)}-mix"
-            f = league.write_schedule(
-                out / f"{name}.schedule.txt", piece, first,
-                float(self.lg.config["selfplay"].get("handicap_share_max", 0.0))) if not self.dry \
-                else str(out / f"{name}.schedule.txt")
+            if pieces is not None:
+                pieces[name] = piece
+                f = str(out / f"{name}.schedule.txt")
+            else:
+                f = league.write_schedule(
+                    out / f"{name}.schedule.txt", piece, first,
+                    float(self.lg.config["selfplay"].get("handicap_share_max", 0.0))) if not self.dry \
+                    else str(out / f"{name}.schedule.txt")
             units.append((name, first, len(piece)))
             decks_of[name] = groups[0][:2]
             unit_props[name] = list(budget) + [
@@ -499,7 +512,7 @@ class Loop:
             sig.setdefault(self.side_budget(d0, d1, mu.get("holdout", False)), []).append((d0, d1, n))
         for k, (budget, part) in enumerate(sig.items()):
             first = self.mixed_units(part, budget, first + k, first, 1, plan["seed"], Path(plan["out"]), units,
-                                     plan["decks"], plan["unit_props"])
+                                     plan["decks"], plan["unit_props"], plan.get("pieces"))
 
     def side_budget(self, d0: str, d1: str, holdout: bool = False) -> tuple:
         """Both sides' budget-randomization properties of a seated matchup (none for the holdout)."""
@@ -607,7 +620,8 @@ class Loop:
             own = plan.setdefault("unit_props", {})[name] = self.matchup_props(
                 d0, d1, matches, plan["matchups"].get("holdout", False))
         java = [self.cfg["java"], f"-Xmx{self.cfg['runner_xmx']}", "-XX:ParallelGCThreads=2", "-Dfile.encoding=UTF-8",
-                f"-Dmagicdosa.agentJvmArgs={self.agent_gc_args()}",
+                f"-Dmagicdosa.agentJvmArgs={self.agent_gc_args()}"
+                + (" -Dmagicdosa.handicapMulligan=true" if plan.get("curse") else ""),
                 f"-Dmagicdosa.agentXmx={self.cfg['agent_xmx']}", "-Dmagicdosa.timing=true",
                 f"-Dmagicdosa.seedLedger={self.cfg['seed_ledger']}",
                 f"-Dmagicdosa.seedBase={plan['seed']}", f"-Dmagicdosa.firstMatch={first}", *plan["props"], *(own or []),
@@ -659,6 +673,8 @@ class Loop:
         detail = {}
         if "matchups" in plan and not self.dry:
             detail["matchups"] = league.selfplay_matchups([self.selfplay_dir()])
+        if plan.get("curse") and not self.dry:
+            detail["curse"] = dict(curse.state(self.lg)["levels"])
         self.mark("selfplay", run=str(self.selfplay_dir()), seed=plan["seed"], player=self.selfplay_player(),
                   matches=sum(u[2] for u in units), games=games, **detail)
 
@@ -701,6 +717,7 @@ class Loop:
         units = list(plan["units"])
         if not self.dry:
             self.lg.save()  # the seed block
+            self.curse_after(plan, units)   # a resumed loop: units that finished before it stopped (recorded once)
         for attempt in range(1, self.cfg["max_unit_tries"] + 1):
             todo = [u for u in units if self.unit_games(out / u[0]) is None or self.agent_died(out / u[0])]
             if self.dry:
@@ -712,12 +729,15 @@ class Loop:
                     d = out / name
                     if d.exists() and not self.dry:
                         self.move_crashed(d)
-                jobs = [self.unit_job(n, f, m, plan) for n, f, m in todo]
-                at_once = plan.get("jobs") or len(jobs)  # multi-deck: more units than workers, in batches
-                for k in range(0, len(jobs), at_once):
+                at_once = plan.get("jobs") or len(todo)  # multi-deck: more units than workers, in batches
+                for k in range(0, len(todo), at_once):
                     if k and self.stopped():
                         raise Stopped(f"STOP during {what}")
-                    self.ex.run(jobs[k:k + at_once])
+                    batch = todo[k:k + at_once]
+                    for name, f, _m in batch:
+                        self.prepare_unit(plan, name, f)
+                    self.ex.run([self.unit_job(n, f, m, plan) for n, f, m in batch])
+                    self.curse_after(plan, batch)
             games = sum(self.unit_games(out / u[0]) or 0 for u in units)
             if self.dry:
                 break
@@ -733,6 +753,37 @@ class Loop:
         if not self.dry:
             self.check_units(out, units, what)
         return units, None if self.dry else games
+
+    def prepare_unit(self, plan: Dict, name: str, first: int) -> None:
+        """The curse curriculum: writes a unit's schedule with the curse levels of now (once: a replayed unit keeps
+        its file, so the same seeds get the same curses)."""
+        piece = (plan.get("pieces") or {}).get(name)
+        f = Path(plan["out"]) / f"{name}.schedule.txt"
+        if piece is None or self.dry or f.exists():
+            return
+        entries = curse.assign(self.lg, piece, plan["seed"], first)
+        try:
+            league.write_schedule(f, entries, first, float(self.lg.config["selfplay"].get("handicap_share_max", 0.0)))
+        except SystemExit as e:   # over selfplay.handicap_share_max: the share cap stays the guard
+            raise StepFailed(f"curse curriculum, unit {name}: {e}")
+        self.lg.save()
+
+    def curse_after(self, plan: Dict, batch: List) -> None:
+        """The curse curriculum after a batch of units: records the cursed games of the finished ones and steps N
+        down where the window says so (league events, state.json curse)."""
+        if not plan.get("curse") or self.dry:
+            return
+        out = Path(plan["out"])
+        for name, _f, _m in batch:
+            d, f = out / name, out / f"{name}.schedule.txt"
+            if f.exists() and self.unit_games(d) is not None and not self.agent_died(d):
+                curse.record(self.lg, curse.unit_games(self.lg, d, f, plan["seed"]), self.gen)
+        changes = curse.decide(self.lg, self.gen)
+        curse.write_markdown(self.lg)   # <root>/curse.md now; progress.md carries the same table from the next report
+        for ch in changes:
+            print(f"{self.gen}: curse {league.deck_stem(ch['opponent'])} N {ch['from']} -> {ch['to']} "
+                  f"({ch['wins']}/{ch['games']} won)")
+        self.lg.save()
 
     def check_units(self, out: Path, units: List, what: str) -> None:
         """Acceptance of self-play and holdout units (direction A5): every unit's summary reports 0 unintended
@@ -867,6 +918,8 @@ class Loop:
                     "--threads", str(self.cfg["train_threads"])]
             if (self.root / "holdout.txt").exists() or self.dry:
                 argv += ["--exclude", str(self.root / "holdout.txt")]
+            if curse.on(self.lg):
+                argv += ["--handicap-train"]   # the cursed games train (train split only), docs/handicap-mulligan.md
             self._run([self.py(*argv, log="train")], "training")
         self.mark("train", out=str(out), train_start=start)
 
@@ -874,7 +927,8 @@ class Loop:
         out = self.train_dir()
         onnx = out / f"{self.gen}.onnx"
         if not onnx.exists():
-            shard = next(iter(sorted(self.selfplay_dir().rglob("*.arrow"))), None)
+            from . import shards as _sh
+            shard = next((q for q in sorted(self.selfplay_dir().rglob("*.arrow")) if not _sh.is_handicap_shard(q)), None)
             if shard is None and not self.dry:
                 raise StepFailed(f"export: no self-play shard under {self.selfplay_dir()}")
             self._run([self.py("-m", "magicdosa.export", "--checkpoint", str(out / "best.pt"), "--shard",

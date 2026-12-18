@@ -510,7 +510,7 @@ class SeatedFake(Fake):
             rows = [r for r in rows if first <= int(r[0]) < first + matches]
             assert len(rows) == matches
             per, lanes = [], {}
-            for m, x, y in rows:
+            for m, x, y, *_n in rows:
                 per.append(f"match s{m}: x1-A in seat 0 ({x} vs {y}); games won x1-A {self.seat0}, x1-B "
                            f"{3 - self.seat0}\n")
                 lanes[(x, y)] = lanes.get((x, y), 0) + 1
@@ -1089,3 +1089,131 @@ def test_protocol_of_python_and_the_frozen_build_must_match(root, tmp_path):
     (root / "league.json").write_text(json.dumps(cfg))
     with pytest.raises(loop.StepFailed, match="frozen build pending-GO: no "):
         loop.Loop(root, executor=Fake(), dry_run=True).run()
+
+
+class CurseFake(SeatedFake):
+    """SeatedFake that also writes, for every cursed match of its schedule, two game shards of each seat in which the
+    Azorius seat wins (magicdosa.curse reads them), and records the schedule it played."""
+
+    def __init__(self, **kw):
+        super().__init__(**kw)
+        self.played = []
+
+    def do_selfplay(self, j):
+        from test_curse import shard
+        code = super().do_selfplay(j)
+        a = j["argv"]
+        sched = [x.split("=", 1)[1] for x in a if x.startswith("-Dmagicdosa.h2hSchedule=")]
+        if not sched:
+            return code
+        out = Path(j["out"])
+        rows = [ln.split() for ln in Path(sched[0]).read_text().splitlines()]
+        self.played.append((out.name, rows))
+        for r in rows:
+            if len(r) == 5 and (r[3] != "0" or r[4] != "0"):
+                az = 0 if r[1] == "AzoriousControl.dck" else 1
+                for seat, side in ((0, "A"), (1, "B")):
+                    for g in (1, 2):
+                        shard(out / f"shards-x1-{side}" / f"s-{r[0]}-g{g}.arrow", f"s-{r[0]}", g, seat,
+                              1.0 if seat == az else 0.0)
+        return code
+
+
+def _curse_league(root, units=4, share_max=0.2):
+    _all_decks(root, units=units)
+    _has_multideck_holdout(root)
+    cfg = json.loads((root / "league.json").read_text())
+    cfg["loop"]["parallel"] = {"mode": "threads", "workers": 1, "threads": 8}
+    cfg["selfplay"] = {"handicap_share_max": share_max, "curse": {"on": True}}
+    (root / "league.json").write_text(json.dumps(cfg))
+
+
+def test_curse_curriculum_steps_n_down_between_units_of_a_self_play_round(root):
+    # user 12-17/12-18: half of Azorius's cross matches curse the opponent's seat with N (start 6); 60% of the last
+    # 30 cursed games at N lowers N by one, decided between the units of the round
+    _curse_league(root)
+    f = CurseFake(seat0=2)
+    lp = loop.Loop(root, executor=f)
+    lp.step_selfplay()
+    sp = [j for k, j in f.calls if k == "selfplay"]
+    assert len(sp) == 4 and all(any("-Dmagicdosa.handicapMulligan=true" in x for x in j["argv"]) for j in sp)
+    first = f.played[0][1]
+    az = [r for r in first if (r[1] == "AzoriousControl.dck") != (r[2] == "AzoriousControl.dck")]
+    cursed = [r for r in az if len(r) == 5]
+    assert cursed and all(len(r) == 3 for r in first if r not in az)          # only Azorius cross matches
+    for r in cursed:   # the opponent's seat takes 6, Azorius's none
+        assert (r[3], r[4]) == (("0", "6") if r[1] == "AzoriousControl.dck" else ("6", "0"))
+    assert abs(len(cursed) - len(az) / 2) <= 3                               # half of them, per opponent rounded
+    lg = league.League(root)
+    st = lg.state["curse"]
+    assert set(st["levels"]) == {"IzzetProwess.dck", "Yawgmoth.dck", "RakdosMidrange.dck"}
+    assert all(n < 6 for n in st["levels"].values())                         # Azorius won every cursed game
+    steps = [e for e in lg.state["events"] if e["event"] == "curse-step"]
+    assert steps and all(e["name"] == "gen1" and e["wins"] == 30 for e in steps)
+    later = {int(r[3]) + int(r[4]) for _u, rows in f.played[1:] for r in rows if len(r) == 5}
+    assert later & {5, 4}                                                    # later units play the lower N
+    state = json.loads((root / "loop" / "gen1" / "state.json").read_text())
+    assert state["steps"]["selfplay"]["curse"] == st["levels"]
+    assert "## Curse curriculum" in (root / "curse.md").read_text(encoding="utf-8")
+    # a rerun of the finished step records nothing twice
+    n = len(st["games"])
+    loop.Loop(root, executor=CurseFake(seat0=2)).curse_after(lp.selfplay_plan(), lp.selfplay_plan()["units"])
+    assert len(league.League(root).state["curse"]["games"]) == n
+    league_report.write(root, root / "no-runs")
+    assert "## Curse curriculum" in (root / "progress.md").read_text(encoding="utf-8")
+
+
+def test_curse_curriculum_trains_on_the_cursed_games(root):
+    _curse_league(root)
+    f = Fake()
+    lp = loop.Loop(root, executor=f, dry_run=True)
+    lp.run(until="train")
+    train = [j for k, j in f.calls if k == "magicdosa.finetune"]
+    assert train and "--handicap-train" in train[0]["argv"]
+
+
+def test_curse_never_reaches_the_holdout_or_promotion_schedules(root, monkeypatch):
+    monkeypatch.setattr(league, "check_holdout", lambda lg, paths: None)
+    _curse_league(root)
+    lg = league.League(root)
+    lg.state["holdout"] = []
+    lg.save()
+    f = CurseFake(seat0=2)
+    lp = loop.Loop(root, executor=f)
+    lp.make_multideck_holdout()
+    hold = [j for k, j in f.calls if k == "selfplay"]
+    assert hold and not any("handicapMulligan" in x for j in hold for x in j["argv"])
+    assert not any(len(r) == 5 for _u, rows in f.played for r in rows)
+    assert "curse" not in league.League(root).state                      # no level touched
+    with pytest.raises(loop.StepFailed, match="threads mode with one_jvm"):
+        lp.multi_deck(lp.play_plan(10, "x", Path(lp.cfg["selfplay_dir"]) / "x", "x-"), FOUR, {}, holdout=True,
+                      curse_on=True)
+    props = league.mix_props(league.League(root), "promo-x", 123)
+    sched = Path(props[0].split("=", 1)[1])
+    assert all(len(ln.split()) == 3 for ln in sched.read_text().splitlines())
+    with pytest.raises(SystemExit, match="measurement"):
+        league.check_full_budget([{"run": "p", "props": ["-Dmagicdosa.agentJvmArgs=-Dmagicdosa.handicapMulligan=true"]}],
+                                 "promotion")
+
+
+def test_curse_over_the_share_cap_stops_the_round(root):
+    _curse_league(root, share_max=0.05)
+    with pytest.raises(loop.StepFailed, match="handicap_share_max"):
+        loop.Loop(root, executor=CurseFake(seat0=2)).step_selfplay()
+
+
+def test_export_takes_a_shard_without_a_handicap(root):
+    import pyarrow as pa
+    import pyarrow.ipc as ipc
+    f = Fake()
+    lp = loop.Loop(root, executor=f)
+    for name, forced in (("a-0-g1.arrow", "0,6"), ("b-0-g1.arrow", "")):
+        t = pa.table({"x": [1]}).replace_schema_metadata({"forced_mulligans": forced})
+        p = lp.selfplay_dir() / "u0" / name
+        p.parent.mkdir(parents=True, exist_ok=True)
+        with ipc.new_file(str(p), t.schema) as w:
+            w.write_table(t)
+    lp.train_dir().mkdir(parents=True)
+    lp.step_export()
+    job = [j for k, j in f.calls if k == "magicdosa.export"][0]
+    assert job["argv"][job["argv"].index("--shard") + 1].endswith("b-0-g1.arrow")

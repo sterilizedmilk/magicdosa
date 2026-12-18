@@ -28,7 +28,7 @@ import re
 from pathlib import Path
 from typing import Dict, List, Optional
 
-from . import league
+from . import curse, league
 
 THROUGHPUT = re.compile(r"^throughput: ([\d.]+) s,", re.M)
 # concurrency the runner states on its throughput line ("1 match at a time on 1 thread", "8 matches at a time on 8
@@ -348,7 +348,8 @@ def write(root: str | Path, runs: str | Path) -> List[Dict]:
     health = search_health.markdown(lg.state.get("search_health", {}),
                                     lg.state.get("search_health_baseline")) if lg.state.get("search_health") else ""
     (lg.root / "progress.md").write_text(markdown(rs) + pregame_section(lg) + calibration_section(lg, runs) + budget_markdown(lg)
-                                       + matchup_markdown(lg) + ("\n" + health if health else ""), encoding="utf-8")
+                                       + matchup_markdown(lg) + curse.markdown(lg) + ("\n" + health if health else ""),
+                                       encoding="utf-8")
     (lg.root / "progress.html").write_text(page(rs), encoding="utf-8")
     return rs
 
