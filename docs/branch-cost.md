@@ -210,7 +210,8 @@ Verdict:
    resuming from kept copies gives the same search as grouping alone (69/69 combo roots, distance 0.000). Per-root time
    is within noise (G3P/G3 0.97 at 1× and 4×), because each kept copy costs about what a resume saves (a 2.6–4.0-step
    prefix). Fewer deals move visit shares 1.5–2× the seed noise, with no loss in answers. Found on the way: search
-   copies lost effects' ability and duration (fixed, 55324263).
+   copies lost effects' ability and duration (fixed, 55324263); puzzle set (363): 13 solved by the baseline, 17 by
+   G3P, no loss.
 
 ## 4. Ways to cut the cost of a branch (b) with expected gain and risk (c)
 
@@ -290,8 +291,14 @@ gave G3's answers on every root with visit-share distance 0.000.
   (19.5% back in the tree) are a measurement artifact of the resumed trace prefix; its search equals G3's.
 - **Cost of fewer deals:** visible but small. Visit shares move about twice the seed noise on combo (0.016 vs 0.008) and
   1.5 times on random (0.027 vs 0.018); answer agreement is within noise. No loss in the sets measured.
-- **Puzzles:** G3P (with the fixes) is running against the puzzle bench's gen1 1× baseline (`puzzle-g3p/a`, `/b`); the
-  baseline build lacks the effect-description fix, so a difference there is not only grouping.
+- **Puzzles (all 363, 1×, against the puzzle bench's gen1 1× baseline):** of the 345 valid in both, the baseline
+  solved 13 and G3P 17 (3 only by the baseline, 7 only by G3P), within the noise of single runs; simulations 138,783
+  vs 136,401, unintended fallbacks and shadow errors 0 in both, no replayed decision differed. Invalid only under G3P:
+  three shadow build gaps (sideboard cards; the bench fixed that after G3P's lanes a and b ran) and one safeguard
+  (PS_RNA1); invalid only in the baseline: one safeguard, one unintended fallback. The baseline build lacks the
+  effect-description fix, so a difference is not only grouping. The puzzle run found a memory leak in the prototype
+  (an arm's copies, including those of a trailing partial group, lived until the halving round ended; PP00 ran a 3 GB
+  heap out); fixed, PP00 then ran to the end (11,838 simulations).
 
 **Reading.** Snapshots work and are exact, but at today's budgets and tree depth they buy no time: the saved prefix
 costs as much as the copies kept for it. They would pay off only with deeper trees per deal (a depth policy such as
