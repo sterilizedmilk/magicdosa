@@ -70,6 +70,16 @@ public interface SearchGame {
      */
     Simulation determinize(SplittableRandom rng);
 
+    /**
+     * Prototype, measurement switch (branch cost 2026-12-18, {@code IsMcts.SNAPSHOT_GROUP}): one simulation of the deal
+     * {@code dealRng} draws, its play's own randomness from {@code playRng}. {@code dealKey} names the deal (the halving
+     * round in the high half): simulations of one deal may resume from a copy an earlier one kept
+     * ({@code IsMcts.SNAPSHOTS}). The default ignores the key.
+     */
+    default Simulation determinize(SplittableRandom dealRng, long dealKey, SplittableRandom playRng) {
+        return determinize(dealRng);
+    }
+
     /** One determinized copy, played once. */
     interface Simulation {
         /**

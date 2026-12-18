@@ -49,6 +49,13 @@ final class EntityIds {
      */
     private long salt;
 
+    /**
+     * Search snapshots (prototype, 2026-12-18): the IDs of the session this game was copied from, by Forge card number;
+     * the first sync issues the cards' IDs in that order (a copy of a copy names objects in the order the first copy
+     * did, so an object made since the first copy still comes after the older ones). Null: the salted order.
+     */
+    Map<Integer, Long> inheritedOrder;
+
     void salt(long salt) {
         this.salt = salt;
     }
@@ -282,7 +289,11 @@ final class EntityIds {
         // Q4: moves found together are issued by ascending previous ID. New objects: the cards a game starts with
         // (protocol 26) in an order that carries no information (orderKey), other new objects (tokens, spell copies)
         // in Forge's creation order
+        Map<Integer, Long> inherited = inheritedOrder;
+        inheritedOrder = null; // the first sync only
         pending.sort(Comparator.comparingLong((Pending p) -> p.prevId() == 0 ? Long.MAX_VALUE : p.prevId())
+            .thenComparingLong((Pending p) -> p.prevId() == 0 && inherited != null
+                ? inherited.getOrDefault(p.forgeId(), Long.MAX_VALUE) : 0)
             .thenComparingInt((Pending p) -> p.prevId() == 0 && initialCard(p.card()) ? 0 : 1)
             .thenComparingLong((Pending p) -> p.prevId() == 0 && initialCard(p.card()) ? orderKey(p.forgeId(), 0) : 0)
             .thenComparingInt(Pending::forgeId));

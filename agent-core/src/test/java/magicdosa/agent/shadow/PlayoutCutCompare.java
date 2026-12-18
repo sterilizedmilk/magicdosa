@@ -116,6 +116,10 @@ public final class PlayoutCutCompare {
                 // candidates folded in the tree
                 magicdosa.agent.search.IsMcts.FORCED_THROUGH = v.flags().contains("f");
                 ForgeSearchGame.SYMMETRIC_IN_TREE = v.flags().contains("s");
+                // branch cost §4.1 prototype: g<k> = an arm's simulations share a deal k at a time, p = resume from snapshots
+                java.util.regex.Matcher gm = java.util.regex.Pattern.compile("g(\\d+)").matcher(v.flags());
+                magicdosa.agent.search.IsMcts.SNAPSHOT_GROUP = gm.find() ? Integer.parseInt(gm.group(1)) : 0;
+                magicdosa.agent.search.IsMcts.SNAPSHOTS = v.flags().contains("p");
                 ForgeSearchGame.TURN_PLAYOUT_MAX_REQUESTS = v.cap();
                 ForgeSearchGame.TURN_PLAYOUT_CUT_QUIET = v.quiet();
                 Map<String, Integer> before = new HashMap<>(shadow.stats().search);

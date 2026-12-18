@@ -428,6 +428,16 @@ public final class ForgeGameSession {
     }
 
     /**
+     * Search snapshots (prototype, 2026-12-18; off unless called): the first IDs this copy's session issues keep the
+     * relative order of {@code from}'s, the session of the game this one was copied from. Call before the first sync.
+     */
+    public void inheritIdOrder(ForgeGameSession from) {
+        Map<Integer, Long> order = new HashMap<>();
+        from.ids.forEachCurrent((c, id) -> order.put(c.getId(), id));
+        ids.inheritedOrder = order;
+    }
+
+    /**
      * Search copy (protocol 49): its observations carry the root request's match clock, frozen (a copy charges no clock).
      */
     public void fixMatchClock(magicdosa.protocol.v1.MatchClockState clock) {

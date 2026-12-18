@@ -1311,6 +1311,11 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
 
     @Override
     public Simulation determinize(SplittableRandom rng) {
+        return determinize(rng, rng);
+    }
+
+    /** {@link #determinize(SplittableRandom)} with the play's randomness drawn from {@code playRng}. */
+    private Simulation determinize(SplittableRandom rng, SplittableRandom playRng) {
         long t0 = magicdosa.agent.Timing.start(); // measurement only
         long tc = SimCost.ON ? System.nanoTime() : 0;
         Game source = anchor == null ? shadow : anchor.game();
@@ -1349,7 +1354,7 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
             long ts = SimCost.ON ? System.nanoTime() : 0;
             int p0 = waiting(source);
             try {
-                return play(copy, chooser, rng);
+                return play(copy, chooser, playRng, null);
             } finally {
                 if (SimCost.ON) {
                     SimCost.simEnd(System.nanoTime() - ts, lastSetupNs);
@@ -1732,7 +1737,7 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
     /** Measurement only ({@link SimCost}): the last simulation's set-up time before its first engine step. */
     private long lastSetupNs;
 
-    private double play(Game copy, Chooser chooser, SplittableRandom rng) {
+    private double play(Game copy, Chooser chooser, SplittableRandom rng, Snapshot from) {
         long playStart = SimCost.ON ? System.nanoTime() : 0;
         Client client = new Client(chooser, rng.split());
         ForgeGameSession s = new ForgeGameSession(copy, matchId, gameNumber, decks, gamesWon.clone(), Set.of(0, 1), client,
@@ -1747,8 +1752,12 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
         s.attachToCopy();
         // the copy's seats know what they know in the shadow (2026-11-29 audit B1): the network values copy requests
         // with the observation the real game would give
+        if (from != null) {
+            s.inheritIdOrder(from.session()); // objects named in the order the kept simulation named them
+        }
         if (INHERIT_KNOWLEDGE) {
-            s.inheritKnowledge(shadowSession);
+            // a resumed simulation (prototype, IsMcts.SNAPSHOTS): what the seats knew in the simulation that kept the copy
+            s.inheritKnowledge(from == null ? shadowSession : from.session());
         }
         // protocol 49: leaves see the root's match clock (the shadow's context holds its turn start's)
         if (root.getObservation().getMatch().hasClock()) {
@@ -1759,6 +1768,9 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
         }
         java.util.Random saved = ForgeRandom.current();
         ForgeRandom.seed(rng.nextLong());
+        if (from != null) {
+            ForgeRandom.restore(from.random()); // prototype (IsMcts.SNAPSHOTS): the kept simulation's draws go on
+        }
         if (SimCost.ON) {
             lastSetupNs = System.nanoTime() - playStart;
             SimCost.resetPending();
@@ -1767,7 +1779,11 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
         try {
             PhaseHandler ph = copy.getPhaseHandler();
             Player me = copy.getRegisteredPlayers().get(rootSeat);
-            int rootTurn = ph.getTurn();
+            int rootTurn = from == null ? ph.getTurn() : from.loopRootTurn();
+            client.loopRootTurn = rootTurn;
+            if (from != null) {
+                from.restore(client); // prototype (IsMcts.SNAPSHOTS): the walk goes on below the root
+            }
             int steps = 0;
             boolean plain = false;
             boolean opponentTurnBegan = false;
@@ -1971,6 +1987,9 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
         int requests;
         int rootTurnAt;
         int rootPhaseAt;
+        /** Prototype ({@link IsMcts#SNAPSHOTS}): the play loop's root turn; the requests traced so far (measurement). */
+        int loopRootTurn;
+        final List<Object[]> traceLog = new ArrayList<>();
         Game copyGame;
         /** {@link LazyHand}: the other seat's hand ledger of this simulation. */
         final LazyHand.Ledger ledger = new LazyHand.Ledger();
@@ -3358,7 +3377,11 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
                 throw e;
             } finally {
                 where = !before && askedRoot ? "root" : turnPlayout && !where.endsWith("-end") ? "playout" : where;
-                t.accept(r, resp == null ? null : delegate ? DecisionResponse.getDefaultInstance() : resp, where, copyGame, session);
+                DecisionResponse traced = resp == null ? null : delegate ? DecisionResponse.getDefaultInstance() : resp;
+                if (chooser instanceof Tape) {
+                    traceLog.add(new Object[] {r, traced, where}); // a snapshot hands the trace its prefix
+                }
+                t.accept(r, traced, where, copyGame, session);
             }
         }
 
@@ -3534,6 +3557,9 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
                     canon = CanonicalKey.node(r);
                 }
                 info = canon.key();
+                if (IsMcts.SNAPSHOTS && Boolean.getBoolean("magicdosa.search.snapshotDebug")) {
+                    SNAPSHOT_DEBUG.putIfAbsent(info, CanonicalKey.nodeMessage(r));
+                }
                 names.clear();
                 names.addAll(canon.candidates());
                 if (canon.outsideRefs() > 0) {
@@ -3667,6 +3693,11 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
                             r.getType().name().replace("DECISION_TYPE_", "") + (chosen.isEmpty() ? "" : " later step"),
                             decisionKind(r, fit, doneAllowed, actions));
                         SimCost.netTime(4, System.nanoTime() - tm); // the measurement's own cost, reported apart
+                    }
+                    if (chooser instanceof Tape tape && !isRoot && chosen.isEmpty()
+                            && r.getType() == DecisionType.DECISION_TYPE_PRIORITY && !chooser.outOfTree() && !playout()
+                            && !turnPlayout && !combatPlayout && !LazyHand.ON && tape.wantsSnapshot(info)) {
+                        tape.pendingSnap = snapshot(this); // prototype (IsMcts.SNAPSHOTS): a later walk may resume here
                     }
                     pick = chooser.choose(new Decision(r.getSeat(), chosen.isEmpty() ? info : info + "|" + chosenKey, actions,
                         !chosen.isEmpty(), priors));
@@ -3848,6 +3879,300 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
      * default, not in SearchRun): below the root, a tree step offers one action per content name.
      */
     public static boolean SYMMETRIC_IN_TREE = Boolean.getBoolean("magicdosa.search.symmetricInTree");
+
+    // ---- prototype: resuming from snapshots (branch cost §4.1, 2026-12-18; IsMcts.SNAPSHOTS, off by default) ----
+
+    /** A tree decision one deal's simulations met, and the copy kept where it was asked (null: none). */
+    private static final class TNode {
+        final Decision d;
+        Snapshot snap;
+        final Map<Integer, TNode> next = new HashMap<>();
+
+        TNode(Decision d) {
+            // without the prior's supplier: it would hold the simulation's whole copy
+            this.d = new Decision(d.seat(), d.infoKey(), d.actions(), d.continuation(), null);
+        }
+    }
+
+    /** One deal's decisions in the tree so far, by the walk's answers. */
+    private static final class DealTrie {
+        TNode root;
+        int snapshots;
+    }
+
+    /** Snapshots one deal keeps at most (memory). */
+    private static final int SNAPSHOTS_PER_DEAL = Integer.getInteger("magicdosa.search.snapshotsPerDeal", 64);
+
+    /** A copy paused at a priority request inside the tree, its session (synced) and the client's state there. */
+    private record Snapshot(Game game, ForgeGameSession session, List<String> path, int rootPathSteps, int treeSteps,
+                            int requests, int rootTurnAt, int rootPhaseAt, int loopRootTurn, List<Object[]> trace,
+                            byte[] forgeRandom) {
+        /** Forge's random as it stood at the kept request: the resumed play goes on with the same draws. */
+        java.util.Random random() {
+            try (java.io.ObjectInputStream in = new java.io.ObjectInputStream(new java.io.ByteArrayInputStream(forgeRandom))) {
+                return (java.util.Random) in.readObject();
+            } catch (java.io.IOException | ClassNotFoundException e) {
+                throw new IllegalStateException(e);
+            }
+        }
+
+        void restore(Client c) {
+            c.askedRoot = true;
+            c.rootChosen = true;
+            c.path.addAll(path);
+            c.rootPathSteps = rootPathSteps;
+            c.treeSteps = treeSteps;
+            c.requests = requests - 1; // the kept request is asked again, and counted again
+            c.rootTurnAt = rootTurnAt;
+            c.rootPhaseAt = rootPhaseAt;
+            c.loopRootTurn = loopRootTurn;
+            c.traceLog.addAll(trace);
+            CopyDecisionTrace t = COPY_DECISION_TRACE;
+            if (t != null) {
+                for (Object[] e : trace) { // the measurement sees the prefix it would have seen
+                    t.accept((DecisionRequest) e[0], (DecisionResponse) e[1], (String) e[2], null, null);
+                }
+            }
+        }
+    }
+
+    private final Map<Long, DealTrie> tries = new HashMap<>();
+    private int trieRound = -1;
+
+    @Override
+    public Simulation determinize(SplittableRandom dealRng, long dealKey, SplittableRandom playRng) {
+        // grouped deals with and without snapshots take the same path (the walk replays the deal's known decisions);
+        // only IsMcts.SNAPSHOTS keeps copies to resume from
+        int round = (int) (dealKey >>> 32);
+        if (round != trieRound) {
+            tries.clear(); // a deal is never drawn again in a later round
+            trieRound = round;
+        }
+        DealTrie trie = tries.computeIfAbsent(dealKey, k -> new DealTrie());
+        return chooser -> resume(trie, dealRng, playRng, chooser);
+    }
+
+    /**
+     * The walk first goes down the deal's decisions already met (the chooser answering as in a full replay); the
+     * simulation then starts from the deepest kept copy on that path, the answers below it replayed by the tape.
+     */
+    private double resume(DealTrie trie, SplittableRandom dealRng, SplittableRandom playRng, Chooser chooser) {
+        List<TNode> visited = new ArrayList<>();
+        List<Integer> picks = new ArrayList<>();
+        for (TNode at = trie.root; at != null && !chooser.outOfTree(); ) {
+            int idx = chooser.choose(at.d);
+            visited.add(at);
+            picks.add(idx);
+            at = at.next.get(idx);
+        }
+        int from = -1;
+        for (int i = 0; i < visited.size(); i++) {
+            if (visited.get(i).snap != null) {
+                from = i;
+            }
+        }
+        Tape tape = new Tape(chooser, trie);
+        int start = Math.max(from, 0);
+        for (int i = start; i < visited.size(); i++) {
+            tape.expected.add(visited.get(i).d);
+            tape.picks.add(picks.get(i));
+        }
+        if (from > 0) {
+            tape.parent = visited.get(from - 1);
+            tape.parentIdx = picks.get(from - 1);
+        }
+        boolean debug = Boolean.getBoolean("magicdosa.search.snapshotDebug");
+        if (from < 0) {
+            count("snapshot: none on the path, replayed from the root " + visited.size());
+            Simulation s = determinize(dealRng, playRng);
+            double v = s.play(tape);
+            if (debug) {
+                System.out.println("snapshot sim " + trieRound + " " + Long.toHexString(trie.hashCode()) + " from -1 picks " + picks + " value " + v + " path " + tape.trail);
+            }
+            return v;
+        }
+        count("snapshot: resumed below the root at tree step " + from);
+        Snapshot snap = visited.get(from).snap;
+        tape.resumed = true;
+        long tc = SimCost.ON ? System.nanoTime() : 0;
+        GameCopier copier = new GameCopier(snap.game()).withStack(true).withSideboards(fromSideboard());
+        Game copy = copier.makeCopy();
+        copy.AI_TIMEOUT = 600;
+        PhaseState.copy(snap.game(), copy, copier);
+        if (copy.getStack().size() != snap.game().getStack().size()) {
+            throw new IllegalStateException("snapshot: stack not copied");
+        }
+        long ts = SimCost.ON ? System.nanoTime() : 0;
+        if (SimCost.ON) {
+            SimCost.sim(ts - tc, 0); // measurement only: the resumed simulation's copy
+        }
+        try {
+            double v = play(copy, tape, playRng, snap);
+            if (debug) {
+                System.out.println("snapshot sim " + trieRound + " " + Long.toHexString(trie.hashCode()) + " from " + from + " picks " + picks + " value " + v + " path " + tape.trail);
+            }
+            return v;
+        } finally {
+            if (SimCost.ON) {
+                SimCost.simEnd(System.nanoTime() - ts, lastSetupNs);
+            }
+        }
+    }
+
+    /** The copy as it stands at the client's request (a priority request inside the tree), for later walks. */
+    private Snapshot snapshot(Client c) {
+        long t0 = System.nanoTime();
+        Game from = c.copyGame;
+        GameCopier copier = new GameCopier(from).withStack(true).withSideboards(fromSideboard());
+        Game g = copier.makeCopy();
+        g.AI_TIMEOUT = 600;
+        PhaseState.copy(from, g, copier);
+        if (g.getStack().size() != from.getStack().size()) {
+            throw new IllegalStateException("snapshot: stack not copied");
+        }
+        ForgeGameSession s = new ForgeGameSession(g, matchId, gameNumber, decks, gamesWon.clone(), Set.of(0, 1), NO_CLIENT,
+            keys, LogSink.DISCARD, Mode.MODE_TRAINING, 0L);
+        s.recordProtocol(c.session.recordProtocol());
+        s.attachToCopy();
+        s.inheritIdOrder(c.session);
+        if (INHERIT_KNOWLEDGE) {
+            s.inheritKnowledge(c.session);
+        }
+        if (root.getObservation().getMatch().hasClock()) {
+            s.fixMatchClock(root.getObservation().getMatch().getClock());
+        }
+        s.observe(rootSeat); // takes in what it inherited, so a copy of this copy can inherit it in turn
+        count("snapshot: taken");
+        SNAPSHOT_NANOS.add(System.nanoTime() - t0);
+        java.io.ByteArrayOutputStream random = new java.io.ByteArrayOutputStream();
+        try (java.io.ObjectOutputStream out = new java.io.ObjectOutputStream(random)) {
+            out.writeObject(ForgeRandom.current());
+        } catch (java.io.IOException e) {
+            throw new IllegalStateException(e);
+        }
+        return new Snapshot(g, s, List.copyOf(c.path), c.rootPathSteps, c.treeSteps, c.requests, c.rootTurnAt,
+            c.rootPhaseAt, c.loopRootTurn, List.copyOf(c.traceLog), random.toByteArray());
+    }
+
+    /** Diagnosis only (-Dmagicdosa.search.snapshotDebug): each node key's canonical message. */
+    private static final Map<String, com.google.protobuf.Message> SNAPSHOT_DEBUG = new java.util.concurrent.ConcurrentHashMap<>();
+
+    /** Measurement only: time spent taking snapshots (prototype). */
+    public static final java.util.concurrent.atomic.LongAdder SNAPSHOT_NANOS = new java.util.concurrent.atomic.LongAdder();
+
+    private static final magicdosa.adapter.forge.DecisionClient NO_CLIENT = new magicdosa.adapter.forge.DecisionClient() {
+        @Override
+        public magicdosa.protocol.v1.HelloReply hello(magicdosa.protocol.v1.Hello hello) {
+            throw new IllegalStateException("a snapshot's session never plays");
+        }
+
+        @Override
+        public void send(magicdosa.protocol.v1.AdapterMessage message) {
+        }
+
+        @Override
+        public DecisionResponse decide(DecisionRequest request) {
+            throw new IllegalStateException("a snapshot's session never plays");
+        }
+    };
+
+    /**
+     * The chooser of a simulation of a kept deal: answers the decisions the walk already took (the replayed part) from
+     * the tape, the rest from the walk; records the deal's decisions in its trie and attaches the snapshots taken.
+     */
+    private final class Tape implements Chooser {
+        final Chooser real;
+        final DealTrie trie;
+        final List<Decision> expected = new ArrayList<>();
+        final List<Integer> picks = new ArrayList<>();
+        int pos;
+        TNode parent;
+        int parentIdx;
+        Snapshot pendingSnap;
+        /** Diagnosis: the simulation started from a kept copy. */
+        boolean resumed;
+        /** Diagnosis: every answer this simulation's chooser gave after the virtual walk. */
+        final List<String> trail = new ArrayList<>();
+
+        Tape(Chooser real, DealTrie trie) {
+            this.real = real;
+            this.trie = trie;
+        }
+
+        boolean replaying() {
+            return pos < picks.size();
+        }
+
+        private TNode target() {
+            return parent == null ? trie.root : parent.next.get(parentIdx);
+        }
+
+        /** Whether the decision about to be asked has no copy kept yet (and the deal may keep one more). */
+        boolean wantsSnapshot(String info) {
+            TNode n = target();
+            return IsMcts.SNAPSHOTS && trie.snapshots < SNAPSHOTS_PER_DEAL && (n == null || n.snap == null || !n.d.infoKey().equals(info));
+        }
+
+        @Override
+        public int choose(Decision d) {
+            boolean inTree = replaying() || !real.outOfTree();
+            int idx;
+            if (replaying()) {
+                Decision e = expected.get(pos);
+                if (!e.infoKey().equals(d.infoKey()) || !e.actions().equals(d.actions())) {
+                    count("problem: snapshot: a replayed decision differs");
+                    if (Boolean.getBoolean("magicdosa.search.snapshotDebug")) {
+                        System.out.println("snapshot debug: replay " + pos + "/" + picks.size() + (resumed ? " resumed" : " from the root")
+                            + "\n  kept " + e.infoKey() + " " + e.actions() + "\n  now  " + d.infoKey() + " " + d.actions());
+                        com.google.protobuf.Message k = SNAPSHOT_DEBUG.get(e.infoKey().split("\\|")[0]);
+                        com.google.protobuf.Message n = SNAPSHOT_DEBUG.get(d.infoKey().split("\\|")[0]);
+                        if (k != null && n != null) {
+                            System.out.println("  diff " + magicdosa.agent.shadow.Fingerprint.diff(k, n).stream().limit(12).toList());
+                        }
+                    }
+                    throw new IllegalStateException("snapshot: a replayed decision differs");
+                }
+                idx = picks.get(pos++);
+            } else {
+                idx = real.choose(d);
+            }
+            if (Boolean.getBoolean("magicdosa.search.snapshotDebug")) {
+                trail.add(idx + (inTree ? "" : "o"));
+            }
+            if (inTree) {
+                TNode n = target();
+                if (n == null || !n.d.infoKey().equals(d.infoKey()) || !n.d.actions().equals(d.actions())) {
+                    if (n != null) {
+                        count("snapshot: the deal's decisions branch anew (another realisation)");
+                    }
+                    n = new TNode(d);
+                    if (parent == null) {
+                        trie.root = n;
+                    } else {
+                        parent.next.put(parentIdx, n);
+                    }
+                }
+                if (pendingSnap != null && n.snap == null) {
+                    n.snap = pendingSnap;
+                    trie.snapshots++;
+                }
+                pendingSnap = null;
+                parent = n;
+                parentIdx = idx;
+            }
+            return idx;
+        }
+
+        @Override
+        public boolean outOfTree() {
+            return !replaying() && real.outOfTree();
+        }
+
+        @Override
+        public void leafPriors(float[] priors) {
+            real.leafPriors(priors);
+        }
+    }
 
     public static boolean forced(DecisionRequest r) {
         if (r.getCandidatesCount() != 1) {

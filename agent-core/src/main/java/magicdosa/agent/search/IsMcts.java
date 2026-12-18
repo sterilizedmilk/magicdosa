@@ -224,6 +224,8 @@ public final class IsMcts {
             SplittableRandom simRng = rng.split();
             out.iterations++;
             SplittableRandom dealRng = simRng.split(); // independent deals: the same split as before common deals
+            long dealKey = -1;
+            long playSeed = 0;
             if (commonDeals) {
                 int round = halving.round - 1;
                 if (round != dealRound) {
@@ -231,12 +233,19 @@ public final class IsMcts {
                     dealRound = round;
                 }
                 int indexInRound = dealIndex.merge(forced, 1, Integer::sum) - 1;
-                dealRng = new SplittableRandom(seed ^ 0x436F6D6D6F6EL ^ ((long) round * 0x9E3779B97F4A7C15L)
-                    ^ ((long) indexInRound * 0xBF58476D1CE4E5B9L));
+                // prototype (SNAPSHOT_GROUP): an arm's consecutive simulations share a deal, SNAPSHOT_GROUP of them each
+                int dealInRound = SNAPSHOT_GROUP > 1 ? indexInRound / SNAPSHOT_GROUP : indexInRound;
+                long dealSeed = seed ^ 0x436F6D6D6F6EL ^ ((long) round * 0x9E3779B97F4A7C15L)
+                    ^ ((long) dealInRound * 0xBF58476D1CE4E5B9L);
+                dealRng = new SplittableRandom(dealSeed);
+                dealKey = ((long) round << 32) | dealInRound;
+                playSeed = dealSeed ^ 0x706C6179L;
             }
             SearchGame.Simulation sim;
             try {
-                sim = game.determinize(dealRng);
+                // prototype (SNAPSHOT_GROUP): the play's randomness is the deal's (as with common deals), drawn apart
+                sim = dealKey >= 0 && SNAPSHOT_GROUP > 1 ? game.determinize(dealRng, dealKey, new SplittableRandom(playSeed))
+                    : game.determinize(dealRng);
             } catch (RuntimeException e) {
                 out.failure("determinize: " + e);
                 continue;
@@ -898,6 +907,20 @@ public final class IsMcts {
      * default, not in SearchRun): a tree decision with a single distinct action makes no node and does not end the walk.
      */
     public static boolean FORCED_THROUGH = Boolean.getBoolean("magicdosa.search.forcedThrough");
+
+    /**
+     * Prototype, measurement switch (branch cost §4.1, 2026-12-18, {@code -Dmagicdosa.search.snapshotGroup=k}; 0 off,
+     * not in SearchRun): with common deals, an arm's simulations share a deal k at a time (fewer deals) and its play's
+     * randomness (as the arms' simulations of one deal already do).
+     */
+    public static int SNAPSHOT_GROUP = Integer.getInteger("magicdosa.search.snapshotGroup", 0);
+
+    /**
+     * Prototype, measurement switch ({@code -Dmagicdosa.search.snapshots=true}, with {@link #SNAPSHOT_GROUP}): a
+     * simulation of a deal resumes from the deepest copy an earlier simulation of that deal kept on the path the walk
+     * takes, instead of replaying the path from the root.
+     */
+    public static boolean SNAPSHOTS = Boolean.getBoolean("magicdosa.search.snapshots");
 
     private final class Walk implements SearchGame.Chooser {
         private final Node root;
