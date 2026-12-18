@@ -123,6 +123,94 @@ def concat(tables: Sequence[pa.Table], consume: bool = False) -> pa.Table:
     return pa.Table.from_arrays(columns, schema=pa.schema(fields, metadata=meta))
 
 
+def concat_streamed(count: int, read, on_table=None) -> pa.Table:
+    """The tables read(0) .. read(count - 1) as one single-chunk table, equal to concat() of the same tables restricted to
+    the columns every one of them carries, without ever holding more than one of them: pass 1 reads each table for its
+    column set, list lengths and `on_table(i, table)`, pass 2 reads it again and copies its values into buffers sized by
+    pass 1 (file-backed through MAGICDOSA_CONCAT_SCRATCH when the column is large, see _values_buffer). Decoded shards
+    are about 20 times their file size, so holding all of them cost 23 GB of commit for a 1.2 GB buffer (12-18)."""
+    if count == 0:
+        raise ValueError("no tables to concatenate")
+    import pyarrow.compute as pc
+    names, types, bad = None, {}, set()
+    totals: Dict[str, int] = {}
+    rows = 0
+    meta = None
+    feature = None
+    for i in range(count):
+        t = read(i)
+        if names is None:
+            names, meta = list(t.column_names), t.schema.metadata
+        else:
+            names = [n for n in names if n in t.column_names]
+        fn = [shards.feature_names(t, g) for g in ("global", "token", "candidate")]
+        if feature is None:
+            feature = fn
+        elif fn != feature:
+            raise shards.VersionMismatch("feature names differ between imitation shards")
+        for f in t.schema:
+            if types.setdefault(f.name, f.type) != f.type:
+                bad.add(f.name)
+        for n in t.column_names:
+            col = t.column(n)
+            if pa.types.is_list(col.type) or pa.types.is_large_list(col.type):
+                if col.null_count:
+                    raise pa.ArrowInvalid("a list column of a shard has null rows")
+                totals[n] = totals.get(n, 0) + sum(int(c.offsets[-1].as_py() - c.offsets[0].as_py()) for c in col.chunks)
+        rows += t.num_rows
+        if on_table is not None:
+            on_table(i, t)
+        del t
+    for n in names:
+        if n in bad:
+            raise pa.ArrowInvalid(f"column {n} has different types between shards")
+    first = read(0)
+    fields = {f.name: f for f in first.schema}
+    del first
+    flats, offsets, pieces = {}, {}, {n: [] for n in names}
+    for n in names:
+        ty = types[n]
+        if pa.types.is_list(ty) or pa.types.is_large_list(ty):
+            vt = ty.value_type
+            if not (pa.types.is_integer(vt) or pa.types.is_floating(vt)):
+                raise pa.ArrowInvalid(f"list column {n} holds {vt}: only numeric lists are streamed")
+            flats[n] = _values_buffer(totals[n], vt.to_pandas_dtype())
+            offsets[n] = np.zeros(rows + 1, dtype=np.int64)
+    row_pos, val_pos = 0, {n: 0 for n in flats}
+    for i in range(count):
+        t = read(i)
+        for n in names:
+            col = t.column(n)
+            if n not in flats:
+                pieces[n].extend(col.chunks)
+                continue
+            rpos = row_pos
+            for c in col.chunks:
+                lens = np.diff(c.offsets.to_numpy())
+                offsets[n][rpos + 1:rpos + 1 + len(lens)] = val_pos[n] + np.cumsum(lens, dtype=np.int64)
+                v = c.flatten().to_numpy(zero_copy_only=False)
+                flats[n][val_pos[n]:val_pos[n] + len(v)] = v
+                val_pos[n] += len(v)
+                rpos += len(lens)
+        row_pos += t.num_rows
+        del t
+    out_fields, columns = [], []
+    for n in names:
+        ty = types[n]
+        if n in flats:
+            col = pa.LargeListArray.from_arrays(pa.array(offsets[n]), pa.array(flats[n], type=ty.value_type),
+                                                type=pa.large_list(fields[n].type.value_field))
+            offsets[n] = flats[n] = None
+        elif pieces[n]:
+            col = pa.concat_arrays(pieces[n])
+        else:
+            col = pa.array([], type=ty)
+        pieces[n] = None
+        out_fields.append(pa.field(n, col.type, fields[n].nullable))
+        columns.append(pa.chunked_array([col]))
+    return pa.Table.from_arrays(columns, schema=pa.schema(out_fields, metadata=meta))
+
+
 def _values_buffer(n: int, dtype) -> np.ndarray:
     """The array a combined column's values are copied into. A column of more than MAGICDOSA_CONCAT_MMAP_MIN bytes
     (default 1 GiB) goes to a file under MAGICDOSA_CONCAT_SCRATCH when that is set: a mapped file is not charged to the

@@ -434,3 +434,30 @@ def test_evaluate_logs_policy_and_both_target_entropies_per_decision_type(table,
     assert any(abs(v["target_entropy_unmixed"] - v["target_entropy_mixed"]) > 1e-6 for v in per.values())
     import json
     json.dumps(res["entropy_per_type"])   # logged as JSON
+
+
+def test_streamed_concat_equals_the_all_in_memory_concat(tmp_path):
+    """12-18: finetune.load reads one game at a time (two passes); its table, matchup labels, game indices and data mix
+    equal those of the old read-everything-then-concat path, also when a shard lacks a column the others carry."""
+    from magicdosa import finetune, imitation, shards
+    table = shards.read_shard(SAMPLE)
+    paths = []
+    for i in range(5):
+        t = table
+        if i == 2:   # a shard from before some column: it is dropped for everyone, like before
+            t = table.drop_columns(["search_horizon"] if "search_horizon" in table.column_names else [table.column_names[-1]])
+        paths.append(write(t, tmp_path / f"g{i}.arrow"))
+    olds = [shards.read_shard(p) for p in paths]
+    common = [c for c in olds[0].column_names if all(c in t.column_names for t in olds)]
+    want = imitation.concat([t.select(common) for t in olds], consume=True)
+    mix, matchups, games, keys = {}, [], [], []
+    got = finetune.load(paths, [], mix, matchups, games, keys, [tmp_path])
+    assert got.schema.equals(want.schema, check_metadata=True)
+    for name in want.column_names:   # Table.equals reads NaN as different from NaN
+        a, b = got.column(name), want.column(name)
+        assert a.type == b.type and a.num_chunks == b.num_chunks == 1, name
+        assert a.equals(b) or a.to_pylist() == pytest.approx(b.to_pylist(), nan_ok=True) \
+            or str(a.to_pylist()) == str(b.to_pylist()), name
+    assert games == [i for i in range(5) for _ in range(table.num_rows)]
+    assert len(matchups) == len(keys) == got.num_rows == 5 * table.num_rows
+    assert sum(mix.values()) == 5
