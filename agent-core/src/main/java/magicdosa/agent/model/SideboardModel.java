@@ -49,6 +49,7 @@ public final class SideboardModel implements AutoCloseable {
         this.vocab = vocab;
         this.cards = vocab.size(Vocab.Kind.CARD);
         try {
+            OrtNative.prepare(); // one fixed native folder, not a temporary folder per JVM (docs/inference.md)
             env = OrtEnvironment.getEnvironment();
             OrtSession.SessionOptions o = new OrtSession.SessionOptions();
             o.setIntraOpNumThreads(1);

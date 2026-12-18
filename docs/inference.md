@@ -30,6 +30,42 @@ than the one the JDK loads at startup (Corretto 17 ships 14.16, the jdk20 here 1
 1.31.1 crashes inside `msvcp140.dll` when the environment is created, 1.21.1 and 1.22.0 exit at load. 1.17.3 cannot
 read the model (IR version 10, it reads up to 9). A JDK that ships a 14.40+ runtime would allow a newer release.
 
+## Native libraries (one fixed folder, 2026-12-18)
+
+Without `onnxruntime.native.path`, ONNX Runtime's Java loader extracts its DLLs into a fresh `onnxruntime-java<number>`
+folder in the system temporary directory at every JVM start, then tries to delete it. On Windows a loaded DLL cannot be
+deleted (not at exit either), so each JVM left about 11 MB behind: from 12-12 to 12-18, 2,962 folders (33 GB) filled the
+system drive and Java stopped starting.
+
+`OrtNative.prepare()` runs before the first `OrtEnvironment.getEnvironment()` (`OnnxEvaluator`, `SideboardModel`):
+- It extracts `onnxruntime` and `onnxruntime4j_jni` from the jar once into `<base>/<platform>-<hash>/` (hash of the
+  libraries' bytes, so a new ONNX Runtime release gets its own folder) and sets `onnxruntime.native.path` to it. The
+  loader then extracts nothing, and its temporary folder stays empty and is deleted.
+- Many JVMs may start at once: each writes a private `.part` file and moves it into place atomically; a library already
+  there is used and never replaced (another JVM may have it loaded).
+- It deletes leftover `onnxruntime-java*` folders in the temporary directory last modified more than an hour ago (older
+  builds keep leaking until they are rebuilt). A folder whose DLL a running JVM still holds cannot be deleted and is
+  skipped.
+- If anything fails it prints one line and leaves the property unset: ONNX Runtime loads as before.
+
+Properties (all optional):
+
+| property | default | meaning |
+| --- | --- | --- |
+| `magicdosa.ortNativeDir` | `<java.io.tmpdir>/magicdosa-ort-native` | base folder of the fixed native folders |
+| `magicdosa.ortTempCleanup` | `true` | delete leftover loader folders older than an hour |
+| `onnxruntime.native.path` | unset | set by hand: used as given, nothing extracted |
+
+Chain scripts and runner start options need nothing: the default needs no setting and costs one 11 MB folder per ONNX
+Runtime release. To keep it off the system drive, add `-Dmagicdosa.ortNativeDir=<a folder on the data drive>` to the
+runner's `jvm.args` (or the agent-core command line). The runner forwards both `magicdosa.ort*` properties to the
+agent-core JVMs it spawns (`AgentConnection`); `AllPairings` forwards every `magicdosa.*` property to its workers.
+`freeze-build.sh` copies class folders only, and the jar comes from the Maven repository, so frozen builds from this
+commit on behave the same; frozen builds from before it still leak until rebuilt, and the cleanup of the first newer
+JVM removes their old folders.
+`OrtNativeTest` starts child JVMs with a private `java.io.tmpdir`: with `prepare` no loader folder is left and a second
+JVM reuses the first one's folder; without it (the control, Windows only) one folder is left.
+
 ## Search with a leaf network (an option; the phase-3 gate stays network-free)
 
 `ForgeSearchGame.withNetworkLeaf`: a simulation stops at the decision where the walk leaves the tree (the expanded

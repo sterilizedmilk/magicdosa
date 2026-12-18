@@ -47,6 +47,7 @@ public final class OnnxEvaluator implements Evaluator {
     public OnnxEvaluator(Path model, Encoder encoder) {
         this.encoder = encoder;
         try {
+            OrtNative.prepare(); // one fixed native folder, not a temporary folder per JVM (docs/inference.md)
             env = OrtEnvironment.getEnvironment();
             OrtSession.SessionOptions o = new OrtSession.SessionOptions();
             o.setIntraOpNumThreads(1); // parallelism is by process (2026-11-11), and one thread keeps answers fixed
