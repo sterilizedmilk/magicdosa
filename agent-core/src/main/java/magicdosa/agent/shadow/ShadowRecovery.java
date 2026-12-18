@@ -306,10 +306,20 @@ final class ShadowRecovery {
         }
     }
 
+    /**
+     * Puzzle benchmark only ({@code docs/puzzle-bench.md}): builds the shadow's game for a snapshot in place of the
+     * snapshot builder and its belief sample (a puzzle starts mid-turn, which a turn-start snapshot cannot express; the
+     * benchmark builds the puzzle again, with the real game's entity IDs). Null in every other run.
+     */
+    public static volatile java.util.function.Function<TurnStartSnapshot, SnapshotBuilder.Result> BENCH_BUILD;
+
     private void rebuildTimed(GameRecord.Snapshot snap) {
         TurnStartSnapshot s = snap.snapshot();
         PrivilegedRecord hidden = shadowGame.rec.privilegedAt(s.getSeq());
-        if (shadowGame.beliefSamples) {
+        java.util.function.Function<TurnStartSnapshot, SnapshotBuilder.Result> bench = BENCH_BUILD;
+        if (bench != null) {
+            hidden = PrivilegedRecord.newBuilder().setSeq(s.getSeq()).setSeat(shadowGame.viewer).build();
+        } else if (shadowGame.beliefSamples) {
             // cards from outside the game (a companion: in the command zone, or put into hand from there) are not
             // part of the 60
             Map<Integer, Set<String>> outside = new java.util.HashMap<>();
@@ -374,7 +384,7 @@ final class ShadowRecovery {
             }
         }
         SnapshotBuilder builder = new SnapshotBuilder(shadowGame.keys);
-        SnapshotBuilder.Result built = builder.build(s, hidden.getPrivileged(), nextId, id -> {
+        SnapshotBuilder.Result built = bench != null ? bench.apply(s) : builder.build(s, hidden.getPrivileged(), nextId, id -> {
             long first = id;
             while (prev.containsKey(first)) {
                 first = prev.get(first);

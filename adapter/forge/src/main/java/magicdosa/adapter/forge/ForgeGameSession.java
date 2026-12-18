@@ -326,6 +326,14 @@ public final class ForgeGameSession {
     }
 
     /**
+     * Puzzle benchmark ({@code docs/puzzle-bench.md}): a game set up mid-turn sends its start snapshot now, after
+     * {@link #start} and before its loop runs (otherwise the first request takes it, after what the other seat did first).
+     */
+    public void snapshotNow() {
+        zoneSync.snapshot();
+    }
+
+    /**
      * Search (agent-core, phase 3): this session translates a copy of a game made for one simulation. No handshake and
      * no log; both seats' requests go to the session's client (the search's tree-lookup client).
      */
