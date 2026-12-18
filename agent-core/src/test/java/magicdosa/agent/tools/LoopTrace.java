@@ -50,6 +50,11 @@ public final class LoopTrace implements ForgeSearchGame.CopyDecisionTrace {
     private final Map<String, int[]> lap = new TreeMap<>();
     private String firstReturn = "-";
     private String lastWhere = "-";
+    /** Property loopTrace.passPrior: the policy head's pass prior at each root-seat priority (stack empty or not). */
+    private static final boolean PASS_PRIOR = Boolean.getBoolean("loopTrace.passPrior");
+    private final List<String> passPriors = new ArrayList<>();
+    private Game copyAt;
+    private ForgeGameSession sessionAt;
 
     public LoopTrace(int seat) {
         this.seat = seat;
@@ -142,6 +147,8 @@ public final class LoopTrace implements ForgeSearchGame.CopyDecisionTrace {
     @Override
     public synchronized void accept(DecisionRequest r, DecisionResponse resp, String where, Game copy, ForgeGameSession session) {
         if (where.equals("root")) {
+            copyAt = copy;
+            sessionAt = session;
             reset(r, resp);
             return;
         }
@@ -180,6 +187,7 @@ public final class LoopTrace implements ForgeSearchGame.CopyDecisionTrace {
         if (r.getSeat() != seat || resp == null || r.getCandidatesCount() == 0) {
             return;
         }
+        passPrior(r, where, copy, session);
         if (firstReturn.equals("-")) {
             lap.computeIfAbsent(r.getType().name().replace("DECISION_TYPE_", ""), k -> new int[4])[
                 resp.getChosenCount() == 0 ? 3 : switch (kind(r)) {
@@ -210,6 +218,28 @@ public final class LoopTrace implements ForgeSearchGame.CopyDecisionTrace {
             label(r, want), pc, pw, returnsAll));
     }
 
+    /** E/S: stack empty or not; L/-: a candidate goes on with the loop; r/t/p: root, tree, playout. */
+    private void passPrior(DecisionRequest r, String where, Game copy, ForgeGameSession session) {
+        if (!PASS_PRIOR || r.getType() != DecisionType.DECISION_TYPE_PRIORITY) {
+            return;
+        }
+        int pass = -1;
+        for (int i = 0; i < r.getCandidatesCount(); i++) {
+            pass = r.getCandidates(i).hasPass() ? i : pass;
+        }
+        if (pass < 0 || r.getCandidatesCount() < 2) {
+            return;
+        }
+        try {
+            float[] priors = magicdosa.agent.model.LeafNetwork.get()
+                .evaluate(magicdosa.agent.search.CombatFeatures.attach(r, copy, session)).priors();
+            passPriors.add(String.format(java.util.Locale.ROOT, "%s%s%s:%.3f", r.getObservation().getStackCount() == 0 ? "E" : "S",
+                LoopScript.continues(r) >= 0 ? "L" : "-", where.substring(0, 1), priors[pass]));
+        } catch (RuntimeException e) {
+            // no prior
+        }
+    }
+
     private void reset(DecisionRequest r, DecisionResponse resp) {
         on = true;
         familiars = familiarsOnBattlefield(r);
@@ -221,6 +251,7 @@ public final class LoopTrace implements ForgeSearchGame.CopyDecisionTrace {
         lap.clear();
         firstReturn = "-";
         lastWhere = "-";
+        passPriors.clear();
         script = new LoopScript(seat, 1 << 20, new ForgeSearchGame.Line(1));
         int go = LoopScript.continues(r);
         List<Integer> c = resp == null ? List.of() : resp.getChosenList();
@@ -229,6 +260,9 @@ public final class LoopTrace implements ForgeSearchGame.CopyDecisionTrace {
             arm = "other-activate";
         }
         script.apply(r); // the root itself, so the script's own counts start there
+        if (copyAt != null) {
+            passPrior(r, "root", copyAt, sessionAt);
+        }
     }
 
     /** The finished simulation, as one tab-separated row; the next one starts at its root. */
@@ -240,8 +274,9 @@ public final class LoopTrace implements ForgeSearchGame.CopyDecisionTrace {
         StringBuilder l = new StringBuilder();
         lap.forEach((k, x) -> l.append(k).append(':').append(x[0]).append('/').append(x[1]).append('/').append(x[2]).append('/')
             .append(x[3]).append(';'));
-        return String.format(java.util.Locale.ROOT, "%s\t%.5f\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%s\t%s\t%s\t%s", arm, value,
+        return String.format(java.util.Locale.ROOT, "%s\t%.5f\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%s\t%s\t%s\t%s\t%s", arm, value,
             treeSteps, treeRequests, playoutRequests, returnsTree, returnsAll, strictTree, strictAll, oppLifeRoot, oppLifeMin,
-            firstReturn, lastWhere, deviations.isEmpty() ? "-" : String.join(";", deviations), l.length() == 0 ? "-" : l);
+            firstReturn, lastWhere, deviations.isEmpty() ? "-" : String.join(";", deviations), l.length() == 0 ? "-" : l,
+            passPriors.isEmpty() ? "-" : String.join(",", passPriors));
     }
 }
