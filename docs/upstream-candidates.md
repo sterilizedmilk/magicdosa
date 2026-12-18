@@ -635,3 +635,21 @@ Root-cause analysis of every entry (Forge file:line, minimal repro, scope, fix o
   it stacked. Test: `ShadowScenarioTest.theOtherSeatsSolitudeTriggerWithNoTargetIsStacked`.
 - **Fix upstream:** `prepareSingleSa` (or `doTrigger` for a mandatory trigger) should accept zero targets when every
   targeting part allows it.
+
+## 34. Cost adjustment asks the player to choose (emerge, offering): a castability query becomes a decision (2026-12-19)
+
+- **What:** `CostAdjustment.adjust` is both the cost calculation and part of paying it. For emerge
+  (`adjustCostByEmerge`) and offering it calls `p.getController().choosePermanentsToSacrifice(...)` to pick the
+  creature whose mana value reduces the cost. Any code that only wants to know what a spell would cost (a "can this
+  be cast now" check) therefore makes the player choose.
+- **Effect here:** the puzzle bench (`docs/puzzle-bench.md`, 12-18) found it on three Forge puzzles with an emerge card
+  in hand (PS_AKH1, PS_AKH3: Elder Deep-Fiend / Mockery of Nature; PS_HOU7: Elder Deep-Fiend). Building an
+  observation computes the potential casts (`ForgeGameSession.potentialCasts` -> `ManaPayments.payableNow` ->
+  `CostAdjustment.adjust`); emerge asks `AgentPlayerController.answerChoosePermanentsToSacrifice`, which asks agent-core,
+  whose request needs an observation, which computes the potential casts again: a StackOverflowError. None of the
+  four training decks has emerge or offering, so no training or gate game has hit it.
+- **Our side (not fixed yet; the fix belongs to the adapter session):** inside `checkingCosts` the delve callbacks
+  already answer without asking (largest reduction); the emerge / offering sacrifice choice should do the same
+  (assume the largest reduction among `validTargets`, report nothing).
+- **Fix upstream:** separate the cost query from the payment: a `CostAdjustment.adjust` variant (or a flag) that
+  assumes the best sacrifice without asking, used by `canPlay` / cost previews, with the choice made only while paying.
