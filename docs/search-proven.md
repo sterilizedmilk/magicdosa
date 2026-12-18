@@ -155,6 +155,40 @@ counts how many searches were own-draw-only and the root visits the previous tre
 bridge), so it needs a game run; the next step is a small run with it on (no default change), then option A behind its
 own switch if the counts are worth it.
 
+## 7. After the loop-find diagnosis (metrics/loop-find-1218/REPORT.md, 12-18)
+
+What it changes here:
+- The loop runs mostly in the playout, not in the tree: the Familiar returns in 5-10% of loop-arm simulations inside
+  the tree, 51% (today's cut) / 75% (no cap) with the playout; the opponent reaches 0 in 7% / 11%. Those wins already
+  enter the mean as value 1. A rule that only re-ranks arms by "every simulation won" (sections 2, 3.2) cannot use them:
+  no arm is won in every deal.
+- What could use them is a **solver backup at the seat's own tree nodes**: today a node's value is the mean over all its
+  children, so a loop arm is pulled down by the simulations that sacrificed the wrong creature (Viscera Seer, Carrion
+  Feeder: about 240 exits in C). A won child at a node of the root seat, in the same deal, means that node is won in that
+  deal. Backing up "won in this deal" instead of the mean needs per-deal statistics, which common deals give at the root
+  only (the i-th simulation of every arm shares a deal). This is the one proven-result variant worth building first;
+  it is a search change, not a training target.
+- The gap to beat is small: loop Q - pass Q median +.0002 to +.0015, seed SD .009-.012, one lap worth +.014 to +.019,
+  below the root floor qFloor .05. Changing qFloor alone would be tuned to one deck (coordinator's concern), so it is
+  not proposed on its own.
+- Tree depth median 3 decisions against 3-4 real choices per lap: without carry the next decision cannot continue a lap
+  the previous one read. The carry is on (section 6), but a draw by Yawgmoth's ability restarts it (option A).
+
+### 7.1 How any change here is judged (three sets together)
+
+Every candidate (solver backup, carry option A, floor changes, root rules) is judged on the same three sets with the same
+settings, no deck-specific parameter, two seeds each:
+
+| Set | Measure | Better means | Must not |
+| --- | --- | --- | --- |
+| puzzles (claude/puzzle-bench-1218) | share solved (the known winning line picked) | higher by more than the seed spread | - |
+| combo 69 (loop-find) | loop arm picked; opponent at 0 reached in simulations | higher, both seeds | - |
+| random 198 (loop-find set) | pick agreement with a 16x reference; value loss against a 16x referee (as for the stop net) | - | worse than the non-inferiority margin (loss +.002 or agreement -2 points) |
+| all | CPU per decision | - | above +10% at equal budget, else compare at equal time |
+
+A change that helps combo 69 but not the puzzles is read as fitted to Yawgmoth and dropped. Defaults change only with the
+user's approval and, after that, the usual non-inferiority games.
+
 ## 5. Proposal
 
 - Build the switch for levels A-C and the lexicographic root order (measurement only, default off) once the loop search
