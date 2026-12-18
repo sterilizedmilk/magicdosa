@@ -17,7 +17,8 @@ shortcut and no loop detection. The search may only use terminal states it reach
 | Does a distribution rule (lower bound, win share) help? | same positions | No: the lower bound picks the loop arm less often (12 → 11) |
 
 So the root rule is not what holds the combo back. **The walk does not reach the end of the loop.** One lap is 30-40
-decisions, the mean tree depth is 3.3, and the cap plays one request. Until a simulation reaches the opponent at 0 life,
+decisions by the coordinator's count (branch-cost-1218 measured 7.6 requests of the agent per lap, median 7, over
+598 laps of real games), the mean tree depth is 3.3, and the cap plays one request. Until a simulation reaches the opponent at 0 life,
 no root rule can see that the loop wins. The proven-result machinery below is cheap and still worth having where the end
 is reached, but the gain is small; the depth question belongs to loop-find, the stop net and the budget allocator.
 
