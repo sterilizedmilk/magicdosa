@@ -205,9 +205,82 @@ class RandomSideboardTest {
         assertEquals(bundle(new RandomSideboard(), MAIN, 4, 200, new ArrayList<>()), b);
     }
 
+    /** A fake matchup model: each copy of s1 in the 60 is worth +0.02, each copy of basic -0.01, nothing else counts. */
+    private static final RandomSideboard.Scorer LIKES_S1 = (myMain, plays, oppMain, ctx) -> {
+        float[] v = new float[plays.size()];
+        for (int i = 0; i < v.length; i++) {
+            v[i] = 0.5f + 0.02f * plays.get(i).getOrDefault("s1", 0) - 0.01f * plays.get(i).getOrDefault("basic", 0);
+        }
+        return v;
+    };
+
     @Test
-    void onlyRandomAndNoneAreModes() {
+    void theModelModeTakesTheSwapsTheModelValuesAndStops() {
+        for (long seed = 1; seed <= 30; seed++) {
+            RandomSideboard rs = new RandomSideboard(LIKES_S1, 0);
+            List<DecisionResponse> resps = new ArrayList<>();
+            Map<String, Integer> deck = bundle(rs, MAIN, seed, 100, resps);
+            assertLegal(deck);
+            assertTrue(rs.byModel());
+            // all three s1 in for basics (the best "out"), then one more card in for the last basic; then nothing helps
+            assertEquals(3, deck.getOrDefault("s1", 0), deck.toString());
+            assertEquals(0, deck.getOrDefault("basic", 0), deck.toString());
+            assertEquals(4, rs.planned());
+            for (DecisionResponse r : resps) {
+                assertEquals(Decider.DECIDER_MODEL, r.getSteps(0).getDecider());
+                assertEquals(Prior.PRIOR_LEARNED_HEAD, r.getSteps(0).getMethod().getPrior());
+            }
+        }
+    }
+
+    @Test
+    void theGameStartTermIsAddedToTheModelsValues() {
+        RandomSideboard.Scorer flat = (myMain, plays, oppMain, ctx) -> new float[plays.size()];
+        // the game-start term likes s2 put in (SideboardStart's summed marginal effects in production)
+        RandomSideboard.StartTerm likesS2 = (r, main, side) -> (m, play) -> 0.03 * play.getOrDefault("s2", 0);
+        RandomSideboard rs = new RandomSideboard(flat, 0, likesS2);
+        Map<String, Integer> deck = bundle(rs, MAIN, 5, 100, new ArrayList<>());
+        assertLegal(deck);
+        assertTrue(rs.withStart());
+        assertEquals(3, deck.get("s2"), deck.toString());
+        assertEquals(3, rs.planned());
+        // no game start seen: the model's values alone
+        RandomSideboard none = new RandomSideboard(flat, 0, (r, main, side) -> null);
+        assertEquals(MAIN, bundle(none, MAIN, 5, 100, new ArrayList<>()));
+        assertTrue(!none.withStart());
+    }
+
+    @Test
+    void theModelModeKeepsTheMainWhenNoSwapHelps() {
+        RandomSideboard.Scorer flat = (myMain, plays, oppMain, ctx) -> new float[plays.size()];
+        Map<String, Integer> deck = bundle(new RandomSideboard(flat, 0), MAIN, 5, 100, new ArrayList<>());
+        assertEquals(MAIN, deck);
+    }
+
+    @Test
+    void theModelModeExploresAtItsShareWithRandomPlans() {
+        int explored = 0;
+        for (long seed = 1; seed <= 400; seed++) {
+            RandomSideboard rs = new RandomSideboard(LIKES_S1, 0.25);
+            List<DecisionResponse> resps = new ArrayList<>();
+            assertLegal(bundle(rs, MAIN, seed, 100, resps));
+            if (!rs.byModel()) {
+                explored++;
+                assertEquals(Prior.PRIOR_UNIFORM, resps.get(0).getSteps(0).getMethod().getPrior());
+            }
+            // the same seed gives the same choice
+            RandomSideboard again = new RandomSideboard(LIKES_S1, 0.25);
+            bundle(again, MAIN, seed, 100, new ArrayList<>());
+            assertEquals(rs.byModel(), again.byModel());
+        }
+        assertTrue(explored > 70 && explored < 130, "explored " + explored);
+        assertThrows(IllegalArgumentException.class, () -> RandomSideboard.explore("1.5"));
+    }
+
+    @Test
+    void modesAreRandomModelAndNone() {
         assertEquals(RandomSideboard.Mode.RANDOM, RandomSideboard.mode("random"));
+        assertEquals(RandomSideboard.Mode.MODEL, RandomSideboard.mode("model"));
         assertEquals(RandomSideboard.Mode.NONE, RandomSideboard.mode("None"));
         assertThrows(IllegalArgumentException.class, () -> RandomSideboard.mode("forge"));
         assertFalse(RandomSideboard.MODE == RandomSideboard.Mode.RANDOM && System.getProperty("magicdosa.sideboard") == null);
