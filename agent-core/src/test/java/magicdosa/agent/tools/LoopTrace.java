@@ -140,6 +140,11 @@ public final class LoopTrace implements ForgeSearchGame.CopyDecisionTrace {
             return "none";
         }
         Candidate c = r.getCandidates(chosen.get(0));
+        long id = c.hasTarget() ? c.getTarget().getEntityId() : c.getCardId();
+        GameObject o = id == 0 ? null : objects(r).get(id);
+        if (o != null && !c.hasActivateAbility() && !c.hasCastSpell() && !c.hasPlayLand()) {
+            return DeckMetrics.name(o, types()).replaceAll("[\\t;,/]", " ");
+        }
         return c.hasPass() ? "pass" : c.hasActivateAbility() ? "activate" : c.hasCastSpell() ? "cast" : c.hasPlayLand() ? "land"
             : c.hasTarget() ? (c.getTarget().hasPlayerSeat() ? "player" + c.getTarget().getPlayerSeat() : "object") : "other";
     }
