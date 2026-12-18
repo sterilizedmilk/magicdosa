@@ -206,6 +206,11 @@ Verdict:
 - If depth is pursued (`treeDepth`, §4.6), folding is a cheap, exact companion: about one node fewer per lap. It is
   not proposed on its own as a default.
 - Not measured: the puzzle set (not ready yet).
+6. **Node snapshots (§4.1a, 12-19): exact after fixes, no time gain at today's depth.** Grouping deals 3 at a time and
+   resuming from kept copies gives the same search as grouping alone (69/69 combo roots, distance 0.000). Per-root time
+   is within noise (G3P/G3 0.97 at 1× and 4×), because each kept copy costs about what a resume saves (a 2.6–4.0-step
+   prefix). Fewer deals move visit shares 1.5–2× the seed noise, with no loss in answers. Found on the way: search
+   copies lost effects' ability and duration (fixed, 55324263).
 
 ## 4. Ways to cut the cost of a branch (b) with expected gain and risk (c)
 
@@ -231,6 +236,67 @@ Verdict:
   - Shadow match: not involved.
   - Hidden information: the snapshot carries its deal, so it must never serve another deal.
 - **This is a design change** (how deals are drawn): user decision.
+
+### 4.1a Prototype: grouped deals with node snapshots (12-18/19, user "2번은 가능하면 안할이유가 없지")
+
+Switches (off by default): `-Dmagicdosa.search.snapshotGroup=k` (with common deals, an arm's simulations share a deal,
+and the deal's play randomness, k at a time: `dealInRound = indexInRound / k`), `-Dmagicdosa.search.snapshots=true`
+(resume from kept copies), `-Dmagicdosa.search.snapshotsPerDeal` (cap, 64), `-Dmagicdosa.search.snapshotConsume`
+(default true: the group's last simulation plays on the kept copy instead of a copy of it). `PlayoutCutCompare` flags
+`g<k>`, `p`. Variants: C (today), G3 (k = 3, no snapshots), G3P (k = 3 with snapshots).
+
+**How it works.** A trie per deal holds the decisions its simulations met. A new simulation first walks the trie with the
+search's own chooser (no game), then resumes from the deepest kept copy on that path and replays the known answers below
+it; at each new priority request inside the tree it keeps a copy (game, a session that took over the seats' knowledge,
+ID order of objects, stack abilities and effects, the walk's state, Forge's random). The last simulation of a group keeps
+none. G3 and G3P run the same search: `SnapshotResumeTest` checks equal simulations and answers, and on combo 69 G3P
+gave G3's answers on every root with visit-share distance 0.000.
+
+**Exactness work it took (copy of a copy must equal the first copy):**
+- Entity IDs: a copy of a copy issues its objects' IDs, its stack abilities' IDs and its effects' IDs in the first copy's
+  order (adapter `inheritIdOrder`; the stack: two triggers got IDs as they triggered in the first copy but top-first in the
+  copy of it, so sources looked swapped).
+- Forge's random state is kept with each copy (the resumed play draws what the first one would).
+- **Copy fidelity bug, also in ordinary search copies (commit 55324263):** `GameCopier` does not carry an effect card's
+  creating ability (`Card.effectSourceAbility`). The rules run on without it, but our observation of every search copy
+  described an effect made in the game copied from without its ability key and with an end-of-turn duration (for
+  example an "until your next turn" effect read as ending this turn). Now a copy's effect keeps the description the
+  session it was copied from gave it. This changes copies' observations in normal search too (more correct); it needs
+  the usual merge check.
+- Still open, rare (3 of about 2,700 simulations on 11 random roots): a spell cast after a resume shows no paid mana in
+  a later target request's context (`context.paid`). Such a simulation is counted ("problem: snapshot: a replayed decision
+  differs") and dropped, not silently merged.
+
+**Results** (12 per candidate, one search thread, machine shared with other runs; snap4–snap8 builds):
+
+| set | comparison | same answer | visit-share distance | note |
+| --- | --- | ---: | ---: | --- |
+| combo 69, 1× | C vs C (seed salt 1), seed noise | 65/69 (94%) | 0.008 | §3.1 runs |
+| combo 69, 1× | C vs G3 (fewer deals) | 64/69 (93%) | 0.016 | |
+| combo 69, 4× | C vs G3 | 62/69 (90%) | 0.025 | no 4× noise run |
+| combo 69, 1× | G3 vs G3P | 69/69 | 0.000 | exact after the stack fix |
+| random 198, 1× | C vs C2, seed noise | 186/200 (93%) | 0.018 | |
+| random 198, 1× | C vs G3P / C2 vs G3P | 183 (92%) / 185 (92%) | 0.027 / 0.025 | 11 roots lost some sims to the effect bug (since fixed) |
+
+- **Time: no gain.** Per root (same JVM, variants interleaved, median of ratios): G3P/G3 0.973 at 1× and 0.974 at 4×,
+  G3/C 0.95 at 1× and 1.01 at 4×; two runs of the same variant differ by about 10% (C2/C 0.90 on random), so all of these
+  are within noise. Totals over the 69 combo roots at 4×: C 1,297 s, G3 960 s, G3P 939 s, carried by a few long roots.
+- **Why no gain:** a resume saves the replayed prefix (2.6 tree steps on average at 1×, 4.0 at 4×), but every kept copy
+  costs about one copy plus a session sync (SimCost "answer other" 11–16 ms per simulation), and only about half the kept
+  copies are ever resumed from (1× rerun: 1,757 kept, 1,086 resumes of 2,760 simulations; 4×: 9,966 kept, 5,257 resumes,
+  2,650 consumed by the last of a group). With a tree this shallow the prefix is about the price of a copy.
+- **Depth and loops:** grouping does not change depth (tree nodes per simulation 2.73 → 2.92 at 1×) or the loop reach
+  (loop arm, Familiar back in the tree 9.2% → 10.8%, strict lap in the tree 0.7% → 0.7%). G3P's loop-trace figures
+  (19.5% back in the tree) are a measurement artifact of the resumed trace prefix; its search equals G3's.
+- **Cost of fewer deals:** visible but small. Visit shares move about twice the seed noise on combo (0.016 vs 0.008) and
+  1.5 times on random (0.027 vs 0.018); answer agreement is within noise. No loss in the sets measured.
+- **Puzzles:** G3P (with the fixes) is running against the puzzle bench's gen1 1× baseline (`puzzle-g3p/a`, `/b`); the
+  baseline build lacks the effect-description fix, so a difference there is not only grouping.
+
+**Reading.** Snapshots work and are exact, but at today's budgets and tree depth they buy no time: the saved prefix
+costs as much as the copies kept for it. They would pay off only with deeper trees per deal (a depth policy such as
+§4.6, or much larger budgets), or with copies that cost far less than a full `GameCopier` copy. Grouping deals alone
+neither speeds up nor deepens the search. Not proposed as a default.
 
 ### 4.2 Reusing decision stretches within one deal
 Same condition as 4.1: today the same deal never walks the same path twice. Without deal reuse there is nothing to
@@ -279,7 +345,7 @@ These are linear: together perhaps 15–20% of a simulation, which adds depth on
    - Reuse the playout's policy evaluation as the node prior.
 2. If time per simulation is the target:
    - legal-action caching (4.5), exactness checked by rule ①;
-   - deal reuse with node snapshots (4.1) only after a user decision, since it changes how deals are drawn.
+   - deal reuse with node snapshots (4.1) was prototyped (§4.1a): exact, but no time gain at today's depth; not proposed.
 3. FS stays a measurement switch; it can be removed later.
 
 ## Code (measurement only)
