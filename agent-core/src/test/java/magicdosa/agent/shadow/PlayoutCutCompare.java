@@ -275,11 +275,17 @@ public final class PlayoutCutCompare {
                 Map<String, List<Integer>> depths = new java.util.TreeMap<>();
                 // measurement (loop-find 12-18): one @sim row per simulation, the loop's laps and where the walk left it
                 magicdosa.agent.tools.LoopTrace loops = Boolean.getBoolean("loopTrace") ? new magicdosa.agent.tools.LoopTrace(seat) : null;
-                ForgeSearchGame.COPY_DECISION_TRACE = loops;
+                // measurement (lazy draws 12-18): one @draw row per simulation, a @drawsum row per search
+                magicdosa.agent.tools.DrawTrace draws = Boolean.getBoolean("drawTrace") ? new magicdosa.agent.tools.DrawTrace(seat) : null;
+                ForgeSearchGame.COPY_DECISION_TRACE = draws != null ? draws : loops;
                 magicdosa.agent.search.IsMcts.SIM_TRACE = t -> {
-                    String sim = loops == null ? null : loops.end(t.value(), t.actions().size());
+                    String sim = loops == null || draws != null ? null : loops.end(t.value(), t.actions().size());
                     if (sim != null) {
                         extra.append("@sim\t").append(head).append(sim).append('\n');
+                    }
+                    if (draws != null) {
+                        extra.append("@draw\t").append(head).append(t.actions().get(0)).append('\t')
+                            .append(draws.end(t.actions().size())).append('\n');
                     }
                     depths.computeIfAbsent(t.actions().get(0), k -> new ArrayList<>()).add(t.actions().size());
                     ForgeSearchGame.LeafAt at = ForgeSearchGame.LAST_LEAF.get();
@@ -303,6 +309,9 @@ public final class PlayoutCutCompare {
                 magicdosa.agent.search.IsMcts.SIM_TRACE = null;
                 ForgeSearchGame.COPY_DECISION_TRACE = null;
                 magicdosa.agent.search.IsMcts.SUB_TRACE = null;
+                if (draws != null) {
+                    extra.append("@drawsum\t").append(head).append(draws.summary()).append('\n');
+                }
                 leaves.forEach((k, x) -> extra.append("@leaf\t").append(head).append(k).append('\t').append((long) x[0])
                     .append('\t').append(x[1] / x[0]).append('\n'));
                 // per root action, the tree decisions of every simulation in order (the root's own action counts as one)
