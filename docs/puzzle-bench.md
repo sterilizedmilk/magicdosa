@@ -63,9 +63,24 @@ are in `E:/magicdosa-runs/metrics/puzzle-bench-1218/tools/`:
 .\run-registered.ps1 <name> <build dir> <out dir> --multiplier 1 # registered in perf/running while it runs
 ```
 
+```powershell
+.\lane.ps1 a 0 378 10     # gen1 1x, model-free 1x, gen1 4x, gen1 16x over every puzzle, 10 puzzles per JVM
+.\lane16.ps1             # gen1 16x on subset-90.txt only (what the 12-19 baseline ran)
+```
+
 Memory: one bench JVM takes a 3 GB heap. Start one only when the machine's free commit is at least heap + 2 GB + 6 GB
-(coordinator 12-18, after a commit-limit crash took down several JVMs at once); `lane.ps1` waits for that, and for a free
-timed lock, before each stage.
+(coordinator 12-18, after a commit-limit crash took down several JVMs at once); the lane scripts wait for that, and for a
+free timed lock, before each JVM.
+
+A long JVM grew to 7-12 GB private memory on 12-18 (a puzzle past the safeguard kept its game thread searching beside the
+next ones). So: `--per-jvm N` runs N puzzles and exits with code 3 (the lane starts the next JVM, which resumes from the
+results file); a puzzle past the safeguard (30 min, `magicdosa.puzzleBench.safetyMs`) or past the private-memory guard
+(5 GB, `magicdosa.puzzleBench.privateLimitMb`) is written as invalid and the JVM exits right after it. Each puzzle's log
+line gives the process's private memory at its start and its peak. With 10 puzzles per JVM it stayed at 1.0-1.6 GB.
+
+Diagnosis: `-Dmagicdosa.puzzleBench.captureRejects=true` (through `PUZZLE_PROPS`) prints every answer the engine refused
+and every fallback of a puzzle (request type, constraints, the chosen candidates, the engine method). A failed puzzle's
+stack trace is always printed. A puzzle whose Forge setup (`GameState`) throws is `setup-error`, not invalid.
 
 `bench.ps1` takes `PUZZLE_MODEL` (another leaf model; `none`: the model-free baseline, uniform prior and Forge's static leaf score) and `PUZZLE_PROPS` (extra JVM properties, space separated: a search
 switch under test) from the environment. Arguments: `--multiplier M`, `--per-candidate N` (12), `--seed-base` (9840000),
@@ -73,9 +88,17 @@ switch under test) from the environment. Arguments: `--multiplier M`, `--per-can
 `9840000 + its index` at every budget (paired comparison; the range 9840000-9840378 is in the seed ledger).
 
 Output: `results-<M>x.tsv`, one row per puzzle as it finishes (a stopped run resumes and skips the puzzles already there):
-status (`solved`, `failed`, `invalid`) and why, seat 0's requests, searched roots, simulations, tree nodes, skipped searches,
+status (`solved`, `failed`, `invalid`, `setup-error`) and why, seat 0's requests, searched roots, simulations, tree nodes, skipped searches,
 single-candidate roots, intended delegations, unintended fallbacks, shadow errors, recoveries, gaps, out-of-vocabulary
 lookups and values, newly unmapped abilities, the turn and step it ended in, process CPU time and wall time.
 
 To compare a search change: run the same budgets with the switch in `PUZZLE_PROPS` into another folder and compare the
 `status` columns puzzle by puzzle (solved counts, and which puzzles moved), leaving out puzzles invalid in either run.
+For budgets above 4x use `subset-90.txt` (90 puzzles drawn with a fixed seed from the 341 valid in both 1x baselines,
+coordinator 12-19); `report.py <bench root>` merges the lanes (a `redo` folder, puzzles rerun with a later build after a
+bench fix, replaces the lanes' rows) and prints the tables, the subset's included.
+
+## Baseline (12-18/19)
+
+The baseline results, what they found and the run log are in
+`E:/magicdosa-runs/metrics/puzzle-bench-1218/REPORT.md`.
