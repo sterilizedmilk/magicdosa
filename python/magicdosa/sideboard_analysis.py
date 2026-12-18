@@ -6,7 +6,16 @@ on the seat's and the opponent's lands out and non-land swaps, play/draw and gam
 per game (seat 0's view): the two seats' rows of a self-play game are complements, so using both would count every game
 twice.
 
-Usage: python -m magicdosa.sideboard_analysis <table.csv> [--md out.md] [--json out.json]
+Card effects (12-18 user: "이 덱을 상대로 이걸 넣으면 좋다와 이걸 빼는게 좋고 이건 빼면 안된다"): per (my deck,
+opponent's deck) and card, two values learned from results only - the effect of putting a sideboard card in and the
+effect of taking a main card out, in log-odds per copy. One game is one sample: logit P(seat 0 wins) = matchup + play
++ f(seat 0's swaps) - f(seat 1's swaps), where f sums each copy's in / out effect for its own deck against its opponent.
+An effect is a deck-level part plus a matchup part, both with a ridge prior (Gaussian, `--ridge`), so a matchup with
+few games leans on the deck's average; intervals are the posterior's (Laplace). "<deck> v any" rows come from a separate
+fit with one effect per (deck, card) against every opponent. Lands come out card by card, and a
+separate fit with every land's out effect replaced by one "lands out" count gives the total row.
+
+Usage: python -m magicdosa.sideboard_analysis <table.csv> [--md out.md] [--json out.json] [--cards-md cards.md]
 """
 
 from __future__ import annotations
@@ -14,13 +23,13 @@ from __future__ import annotations
 import argparse
 import json
 import math
-from collections import defaultdict
+from collections import Counter, defaultdict
 from pathlib import Path
 from typing import Dict, List, Optional, Sequence
 
 import numpy as np
 
-from .sideboard_data import read_csv
+from .sideboard_data import CardTable, read_csv, read_mains
 
 SHORT = {"Izzet Prowess": "Izzet", "Rakdos Midrange": "Rakdos", "Azorius Control (Kaheera)": "Azorius",
          "Yawgmoth (Samwise Gamgee Combo)": "Yawgmoth"}
@@ -100,6 +109,153 @@ def regression(games: List[dict], per_deck: bool) -> dict:
             for n, c, s in zip(names, w, se)}
 
 
+def _games(rows: List[dict]):
+    """(seat 0 row, seat 1 row) per game, games 2 and 3."""
+    by = defaultdict(dict)
+    for r in rows:
+        if r["game_number"] >= 2:
+            by[r["game_id"]][r["seat"]] = r
+    return [(g[0], g[1]) for g in by.values() if 0 in g and 1 in g]
+
+
+def card_effects(rows: List[dict], names: Dict[str, str], land: Dict[str, bool], mains: Dict[str, Dict[str, int]],
+                 ridge: float = 1.0, lands_total: bool = False, matchup: bool = True) -> dict:
+    """In / out effects per (deck, opponent, card) from games 2-3 (see the module docstring).
+    With lands_total, every land's out copies count as one key ("lands out") per deck and matchup instead.
+    With matchup False, one effect per (deck, card) against every opponent, reported as opponent "any".
+    `mains`: registered mains by short deck name (the contrasts' weights)."""
+    games = _games(rows)
+    keys: Dict[tuple, int] = {}
+    prior: List[float] = []
+
+    def key(k, lam):
+        if k not in keys:
+            keys[k] = len(keys)
+            prior.append(lam)
+        return keys[k]
+
+    def phi(r, opp_row):
+        d, o = short(r["deck"]), short(r["opp_deck"])
+        out = defaultdict(float)
+        for kind, cards_ in (("in", r["cards_in"]), ("out", r["cards_out"])):
+            for c in cards_:
+                if kind == "out" and lands_total and land.get(c, False):
+                    c = "LANDS"
+                out[key((kind, d, None, c), ridge)] += 1
+                if matchup:
+                    out[key((kind, d, o, c), ridge)] += 1
+        return out
+
+    X_rows, y = [], []
+    for a, b in games:
+        fa, fb = phi(a, b), phi(b, a)
+        x = defaultdict(float)
+        for k, v in fa.items():
+            x[k] += v
+        for k, v in fb.items():
+            x[k] -= v
+        x[key(("matchup", short(a["deck"]), short(b["deck"])), 1e-4)] += 1
+        if a["on_the_play"] is not None:
+            x[key(("play",), 1e-4)] += 1.0 if a["on_the_play"] else -1.0
+        X_rows.append(x)
+        y.append(a["result"])
+    n, m = len(X_rows), len(keys)
+    X = np.zeros((n, m))
+    for i, x in enumerate(X_rows):
+        for k, v in x.items():
+            X[i, k] = v
+    yv = np.array(y)
+    lam = np.array(prior)
+    w = np.zeros(m)
+    for _ in range(100):
+        p = 1 / (1 + np.exp(-(X @ w)))
+        H = X.T @ (X * (p * (1 - p))[:, None]) + np.diag(lam)
+        step = np.linalg.solve(H, X.T @ (yv - p) - lam * w)
+        w += step
+        if np.max(np.abs(step)) < 1e-9:
+            break
+    p = 1 / (1 + np.exp(-(X @ w)))
+    cov = np.linalg.inv(X.T @ (X * (p * (1 - p))[:, None]) + np.diag(lam))
+    # samples: seat-games of the matchup with that card swapped (in or out)
+    count = Counter()
+    for a, b in games:
+        for r in (a, b):
+            d, o = short(r["deck"]), short(r["opp_deck"])
+            for kind, cards_ in (("in", r["cards_in"]), ("out", r["cards_out"])):
+                for c in set("LANDS" if (kind == "out" and lands_total and land.get(c, False)) else c for c in cards_):
+                    count[(kind, d, o, c)] += 1
+                    count[(kind, d, "any", c)] += 1
+    # Every game swaps one for one, so only in(c) + out(c') is identified: a shift of every in effect up and every out
+    # effect down fits the same. Reported contrasts (identified): out(c) against taking out an average main card
+    # (copy-weighted over the registered main), and in(c) as putting c in for an average main card.
+    def vec(kind, d, o, c):
+        v = np.zeros(m)
+        if (kind, d, None, c) in keys:
+            v[keys[(kind, d, None, c)]] = 1
+        if o is not None and (kind, d, o, c) in keys:
+            v[keys[(kind, d, o, c)]] = 1
+        return v
+
+    out = {}
+    groups = sorted({(k[1], k[2]) for k in keys if k[0] in ("in", "out") and (k[2] is not None) == matchup})
+    for d, o in groups:
+        main = mains[d]
+        tot = sum(main.values())
+        mean = np.zeros(m)
+        for c, cnt in main.items():
+            mean += cnt / tot * vec("out", d, o, "LANDS" if lands_total and land.get(c, False) else c)
+        for k in keys:
+            if k[0] not in ("in", "out") or k[1] != d or k[2] != o:
+                continue
+            kind, c = k[0], k[3]
+            L = vec(kind, d, o, c) + (mean if kind == "in" else -mean)
+            eff = float(L @ w)
+            se = math.sqrt(max(float(L @ cov @ L), 0))
+            oo = o if matchup else "any"
+            out[f"{kind}|{d}|{oo}|{c}"] = {"kind": kind, "deck": d, "opp": oo, "card": c,
+                                            "name": "lands out (per land)" if c == "LANDS" else names.get(c, c),
+                                            "land": c == "LANDS" or land.get(c, False), "effect": eff, "se": se,
+                                            "lo": eff - 1.96 * se, "hi": eff + 1.96 * se, "n": count[(kind, d, oo, c)]}
+    return {"games": n, "ridge": ridge, "play": float(w[keys[("play",)]]) if ("play",) in keys else None,
+            "effects": out}
+
+
+def card_tables(eff: dict, totals: dict, min_n: int = 1) -> str:
+    """Per matchup: cards good to put in, good to take out, and not to take out (log-odds per copy, 95% interval)."""
+    by = defaultdict(list)
+    for e in eff["effects"].values():
+        by[(e["deck"], e["opp"])].append(e)
+    tot = {(e["deck"], e["opp"]): e for e in totals["effects"].values() if e["card"] == "LANDS"}
+    out = [f"Card effects from {eff['games']} games 2-3 (log-odds per copy, ridge {eff['ridge']}; "
+           "+0.1 is about +2.5 points of win rate near 50%). Learned from results only.",
+           "",
+           "Every game swaps one for one, so only an (in, out) pair's sum is identified. Out effects are measured "
+           "against taking out an average main card (copy-weighted): > 0 good to take out, < 0 do not take out. "
+           "In effects are putting the card in for an average main card. A pair's effect is in + out.", ""]
+
+    def row(e):
+        return (f"| {e['name']}{' (land)' if e['land'] and e['card'] != 'LANDS' else ''} | {e['effect']:+.3f} | "
+                f"[{e['lo']:+.2f}, {e['hi']:+.2f}] | {e['n']} |")
+
+    for (d, o) in sorted(by, key=lambda k: (k[0], k[1] != "any", k[1])):
+        es = [e for e in by[(d, o)] if e["n"] >= min_n]
+        ins = sorted([e for e in es if e["kind"] == "in"], key=lambda e: -e["effect"])
+        outs = [e for e in es if e["kind"] == "out"]
+        good_out = sorted([e for e in outs if e["effect"] > 0], key=lambda e: -e["effect"])
+        keep = sorted([e for e in outs if e["effect"] <= 0], key=lambda e: e["effect"])
+        out += [f"### {d} v {o}", ""]
+        for title, lst in (("Good to put in (in effect, best first)", ins),
+                           ("Good to take out (out effect > 0)", good_out),
+                           ("Do not take out (out effect < 0, worst first)", keep)):
+            out += [f"**{title}**", "", "| card | effect | 95% | n |", "|---|---|---|---|"]
+            out += [row(e) for e in lst] or ["| - | | | |"]
+            out.append("")
+        if (d, o) in tot:
+            out += ["**Lands out, total (one coefficient per land taken out)**", "", "| card | effect | 95% | n |",
+                    "|---|---|---|---|", row(tot[(d, o)]), ""]
+    return "\n".join(out) + "\n"
+
+
 def analyse(rows: List[dict]) -> dict:
     later = [r for r in rows if r["game_number"] >= 2]
     games = [r for r in later if r["seat"] == 0]
@@ -151,8 +307,22 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
     ap.add_argument("table", type=Path)
     ap.add_argument("--md", type=Path)
     ap.add_argument("--json", type=Path)
+    ap.add_argument("--cards-md", type=Path, help="per-matchup card effect tables")
+    ap.add_argument("--ridge", type=float, default=1.0)
     a = ap.parse_args(argv)
-    res = analyse(read_csv(a.table))
+    rows = read_csv(a.table)
+    res = analyse(rows)
+    cards = CardTable.load()
+    mains = {short(k): v for k, v in read_mains(a.table).items()}
+    eff = card_effects(rows, cards.name, cards.land, mains, a.ridge)
+    totals = card_effects(rows, cards.name, cards.land, mains, a.ridge, lands_total=True)
+    eff["effects"].update(card_effects(rows, cards.name, cards.land, mains, a.ridge, matchup=False)["effects"])
+    totals["effects"].update(card_effects(rows, cards.name, cards.land, mains, a.ridge, lands_total=True,
+                                          matchup=False)["effects"])
+    res["card_effects"] = eff
+    res["card_effects_lands_total"] = totals
+    if a.cards_md:
+        a.cards_md.write_text(card_tables(eff, totals), encoding="utf-8")
     md = markdown(res)
     print(md)
     if a.md:
