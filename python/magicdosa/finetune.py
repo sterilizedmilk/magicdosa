@@ -144,26 +144,57 @@ def load(paths: Sequence[Path], protocols: Sequence[int], mix: Dict[str, int] | 
     `matchups`, if given, gets each row's matchup label; `games` each row's shard index (one shard = one game seen by
     one seat, the unit whose rows share a value label)."""
     from . import imitation, shards
-    tables = [shards.read_shard(p, protocols, handicap_ok=handicap_ok) for p in paths]
-    if mix is not None:
-        for k, v in data_mix(tables).items():
-            mix[k] = mix.get(k, 0) + v
-    if matchups is not None:
-        for t in tables:
+    paths = list(paths)
+    local_mix: Dict[str, int] = {}
+    carried: List[set] = []
+
+    def on_table(i, t):   # pass 1: the bookkeeping that needs each game's table once
+        for k, v in data_mix([t]).items():
+            local_mix[k] = local_mix.get(k, 0) + v
+        if matchups is not None:
             matchups.extend([matchup(t)] * t.num_rows)
-    if games is not None:
-        for i, t in enumerate(tables):
+        if games is not None:
             games.extend([i] * t.num_rows)
-    if keys is not None:   # each row's match key (encoder 12 item 4: the match result label groups by it)
-        for path, t in zip(paths, tables):
-            keys.extend([match_key_of(Path(path), runs)] * t.num_rows)
-    common = [c for c in tables[0].column_names if all(c in t.column_names for t in tables)]
-    lost = sorted({c for t in tables for c in t.column_names if c.startswith("lbl_")} - set(common))
+        if keys is not None:   # each row's match key (encoder 12 item 4: the match result label groups by it)
+            keys.extend([match_key_of(Path(paths[i]), runs)] * t.num_rows)
+        carried.append(set(t.column_names))
+
+    # one game in memory at a time (12-18: all of a 1.2 GB buffer's decoded shards at once took 23 GB of commit)
+    table = imitation.concat_streamed(len(paths), lambda i: shards.read_shard(paths[i], protocols,
+                                                                             handicap_ok=handicap_ok), on_table)
+    if mix is not None:
+        for k, v in sorted(local_mix.items()):
+            mix[k] = mix.get(k, 0) + v
+    lost = sorted({c for cols in carried for c in cols if c.startswith("lbl_")} - set(table.column_names))
     if lost:   # shards.read_shard must fill a new label column for older shards, or the buffer loses it unnoticed
         raise shards.VersionMismatch(f"label columns only some shards carry would be dropped: {lost}")
-    selected = [t.select(common) for t in tables]
-    tables.clear()   # the selection shares its buffers; concat(consume=True) lets each column go once combined
-    return imitation.concat(selected, consume=True)
+    return table
+
+
+def process_memory_gb():
+    """(private bytes now, peak) of this process in GB, the commit this job charges to the machine (Windows only; None
+    elsewhere). Logged with every event since 12-18, when a training load took 23 GB of the commit limit unannounced."""
+    import sys
+    if sys.platform != "win32":
+        return None
+    import ctypes
+    from ctypes import wintypes
+
+    class Counters(ctypes.Structure):
+        _fields_ = [("cb", wintypes.DWORD), ("PageFaultCount", wintypes.DWORD), ("PeakWorkingSetSize", ctypes.c_size_t),
+                    ("WorkingSetSize", ctypes.c_size_t), ("QuotaPeakPagedPoolUsage", ctypes.c_size_t),
+                    ("QuotaPagedPoolUsage", ctypes.c_size_t), ("QuotaPeakNonPagedPoolUsage", ctypes.c_size_t),
+                    ("QuotaNonPagedPoolUsage", ctypes.c_size_t), ("PagefileUsage", ctypes.c_size_t),
+                    ("PeakPagefileUsage", ctypes.c_size_t), ("PrivateUsage", ctypes.c_size_t)]
+    c = Counters()
+    c.cb = ctypes.sizeof(c)
+    k32 = ctypes.windll.kernel32
+    k32.GetCurrentProcess.restype = wintypes.HANDLE
+    psapi = ctypes.WinDLL("psapi")
+    psapi.GetProcessMemoryInfo.argtypes = [wintypes.HANDLE, ctypes.c_void_p, wintypes.DWORD]
+    if not psapi.GetProcessMemoryInfo(k32.GetCurrentProcess(), ctypes.byref(c), c.cb):
+        return None
+    return round(c.PrivateUsage / 2 ** 30, 2), round(c.PeakPagefileUsage / 2 ** 30, 2)
 
 
 VISITS = {"kind": "visits"}
@@ -771,6 +802,9 @@ def main(argv: Iterable[str] | None = None) -> None:
     log = open(out / "log.jsonl", "a", encoding="utf-8")
 
     def write(entry):
+        mem = process_memory_gb()
+        if mem is not None:
+            entry = {**entry, "private_gb": mem[0], "peak_private_gb": mem[1]}
         log.write(json.dumps(entry) + "\n")
         log.flush()
         print(json.dumps(entry), flush=True)
