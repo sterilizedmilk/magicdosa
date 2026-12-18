@@ -273,7 +273,14 @@ public final class PlayoutCutCompare {
                     .append((long) x[0]).append('\t').append(x[1]).append('\t').append(x[2]).append('\n');
                 Map<String, double[]> leaves = new java.util.TreeMap<>();
                 Map<String, List<Integer>> depths = new java.util.TreeMap<>();
+                // measurement (loop-find 12-18): one @sim row per simulation, the loop's laps and where the walk left it
+                magicdosa.agent.tools.LoopTrace loops = Boolean.getBoolean("loopTrace") ? new magicdosa.agent.tools.LoopTrace(seat) : null;
+                ForgeSearchGame.COPY_DECISION_TRACE = loops;
                 magicdosa.agent.search.IsMcts.SIM_TRACE = t -> {
+                    String sim = loops == null ? null : loops.end(t.value(), t.actions().size());
+                    if (sim != null) {
+                        extra.append("@sim\t").append(head).append(sim).append('\n');
+                    }
                     depths.computeIfAbsent(t.actions().get(0), k -> new ArrayList<>()).add(t.actions().size());
                     ForgeSearchGame.LeafAt at = ForgeSearchGame.LAST_LEAF.get();
                     String kind = at.kind() + "\t" + (at.kind().equals("mid") ? at.phase() : "-") + "\t" + (at.landPlayed() ? 1 : 0);
@@ -294,6 +301,7 @@ public final class PlayoutCutCompare {
                 DecisionResponse own = ShadowGame.FOLLOW_OWN;
                 magicdosa.agent.search.IsMcts.PROBE = null;
                 magicdosa.agent.search.IsMcts.SIM_TRACE = null;
+                ForgeSearchGame.COPY_DECISION_TRACE = null;
                 magicdosa.agent.search.IsMcts.SUB_TRACE = null;
                 leaves.forEach((k, x) -> extra.append("@leaf\t").append(head).append(k).append('\t').append((long) x[0])
                     .append('\t').append(x[1] / x[0]).append('\n'));
