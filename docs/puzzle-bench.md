@@ -34,8 +34,12 @@ gap and makes the puzzle invalid.
 
 ### Cards outside our decks
 
-Puzzle cards are outside the vocabulary (index 2) and their abilities may have no key. In this mode both are allowed and
-counted per puzzle (`oov_lookups`, `oov_values`, `unmapped_abilities`); the gates' "unmapped 0" rule is unaffected. The
+Puzzle cards are outside the vocabulary and their abilities may have no key. In this mode both are allowed and
+counted per puzzle (`oov_lookups`, `oov_values`, `unmapped_abilities`); the gates' "unmapped 0" rule is unaffected.
+A card with no row in `oracle-ids.tsv` gets an empty oracle_id, which the encoder reads as the hidden-card index (1), not
+index 2, so `oov_values` does not count unknown cards. Their share per puzzle comes from the puzzle files instead: the
+bench folder's `tools/oov_cards.py` (start hand, battlefield and graveyard of both seats against `oracle-ids.tsv` and
+`vocab.tsv`). The
 decision path is the usual one: delegations and fallbacks are counted per puzzle, and a puzzle with an unintended fallback,
 a shadow error, a build gap, an exception or a hang is `invalid` and counted apart from solved and failed.
 
@@ -90,7 +94,10 @@ switch under test) from the environment. Arguments: `--multiplier M`, `--per-can
 Output: `results-<M>x.tsv`, one row per puzzle as it finishes (a stopped run resumes and skips the puzzles already there):
 status (`solved`, `failed`, `invalid`, `setup-error`) and why, seat 0's requests, searched roots, simulations, tree nodes, skipped searches,
 single-candidate roots, intended delegations, unintended fallbacks, shadow errors, recoveries, gaps, out-of-vocabulary
-lookups and values, newly unmapped abilities, the turn and step it ended in, process CPU time and wall time.
+lookups and values, newly unmapped abilities, the turn and step it ended in, process CPU time and wall time, and (from
+35e1bdef) tree depth `depth_mean` / `depth_max` (tree steps per simulation, root's included; the mean weighted by
+simulations) and `actions` (seat 0's chosen land plays, spells, activations and attackers: the solution's length when
+solved). Recording only; the decision path is unchanged.
 
 To compare a search change: run the same budgets with the switch in `PUZZLE_PROPS` into another folder and compare the
 `status` columns puzzle by puzzle (solved counts, and which puzzles moved), leaving out puzzles invalid in either run.
