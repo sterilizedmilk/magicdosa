@@ -118,6 +118,13 @@ public interface SearchGame {
         }
 
         /**
+         * Measurement only ({@link IsMcts#ROOT_WINS}): this simulation's game ended with the root seat winning,
+         * {@code afterTree} when the walk had left the tree by then (the turn playout or the rollout reached it).
+         */
+        default void rootWon(boolean afterTree) {
+        }
+
+        /**
          * The network's policy at the decision where the walk left the tree (softmax probabilities parallel to that
          * decision's actions), from the leaf evaluation made there anyway: the new node's prior without a second
          * evaluation. Called only when that evaluation happened at that very decision.

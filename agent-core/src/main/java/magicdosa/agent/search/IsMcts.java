@@ -199,6 +199,8 @@ public final class IsMcts {
         }
         // measurement only: -Dmagicdosa.search.armTrace prints each root arm's simulation values after the search
         java.util.Map<String, double[]> armTrace = ARM_TRACE ? new java.util.LinkedHashMap<>() : null;
+        java.util.function.Consumer<RootWins> rootWinsTo = ROOT_WINS;
+        java.util.Map<String, long[]> rootWins = rootWinsTo == null ? null : new java.util.LinkedHashMap<>();
         Map<String, Double> rootLogits = gumbel != null && gumbel.policyPrior()
             ? rootLogits(game, rootActions, arms, gumbel.priorMix()) : null;
         root.logits = rootLogits;
@@ -271,6 +273,13 @@ public final class IsMcts {
             }
             out.determinizations++;
             out.depth(walk.path.size());
+            if (rootWins != null) {
+                long[] w = rootWins.computeIfAbsent(walk.path.get(0).action, a -> new long[3]);
+                w[0]++;
+                if (walk.won > 0) {
+                    w[walk.won]++;
+                }
+            }
             if (armTrace != null) {
                 armTrace.computeIfAbsent(walk.path.get(0).action, a -> new double[3]);
                 double[] st = armTrace.get(walk.path.get(0).action);
@@ -298,6 +307,9 @@ public final class IsMcts {
                 e.visits++;
                 e.reward += at.seat == root.seat ? v : 1 - v;
             }
+        }
+        if (rootWinsTo != null) {
+            rootWinsTo.accept(new RootWins(rootActions, arms, rootWins));
         }
         if (armTrace != null) {
             // measurement only (docs/search-lazy-hand.md): per root arm, the simulations, mean and SD of their values
@@ -883,6 +895,17 @@ public final class IsMcts {
      */
     public static volatile java.util.function.Consumer<SimTrace> SIM_TRACE;
 
+    /**
+     * Measurement only (puzzle bench, failure classes 12-19): at the end of each search, the root actions and per root
+     * arm (its representative action) the simulations, those that ended in a root-seat win inside the tree, and those
+     * that ended in one after leaving it. Null in production: nothing is counted then.
+     */
+    public static volatile java.util.function.Consumer<RootWins> ROOT_WINS;
+
+    /** One search for {@link #ROOT_WINS}: arm -> {simulations, wins in the tree, wins after the tree}. */
+    public record RootWins(List<String> rootActions, java.util.Map<String, String> arms, java.util.Map<String, long[]> byArm) {
+    }
+
     /** One simulation for {@link #SIM_TRACE}: {@code search} identifies the search (its root node). */
     public record SimTrace(Object search, List<String> nodeKeys, List<String> actions, List<Integer> offered, double value,
             int nodesAdded) {
@@ -917,6 +940,13 @@ public final class IsMcts {
         java.util.Map<String, String> rootArms = java.util.Map.of();
         /** Why the root decision did not match, also when the engine swallowed the exception. */
         String mismatch;
+        /** {@link #ROOT_WINS} only: 1 the root seat won inside the tree, 2 after the walk left it, 0 neither. */
+        int won;
+
+        @Override
+        public void rootWon(boolean afterTree) {
+            won = afterTree ? 2 : 1;
+        }
 
         Walk(Node root, List<String> rootActions, SplittableRandom rng, long[] nodes, String forcedRoot) {
             this.forcedRoot = forcedRoot;

@@ -1800,6 +1800,11 @@ public final class ForgeSearchGame implements SearchGame, TreeReuse.Names, Subtr
             if (client.askedRoot) {
                 SearchDepth.add(client.treeSteps, ph.getTurn() - client.rootTurnAt); // measurement only
             }
+            if (IsMcts.ROOT_WINS != null && client.askedRoot && copy.isGameOver() && copy.getOutcome() != null
+                    && copy.getOutcome().getWinningLobbyPlayer() == me.getLobbyPlayer()) {
+                // measurement only (puzzle bench failure classes): did the tree or the playout after it reach the win
+                chooser.rootWon(plain || client.turnPlayout || client.combatPlayout || chooser.outOfTree());
+            }
             if (DEPTH_STATS && client.askedRoot) {
                 String end = client.leafValue != null ? (client.valueNext ? (playout() ? "playout" : "horizon network") : "network")
                     : copy.isGameOver() ? "game over" : "horizon";

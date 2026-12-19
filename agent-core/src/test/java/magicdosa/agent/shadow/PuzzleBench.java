@@ -405,7 +405,10 @@ public final class PuzzleBench {
         int requests, searched, skipped, delegated, singles, fallbacks, shadowErrors, recoveries, gaps;
         long simulations, nodes, cpuMs, wallMs;
         double depthSum;          // tree depth (SearchRun.depth_mean) weighted by each search's simulations
-        int depthMax, actions;    // actions: seat 0's chosen land plays, spells, activations and attackers
+        int depthMax, actions;
+        // failure classes (measurement only, IsMcts.ROOT_WINS): searches where a simulation reached a seat-0 win inside the
+        // tree / only after leaving it; of those, the searches whose chosen first move had no such win
+        int winTree, winAfter, missedTree, missedAfter;    // actions: seat 0's chosen land plays, spells, activations and attackers
         long oovLookups;
         int oovValues, unmappedAbilities;
         int endTurn;
@@ -413,6 +416,49 @@ public final class PuzzleBench {
         boolean hung;              // the game thread outlived the safeguard or the memory guard
         long memoryLimit;          // private MB when the memory guard ended the puzzle, else 0
         long privateMb0, peakPrivateMb; // the process's private memory at the start and its peak (the log line)
+    }
+
+    /** Counts one search's wins for the failure classes and prints the searches whose chosen first move had none. */
+    static void rootWins(Outcome out, DecisionRequest req, DecisionStep first, magicdosa.agent.search.IsMcts.RootWins w, String file) {
+        if (w == null || !first.getMethod().hasRan()) {
+            return;
+        }
+        long tree = 0, after = 0;
+        for (long[] a : w.byArm().values()) {
+            tree += a[1];
+            after += a[2];
+        }
+        if (tree + after == 0) {
+            return;
+        }
+        String chosen = first.getChosen() < w.rootActions().size() && first.getCandidatesCount() == w.rootActions().size()
+            ? w.rootActions().get(first.getChosen()) : null;
+        long[] mine = chosen == null ? null : w.byArm().get(w.arms().getOrDefault(chosen, chosen));
+        boolean missed;
+        if (tree > 0) {
+            out.winTree++;
+            missed = mine == null || mine[1] == 0;
+            if (missed) {
+                out.missedTree++;
+            }
+        } else {
+            out.winAfter++;
+            missed = mine == null || mine[2] == 0;
+            if (missed) {
+                out.missedAfter++;
+            }
+        }
+        if (missed) {
+            StringBuilder b = new StringBuilder("puzzle-bench win-missed " + file + " " + req.getType().name().replace("DECISION_TYPE_", "")
+                + " turn " + req.getObservation().getGame().getTurn() + " " + req.getObservation().getGame().getStep()
+                + ": chose " + (chosen == null ? "?" : chosen) + " (n=" + (mine == null ? 0 : mine[0]) + ")");
+            w.byArm().forEach((a, c) -> {
+                if (c[1] + c[2] > 0) {
+                    b.append(" | win arm ").append(a).append(" n=").append(c[0]).append(" tree=").append(c[1]).append(" after=").append(c[2]);
+                }
+            });
+            System.out.println(b);
+        }
     }
 
     /** Solution steps in one answer: land plays, spells, activated abilities and declared attackers its steps chose. */
@@ -444,6 +490,8 @@ public final class PuzzleBench {
         LiveShadow shadow;
         final List<DecisionResponse> responses = Collections.synchronizedList(new ArrayList<>());
         final List<DecisionRequest> requests = Collections.synchronizedList(new ArrayList<>()); // parallel to responses
+        final List<magicdosa.agent.search.IsMcts.RootWins> wins = Collections.synchronizedList(new ArrayList<>()); // parallel, null: no search
+        final List<magicdosa.agent.search.IsMcts.RootWins> searches = Collections.synchronizedList(new ArrayList<>());
         volatile Map<Integer, Long> realIds; // Forge card number -> entity ID, at the start snapshot
         volatile Map<Integer, String> realNames; // Forge card number -> name, at the start snapshot (a later rebuild: tokens gone since)
 
@@ -490,10 +538,12 @@ public final class PuzzleBench {
 
         @Override
         public DecisionResponse decide(DecisionRequest r) throws Exception {
+            searches.clear();
             DecisionResponse out = shadow.decide(r);
             synchronized (responses) {
                 requests.add(r);
                 responses.add(out);
+                wins.add(searches.isEmpty() ? null : searches.get(searches.size() - 1));
             }
             return out;
         }
@@ -533,6 +583,7 @@ public final class PuzzleBench {
         Outcome out = new Outcome();
         Client client = new Client(keys, search, alone);
         ShadowRecovery.BENCH_BUILD = s -> shadowBuild(p, client, s);
+        magicdosa.agent.search.IsMcts.ROOT_WINS = client.searches::add; // measurement only
         com.sun.management.OperatingSystemMXBean os =
             (com.sun.management.OperatingSystemMXBean) java.lang.management.ManagementFactory.getOperatingSystemMXBean();
         long cpu0 = os.getProcessCpuTime();
@@ -629,6 +680,7 @@ public final class PuzzleBench {
         ShadowGame.Result r = client.shadow == null ? null : client.shadow.stopAndResult();
         LiveShadow.Stats st = client.shadow == null ? null : client.shadow.stats();
         ShadowRecovery.BENCH_BUILD = null;
+        magicdosa.agent.search.IsMcts.ROOT_WINS = null;
         out.cpuMs = (os.getProcessCpuTime() - cpu0) / 1_000_000;
         out.wallMs = (System.nanoTime() - wall0) / 1_000_000;
         out.oovLookups = vocab.oovCount() - oov0;
@@ -645,6 +697,7 @@ public final class PuzzleBench {
                 }
                 DecisionStep first = resp.getSteps(0);
                 out.actions += actions(client.requests.get(k), resp);
+                rootWins(out, client.requests.get(k), first, client.wins.get(k), p.file);
                 if (first.getDecider() == Decider.DECIDER_INTENDED_DELEGATION) {
                     out.delegated++;
                 } else if (first.getMethod().hasRan()) {
@@ -793,7 +846,7 @@ public final class PuzzleBench {
         } else {
             Files.writeString(results, "index\tfile\tseed\tstatus\tdetail\trequests\tsearched\tsimulations\tnodes\tskipped\tsingle"
                 + "\tdelegated\tfallbacks\tshadow_errors\trecoveries\tgaps\toov_lookups\toov_values\tunmapped_abilities\tend_turn"
-                + "\tend_phase\tcpu_ms\twall_ms\tdepth_mean\tdepth_max\tactions\n", StandardCharsets.UTF_8);
+                + "\tend_phase\tcpu_ms\twall_ms\tdepth_mean\tdepth_max\tactions\twin_tree\twin_after\tmissed_tree\tmissed_after\n", StandardCharsets.UTF_8);
         }
         System.out.println("puzzle-bench: " + search + " model " + model + " multiplier " + multiplier);
         int ran = 0;
@@ -814,7 +867,7 @@ public final class PuzzleBench {
                 + o.shadowErrors + "\t" + o.recoveries + "\t" + o.gaps + "\t" + o.oovLookups + "\t" + o.oovValues + "\t"
                 + o.unmappedAbilities + "\t" + o.endTurn + "\t" + o.endPhase + "\t" + o.cpuMs + "\t" + o.wallMs + "\t"
                 + String.format(java.util.Locale.ROOT, "%.3f", o.simulations == 0 ? 0 : o.depthSum / o.simulations) + "\t" + o.depthMax
-                + "\t" + o.actions + "\n";
+                + "\t" + o.actions + "\t" + o.winTree + "\t" + o.winAfter + "\t" + o.missedTree + "\t" + o.missedAfter + "\n";
             Files.writeString(results, row, StandardCharsets.UTF_8, java.nio.file.StandardOpenOption.APPEND);
             System.out.println("puzzle-bench " + i + " " + p.file + ": " + o.status + " (" + o.detail + ") searched=" + o.searched
                 + " sims=" + o.simulations + " cpu=" + o.cpuMs + "ms private=" + o.privateMb0 + "->" + o.peakPrivateMb + "MB");
