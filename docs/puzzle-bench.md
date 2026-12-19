@@ -98,6 +98,14 @@ lookups and values, newly unmapped abilities, the turn and step it ended in, pro
 35e1bdef) tree depth `depth_mean` / `depth_max` (tree steps per simulation, root's included; the mean weighted by
 simulations) and `actions` (seat 0's chosen land plays, spells, activations and attackers: the solution's length when
 solved). Recording only; the decision path is unchanged.
+From 89c3f5c3, failure classes: the bench sets the measurement hook `IsMcts.ROOT_WINS` (null in production), which
+counts per search and root arm the simulations that ended in a seat-0 win inside the tree or only after the walk left
+it (turn playout, rollout). Columns `win_tree` / `win_after` count the searches with such a win, `missed_tree` /
+`missed_after` those whose chosen first move had none (each printed as a `win-missed` log line with the winning arms).
+A missed win is not a mistake by itself: passing can keep the same win for later (PS_XLN4 is solved with two). The
+bench folder's `tools/report.py` classes failed puzzles: A (a tree win, first move not chosen), A2 (tree wins chosen,
+lost later), B (wins only after the tree), C (no win reached), D (invalid or setup error). With hidden information a
+win is a win in that deal only.
 
 To compare a search change: run the same budgets with the switch in `PUZZLE_PROPS` into another folder and compare the
 `status` columns puzzle by puzzle (solved counts, and which puzzles moved), leaving out puzzles invalid in either run.
