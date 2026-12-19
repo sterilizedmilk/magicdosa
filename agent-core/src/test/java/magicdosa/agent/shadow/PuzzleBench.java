@@ -404,6 +404,8 @@ public final class PuzzleBench {
         String detail = "";
         int requests, searched, skipped, delegated, singles, fallbacks, shadowErrors, recoveries, gaps;
         long simulations, nodes, cpuMs, wallMs;
+        double depthSum;          // tree depth (SearchRun.depth_mean) weighted by each search's simulations
+        int depthMax, actions;    // actions: seat 0's chosen land plays, spells, activations and attackers
         long oovLookups;
         int oovValues, unmappedAbilities;
         int endTurn;
@@ -413,6 +415,27 @@ public final class PuzzleBench {
         long privateMb0, peakPrivateMb; // the process's private memory at the start and its peak (the log line)
     }
 
+    /** Solution steps in one answer: land plays, spells, activated abilities and declared attackers its steps chose. */
+    static int actions(DecisionRequest req, DecisionResponse resp) {
+        int n = 0;
+        for (DecisionStep step : resp.getStepsList()) {
+            int index = step.getChosen();
+            if (step.getCandidatesCount() > 0) {
+                if (index >= step.getCandidatesCount() || !step.getCandidates(index).hasIndex()) {
+                    continue;
+                }
+                index = step.getCandidates(index).getIndex();
+            }
+            if (index < req.getCandidatesCount()) {
+                magicdosa.protocol.v1.Candidate c = req.getCandidates(index);
+                if (c.hasPlayLand() || c.hasCastSpell() || c.hasActivateAbility() || c.hasAttack()) {
+                    n++;
+                }
+            }
+        }
+        return n;
+    }
+
     /** The in-process agent-core of one puzzle: the live shadow, its answers recorded. */
     private static final class Client implements DecisionClient {
         final CardKeys keys;
@@ -420,6 +443,7 @@ public final class PuzzleBench {
         final magicdosa.agent.policy.Policy alone;
         LiveShadow shadow;
         final List<DecisionResponse> responses = Collections.synchronizedList(new ArrayList<>());
+        final List<DecisionRequest> requests = Collections.synchronizedList(new ArrayList<>()); // parallel to responses
         volatile Map<Integer, Long> realIds; // Forge card number -> entity ID, at the start snapshot
         volatile Map<Integer, String> realNames; // Forge card number -> name, at the start snapshot (a later rebuild: tokens gone since)
 
@@ -467,7 +491,10 @@ public final class PuzzleBench {
         @Override
         public DecisionResponse decide(DecisionRequest r) throws Exception {
             DecisionResponse out = shadow.decide(r);
-            responses.add(out);
+            synchronized (responses) {
+                requests.add(r);
+                responses.add(out);
+            }
             return out;
         }
     }
@@ -610,18 +637,22 @@ public final class PuzzleBench {
         out.oovValues = oovNew.size();
         out.unmappedAbilities = keys.unmapped().size() - unmapped0;
         synchronized (client.responses) {
-            for (DecisionResponse resp : client.responses) {
+            for (int k = 0; k < client.responses.size(); k++) {
+                DecisionResponse resp = client.responses.get(k);
                 out.requests++;
                 if (resp.getStepsCount() == 0) {
                     continue;
                 }
                 DecisionStep first = resp.getSteps(0);
+                out.actions += actions(client.requests.get(k), resp);
                 if (first.getDecider() == Decider.DECIDER_INTENDED_DELEGATION) {
                     out.delegated++;
                 } else if (first.getMethod().hasRan()) {
                     out.searched++;
                     out.simulations += first.getMethod().getRan().getSimulations();
                     out.nodes += first.getMethod().getRan().getNodes();
+                    out.depthSum += (double) first.getMethod().getRan().getDepthMean() * first.getMethod().getRan().getSimulations();
+                    out.depthMax = Math.max(out.depthMax, first.getMethod().getRan().getDepthMax());
                 } else if (first.getMethod().hasSkipped()) {
                     if (first.getMethod().getSkipped() == magicdosa.protocol.v1.SearchSkipReason.SEARCH_SKIP_REASON_SINGLE_CANDIDATE) {
                         out.singles++;
@@ -762,7 +793,7 @@ public final class PuzzleBench {
         } else {
             Files.writeString(results, "index\tfile\tseed\tstatus\tdetail\trequests\tsearched\tsimulations\tnodes\tskipped\tsingle"
                 + "\tdelegated\tfallbacks\tshadow_errors\trecoveries\tgaps\toov_lookups\toov_values\tunmapped_abilities\tend_turn"
-                + "\tend_phase\tcpu_ms\twall_ms\n", StandardCharsets.UTF_8);
+                + "\tend_phase\tcpu_ms\twall_ms\tdepth_mean\tdepth_max\tactions\n", StandardCharsets.UTF_8);
         }
         System.out.println("puzzle-bench: " + search + " model " + model + " multiplier " + multiplier);
         int ran = 0;
@@ -781,7 +812,9 @@ public final class PuzzleBench {
             String row = i + "\t" + p.file + "\t" + seed + "\t" + o.status + "\t" + o.detail + "\t" + o.requests + "\t" + o.searched + "\t"
                 + o.simulations + "\t" + o.nodes + "\t" + o.skipped + "\t" + o.singles + "\t" + o.delegated + "\t" + o.fallbacks + "\t"
                 + o.shadowErrors + "\t" + o.recoveries + "\t" + o.gaps + "\t" + o.oovLookups + "\t" + o.oovValues + "\t"
-                + o.unmappedAbilities + "\t" + o.endTurn + "\t" + o.endPhase + "\t" + o.cpuMs + "\t" + o.wallMs + "\n";
+                + o.unmappedAbilities + "\t" + o.endTurn + "\t" + o.endPhase + "\t" + o.cpuMs + "\t" + o.wallMs + "\t"
+                + String.format(java.util.Locale.ROOT, "%.3f", o.simulations == 0 ? 0 : o.depthSum / o.simulations) + "\t" + o.depthMax
+                + "\t" + o.actions + "\n";
             Files.writeString(results, row, StandardCharsets.UTF_8, java.nio.file.StandardOpenOption.APPEND);
             System.out.println("puzzle-bench " + i + " " + p.file + ": " + o.status + " (" + o.detail + ") searched=" + o.searched
                 + " sims=" + o.simulations + " cpu=" + o.cpuMs + "ms private=" + o.privateMb0 + "->" + o.peakPrivateMb + "MB");
